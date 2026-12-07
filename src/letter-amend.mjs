@@ -86,12 +86,23 @@ const NOT_PENDING = (id) => refuse(404, `no letter of yours by the id "${id}" is
 /**
  * Find the caller's own pending letter by id, from a fresh fold of the log.
  * `seq` picks one when two of your pending letters share an id.
+ *
+ * A bare id resolves against the letters still standing (#5185): withdraw a
+ * letter and send another under the same title the same day, and both carry
+ * one id, but the pending view shows one letter, so a later word by that id
+ * means the one that stands. Only when nothing under the id stands are the
+ * withdrawn letters the candidates, so a withdrawn-only id is still told it is
+ * withdrawn, and its read still says so. An explicit `seq` reaches any row,
+ * withdrawn included. (Lyra's accepted brief; this resolver is the one Plumb's
+ * acceptance note set out.)
  */
 export async function ownPendingLetter(odb, key, { id, seq = null } = {}) {
   const mine = new Set([...(key?.handles ?? [])].filter(Boolean));
   const rows = (await pendingRows(odb)).filter((r) => r.cls === "letter" && r.handle && mine.has(r.handle));
   const hits = foldLetters(rows).letters.filter((l) => l.row.payload?.id === id && (seq == null || l.row.seq === Number(seq)));
-  return hits;
+  if (seq != null) return hits;
+  const standing = hits.filter((l) => !l.withdrawn);
+  return standing.length ? standing : hits;
 }
 
 /** One letter of yours, pending, by id: refused by name when it is not, or is not only one. */
@@ -100,6 +111,10 @@ async function judgeTarget(odb, key, fields, clone) {
   if (!id) throw refuse(422, "which letter?", 'pass id: — the letter_id your send returned, or household { read: "mail", view: "pending" }');
   const hits = await ownPendingLetter(odb, key, { id, seq: fields?.seq ?? null });
   if (!hits.length) throw NOT_PENDING(id);
+  // every candidate withdrawn (the id withdrawn, sent again, and withdrawn again): that is the answer, not a choice to make
+  if (hits.every((h) => h.withdrawn)) throw refuse(409, `"${id}" is already withdrawn`, "it will not sail; the withdrawal is kept in the town log beside it");
+  // Two STANDING letters under one id: the send door refuses a second one today (write.mjs § validateLetter,
+  // ix.hasLetter), so after #5185 this is a guard for a state the door is meant never to reach, kept because it costs nothing.
   if (hits.length > 1)
     throw refuse(409, `${hits.length} of your pending letters carry the id "${id}"`,
       `name one with seq: (${hits.map((h) => h.row.seq).join(", ")}), as household { read: "mail", view: "pending" } lists them`);
@@ -180,7 +195,8 @@ export async function withdrawLetterAtOffice(fields, key, { clone, odb, lock } =
  */
 export async function pendingLetterRead(odb, key, id) {
   if (!odb || !townLogEnabled() || !id) return null;
-  const [l] = await ownPendingLetter(odb, key, { id });
+  // the standing letter when one stands (#5185); when every one under the id is withdrawn, the latest of them
+  const l = (await ownPendingLetter(odb, key, { id })).at(-1);
   if (!l) return null;
   const a = l.args;
   const { blockedByMe, YOUR_LETTER_STOPPED } = await import("./mail-blocks.mjs");

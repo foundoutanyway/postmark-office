@@ -258,6 +258,123 @@ test("where the stamp is touched, and only with the trigger on: at each pass's s
   assert.doesNotMatch(fn("survey") + piece(/^while :; do\n[\s\S]*?\n^done\n/m, "the convergence loop"), /PASS_STAMP|POKE_DIR/, "the loop and the survey's reads know nothing of it");
 });
 
+// ── WHOLE RUNS BELOW THE LOCK: the survey, the decision after it and the convergence loop, all shipped text; only build_once is a stand-in ──
+// The stand-in counts the pass, touches the trigger's stamp with the shipped pass's own two lines, rings the office's /__built (where a test moves the town and
+// leaves pokes "during the pass"), and writes state.json with the shipped pass's own line. Everything that decides is the script's.
+const DECIDE = () => piece(/^LAST="\$\( \[ -f "\$STATE" \][\s\S]*?(?=\n# ── dependencies, installed only)/m, "the decision after the first survey");
+const LOOP = () => piece(/^while :; do\n[\s\S]*?\n^done\n/m, "the convergence loop");
+const STATE_WRITE = () => piece(/^  printf '\{\\n "key": "%s"[^\n]*\n[^\n]*> "\$STATE"\n/m, "the state line a pass writes");
+const REPORT = () => piece(/^report\(\) \{ # status detail\n[\s\S]*?\n\}\n/m, "report(), the board's writer");
+const STAMPS = () => fn("build_once").split("\n").filter((l) => l.includes("PASS_STAMP"));
+function stubPass() {
+  const [first, last] = STAMPS();
+  return ["build_once() {", "  PASSES=$((PASSES + 1))", first, '  local index_seen="$INDEX_AS_OF" rel=x', '  say "pass $PASSES — town $(echo "$TOWN_SHA" | cut -c1-8)"',
+    '  curl -fsS --max-time 5 "$API/__built" >/dev/null 2>&1 || true', "  PUBLISHED=x", STATE_WRITE(), last, "}"].join("\n");
+}
+let onBuilt = () => {};
+office.routes["/__built"] = () => { onBuilt(); return { status: 200, headers: {} }; };
+const sha = (c) => c.repeat(40);
+/** A survey folder whose last build's key is the town `built` (and the index level with TOWN, as the office answers), and whose town is now `now`. */
+function builtAt(built, now) {
+  const dir = surveyDir(now);
+  writeFileSync(join(dir, "state.json"), `{\n "key": "${keyBefore(built, TOWN)}",\n "built_at": "x",\n "town_sha": "${built}",\n "index_as_of": "",\n "site_main": "x",\n "release_tag": "x",\n "release_dir": "x"\n}\n`);
+  return dir;
+}
+const moveTown = (dir, to) => writeFileSync(join(dir, "town-remote"), to);
+/** One whole start of the service below the lock: the gap, the survey, the decision, the loop. */
+function run(b, dir, { env = BY_PATH, gap = "1800", passes = "2", minutes = "40" } = {}) {
+  const d = posix(dir);
+  return runSurvey({ api: office.api, dir, env,
+    functions: ["key_term", "moved_terms", "take_pokes", "index_as_of", "store_as_of", "level_index", "survey"],
+    vars: { POKE_DIR: posix(b.dir), TRIGGER_MIN_GAP: gap, PASS_STAMP: `${posix(b.root)}/last-pass.stamp`, STATE: `${d}/state.json`, OUT: `${d}/board.json`,
+      STARTED: "2026-12-11T00:00:00Z", MAX_PASSES: passes, MAX_MINUTES: minutes, RUN_START: String(Math.floor(Date.now() / 1000) - 60), PASSES: "0", PUBLISHED: "", SITE_MAIN: "", TAG: "" },
+    prelude: `${REPORT()}${fn("by_trigger")}${GAP()}${stubPass()}\n`,
+    then: `${DECIDE()}\n${LOOP()}\nprintf 'KEYEND=%s\\n' "$KEY"\n` });
+}
+async function pathUnitRuns(b, dir, opts = {}) {
+  const starts = [];
+  while (b.pokes().length && starts.length < 6) starts.push(await run(b, dir, opts));
+  return starts;
+}
+const keyEnd = (r) => /^KEYEND=(.*)$/m.exec(r.out)?.[1] ?? null;
+
+test("A POKE DURING THE PASS is taken by the run's own re-survey: what it stood for is built by the same run, and nothing is left to start another", async () => {
+  const b = box();
+  const dir = builtAt(TOWN, sha("b"));
+  b.poke("pen");
+  let n = 0;
+  onBuilt = () => { if (n++ === 0) { moveTown(dir, sha("c")); b.poke("pen"); } };   // the pen lands a commit while pass 1 builds
+  const starts = await pathUnitRuns(b, dir);
+  onBuilt = () => {};
+  assert.equal(starts.length, 1, "one start: the path unit rests after it");
+  const r = starts[0];
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.said.filter((l) => /poked by|pass \d|converged|moved during/.test(l)), [
+    "[site-refresh] poked by: pen",
+    "[site-refresh] pass 1 — town bbbbbbbb",
+    "[site-refresh] poked by: pen",
+    "[site-refresh] moved during the build: town",
+    "[site-refresh] the town moved during the build (bbbbbbbb -> cccccccc) — building once more",
+    "[site-refresh] pass 2 — town cccccccc",
+    "[site-refresh] converged: nothing moved during the build",
+  ]);
+  assert.equal(keyEnd(r), keyBefore(sha("c"), TOWN), "the change behind the poke was built by this run");
+  assert.deepEqual(b.pokes(), []);
+});
+
+test("a poke during the pass with nothing changed: the re-survey takes it, the run converges, and nothing starts again", async () => {
+  const b = box();
+  const dir = builtAt(TOWN, sha("b"));
+  b.poke("ingest");
+  let n = 0;
+  onBuilt = () => { if (n++ === 0) b.poke("act"); };   // an act that the pass already read, or that moves nothing the key holds
+  const starts = await pathUnitRuns(b, dir);
+  onBuilt = () => {};
+  assert.equal(starts.length, 1);
+  assert.deepEqual(starts[0].said.filter((l) => /poked by|pass \d|converged/.test(l)),
+    ["[site-refresh] poked by: ingest", "[site-refresh] pass 1 — town bbbbbbbb", "[site-refresh] poked by: act", "[site-refresh] converged: nothing moved during the build"]);
+  assert.deepEqual(b.pokes(), []);
+});
+
+test("A RUN THAT ENDS UNCONVERGED, at its pass budget or its time budget, leaves no poke: nothing loops, and the next tick takes what moved", async () => {
+  for (const [budget, opts, line] of [["passes", { passes: "2" }, /the pass budget is spent — the next tick converges$/], ["time", { minutes: "0" }, /the time budget is spent — the next tick converges$/]]) {
+    const b = box();
+    const dir = builtAt(TOWN, sha("b"));
+    b.poke("pen");
+    const next = ["c", "d", "e", "f"];
+    onBuilt = () => { moveTown(dir, sha(next.shift())); b.poke("pen"); };   // the town moves, and is poked, during every pass
+    const starts = await pathUnitRuns(b, dir, opts);
+    onBuilt = () => {};
+    assert.equal(starts.length, 1, `${budget}: one start, and the path unit rests (no poke is left by the script, and each the emitters left was taken)`);
+    assert.equal(starts[0].status, 0, starts[0].err);
+    assert.ok(starts[0].said.some((l) => line.test(l)), `${budget}: ${starts[0].said.join(" | ")}`);
+    assert.deepEqual(b.pokes(), []);
+    const unbuilt = starts[0].town;
+    assert.notEqual(keyEnd(starts[0]), JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).key, `${budget}: the run ended with its key still moved`);
+    // the next tick: not held (the gap is the trigger's alone), and it builds what the run left
+    const tick = await run(b, dir, { env: BY_TIMER });
+    assert.equal(tick.status, 0, tick.err);
+    assert.ok(tick.said.some((l) => /converged: nothing moved during the build/.test(l)), tick.said.join(" | "));
+    assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).key, keyBefore(readFileSync(join(dir, "town-remote"), "utf8"), TOWN), `${budget}: the tick built the town as it stands (the run had left ${unbuilt?.slice(0, 8)})`);
+  }
+});
+
+test("A POKE AFTER THE RUN'S LAST RE-SURVEY survives the run and starts one more: held by the gap when a pass has just ended, surveyed at gap 0; either way one start, then rest", async () => {
+  for (const [gap, expect] of [["1800", /^\[site-refresh\] trigger: held \(poked by: act\) — the last pass was \d+s ago, inside the 1800s gap/], ["0", /^\[site-refresh\] quiet: /]]) {
+    const b = box();
+    const dir = builtAt(TOWN, sha("b"));
+    b.poke("pen");
+    let reads = 0;
+    onIndexRead = () => { if (++reads === 2) b.poke("act"); };   // the second survey of the run is its last (converged): the poke lands after its take_pokes
+    const starts = await pathUnitRuns(b, dir, { gap });
+    onIndexRead = () => {};
+    assert.equal(starts.length, 2, `gap ${gap}: the run, then exactly one more start`);
+    assert.ok(starts[0].said.some((l) => /converged/.test(l)));
+    assert.ok(starts[1].said.some((l) => expect.test(l)), `gap ${gap}: ${starts[1].said.join(" | ")}`);
+    assert.deepEqual(b.pokes(), [], `gap ${gap}: and the path unit rests`);
+  }
+});
+
 test("the proposed units: the path unit starts the timer's own service while the poke directory is not empty, and the drop-in names the same directory", () => {
   const read = (f) => readFileSync(new URL(`../deploy/${f}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const path = read("postmark-site-refresh.path");

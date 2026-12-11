@@ -89,7 +89,7 @@ export function surveyDir(town) {
  * shipped functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed,
  * and the KEY, TOWN_SHA, INDEX_AS_OF and STORE_AS_OF it ended with.
  */
-export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "level_index", "survey"], env = {}, prelude = "" }) {
+export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "level_index", "survey"], env = {}, prelude = "", then = "" }) {
   const d = posix(dir);
   const set = { API: api, TOWN: "town", SITE: "site", DATA_BRANCH: "main", CODE_BRANCH: "", WORLD_REMOTE: "world",
     LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1",
@@ -118,6 +118,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     prelude,   // shipped text a test wants run between the functions and the survey (the trigger's gap, say)
     "survey",
     "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\"",
+    then,      // shipped text a test wants run after the first survey (the decision and the convergence loop, say)
   ].join("\n");
   // Run from a file, never as `bash -c <program>`: with every shipped function in it the program is longer than a Windows command line may be
   // (32,767 characters), and what bash is then handed is the program cut off mid-word.

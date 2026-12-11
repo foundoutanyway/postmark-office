@@ -16,7 +16,7 @@
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -124,6 +124,43 @@ test("COALESCED (M3): a burst of 100 pokes of one name writes one; inside the wi
   assert.deepEqual(pokes(), ["act", "pen"]);
   assert.equal(POKE_WINDOW_MS, 10_000);
   clear();
+});
+
+test("THE TRAILING POKE (M3, second pass): a change inside the window, after the first poke was taken, is poked at the window's end; a burst writes two", async () => {
+  on();
+  clear();
+  const was = fsCjs.writeFile;
+  let writes = 0;
+  fsCjs.writeFile = (path, ...rest) => { if (String(path).startsWith(POKES)) writes++; return was(path, ...rest); };
+  syncBuiltinESMExports();
+  try {
+    const t0 = Date.now();
+    for (let i = 0; i < 100; i++) pokeRefresh("act");
+    assert.equal(await appears("act"), true, "the burst's first poke, at once");
+    rmSync(join(POKES, "act"));                       // the path unit started the refresh, and it took the poke
+    assert.equal(pokeRefresh("act"), true);            // an act commits a moment later, inside the window
+    await settle();
+    assert.deepEqual(pokes(), [], "nothing yet: the window holds it");
+    for (let i = 0; i < 260 && !pokes().includes("act"); i++) await new Promise((ok) => setTimeout(ok, 50));
+    assert.deepEqual(pokes(), ["act"], "at the window's end the trailing poke is there: the later change does not wait for the timer's tick");
+    assert.ok(Date.now() - t0 >= POKE_WINDOW_MS - 200, "and not before the window's end");
+    assert.equal(writes, 2, "101 calls, two file calls: the first and the trailing one");
+  } finally {
+    fsCjs.writeFile = was;
+    syncBuiltinESMExports();
+  }
+  clear();
+});
+
+test("the trailing poke's timer never keeps a process alive (unref)", () => {
+  const dir = tempDir("refresh-poke-unref-");
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { pokeRefresh } from ${JSON.stringify(new URL("../src/refresh-poke.mjs", import.meta.url).href)}; pokeRefresh("act"); pokeRefresh("act");`],
+  { env: { ...process.env, [POKE_DIR_ENV]: dir }, encoding: "utf8", timeout: 30_000 });
+  const ms = Date.now() - t0;
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(ms < POKE_WINDOW_MS / 2, `a process that pokes twice and is done exits at once, not at the window's end (${ms} ms)`);
 });
 
 test("OFF: with the setting unset, a baked act commits as it always did and nothing is touched", async () => {

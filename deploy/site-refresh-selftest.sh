@@ -525,6 +525,14 @@ createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json", ...(v ? { "x-postmark-town-index-as-of": v } : {}) });
     return res.end("[]");
   }
+  // POS-1522: the box door's baked-store read. A 404 while $SANDBOX/store-as-of is empty or absent (an office that has no such read), a 503 while store-503 exists.
+  if (req.url.startsWith("/box/baked-store-as-of")) {
+    if (existsSync(`${dir}/store-503`)) { res.writeHead(503); return res.end("{}"); }
+    const v = read("store-as-of");
+    if (!v) { res.writeHead(404); return res.end("{}"); }
+    res.writeHead(200, { "content-type": "application/json", "x-postmark-baked-store-as-of": v });
+    return res.end("{}");
+  }
   res.writeHead(404); res.end();
 }).listen(0, "127.0.0.1", function () { writeFileSync(`${dir}/mock-port`, String(this.address().port)); });
 EOF
@@ -727,6 +735,85 @@ run POSTMARK_API="$OFFICE" "${LEVEL[@]}"       # the index term moved (it caught
 run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
 check "two ticks with the index level: the ingest was never run" "$(ingests)" "0"
 echo "$OUT" | grep -q "quiet: town, site main" && ok "and the second is quiet" || bad "no quiet line: $OUT"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522 · THE OFFICE'S STORE IS A SIXTH INPUT OF THE KEY, AND AN OPTIONAL ONE
+#
+# Much of what the site bakes is read from the office's own record and is in no git repo. The office states one token for those rows on its box door
+# (src/baked-store-as-of.mjs), and the survey carries it by the index's own rule. The mock office answers GET /box/baked-store-as-of with whatever
+# $SANDBOX/store-as-of holds: a 404 while it is empty or absent (an office that has no such read, which is every section above this line), a 503 while
+# $SANDBOX/store-503 exists (the blip).
+setstore() { printf '%s' "$1" > "$SANDBOX/store-as-of"; }
+storekey() { oldkey "$2" | sed "s/ index:/ store:$1 index:/"; }   # store-token index-version: the key with the token in it, before the index term
+STORE_A="aaaa000000000000000000000000000000000000"; STORE_B="bbbb000000000000000000000000000000000000"; STORE_C="cccc000000000000000000000000000000000000"
+LEVELLED="$(townhead)"
+
+head_ "20 · AN OFFICE WITHOUT THE READ: the key is the old key, byte for byte"
+grep -q ' store:' "$ROOT/state.json" && bad "the state carries a store token though the office never stated one" || ok "nineteen sections against an office with no such read left no store token in the key"
+check "the last key is the old key, to the byte" "$(jget "$ROOT/state.json" key)" "$(oldkey "$LEVELLED")"
+
+head_ "21 · THE STORE MOVES ALONE: a change that lives only in the store builds, and an unchanged one stays quiet"
+setstore "$STORE_A"
+run POSTMARK_API="$OFFICE"
+check "exit 0" "$RC" "0"
+echo "$OUT" | grep -q "pass 1 —" && ok "the first token an office states starts one build (it is an input now)" || bad "no build on the first token: $OUT"
+check "THE KEY CARRIES THE TOKEN, after the world tags and before the index term" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_A" "$LEVELLED")"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "the same token again: quiet" || bad "no quiet line: $OUT"
+BEFORE_STORE="$(readlink -f "$WEBROOT")"
+TOWN_FIXED="$(townhead)"; SITE_FIXED="$(git -C "$SITE_SRC" rev-parse HEAD)"
+setstore "$STORE_B"                          # ONLY THE STORE MOVES: nothing is committed anywhere, and the index stands
+run POSTMARK_API="$OFFICE"
+check "the git inputs really were held fixed (town)" "$(townhead)" "$TOWN_FIXED"
+check "…(site)" "$(git -C "$SITE_SRC" rev-parse HEAD)" "$SITE_FIXED"
+echo "$OUT" | grep -q "pass 1 —" && ok "THE POINT: a store that moved, on a town that did not, starts a build" || bad "the store moved alone and nothing was built: $OUT"
+[ "$(readlink -f "$WEBROOT")" != "$BEFORE_STORE" ] && ok "and the webroot swung to a new release dir" || bad "the link did not move"
+check "the key carries the NEW token" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_B" "$LEVELLED")"
+check "and the index's version is still read back out of the key, behind the token" "$(sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$ROOT/state.json")" "$LEVELLED"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "it built again with the new token already built" || ok "and the next tick, same token, is quiet"
+# THE FALSIFIER: the same script with the store token cut out of the key says nothing moved.
+mkdir -p "$SANDBOX/nostore"
+sed 's/\${STORE_KEYED:+ store:\$STORE_KEYED}//' "$SCRIPT" > "$SANDBOX/nostore/site-refresh.sh"
+cp "$HERE/site-refresh-pin.mjs" "$SANDBOX/nostore/site-refresh-pin.mjs"
+cmp -s "$SCRIPT" "$SANDBOX/nostore/site-refresh.sh" && bad "the no-store copy is identical to the script: the cut did not land" || ok "the no-store copy differs from the script by the store token alone"
+SCRIPT_KEEP="$SCRIPT"; SCRIPT="$SANDBOX/nostore/site-refresh.sh"
+run POSTMARK_API="$OFFICE"                    # its key differs from the last (stored) one once: it rebuilds to its own key
+setstore "$STORE_C"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "WITHOUT the token the key says nothing moved though the store did (the defect, reproduced)" || bad "the no-store key did not stay quiet: $OUT"
+SCRIPT="$SCRIPT_KEEP"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "the same state, the real script: it builds" || bad "the real script stayed quiet on the store-only move: $OUT"
+
+head_ "22 · THE READ FLAPS: a blip of the box door is not a moved input, and an office rolled back to one without the read is not either"
+touch "$SANDBOX/store-503"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "the read answering 503 for one tick: quiet" || bad "the blip was treated as a moved input: $OUT"
+# a blip while ANOTHER input moves: the build runs, and the key keeps the token it last carried
+echo "crossing 20" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit lands during the blip"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "another input moved during the blip: it builds as it always did" || bad "no build on a moved town: $OUT"
+check "and the key keeps the token it last carried" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_C" "$LEVELLED")"
+rm -f "$SANDBOX/store-503"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "the token came back unchanged and it rebuilt (two builds for one blip)" || ok "the blip over, the same token: quiet, not a second rebuild"
+setstore ""
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "an office that stops answering the read caused a build" || ok "the read gone (a 404): quiet, the key keeps its token"
+
+head_ "23 · ITS OFF: SITE_REFRESH_STORE_KEY=0 never asks for the token and carries none"
+setstore "$STORE_C"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_STORE_KEY=0   # the key loses its token once: one build to the five-input key
+check "exit 0" "$RC" "0"
+check "SWITCHED OFF, the key is the five-input key, byte for byte, though the office states a token" "$(jget "$ROOT/state.json" key)" "$(oldkey "$LEVELLED")"
+setstore "$STORE_A"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_STORE_KEY=0
+echo "$OUT" | grep -q "quiet: town, site main" && ok "and a store that moves while it is off moves nothing" || bad "the store moved the key with the switch off: $OUT"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switched back on, the token is read and built once" || bad "no build when the token came back: $OUT"
+check "and it is in the key again" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_A" "$LEVELLED")"
 kill "$MOCK_PID" 2>/dev/null || true
 
 # ═══════════════════════════════════════════════════════════════════════════

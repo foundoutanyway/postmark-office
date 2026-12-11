@@ -7,7 +7,7 @@
 //
 //   git      a bash function answering the survey's five calls from files in the test's scratch folder. `fetch` of the town copies town-remote to town-fetched
 //            and `rev-parse origin/main` reads town-fetched, so a test can move the town BETWEEN two fetches the way a commit landing mid-survey does.
-//   office   this process: a real HTTP server on 127.0.0.1. The functions that ask it (index_as_of, and whatever a later slice adds) are the shipped ones, over
+//   office   this process: a real HTTP server on 127.0.0.1. The functions that ask it (index_as_of, store_as_of) are the shipped ones, over
 //            real curl. `/__ingest` is the stand-in ingest's doorbell: the stub ingest script rings it, and the test decides what the index says afterwards.
 //
 // Nothing here re-implements a decision the script makes: the key line, the level-or-not rule and the unknown-keeps-the-last rule are all the script's own text.
@@ -42,6 +42,8 @@ export const WORLD_TAGS = createHash("sha1").update(WORLD_LISTING).digest("hex")
 
 /** The key as the script made it before POS-1522, for a town sha and the index term it carries (none when `index` is empty). */
 export const keyBefore = (town, index = "") => `town:${town} site:${SITE_MAIN} tag:${TAG}@${TAG_COMMIT} world:${WORLD_TAGS}${index ? ` index:${index}` : ""}`;
+/** The key with the office's baked-store token in it (POS-1522): after the world tags, before the index term. */
+export const keyWithStore = (town, store, index = "") => `town:${town} site:${SITE_MAIN} tag:${TAG}@${TAG_COMMIT} world:${WORLD_TAGS} store:${store}${index ? ` index:${index}` : ""}`;
 
 /**
  * A local office. `routes` maps a path (the part before `?`) to a function of the request answering `{ status, headers }`; anything else is a 404.
@@ -81,14 +83,14 @@ export function surveyDir(town) {
 }
 
 /**
- * Run the shipped survey() once. `vars` are the script's own variables as the run should find them (LEVEL_INDEX, INDEX_KEYED, …); `functions` the shipped
- * functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed, and the
- * KEY, TOWN_SHA and INDEX_AS_OF it ended with.
+ * Run the shipped survey() once. `vars` are the script's own variables as the run should find them (LEVEL_INDEX, INDEX_KEYED, STORE_KEYED, …); `functions` the
+ * shipped functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed,
+ * and the KEY, TOWN_SHA, INDEX_AS_OF and STORE_AS_OF it ended with.
  */
-export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "level_index", "survey"], env = {} }) {
+export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "store_as_of", "level_index", "survey"], env = {} }) {
   const d = posix(dir);
   const set = { API: api, TOWN: "town", SITE: "site", DATA_BRANCH: "main", CODE_BRANCH: "", WORLD_REMOTE: "world",
-    LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", ...vars };
+    LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1", ...vars };
   const program = [
     "set -Eeuo pipefail",
     `DIR=${JSON.stringify(d)}`,
@@ -108,7 +110,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "le
     "}",
     ...functions.map(fn),
     "survey",
-    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\"",
+    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\"",
   ].join("\n");
   return new Promise((ok) => {
     const p = spawn("bash", ["-c", program], { env: { ...process.env, STUB_API: api, STUB_DIR: d, ...env } });
@@ -116,7 +118,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "le
     p.stdout.on("data", (c) => { out += c; }); p.stderr.on("data", (c) => { err += c; });
     p.on("close", (status) => {
       const field = (k) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1] ?? null;
-      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"),
+      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"), store: field("STORE_AS_OF"),
         said: out.split("\n").filter((l) => l.startsWith("[site-refresh] ")) });
     });
   });

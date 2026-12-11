@@ -78,7 +78,7 @@ test("where the version goes: into the key (kept while unreadable), the pass's o
   const survey = fn("survey");
   assert.match(survey, /INDEX_AS_OF="\$\(index_as_of\)"/, "survey asks it");
   assert.match(survey, /\[ -z "\$INDEX_AS_OF" \] \|\| INDEX_KEYED="\$INDEX_AS_OF"/, "a read version becomes the keyed one; an unreadable one leaves it");
-  assert.match(survey, /world:\$WORLD_TAGS\$\{INDEX_KEYED:\+ index:\$INDEX_KEYED\}"/, "the key carries it after the world tags, and nothing at all when none was ever read");
+  assert.match(survey, /world:\$WORLD_TAGS\$\{STORE_KEYED:\+ store:\$STORE_KEYED\}\$\{INDEX_KEYED:\+ index:\$INDEX_KEYED\}"/, "the key carries it last, after the world tags and the store's token (POS-1522), and nothing at all when none was ever read");
   const build = fn("build_once");
   const taken = build.indexOf('local index_seen="$INDEX_AS_OF"');
   assert.ok(taken > 0 && taken < build.indexOf("git -C \"$TOWN\" checkout"), "the pass takes its sample before anything in the pass runs");

@@ -77,13 +77,14 @@
 # ── WHAT THE SNAPSHOT KEY COVERS, AND WHY IT IS NOT JUST THE TOWN ───────────
 #
 # The quiet path is the whole point: on a tick where nothing moved this exits in
-# seconds having done four fetches. But "nothing moved" cannot mean "the town did
+# seconds having done five fetches. But "nothing moved" cannot mean "the town did
 # not move", because the box is now the ONLY thing that publishes prod content —
 # so a newly cut release tag and a newly blessed settlement must wake it too, or
 # they would sit unpublished until the town happened to change. The key is:
 #
 #   town origin/main · site origin/main · newest release/* tag · settlement tags
 #   · the office's town-index version (POS-1034)
+#   · the office's baked-store version (POS-1522)
 #
 # THE OFFICE INDEX IS A FIFTH INPUT (POS-1034). The site builds its resident and
 # household lists from the office's API (tools/fetch-town.mjs walks GET
@@ -113,6 +114,23 @@
 # does not carry (postmark-site-refresh.service loads no credential and its env
 # file holds none). Without it the ingest exits 2, level_index() says so in one
 # line, and every pass is the old one.
+#
+# THE OFFICE'S STORE IS A SIXTH INPUT (POS-1522). Much of what the site bakes is
+# read from the office's own record and is in no git repo: the calendar and each
+# event, the quest and idea posts, the Spark register, the households, the words
+# that take a mark out of the baked World. The five inputs above see none of it,
+# so an amended event or a new idea reached its page only when some unrelated
+# commit next moved the key. The office now states ONE token for those rows
+# (src/baked-store-as-of.mjs says which rows, and why a say or a walk is not
+# among them), on the box door only, and store_as_of() asks for it exactly as
+# index_as_of() asks for the index's version. It is optional in the same way:
+# UNKNOWN (an office without the read, a restart, a 503, a value that is not a
+# plain token) keeps whatever the key last carried, and nothing at all for an
+# office that has never answered it, which is the old key byte for byte. So a
+# script installed ahead of its office changes nothing until that office is
+# deployed, and the first answer after that is one build. It is not stamped:
+# the site's stamper names its fields, and this is not one of them. Its off is
+# SITE_REFRESH_STORE_KEY=0: the read is never asked and the key is the five.
 #
 # Site main is in the key for the transition: while sync-atlas.yml is still
 # enabled it commits every 30 minutes, so main moves every tick and the quiet
@@ -147,7 +165,8 @@
 #             WORLD_REMOTE, WORLD_PACKAGE, POSTMARK_API, SITE_REFRESH_REPORT,
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
-#             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS.
+#             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS,
+#             SITE_REFRESH_STORE_KEY (on unless 0).
 # Cwd: irrelevant — every path is absolute.
 # Exit: 0 published / quiet / stood down behind the lock · 1 the build failed
 #       · 143 stopped by the unit's TERM (the board says so first).
@@ -322,6 +341,13 @@ RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
 TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""
 # The index version the KEY last carried: what the last build's key held (state.json), kept while the version cannot be read (see survey()).
 INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$STATE" | head -1 || true )"
+# The store token the KEY last carried (POS-1522), kept the same way while it cannot be read. It sits BEFORE the index term in the key, so the line above,
+# which reads the index term as the key's last word, reads what it always read.
+STORE_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* store:\([^" ]*\)[" ].*/\1/p' "$STATE" | head -1 || true )"
+# ITS OFF (POS-1522): SITE_REFRESH_STORE_KEY=0 never asks the office for the token and carries none, whatever the last key held: the five-input key, byte for byte.
+# On unless it is 0, because an office that has no such read already leaves the key alone; this is for a box whose office HAS it and whose key should not.
+STORE_KEY="${SITE_REFRESH_STORE_KEY:-1}"
+[ "$STORE_KEY" != 0 ] || STORE_KEYED=""
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 
@@ -431,6 +457,22 @@ index_as_of() {
   return 0
 }
 
+# ── the office's baked-store version, as the box door states it (POS-1522) ───
+# One token for the store rows the site bakes from (src/baked-store-as-of.mjs),
+# in the `x-postmark-baked-store-as-of` header of GET /box/baked-store-as-of,
+# a read the office answers on the box door and nowhere else. Asked and judged
+# exactly as index_as_of() above: keyless, ten seconds at most, and it prints the
+# token or NOTHING. An office that has no such read answers 404, and that, a
+# refused connection, a 503 and a value that is not a plain token are all
+# "unknown". It cannot fail the run.
+store_as_of() {
+  local v
+  v="$(curl -fsS --max-time 10 -D - -o /dev/null "$API/box/baked-store-as-of" 2>/dev/null \
+    | tr -d '\r' | awk '/^HTTP\// { good = ($2 ~ /^2/) } { n = index($0, ":"); if (good && n > 0 && tolower(substr($0, 1, n - 1)) == "x-postmark-baked-store-as-of") { v = substr($0, n + 1); sub(/^[ \t]+/, "", v); print v; exit } }' || true)"
+  if printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._:+-]{1,80}$'; then printf '%s' "$v"; fi
+  return 0
+}
+
 # ── the index brought level with the town, before the key is made (POS-1522) ─
 # WHAT IT IS FOR. The index keeps its own clock (:05, :20, :35, :50), so a survey
 # often finds the town a commit or more ahead of it. That pass then bakes the new
@@ -525,7 +567,12 @@ survey() {
   # POS-1522: with the switch on, an index behind the town is brought level here, before the key is made (level_index, above); off, nothing is called.
   [ "$LEVEL_INDEX" != 1 ] || level_index
   [ -z "$INDEX_AS_OF" ] || INDEX_KEYED="$INDEX_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${INDEX_KEYED:+ index:$INDEX_KEYED}"
+  # POS-1522: the office's baked-store token, when it can be read, by the index's own rule: unreadable keeps the token the key last carried (STORE_KEYED), and an
+  # office that has never stated one adds nothing to the key. It is asked AFTER the index is read and levelled, so the key names the store as the pass will find it.
+  STORE_AS_OF=""
+  [ "$STORE_KEY" = 0 ] || STORE_AS_OF="$(store_as_of)"
+  [ -z "$STORE_AS_OF" ] || STORE_KEYED="$STORE_AS_OF"
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}"
 }
 
 survey
@@ -538,7 +585,7 @@ fi
 LAST="$( [ -f "$STATE" ] && sed -n 's/.*"key": "\(.*\)".*/\1/p' "$STATE" || true )"
 if [ "$KEY" = "$LAST" ]; then
   report quiet "nothing moved since the last build (town $(echo "$TOWN_SHA" | cut -c1-8), $TAG)"
-  say "quiet: town, site main, $TAG, the settlement tags and the office index are all where the last build left them"
+  say "quiet: town, site main, $TAG, the settlement tags, the office index and the office's baked store are all where the last build left them"
   exit 0
 fi
 

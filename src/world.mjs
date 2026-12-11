@@ -22,6 +22,7 @@ import { worldFreezeBounce } from "./freeze.mjs";
 import { STARTER_SLOTS, starterHint } from "./entity-predicates.mjs"; // WLD-83: the describe card's starter set
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
 import { existsSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto"; // the conversations page's version token (worldConversationsVersion)
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPrincipal } from "./ops.mjs";
@@ -2644,6 +2645,58 @@ export function worldConversations(query = null, page = null) {
   return emissionsEnabled()
     ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
+}
+
+// ── THE PAGE'S CHEAP QUESTION: HAS THE CONVERSATIONS ANSWER CHANGED? ─────────
+//
+// GET /world/conversations/version → { v }. The conversations page asked for the whole list every seven seconds, and nginx keeps that list for
+// thirty (deploy/nginx-api.conf, keyed on path and args, the old copy served while a new one is made), so another resident's voice took about 37
+// seconds to show and most asks were answered with the bytes the page already had. The page now asks THIS every seven seconds and fetches the
+// list only when `v` moved, with `v` in the list's query (`?closed=40&v=<v>`): a new version is a cache key nginx has never filled, so its
+// first ask reaches the office and the crowd shares that one answer. worldConversations ignores `v`; it only names the cache entry.
+//
+// WHAT `v` IS: a version of what the bare `GET /world/conversations?closed=40` would answer now. Two asks get the same `v` only if that answer
+// would be the same but for its `now` (and but for what THE FLOOR and THE PACE say below). It is made of everything the read is made of:
+//   - the voices store's stamp (voices.mjs § conversationsStamp): the open voices in memory, the settlements, the rooms' hour of grace, the ear's window;
+//   - `pinned`, the events on now with their announcements, as the read itself shapes them (at most PIN_MAX events);
+//   - `record`, the sentence the read carries while the office keeps the record.
+//
+// THE FLOOR. One part of the list is not in memory until a list read asks the store for it: how a household's human is said on a line
+// (speaker-line.mjs, the registry's public profile, re-read at most once per BOOK_TTL_MS by whoever awaits it). This read never asks the store,
+// so it cannot see a changed town name. Instead `v` also turns over once a minute on the clock (CONVERSATIONS_VERSION_FLOOR_MS): a page that
+// has seen nothing move still fetches the list once a minute, and that fetch reads the profile. So the worst a reader sees wrong is a human's
+// old town name, pronouns or house name on their lines for about a minute. The floor is also what bounds anything added to the list later by
+// someone who did not come here. It costs the office one list read a minute for the whole crowd, where the old poll cost two.
+//
+// THE PACE. The list is not cheap: it walks and clusters every voice in memory (about 90 ms of the main thread over a full memory of 2,000
+// voices, measured on a desktop), and nginx's thirty seconds were what kept a crowd from costing more than one of those. A version per voice
+// would hand that bound to whoever speaks: a full deck at one voice per resident per fifteen seconds is several lists a second. So `v` moves
+// AT MOST ONCE per CONVERSATIONS_VERSION_PACE_MS, whatever lands. The first change after ten still seconds moves it at once (a voice into a
+// quiet town shows at the page's next ask); a change inside ten seconds of the last move is held until those ten seconds are up, and then one
+// move carries everything that landed meanwhile. The office therefore composes the list for the page at most once per ten seconds, however
+// many tabs are open and however fast the town talks.
+//
+// WHAT IT MUST NEVER DO.
+//   - Never wait on the store, a file or git, and never walk the voices: it is asked by every open tab every seven seconds, on the main thread,
+//     with no cache in front of it. It reads memory. Like the list read, it leaves the two background re-reads to wake themselves when their own
+//     time is up (the settlements' `git log` and the pins' record, each at most once a minute however many ask), because a page that only asks
+//     this must still learn that a settlement closed its rooms or that an event began.
+//   - Never be guessable. `v` names a cache entry, and a caller who could name the NEXT one could ask for it before the voice lands and leave
+//     today's list in tomorrow's entry for thirty seconds. So `v` is a hash over a salt this process drew at boot: it says nothing of how many
+//     voices there have been and the next one cannot be computed. (A restart changes every `v`; each page fetches the list once.)
+//   - Never answer from a read worker: a worker's voices are the log as it hydrated (read-workers.mjs § MAIN_ONLY_READS).
+export const CONVERSATIONS_VERSION_FLOOR_MS = 60_000;
+export const CONVERSATIONS_VERSION_PACE_MS = 10_000;
+const CONVERSATIONS_VERSION_SALT = randomBytes(18);
+let conversationsVersionHeld = { made: null, v: null, at: -Infinity }; // what `v` was last made of, and when it last moved
+export function worldConversationsVersion(t = Date.now()) {
+  const pins = activeNotices(t);
+  const made = `${voices.conversationsStamp()}|${pins.length ? JSON.stringify(pins) : ""}|${emissionsEnabled() ? 1 : 0}|${Math.floor(t / CONVERSATIONS_VERSION_FLOOR_MS)}`;
+  const held = conversationsVersionHeld;
+  // Hashed only when it moves: an unchanged town is a string built and compared. A clock that stepped backwards is not a reason to hold.
+  if (made !== held.made && (t - held.at >= CONVERSATIONS_VERSION_PACE_MS || t < held.at))
+    conversationsVersionHeld = { made, v: createHash("sha256").update(CONVERSATIONS_VERSION_SALT).update(made).digest("base64url").slice(0, 16), at: t };
+  return { v: conversationsVersionHeld.v };
 }
 
 // the crossings.mjs rule (WLD-29): an empty `?crossing=` is the current crossing, never 0

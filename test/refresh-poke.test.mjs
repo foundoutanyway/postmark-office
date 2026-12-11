@@ -1,0 +1,218 @@
+// refresh-poke.test.mjs — POS-1522, slice 1e: the office says "survey now" to the site refresh when the pen lands a commit and when a baked act commits.
+//
+// THE INSTANCE. The box's site refresh looks at its key at :10 and :40. Two of the things that move that key happen inside the office: a commit landing
+// on the town's main, and an act in a class the baked site is made from committing to the store. Each waited up to half an hour to be looked at. Now each
+// leaves a POKE, an empty file in SITE_REFRESH_POKE_DIR, which a path unit on the box watches (deploy/site-refresh.sh § THE TRIGGER;
+// test/site-refresh-trigger.test.mjs holds the refresh's side).
+//
+// WHAT THIS HOLDS, with the real pen on the suite's real Postgres, and a real git remote for the landing:
+//   · off: with the setting unset nothing is touched, by any road;
+//   · the act poke is left AFTER the commit, never inside the transaction, and only for a class in BAKED_ACT_CLASSES (a say and a walk leave none);
+//   · a write that is rolled back leaves none, and leaves no mark on the pooled connection for the next write to pay;
+//   · the pen's poke is left when the commit is on origin/main, and not for a commit that stayed in the clone;
+//   · a poke that cannot be left is one log line in a process's life, and the caller never hears of it; no directory is off, and silent.
+//
+//   node --test test/refresh-poke.test.mjs
+
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { tempDir } from "./helpers/temp-dir.mjs";
+
+const { startStore } = await import("./helpers/embedded-store.mjs");
+const store = await startStore({ db: "pos1522_refresh_poke_test" });
+after(() => store.stop());
+const ENV = { ...process.env, WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), WORLD2_PG_IDLE_TX_MS: "2000", IDEA_POSTS: "1" };
+
+const { pokeRefresh, refreshPokeDir, POKE_DIR_ENV, __resetPokeSaidForTest } = await import("../src/refresh-poke.mjs");
+const { BAKED_ACT_CLASSES } = await import("../src/baked-store-as-of.mjs");
+const { officeWrite, insertAct } = await import("../src/world2-pen.mjs");
+const { postIdea } = await import("../src/idea-store.mjs");
+const { penCommit } = await import("../src/write.mjs");
+const { currentCrossing } = await import("../src/crossings.mjs");
+const { CLASS_VOICE, CLASS_MOVE } = await import("../src/world-journal.mjs");
+
+const scratch = tempDir("refresh-poke-");
+const POKES = join(scratch, "refresh-poke");
+mkdirSync(POKES);
+const pokes = () => readdirSync(POKES).sort();
+const clear = () => { for (const f of pokes()) rmSync(join(POKES, f), { recursive: true, force: true }); };
+// The office's own switch is its environment: on and off here are what the box's env file line does.
+const on = (dir = POKES) => { process.env[POKE_DIR_ENV] = dir; };
+const off = () => { delete process.env[POKE_DIR_ENV]; };
+after(off);
+// A poke is made and forgotten, so a test that expects one waits for it, and one that expects none gives it every chance to appear.
+const settle = () => new Promise((ok) => setTimeout(ok, 400));
+async function appears(name) {
+  for (let i = 0; i < 100 && !pokes().includes(name); i++) await new Promise((ok) => setTimeout(ok, 50));
+  return pokes().includes(name);
+}
+const left = (name, opts = {}) => new Promise((ok) => { pokeRefresh(name, { ...opts, done: ok }); });
+
+const HOST = { household: "host-house", handles: new Set(["host"]) };
+const actRow = (cls, action) => ({
+  written_at: new Date().toISOString(), crossing: currentCrossing(Date.now()), actor: "host", action, object: null,
+  at_anchor: null, at_dx: null, at_dy: null, witnesses: null, class: cls, payload: JSON.stringify({}), effect: null, household: "host",
+});
+const act = (cls, action) => officeWrite((client) => insertAct(client, actRow(cls, action)), { env: ENV });
+
+test("pokeRefresh: off unless the setting names a directory; an empty file by name; made and forgotten", async () => {
+  off();
+  assert.equal(refreshPokeDir(), "");
+  assert.equal(pokeRefresh("pen"), false, "unset: it answers at once and asks for nothing");
+  assert.equal(await left("pen"), false);
+  on(join(scratch, "no-such-directory"));
+  assert.equal(pokeRefresh("pen"), true, "it was asked for (the answer does not wait to learn there is no directory)");
+  assert.equal(await left("pen"), false, "no directory: no poke");
+  assert.equal(existsSync(join(scratch, "no-such-directory")), false, "and the directory is never made");
+  writeFileSync(join(scratch, "a-file"), "");
+  on(join(scratch, "a-file"));
+  assert.equal(await left("pen"), false, "naming a file is not naming a directory");
+  on();
+  assert.equal(await left("pen"), true);
+  assert.deepEqual(pokes(), ["pen"]);
+  assert.equal(readFileSync(join(POKES, "pen"), "utf8"), "", "it says nothing");
+  assert.equal(await left("pen"), true, "a poke on top of one nobody has taken is the same one file");
+  assert.deepEqual(pokes(), ["pen"]);
+  for (const bad of ["", "Pen", "../pen", "a b", "x".repeat(33), "pen;rm"]) {
+    assert.equal(pokeRefresh(bad), false, `${JSON.stringify(bad)} is not a name the refresh would print`);
+    assert.equal(await left(bad), false);
+  }
+  assert.deepEqual(pokes(), ["pen"]);
+  clear();
+});
+
+test("a poke that cannot be left is one log line in the process's life, and the caller is told nothing", async () => {
+  on();
+  __resetPokeSaidForTest();
+  mkdirSync(join(POKES, "act"));   // the name is taken by a directory: the file cannot be made
+  const errors = [];
+  const was = console.error;
+  console.error = (...a) => { errors.push(a.join(" ")); };
+  try {
+    assert.equal(pokeRefresh("act"), true, "the caller's answer is the same: it was asked for");
+    assert.equal(await left("act"), false);
+    assert.equal(await left("act"), false);
+    assert.equal(await left("act"), false);
+  } finally { console.error = was; }
+  assert.equal(errors.length, 1, "said once, however often it fails");
+  assert.match(errors[0], /^\[refresh-poke\] no poke could be left in .* \(E[A-Z]+\): the site refresh surveys on its own timer anyway\. Said once; this process will not say it again\.$/);
+  __resetPokeSaidForTest();
+  clear();
+});
+
+test("OFF: with the setting unset, a baked act commits as it always did and nothing is touched", async () => {
+  off();
+  clear();
+  await act("stance", "oppose");
+  await postIdea({ title: "A lamp by the steps", body: "For the late crossing." }, HOST, { now: Date.now(), env: ENV });
+  await settle();
+  assert.deepEqual(pokes(), [], "no poke, by any road");
+});
+
+test("A BAKED ACT COMMITS: the poke is left AFTER the commit, never inside the transaction", async () => {
+  on();
+  clear();
+  let insideTheTransaction = null;
+  await officeWrite(async (client) => {
+    await insertAct(client, actRow("stance", "oppose"));
+    await settle();                                   // every chance for an early poke to appear
+    insideTheTransaction = pokes();
+  }, { env: ENV });
+  assert.deepEqual(insideTheTransaction, [], "while the act is written and not yet committed, nothing is said: a survey started then could read the store before the act is in it");
+  assert.equal(await appears("act"), true, "once it has committed, the poke is there");
+  assert.deepEqual(pokes(), ["act"]);
+  clear();
+  // through a real door: an idea post
+  await postIdea({ title: "A bench by the quay", body: "Somewhere to watch the ferry from." }, HOST, { now: Date.now(), env: ENV });
+  assert.equal(await appears("act"), true, "an idea posted through the office's own door leaves the same poke");
+  clear();
+});
+
+test("only the classes the baked site is made from: each of them pokes; a say, a walk, a take and a bug leave none", async () => {
+  on();
+  clear();
+  for (const [cls, action] of [[CLASS_VOICE, "say"], [CLASS_MOVE, "walk"], ["holding", "take"], ["bug", "post"], ["appearance", "describe"]]) await act(cls, action);
+  await settle();
+  assert.deepEqual(pokes(), [], "none of these is in the key, so none is a reason to survey");
+  for (const cls of BAKED_ACT_CLASSES) {
+    await act(cls, "post");
+    assert.equal(await appears("act"), true, `an act of class ${cls} pokes`);
+    clear();
+  }
+  assert.deepEqual([...BAKED_ACT_CLASSES].sort(), ["event", "idea", "quest", "stance"], "the list is the token's own (src/baked-store-as-of.mjs): what moves the key is what pokes");
+});
+
+test("A WRITE THAT IS ROLLED BACK leaves no poke, and no mark for the next write on that connection to pay", async () => {
+  on();
+  clear();
+  await assert.rejects(officeWrite(async (client) => {
+    await insertAct(client, actRow("stance", "oppose"));
+    throw Object.assign(new Error("the door refused"), { code: 409, defect: "refused" });
+  }, { env: ENV }), /the door refused/);
+  await settle();
+  assert.deepEqual(pokes(), [], "nothing committed, nothing to survey");
+  // the pool hands the same few connections round: a say on each of them must not pay for the stance that was rolled back
+  for (let i = 0; i < 8; i++) await act(CLASS_VOICE, "say");
+  await settle();
+  assert.deepEqual(pokes(), [], "the rolled-back mark went with the rollback");
+});
+
+// ── the pen: a commit landed on the town's main ───────────────────────────────
+
+const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { encoding: "utf8", stdio: "pipe" }).trim();
+function town(name) {
+  const origin = join(scratch, `${name}-origin.git`);
+  const clone = join(scratch, `${name}-clone`);
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { stdio: "pipe" });
+  execFileSync("git", ["clone", "-q", origin, clone], { stdio: "pipe" });
+  git(clone, "config", "user.name", "fixture"); git(clone, "config", "user.email", "fixture@postmark.invalid");
+  git(clone, "config", "core.autocrlf", "false");
+  writeFileSync(join(clone, "README.md"), "a town\n");
+  git(clone, "add", "-A"); git(clone, "commit", "-qm", "the town"); git(clone, "push", "-q", "origin", "HEAD:main");
+  git(clone, "branch", "--set-upstream-to=origin/main");
+  return { origin, clone };
+}
+
+test("THE PEN LANDS A COMMIT: the poke is left once origin/main holds it; a commit that stayed in the clone leaves none", async () => {
+  const pushWas = process.env.TOWN_PUSH;
+  try {
+    on();
+    clear();
+    // not pushed: the commit is only in this clone, and the box's refresh reads the town from its remote
+    delete process.env.TOWN_PUSH;
+    const local = town("local");
+    writeFileSync(join(local.clone, "note.md"), "a local write\n");
+    const kept = penCommit(local.clone, [join(local.clone, "note.md")], "a write that stays here");
+    assert.match(String(kept), /^[0-9a-f]{40}$/);
+    await settle();
+    assert.deepEqual(pokes(), [], "nothing the refresh can see moved, so nothing is said");
+
+    process.env.TOWN_PUSH = "1";
+    const t = town("pushed");
+    writeFileSync(join(t.clone, "note.md"), "a landed write\n");
+    const sha = penCommit(t.clone, [join(t.clone, "note.md")], "a write that lands");
+    assert.equal(git(t.origin, "rev-parse", "main"), sha, "the commit is on the remote's main");
+    assert.equal(await appears("pen"), true, "and the pen's poke is left");
+    assert.deepEqual(pokes(), ["pen"]);
+    clear();
+
+    // a save that changes nothing commits nothing, lands nothing and pokes nothing
+    assert.equal(penCommit(t.clone, [join(t.clone, "note.md")], "nothing to say"), null);
+    await settle();
+    assert.deepEqual(pokes(), []);
+
+    // off: the same landing with the setting unset is the landing it always was
+    off();
+    writeFileSync(join(t.clone, "note.md"), "another landed write\n");
+    const again = penCommit(t.clone, [join(t.clone, "note.md")], "a write that lands, trigger off");
+    assert.equal(git(t.origin, "rev-parse", "main"), again);
+    await settle();
+    assert.deepEqual(pokes(), []);
+  } finally {
+    if (pushWas === undefined) delete process.env.TOWN_PUSH; else process.env.TOWN_PUSH = pushWas;
+  }
+});

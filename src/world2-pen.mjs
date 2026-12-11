@@ -60,6 +60,7 @@ import { currentCrossing } from "./crossings.mjs";
 import { sessionKeysVia, sessionKeyString } from "./household-deriver.mjs";
 import { nonceForActRow } from "./act-nonce.mjs";
 import { noteActWritten } from "./act-watch.mjs";
+import { pokeRefresh, refreshPokeDir } from "./refresh-poke.mjs"; // POS-1522: a committed act in a baked class says "survey now" to the site refresh
 import { storePoolOptions, watchPoolErrors, onPenClient, refuseNested } from "./store-pool.mjs"; // POS-370: the acquire timeout, the server's idle-transaction limit, one pen connection per call chain
 
 // ── A LATE ROW MAY NOT ENTER A CERTIFIED WINDOW (the act-4171 class, 2026-09-04) ─
@@ -270,8 +271,13 @@ export async function officeWrite(fn, { household = null, env = process.env } = 
       }
       const out = await fn(client);
       await client.query("COMMIT");
+      // AFTER THE COMMIT, AND ONLY THEN (POS-1522, slice 1e): the act is where the site refresh's read can see it, so the
+      // poke is never ahead of it. `bakedActOn` is empty unless the trigger is on (§ insertAct), so this is one failed
+      // lookup on every other office. The poke is made and forgotten: no wait, no throw (refresh-poke.mjs).
+      if (bakedActOn.delete(client)) pokeRefresh("act");
       return out;
     } catch (err) {
+      bakedActOn.delete(client);   // what was rolled back is no reason to survey, and the connection goes back to the pool unmarked
       // A ROLLBACK that fails may leave the connection inside the transaction:
       // it is discarded, never handed back to the next caller (POS-370).
       try { await client.query("ROLLBACK"); } catch { discard(); }
@@ -279,6 +285,11 @@ export async function officeWrite(fn, { household = null, env = process.env } = 
     }
   });
 }
+
+// The pen connections whose OPEN transaction has written an act of a class the baked site is made from (POS-1522, slice 1e;
+// the list is baked-store-as-of.mjs's own, the one the site refresh's key is made from). insertAct marks, officeWrite's commit
+// pokes and unmarks, its rollback unmarks. A WeakSet, so a connection the pool lets go takes its mark with it.
+const bakedActOn = new WeakSet();
 
 /**
  * A connection of the pen's pool for a SESSION-scoped advisory lock (WLD-27,
@@ -384,6 +395,13 @@ export async function insertAct(client, rowIn, seq = null, { lateArrival = null 
   // Inside an act door, the creatures are told what reached the record (POS-637
   // PR-B; act-watch.mjs § perceived). Outside one, this is nothing.
   noteActWritten(row, r.id);
+  // POS-1522, slice 1e: an act the baked site is made from will be worth a survey once its transaction commits (§ officeWrite,
+  // which is where the poke is left: never here, before the commit). Asked only where the trigger is on, so an office without
+  // SITE_REFRESH_POKE_DIR does nothing here at all; the list is read where it lives, lazily, as this function reads its resolver.
+  if (refreshPokeDir() && client && typeof client === "object") {
+    const { BAKED_ACT_CLASSES } = await import("./baked-store-as-of.mjs");
+    if (BAKED_ACT_CLASSES.includes(String(row.class ?? ""))) bakedActOn.add(client);
+  }
   return r.id;
 }
 

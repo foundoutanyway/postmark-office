@@ -197,7 +197,8 @@ function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = nul
   // `--sha-only` (POS-1522) asks which commit is blessed and refreshes no checkout, so it
   // is logged apart: `checkouts` stays the checkouts that were refreshed.
   const shaOnlyLog = join(dir, "sha-only.log");
-  writeFileSync(join(ops, "world2-refresh-clone.sh"), `#!/bin/bash\nif [ "\${2:-}" = --sha-only ]; then echo "$1" >> ${JSON.stringify(shaOnlyLog)}\n${shaOnlyBody ?? `echo ${SHA}`}\nexit 0\nfi\necho "$1" >> ${JSON.stringify(refreshLog)}\necho ${SHA}\n`);
+  // STUB_REFRESH_FAILS=<words> makes the full refresh fail with those words (exit 2), as the real one does with no tag or no GitHub.
+  writeFileSync(join(ops, "world2-refresh-clone.sh"), `#!/bin/bash\nif [ "\${2:-}" = --sha-only ]; then echo "$1" >> ${JSON.stringify(shaOnlyLog)}\n${shaOnlyBody ?? `echo ${SHA}`}\nexit 0\nfi\nif [ -n "\${STUB_REFRESH_FAILS:-}" ]; then echo "$STUB_REFRESH_FAILS" >&2; exit 2; fi\necho "$1" >> ${JSON.stringify(refreshLog)}\necho ${SHA}\n`);
   // A `node` that records which pen it was asked to run and, by default, exits 0
   // (`penBody` replaces what it prints and how it exits: POS-619's refusal) — the pen
   // that did not really run. A `--blessed` run is logged with its flag, so the
@@ -451,14 +452,43 @@ test("EXECUTED: exit 0 without the pen's own UNCHANGED line is NOT held — the 
   assert.equal(state.law.unchanged, undefined);
 });
 
-test("EXECUTED: an origin that will not say which commit is blessed falls through to the full run (POS-1522)", (t) => {
+test("EXECUTED: an origin that will not say which commit is blessed is asked ONCE, and the run fails as a failed refresh always did (POS-1522)", (t) => {
   if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
-  const { code, pens, checkouts, holds, state } = runShipped("law", { shaOnlyBody: "echo 'no settlement/S<n> tag' >&2\nexit 2", holdsBody: HELD, penBody: movedPen });
-  assert.equal(code, 0);
+  const said = "no settlement/S<n> tag on https://github.com/postmark-town/postmark-world.git — nothing is blessed";
+  const prior = { at: OLD_OK, status: "ok", ok_at: OLD_OK };
+  const { code, pens, checkouts, holds, shaOnly, state } = runShipped("law", { shaOnlyBody: `echo '${said}' >&2\nexit 2`, holdsBody: HELD, penBody: movedPen, prior });
+  assert.deepEqual(shaOnly, ["world-blessed"]);
   assert.deepEqual(holds, [], "the store was asked about a sha origin never gave");
-  assert.deepEqual(checkouts, ["world-blessed"], "the full run's own refresh is the one that says what is wrong with origin, as before");
-  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs"]);
-  assert.equal(state.status, "ok");
+  assert.deepEqual(checkouts, [], "origin was asked a second time in one fire: the full refresh makes the same ls-remote and fails the same way");
+  assert.deepEqual(pens, [], "an ingest ran with no sha to ingest");
+  // THE CONTROL: what the script did before it asked first, when its refresh failed (the same words, from the full path's own refresh)
+  const before = runShipped("law", { penBody: movedPen, prior, extraEnv: { W2_LAW_FORCE: "1", STUB_REFRESH_FAILS: said } });
+  assert.deepEqual(before.pens, [], "the control: a failed refresh runs no pen");
+  for (const r of [{ code, state }, before]) {
+    assert.equal(r.code, 1, "a refresh that failed fails the unit");
+    assert.equal(r.state.status, "law-failed");
+    assert.deepEqual(r.state.law, { exit: 2, sha: "" }, "no sha, exit 2, and never `unchanged`");
+    assert.equal(r.state.ok_at, OLD_OK, "ok_at is carried, not stamped: three of these in a row is the roll-call's alarm");
+    // (not the dash: `detail` goes through python's json.dumps, which a Windows locale spells differently)
+    assert.match(r.state.detail, /^law: checkout refresh failed: no settlement\/S<n> tag on https:\/\/github\.com\/postmark-town\/postmark-world\.git .* nothing is blessed$/);
+  }
+  assert.equal(state.detail, before.state.detail, "the carried failure reads as the full path's own would have");
+});
+
+test("EXECUTED: no argument, the parked unit's `both`, asks nothing, skips nothing and is handed no seal (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  // Even with a store that would answer UNCHANGED: § MODE promises "no argument is today's behaviour, byte-for-byte", and the
+  // law pen's seal has one writer, the law unit.
+  const { code, pens, checkouts, holds, shaOnly, argv, state } = runShipped(null, { holdsBody: HELD, penBody: movedPen });
+  assert.equal(code, 0);
+  assert.deepEqual([shaOnly, holds], [[], []], "the parked unit's run asked whether it could skip");
+  assert.deepEqual(checkouts, ["world-blessed", "town"]);
+  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs", "world2/tools/stamp-ingest.mjs"]);
+  assert.match(argv[0], new RegExp(`^world2/tools/law-ingest\\.mjs --law-repo \\S+/ingest-clones/world-blessed --sha ${LAW_SHA}$`), "the law pen's command line is the one it always was: no --seal, no --force");
+  assert.equal(state.law.unchanged, undefined);
+  // and with the force switch set: it is the law unit's switch, and changes nothing here
+  const forced = runShipped(null, { penBody: movedPen, extraEnv: { W2_LAW_FORCE: "1" } });
+  assert.doesNotMatch(forced.argv[0], /--seal|--force/);
 });
 
 test("EXECUTED: the ledger pen is never asked the law's question (POS-1522)", (t) => {

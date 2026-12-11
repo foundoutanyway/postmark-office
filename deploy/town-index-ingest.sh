@@ -73,7 +73,10 @@ fi
 # switch above and for the same reason: the ferry's run inherits the line from /etc/postmark-office.env, and the
 # timer's unit reads another env file, so this reads that one line from its one home. Only when the variable is
 # UNSET: set and empty is "leave no poke" (the site refresh hands its own levelling run exactly that), and is
-# never looked up again here. Unset there, unset here, and no poke is left by anyone.
+# never looked up again here. Unset there, unset here, and no poke is left by anyone. THE FALLBACK DOES NOT
+# REACH THE TIMER'S RUN: that file is root's, 0600 (deploy/DEPLOY.md), and the timer's unit runs as meepo, so
+# the read is skipped; the timer's unit is given the setting by its own drop-in
+# (deploy/postmark-town-index.service-dropin-trigger.conf, a proposal).
 if [ -z "${SITE_REFRESH_POKE_DIR+set}" ] && [ -r /etc/postmark-office.env ]; then
   SITE_REFRESH_POKE_DIR="$(sed -n 's/^SITE_REFRESH_POKE_DIR=//p' /etc/postmark-office.env | tail -n 1 | tr -d "\"'")"
 fi

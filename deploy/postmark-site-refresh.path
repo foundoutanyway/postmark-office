@@ -26,7 +26,10 @@ Description=Postmark site refresh, started when something on the box says "surve
 #
 # WHAT INSTALLING IT DOES NOT DO ON ITS OWN. Nothing, until the service is told where
 # the pokes are (deploy/postmark-site-refresh.service-dropin-trigger.conf) and at
-# least one emitter is too (one line in /etc/postmark-office.env). With the path unit
+# least one emitter is too (one line in /etc/postmark-office.env, for the office, the
+# ferry and the keeping tick; and the index timer's own drop-in,
+# deploy/postmark-town-index.service-dropin-trigger.conf, because that unit runs as
+# meepo and cannot read the root-only env file). With the path unit
 # enabled and nobody writing pokes, it watches an empty directory.
 #
 # THE DIRECTORY, AND WHY THERE. /srv/postmark-office/refresh-poke: the one place every

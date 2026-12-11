@@ -385,6 +385,11 @@ test("the proposed units: the path unit starts the timer's own service while the
   assert.equal(watched.length, 1, "level-triggered on one directory (not PathChanged=: a poke left during a run must still start one more)");
   assert.deepEqual(set(path, "PathChanged").concat(set(path, "PathModified"), set(path, "PathExists")), []);
   assert.deepEqual(set(dropin, "Environment"), [`SITE_REFRESH_POKE_DIR=${watched[0]}`], "the service is told the directory the path unit watches, and nothing else is set (the gap stays the script's default)");
+  // the index timer runs as meepo and cannot read the root-only office env file the ingest falls back to: its own drop-in names the same directory
+  const indexDropin = read("postmark-town-index.service-dropin-trigger.conf");
+  assert.deepEqual(set(indexDropin, "Environment"), [`SITE_REFRESH_POKE_DIR=${watched[0]}`]);
+  assert.match(indexDropin, /NOT INSTALLED/);
+  assert.doesNotMatch(read("postmark-town-index.service"), /POKE/, "the index timer's own unit file is untouched");
   assert.ok(watched[0].startsWith("/srv/postmark-office/"), "inside the one path the office's and the ferry's sandboxes can both write (ReadWritePaths=/srv/postmark-office)");
   for (const unit of ["postmark-office.service", "postmark-ferry.service"]) assert.match(read(unit), /^ReadWritePaths=\/srv\/postmark-office$/m, `${unit} can write there`);
   assert.deepEqual(set(path, "MakeDirectory"), ["no"], "systemd never makes the directory: no directory is the trigger switched off");

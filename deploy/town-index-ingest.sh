@@ -98,6 +98,25 @@ if [ ! -d "$DIR/.git" ]; then
   mkdir -p "$(dirname "$DIR")"
   git clone --quiet "$URL" "$DIR" || { w2_state "$STATE" '"status":"cannot-run","detail":"first clone failed"'; exit 2; }
 fi
+# ── A CLONE A STOPPED RUN LEFT HALF-MOVED (POS-1522) ─────────────────────────
+# A run can be stopped while git is moving the checkout: its unit's limit, and
+# since POS-1522 the site refresh's own bound on the run it starts (120 s, then
+# KILL). Two things can be left behind, and each used to stop every later run,
+# from every caller, until someone repaired the clone by hand:
+#   · HEAD and the index at the old commit with some files already the new
+#     one's, which a plain `git checkout` refuses ("your local changes would be
+#     overwritten"). run() below now checks out with --force.
+#   · after a KILL, git's own .git/index.lock, which stops every git command
+#     that writes the index. It is removed here.
+# REMOVING THE LOCK IS SAFE ONLY BECAUSE OF WHERE THIS LINE IS. This run holds
+# $LOCK, every run takes it before its first git step, and the clone is this
+# script's alone (the header): so no other ingest is in the clone, and an
+# index.lock found now belongs to a git that is gone. This one path, in this one
+# clone, and nowhere else: never the office's town clone, never before the flock
+# above. (A person running git by hand in this clone, without the lock, is the
+# one thing it could step on.) On a clean clone there is no such file and this
+# does nothing.
+rm -f "$DIR/.git/index.lock"
 git -C "$DIR" fetch --quiet origin main || { w2_state "$STATE" '"status":"cannot-run","detail":"fetch failed"'; exit 2; }
 TARGET="$(git -C "$DIR" rev-parse origin/main)"
 
@@ -120,8 +139,13 @@ elif [ "$rc" -ne 0 ]; then
   exit 1
 fi
 
+# --force (POS-1522): the checkout a stopped run left half-moved is taken over,
+# where a plain one refuses it (the note above the fetch). Nothing is lost by
+# it: the clone holds no work of anyone's, and the clean beside it already
+# throws away whatever is untracked or ignored. On a clean clone a forced
+# checkout and a plain one leave the same tree.
 run() {                          # run <sha> [--snapshot]
-  git -C "$DIR" checkout --quiet --detach "$1" && git -C "$DIR" clean -qfdx || return 2
+  git -C "$DIR" checkout --quiet --force --detach "$1" && git -C "$DIR" clean -qfdx || return 2
   (cd "$WORLD2_OFFICE" && node "$TOOL" --town-repo "$DIR" --sha "$1" "${@:2}" 2>"$ERR")
 }
 

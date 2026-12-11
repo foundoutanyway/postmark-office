@@ -280,3 +280,125 @@ test("the script: a first clone takes W2_TOWN_URL, never GitHub's URL, when it i
   assert.equal(url, fwd(join(l.root, "origin")), "the checkout's origin is the override");
   assert.equal(state(l).status, "ok");
 });
+
+// ── part 4: the clone a stopped run left half-moved (POS-1522) ────────────────
+//
+// A run can be stopped while git is moving the checkout: at its unit's limit, and since POS-1522 at the site refresh's own bound on
+// the run it starts (120 s, then KILL). The checkout is then left with HEAD and the index at the old commit and some files already
+// the new one's, and after a KILL with git's .git/index.lock in it. A plain `git checkout` refuses the first and every git command
+// that writes the index refuses the second, so every later run, the timer's and the ferry's too, failed until someone repaired the
+// clone by hand. run() now checks out with --force, and the script removes a stale index.lock once it holds its own lock.
+//
+// The first tests run the script's own two lines against the state a stopped checkout leaves, built by hand (a real kill landing
+// mid-checkout cannot be aimed); they need bash and git only. The last runs the script whole and needs what part 2 needs.
+
+const CHECKOUT = SCRIPT.match(/^  (git -C "\$DIR" checkout [^\n]*\|\| return 2)$/m)?.[1];
+const UNLOCK = SCRIPT.match(/^rm -f "\$DIR\/\.git\/index\.lock"$/m)?.[0];
+const piecesSkip = ["bash", "git"].filter((c) => !works(c, c === "bash" ? ["-c", "true"] : ["--version"])).join(", ") || false;
+const gitIn = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { env: { ...process.env, ...GIT_ENV }, encoding: "utf8", stdio: "pipe" }).trim();
+const FILES = ["README.md", "WHITE_PAGES/a.md", "WHITE_PAGES/b.md"];
+
+// An origin with two commits, A then B (B rewrites three files and adds one), and a clone of it detached at A.
+function twoCommits(name) {
+  const root = join(scratch, name);
+  const origin = join(root, "origin");
+  mkdirSync(join(origin, "WHITE_PAGES"), { recursive: true });
+  gitIn(origin, "init", "-q", "-b", "main");
+  gitIn(origin, "config", "core.autocrlf", "false");   // the bytes written are the bytes compared, on a Windows dev machine too
+  for (const f of FILES) writeFileSync(join(origin, f), `${f} at A\n`);
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "A");
+  const A = gitIn(origin, "rev-parse", "HEAD");
+  for (const f of FILES) writeFileSync(join(origin, f), `${f} at B\n`);
+  writeFileSync(join(origin, "WHITE_PAGES", "new-at-b.md"), "new at B\n");
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "B");
+  const B = gitIn(origin, "rev-parse", "HEAD");
+  const clone = join(root, "clone");
+  execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", fwd(origin), fwd(clone)], { stdio: "pipe" });
+  gitIn(clone, "checkout", "-q", "--detach", A);
+  return { root, origin, clone, A, B };
+}
+// What a checkout from A to B leaves when it is stopped while writing files: HEAD and the index still A's, two of the files already B's.
+function halfMove(c) {
+  for (const f of FILES.slice(0, 2)) writeFileSync(join(c.clone, f), `${f} at B\n`);
+  assert.equal(gitIn(c.clone, "rev-parse", "HEAD"), c.A, "the fixture: HEAD is still A");
+  assert.notEqual(gitIn(c.clone, "status", "--porcelain"), "", "the fixture: the tree no longer matches the index");
+}
+// The script's own run() line (or a stand-in for it), then what the clone looks like.
+function checkout(c, line = CHECKOUT, before = "") {
+  const r = spawnSync("bash", ["-c", `set -uo pipefail\nDIR=${JSON.stringify(fwd(c.clone))}\n${before}\nrun() {\n  ${line}\n}\nrun ${c.B}`], { encoding: "utf8" });
+  return { status: r.status, stderr: r.stderr, head: gitIn(c.clone, "rev-parse", "HEAD"),
+    tree: FILES.map((f) => readFileSync(join(c.clone, f), "utf8")).join("") };
+}
+const AT_B = FILES.map((f) => `${f} at B\n`).join("");
+
+test("a half-moved clone: the script's checkout takes it over, where the plain one it used to run refuses it", { skip: piecesSkip }, () => {
+  assert.ok(CHECKOUT, "town-index-ingest.sh no longer checks out in run() the way this test reads it");
+  assert.match(CHECKOUT, /checkout --quiet --force --detach "\$1" && git -C "\$DIR" clean -qfdx/, "forced, with the clean beside it");
+  // THE DEFECT, reproduced with the line as it was: every later run stops here
+  const old = twoCommits("half-moved-plain"); halfMove(old);
+  const refused = checkout(old, CHECKOUT.replace("--force ", ""));
+  assert.equal(refused.status, 2, "the plain checkout refuses the half-moved tree (run() returns 2, and the ingest exits 1)");
+  assert.match(refused.stderr, /would be overwritten by checkout/);
+  assert.equal(refused.head, old.A, "and the clone stays where the stopped run left it");
+  // THE POINT: the shipped line goes through, and leaves exactly B
+  const c = twoCommits("half-moved"); halfMove(c);
+  const taken = checkout(c);
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.deepEqual([taken.head, taken.tree], [c.B, AT_B], "HEAD and every file are B's");
+  assert.equal(gitIn(c.clone, "status", "--porcelain", "--ignored"), "", "nothing left over: not a modified file, not an untracked one");
+  assert.equal(readFileSync(join(c.clone, "WHITE_PAGES", "new-at-b.md"), "utf8"), "new at B\n");
+});
+
+test("a stale index.lock: the script's own line removes it, and only then can git move the clone", { skip: piecesSkip }, () => {
+  assert.ok(UNLOCK, "town-index-ingest.sh no longer removes its clone's stale index.lock the way this test reads it");
+  // only once the run holds its own lock (no other ingest is in the clone), and before its first git step
+  const at = (re) => SCRIPT.search(re);
+  assert.ok(at(/^flock -w 300 9$/m) > 0 && at(/^flock -w 300 9$/m) < SCRIPT.indexOf(UNLOCK), "after the run has taken $LOCK");
+  assert.ok(SCRIPT.indexOf(UNLOCK) < at(/^git -C "\$DIR" fetch /m), "before the fetch, the run's first git step in the clone");
+  assert.deepEqual(SCRIPT.split("\n").filter((line) => line.includes("/index.lock") && !line.trimStart().startsWith("#")), [UNLOCK], "this one path, in one place");
+  // THE DEFECT: with the lock a KILL left, even the forced checkout cannot start
+  const c = twoCommits("stale-lock"); halfMove(c);
+  writeFileSync(join(c.clone, ".git", "index.lock"), "");
+  const stuck = checkout(c);
+  assert.equal(stuck.status, 2);
+  assert.match(stuck.stderr, /index\.lock/);
+  // THE POINT: the script's line, then its checkout
+  const freed = checkout(c, CHECKOUT, UNLOCK);
+  assert.equal(freed.status, 0, freed.stderr);
+  assert.deepEqual([freed.head, freed.tree], [c.B, AT_B]);
+  assert.equal(existsSync(join(c.clone, ".git", "index.lock")), false);
+});
+
+test("a clean clone: the forced checkout and the lock line change nothing a plain run did not (the timer's and the ferry's ordinary run)", { skip: piecesSkip }, () => {
+  const plain = twoCommits("clean-plain");
+  const forced = twoCommits("clean-forced");
+  const was = checkout(plain, CHECKOUT.replace("--force ", ""));
+  const now = checkout(forced, CHECKOUT, UNLOCK);
+  assert.deepEqual([was.status, now.status], [0, 0], `${was.stderr}${now.stderr}`);
+  assert.deepEqual([now.head === forced.B, now.tree], [was.head === plain.B, was.tree], "the same commit and the same files");
+  for (const c of [plain, forced]) assert.equal(gitIn(c.clone, "status", "--porcelain", "--ignored"), "", "and a clean tree either way");
+  assert.equal(gitIn(forced.clone, "rev-parse", "HEAD^{tree}"), gitIn(forced.origin, "rev-parse", `${forced.B}^{tree}`), "the tree git records is B's own");
+  // already at the target (a run with nothing new): still nothing
+  const again = checkout(forced, CHECKOUT, UNLOCK);
+  assert.deepEqual([again.status, again.head, again.tree], [0, forced.B, AT_B]);
+});
+
+test("the script, run whole on a clone a killed run left: it ingests the new head and ends ok", { skip }, () => {
+  const l = lab("killed-run");
+  const origin = join(l.root, "origin");
+  writeFileSync(join(origin, "README.md"), "a town, a commit later\n");
+  writeFileSync(join(origin, "second.md"), "new\n");
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "the town moved");
+  const head = gitIn(origin, "rev-parse", "HEAD");
+  // the state a checkout to that commit leaves when it is killed: a file already the new one's, and git's own lock
+  writeFileSync(join(l.clone, "README.md"), "a town, a commit later\n");
+  writeFileSync(join(l.clone, ".git", "index.lock"), "");
+  const r = runSync(envFor(l, { PG_LAW_INGESTER_PASSWORD: "pw" }));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(state(l).status, "ok");
+  assert.equal(state(l).sha, head, "the run reached the town's new head");
+  assert.equal(seen(l).length, 1, "and its tool ran once");
+  assert.equal(gitIn(l.clone, "rev-parse", "HEAD"), head);
+  assert.equal(gitIn(l.clone, "status", "--porcelain"), "");
+  assert.equal(existsSync(join(l.clone, ".git", "index.lock")), false);
+});

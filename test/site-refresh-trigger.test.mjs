@@ -128,15 +128,17 @@ test("THE POKES ARE REMOVED FIRST, THEN THE INPUTS ARE READ: one survey takes th
   assert.ok(survey.indexOf("take_pokes") > 0 && survey.indexOf("take_pokes") < survey.indexOf('git -C "$TOWN" fetch'), "take_pokes is the survey's first act, before its first fetch");
 });
 
-test("only a name an emitter would write reaches the journal; any other file in the directory is removed and called other", async () => {
+test("only a name an emitter writes is removed and named; a foreign plain file in the directory survives, unsaid", async () => {
   const b = box();
-  b.poke("settlements"); b.poke("Some File;rm -rf x");
+  b.poke("settlements"); b.poke("Some File;rm -rf x"); b.poke("state"); b.poke("penny");
   const r = await start(b, { env: BY_TIMER });
   assert.equal(r.status, 0, r.err);
-  assert.deepEqual(b.pokes(), []);
-  assert.equal(r.said.length, 1);
-  assert.match(r.said[0], /^\[site-refresh\] poked by: (?:other|settlements), (?:other|settlements)$/);
-  assert.doesNotMatch(r.said[0], /Some File|rm -rf/);
+  assert.deepEqual(b.pokes(), ["Some File;rm -rf x", "penny", "state"].sort(), "a typo naming a flat directory of someone's own plain files empties nothing of theirs");
+  assert.deepEqual(r.said, ["[site-refresh] poked by: settlements"], "and nothing is said of what was left");
+  // left there, it is no poke the script can take, so a path start stops on it (M2) rather than loop
+  const t = top(b, { env: BY_PATH });
+  assert.equal(t.status, 1);
+  assert.deepEqual(b.pokes(), ["Some File;rm -rf x", "penny", "state"].sort());
 });
 
 // take_pokes alone, pointed at `dir` as bash spells it

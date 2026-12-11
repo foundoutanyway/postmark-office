@@ -480,9 +480,9 @@ die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
 
 # ── the pokes (POS-1522, slice 1e) ──────────────────────────────────────────
 # take_pokes removes every poke in the directory and leaves who left them in POKED, by name. It is called BEFORE the inputs are
-# read, never after: that order is the whole of why a poke cannot be lost (the header). Only a name an emitter would write is
-# printed (lowercase letters, digits and a dash); anything else in the directory is removed all the same and printed as "other",
-# so nothing a stranger could name a file reaches the journal. A poke that cannot be removed would have the path unit start this
+# read, never after: that order is the whole of why a poke cannot be lost (the header). Only the four names the emitters write
+# are removed and printed; anything else in the directory is left alone and never printed, so nothing a stranger could name a
+# file reaches the journal, and nothing that is not a poke is removed. A poke that cannot be removed would have the path unit start this
 # service again and again, so it is said loudly, and a path start that finds pokes left fails at once (§ A PATH START THAT COULD
 # NEVER REST FAILS), so the start limit stops the path unit (never the timer).
 #
@@ -510,7 +510,9 @@ take_pokes() {
   for f in "$POKE_DIR"/*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     name="${f##*/}"
-    case "$name" in ''|*[!a-z0-9-]*) name="other";; esac
+    # Only a name an emitter writes (the office's pen and act, the ingest's, the keeping tick's) is ever removed. Anything else is
+    # left where it is, unsaid, so a typo naming a flat directory of someone's files empties nothing; left there, it stops a path start.
+    case "$name" in pen|act|ingest|settlements) ;; *) continue;; esac
     rm -f -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — a path start fails on it until it is removed by hand"
     POKED="${POKED:+$POKED, }$name"
   done

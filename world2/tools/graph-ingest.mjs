@@ -17,6 +17,8 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { FULL_RUN_HOURS } from "./unchanged-seal.mjs";
+
 /** The snapshot's key and the rows beneath it, from a hydration's tables. */
 export function graphSnapshotFromTables(tables) {
   const meta = Object.fromEntries(tables.meta.map((r) => [r.key, r.value]));
@@ -51,12 +53,86 @@ function rowsFor(table, tables) {
   return tables[SOURCE[table]].map((r, i) => COLUMNS[table].map((c) => (c === "ord" ? i : r[c] ?? null)));
 }
 
+// ── THE SEAL: an unchanged snapshot is left alone (POS-1522) ─────────────────
+//
+// The keeping tick hydrates every fifteen minutes and the key, (the newest
+// blessing, the office release), moves about twice a day. Until the Clocks
+// campaign every tick re-derived the whole graph and replaced the snapshot it
+// had written the tick before. `world-hydrate.mjs --to-store --seal <file>` now
+// asks `graphHeld` first, before it parses a single mark, and writes nothing when
+// the store already holds what it would write (world2/tools/unchanged-seal.mjs
+// carries the doctrine; world-hydrate.mjs § THE UNCHANGED WORLD says what "would
+// write" leaves out).
+//
+// The seal is the store's own count and digest of every row under one key, table
+// by table: each row whole, as text, in the order the office reads the table.
+// `writeGraphSnapshot` asks it inside the transaction that wrote the rows.
+const SEAL_ORDER = {
+  world_graph_meta: 'ord, key COLLATE "C"', world_graph_nodes: 'ord, id COLLATE "C"', world_graph_edges: "seq",
+  world_graph_geometry: "seq", world_graph_lints: 'ord, lint COLLATE "C"', world_graph_events: "seq",
+};
+const GRAPH_SEAL_SQL = Object.keys(SEAL_ORDER).map((t) =>
+  `SELECT '${t}' AS t, count(*)::int AS rows, md5(coalesce(string_agg(md5(r::text), '' ORDER BY ${SEAL_ORDER[t]}), '')) AS digest
+     FROM ${t} r WHERE tag_sha = $1 AND office_sha = $2`).join("\nUNION ALL\n");
+
+/** `{ <table>: { rows, digest } }` for the snapshot at one key, read at one instant. */
+export async function graphSealOf(client, tagSha, officeSha) {
+  const { rows } = await client.query(GRAPH_SEAL_SQL, [tagSha, officeSha]);
+  return Object.fromEntries(rows.map((r) => [r.t, { rows: r.rows, digest: r.digest }]));
+}
+
+/**
+ * Does the store already hold the snapshot a hydration at this key would write?
+ * ALL of: the seal is for this key; the key is the store's NEWEST snapshot, by
+ * the order the office loads in (so a snapshot the office would not load is
+ * rewritten, and becomes the newest); its settlement is the seal's; every stamp
+ * in `stamps` (what the hydration writes from outside the tag's tree, as meta
+ * key -> value) is what the snapshot's meta says now; every table's count and
+ * digest are the seal's; and it was built less than `maxAgeHours` ago.
+ * Read-only by construction: one READ ONLY transaction, so every answer is of
+ * one instant and Postgres itself refuses a write.
+ * -> `{ held: true, built_at, rows }` or `{ held: false, why }`.
+ */
+export async function graphHeld(client, { tagSha, officeSha, stamps = {}, seal, maxAgeHours = FULL_RUN_HOURS }) {
+  const no = (why) => ({ held: false, why });
+  if (!seal) return no("there is no seal, so nothing says which rows this hydration last wrote");
+  if (seal.tag_sha !== tagSha || seal.office_sha !== officeSha) {
+    return no(`the seal is for world ${String(seal.tag_sha).slice(0, 12)} · office ${String(seal.office_sha).slice(0, 12)}, not ${tagSha.slice(0, 12)} · ${officeSha.slice(0, 12)}`);
+  }
+  await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  try {
+    const at = [tagSha, officeSha];
+    const { rows: [pin] } = await client.query(
+      `SELECT tag_sha, office_sha, settlement, built_at, built_at < now() - $1::int * interval '1 hour' AS due
+         FROM world_graphs ORDER BY settlement DESC NULLS LAST, built_at DESC LIMIT 1`, [maxAgeHours]);
+    if (!pin || pin.tag_sha !== tagSha || pin.office_sha !== officeSha) return no("this key is not the store's newest snapshot, the one the office loads");
+    if ((pin.settlement ?? null) !== (seal.settlement ?? null)) return no(`the snapshot is filed under settlement ${pin.settlement ?? "(none)"} and the sealed write filed it under ${seal.settlement ?? "(none)"}`);
+    const meta = Object.fromEntries((await client.query(
+      "SELECT key, value FROM world_graph_meta WHERE tag_sha = $1 AND office_sha = $2 AND key = ANY($3)", [...at, Object.keys(stamps)])).rows.map((r) => [r.key, r.value]));
+    for (const [key, value] of Object.entries(stamps)) {
+      if (meta[key] !== value) return no(`meta.${key} would be ${JSON.stringify(value)} and the snapshot says ${JSON.stringify(meta[key] ?? null)}`);
+    }
+    const now = await graphSealOf(client, tagSha, officeSha);
+    for (const t of Object.keys(SEAL_ORDER)) {
+      if (now[t]?.rows !== seal.tables?.[t]?.rows || now[t]?.digest !== seal.tables?.[t]?.digest) {
+        return no(`${t} holds ${now[t]?.rows} rows (digest ${now[t]?.digest}) and the sealed write left ${seal.tables?.[t]?.rows} (digest ${seal.tables?.[t]?.digest})`);
+      }
+    }
+    if (pin.due) return no(`the snapshot was built ${new Date(pin.built_at).toISOString()}, more than ${maxAgeHours} hours ago`);
+    return { held: true, built_at: new Date(pin.built_at).toISOString(), rows: Object.fromEntries(Object.keys(SEAL_ORDER).map((t) => [t, now[t].rows])) };
+  } finally {
+    try { await client.query("ROLLBACK"); } catch { /* the connection is gone; nothing was open to write */ }
+  }
+}
+
 /**
  * Write one snapshot, replacing any at its key, and keep the newest `keep`.
  * `client.query(sql, params)`: a pg client or PGlite. The caller's client is
- * put in ONE transaction here.
+ * put in ONE transaction here. `seal: true` also answers the written rows'
+ * seal (§ THE SEAL), asked behind a savepoint: a store that will not answer
+ * costs the seal, never the snapshot.
  */
-export async function writeGraphSnapshot(client, snap, { keep = 4, batch = 400 } = {}) {
+export async function writeGraphSnapshot(client, snap, { keep = 4, batch = 400, seal = false } = {}) {
   const { tagSha, officeSha, settlement, tables } = snap;
   await client.query("BEGIN");
   try {
@@ -84,8 +160,14 @@ export async function writeGraphSnapshot(client, snap, { keep = 4, batch = 400 }
       `SELECT tag_sha, office_sha FROM world_graphs
         ORDER BY settlement DESC NULLS LAST, built_at DESC OFFSET $1`, [keep]);
     for (const s of stale) await client.query("DELETE FROM world_graphs WHERE tag_sha = $1 AND office_sha = $2", [s.tag_sha, s.office_sha]);
+    let sealed = null;
+    if (seal) {
+      await client.query("SAVEPOINT seal");
+      try { sealed = await graphSealOf(client, tagSha, officeSha); await client.query("RELEASE SAVEPOINT seal"); }
+      catch { await client.query("ROLLBACK TO SAVEPOINT seal"); }
+    }
     await client.query("COMMIT");
-    return { tag_sha: tagSha, office_sha: officeSha, settlement, counts, dropped: stale.length };
+    return { tag_sha: tagSha, office_sha: officeSha, settlement, counts, dropped: stale.length, ...(sealed ? { seal: sealed } : {}) };
   } catch (e) {
     try { await client.query("ROLLBACK"); } catch { /* the connection is gone; nothing committed */ }
     throw e;

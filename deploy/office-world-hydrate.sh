@@ -31,6 +31,17 @@
 # unreachable, or the credential unreadable) leaves the office on the snapshot
 # it already has.
 #
+# AN UNCHANGED WORLD IS LEFT ALONE (the Clocks campaign, POS-1522). The tick runs
+# this 96 times a day and the snapshot's key, (the newest blessing, this office),
+# moves about twice; `--seal` lets the hydration ask the store first and write
+# nothing when it already holds what this run would write (src/world-hydrate.mjs
+# § THE UNCHANGED WORLD IS LEFT ALONE). The seal sits beside the two .gexf files
+# it vouches for, in the office's root, and is this script's hydration's alone to
+# write. A held run exits 0 like a written one: the tick's `world` step means
+# "the store holds the newest blessing's graph", and it does. Any doubt, and
+# once a day regardless, it hydrates in full. WORLD_HYDRATE_FORCE=1 (the unit's
+# environment, or one hand run) writes in full without asking.
+#
 # Env: WORLD_CLONE (the keep unit's), and PG_LAW_INGESTER_PASSWORD, handed to
 # this script alone by deploy/office-keep.sh, which takes it from
 # /etc/postmark-world2-dev.env (root:root 0600, read by systemd; meepo never
@@ -43,9 +54,10 @@ WORLD_RC=0
 bash -c '
   . deploy/world2-lib.sh
   w2_pgenv law_ingester PG_LAW_INGESTER_PASSWORD || exit 4
-  exec node src/world-hydrate.mjs --world "$WORLD_CLONE" --ref blessed --to-store' || WORLD_RC=$?
+  force=""; [ "${WORLD_HYDRATE_FORCE:-0}" = 1 ] && force=--force
+  exec node src/world-hydrate.mjs --world "$WORLD_CLONE" --ref blessed --to-store --seal world-graph.seal.json $force' || WORLD_RC=$?
 case "$WORLD_RC" in
-  0) echo "[office-keep] the world graph snapshot written to the store" ;;
+  0) echo "[office-keep] the world graph snapshot written to the store, or already there unchanged (the hydration's own line above says which)" ;;
   4) echo "[office-keep] WORLD STORE NOT WRITTEN (non-fatal) — the law pen's credential is unreadable (PG_LAW_INGESTER_PASSWORD, /etc/postmark-world2-dev.env); the office keeps reading the snapshot it has" >&2 ;;
   *) echo "[office-keep] WORLD STORE NOT WRITTEN (non-fatal, exit $WORLD_RC) — the reason is in the hydrate's stderr above; the office keeps reading the snapshot it has" >&2 ;;
 esac

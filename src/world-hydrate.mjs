@@ -3,6 +3,7 @@
 //
 //   node src/world-hydrate.mjs [--world <path>] [--ref <ref|sha>|blessed] [--office <path>]
 //                              [--to-store] [--rows-out <path>] [--no-lints] [--no-gexf] [--json]
+//                              [--seal <file> [--force]]
 //
 // THE OUTPUTS (POS-270, lane W). The hydration builds its rows in memory
 // (src/world-graph-rows.mjs) and writes each output FROM them:
@@ -14,11 +15,16 @@
 //                (world-graph-snapshot.mjs § THE TEST FIXTURE SEAM).
 // world.db is retired (lane W 3b): `--db` is refused by name, and `--no-db`
 // is accepted and changes nothing, since writing no file is now the only way.
+//   --seal <f>   with --to-store, lints and gexf on, and no --rows-out (the keeping
+//                tick's shape): when the store already holds what this run would
+//                write, parse no mark and write nothing; after a full run, leave
+//                the seal at <f>. `--force` writes in full without asking.
+//                § THE UNCHANGED WORLD IS LEFT ALONE, below.
 // Exit 0 every asked-for output written · 1 refused, stamped FAILED, or the
 // store write missed · 2 --db asked for.
 //
 // The pattern is src/hydrate.mjs's, extended from tables-per-thing to
-// nodes+edges: rebuild from scratch every run, stamp the as-of shas in `meta`,
+// nodes+edges: rebuild from scratch every run that writes, stamp the as-of shas in `meta`,
 // hold the graph to being an INDEX. Everything here is recomputable from the
 // two checkouts at the two shas named in `meta`, so a snapshot may be deleted at
 // any moment without losing a fact the town owns.
@@ -44,8 +50,9 @@
 //   mark's geometry with a validity window derived from git history, so a lint
 //   over historical events never re-decides history when a mark moves.
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve, dirname, relative } from "node:path";
+import { basename, join, resolve, dirname, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -56,6 +63,7 @@ import { createGraphRows, graphTablesOf, graphCounts, writeRowsFile } from "./wo
 import { blessedHeld } from "./world-branches.mjs";
 import { importWorldToolAt, isWorldPinStop, logWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { readReleaseStamp } from "./release.mjs";
+import { readSeal, writeSeal } from "../world2/tools/unchanged-seal.mjs";
 import { classFieldOf, classNodeNameOf, dialsOfClassNode, kindFieldOf, standingOf } from "./world-grants.mjs"; // the kind rung: one answer for both forms (LOGOS v2, O1)
 import { truth, whole } from "./holding-law.mjs"; // a record's true/false and whole number, in the spellings the parser leaves them
 
@@ -179,7 +187,88 @@ if (officeSha == null) {
 // The tree is read AT THE SHA, never from the working directory: the world
 // clone is fetch-never-pull and the write pen parks it on household draft
 // branches, so the checkout and HEAD routinely disagree.
+// (Materialised before the question below is asked, and on every run: where the
+// sha's tree is already in the cache this is one stat, and a run that goes on to
+// write nothing still leaves the tree `meta.world_tree_path` names in place.)
 const TREE = materializeWorldAtSha(WORLD, worldSha, ["WORLD", "tools"]);
+
+// ── WHAT THIS RUN STAMPS FROM OUTSIDE THE TREE ───────────────────────────────
+// Everything the hydration writes is a function of the tag's tree and history at
+// `worldSha` and of the office's source at `officeSha`, EXCEPT: these stamps (the
+// clone's refs, this machine's paths and Node), and the stamps of when it ran
+// (`hydrated_at`, `lint_delta`'s account of the run before, the snapshot's
+// `built_at`). They are named once, here, because the meta rows below are
+// written from this object and
+// § THE UNCHANGED WORLD holds the store to it: a new stamp that is not a
+// function of the two shas belongs in it, or a run could be skipped that would
+// have written something else.
+const STAMPS = {
+  world_ref: BLESSED ? BLESSED.ref : (REF ?? "HEAD"),
+  as_of_settlement: BLESSED?.n == null ? "" : `S${BLESSED.n}`,
+  candidate_ahead: BLESSED?.candidate_ahead ?? "",
+  canon_disclosed: BLESSED?.disclosed ?? "",
+  world_path: WORLD,
+  world_tree_path: TREE,
+  office_path: OFFICE,
+  node_version: process.version,
+};
+
+// ── THE UNCHANGED WORLD IS LEFT ALONE (the Clocks campaign, POS-1522) ────────
+// The keeping tick runs this every fifteen minutes and the snapshot's key, (the
+// newest blessing, this office), moves about twice a day; until this change every
+// tick materialised the tree, walked the marks' whole git history, ran the lints
+// and replaced the snapshot it had written the tick before. The office reloads
+// its snapshot only when the key moves (world-graph-snapshot.mjs § reloadWorldGraph),
+// so nobody read those rewrites.
+//
+// With `--seal` the run asks first, HERE: after the two shas are known and before
+// a single mark is parsed. It stops when ALL of this is so (graph-ingest.mjs §
+// graphHeld, and world2/tools/unchanged-seal.mjs for why a seal is exact):
+//   · the store's newest snapshot, the one the office loads, is this key's;
+//   · every STAMP above is what that snapshot's meta already says, so a main
+//     that moved ahead of the blessing (`candidate_ahead`), a later settlement
+//     tagged on the same commit, a moved clone or a new Node all hydrate in full;
+//   · every table's rows are, by count and digest, the rows the sealed
+//     hydration wrote: a row deleted, added or edited since is rewritten;
+//   · the two .gexf files beside the office are byte for byte the ones that
+//     hydration wrote (their sha256 is in the seal, which is how they are
+//     known to be this key's);
+//   · the snapshot is less than a day old (unchanged-seal.mjs § FULL_RUN_HOURS).
+//
+// WHAT A STOPPED RUN LEAVES AS IT WAS, and a rewrite would have moved: only the
+// stamps of when it ran. `hydrated_at` and `built_at` go on saying when the graph
+// was last DERIVED, which is what they mean; and `lint_delta` goes on holding the
+// delta against the settlement before, where a second run at the same key
+// overwrote it with a comparison of the snapshot against itself.
+//
+// NEVER the reason a hydration fails or a snapshot goes unwritten: any question
+// that cannot be asked is "not held", and the run goes on exactly as before.
+// Asked only in the tick's own shape (the store, lints and gexf on, no rows
+// file), so a seal always describes a whole hydration.
+const SEAL = TO_STORE && !ROWS_OUT && !flag("--no-lints") && !flag("--no-gexf") ? argOf("--seal", null) : null;
+const gexfMark = (path) => { const bytes = readFileSync(path); return { file: basename(path), bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }; };
+const sayWhy = (line) => (JSON_OUT ? console.error : console.log)(line);   // never into a --json answer
+if (SEAL && flag("--force")) sayWhy("--force: hydrating in full without asking the seal");
+else if (SEAL && officeSha) {
+  let held;
+  try {
+    const { graphHeld } = await import("../world2/tools/graph-ingest.mjs");
+    const seal = readSeal(resolve(SEAL));
+    held = await withStoreClient((client) => graphHeld(client, { tagSha: worldSha, officeSha, stamps: STAMPS, seal }));
+    const gexfHeld = () => Array.isArray(seal.gexf) && seal.gexf.length > 0 && seal.gexf.every((g) => {
+      try { return gexfMark(join(OFFICE, String(g.file))).sha256 === g.sha256; } catch { return false; }
+    });
+    if (held.held && !gexfHeld()) held = { held: false, why: "the .gexf files beside the office are not the ones the sealed hydration wrote" };
+  } catch (e) { held = { held: false, why: `the store could not be asked (${e?.code ?? e?.name ?? "no reason given"})` }; }   // its code, never its text (test/error-text-census.test.mjs)
+  if (held.held) {
+    const total = Object.values(held.rows).reduce((a, b) => a + b, 0);
+    if (JSON_OUT) console.log(JSON.stringify({ as_of_world: worldSha, as_of_office: officeSha, unchanged: true, built_at: held.built_at, rows: held.rows, gates: GATES }, null, 2));
+    else console.log(`unchanged: the store already holds the world graph for ${STAMPS.as_of_settlement || STAMPS.world_ref} ${worldSha.slice(0, 12)} · office ${officeSha.slice(0, 12)} (${total} rows, built ${held.built_at}). Nothing derived, nothing rewritten, the .gexf files left as they are — ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    process.exit(0);
+  }
+  sayWhy(`hydrating in full: ${held.why}`);
+}
+
 const MARKS_DIR = join(TREE, "WORLD", "marks");
 const TOOLS_DIR = join(TREE, "tools");
 
@@ -1232,18 +1321,18 @@ for (const c of codeFiles) {
 const hydratedAt = new Date().toISOString();
 putMeta.run("as_of_world", worldSha);
 putMeta.run("as_of_office", officeSha ?? "");
-putMeta.run("world_ref", BLESSED ? BLESSED.ref : (REF ?? "HEAD"));
+putMeta.run("world_ref", STAMPS.world_ref);
 // THE TAG SERVED (postmark#2934): `as_of_settlement` is the number the town
 // uses; `candidate_ahead` is main's commit when the keeper has not accepted it.
 // Both null when the store was hydrated at an explicit ref rather than blessed.
-putMeta.run("as_of_settlement", BLESSED?.n == null ? "" : `S${BLESSED.n}`);
-putMeta.run("candidate_ahead", BLESSED?.candidate_ahead ?? "");
-putMeta.run("canon_disclosed", BLESSED?.disclosed ?? "");
-putMeta.run("world_path", WORLD);
-putMeta.run("world_tree_path", TREE);
-putMeta.run("office_path", OFFICE);
+putMeta.run("as_of_settlement", STAMPS.as_of_settlement);
+putMeta.run("candidate_ahead", STAMPS.candidate_ahead);
+putMeta.run("canon_disclosed", STAMPS.canon_disclosed);
+putMeta.run("world_path", STAMPS.world_path);
+putMeta.run("world_tree_path", STAMPS.world_tree_path);
+putMeta.run("office_path", STAMPS.office_path);
 putMeta.run("hydrated_at", hydratedAt);
-putMeta.run("node_version", process.version);
+putMeta.run("node_version", STAMPS.node_version);
 putMeta.run("hydration_status", "BUILDING");
 
 // Over the rows, with SQL's own group order (src/world-graph-rows.mjs § graphCounts).
@@ -1357,7 +1446,7 @@ if (TO_STORE) {
   const { graphSnapshotFromTables, writeGraphSnapshot } = await import("../world2/tools/graph-ingest.mjs");
   // The snapshot is built inside the try: a store that refuses these rows (no
   // office sha, say) is the same miss as one that will not connect.
-  try { const snap = graphSnapshotFromTables(tables); stored = await withStoreClient((client) => writeGraphSnapshot(client, snap)); }
+  try { const snap = graphSnapshotFromTables(tables); stored = await withStoreClient((client) => writeGraphSnapshot(client, snap, { seal: Boolean(SEAL) })); }
   catch (e) {
     console.error(`the graph snapshot was NOT written to the store: ${String(e?.message ?? e).slice(0, 200)}`);
     // There is no file to fall back on any more (lane W 3b): a store miss is
@@ -1367,8 +1456,9 @@ if (TO_STORE) {
 }
 
 // ── the window ───────────────────────────────────────────────────────────────
-// Regenerated at the end of every hydration so the ad-hoc view can never drift
-// behind the store it is a picture of.
+// Regenerated at the end of every hydration that derives (a run that found the
+// store unchanged left both files as they were, above) so the ad-hoc view can
+// never drift behind the store it is a picture of.
 let gexf = null;
 if (!flag("--no-gexf")) {
   const { exportGexf } = await import("../tools/world-gexf.mjs");
@@ -1378,6 +1468,17 @@ if (!flag("--no-gexf")) {
     exportGexf({ loaded: loaded(), out: join(OFFICE, "world-graph.gexf") }),
     exportGexf({ loaded: loaded(), out: join(OFFICE, "world-graph-static.gexf"), kinds: ["mark", "class", "code", "doctrine"], dropUnresolved: true }),
   ];
+}
+
+// ── the seal (§ THE UNCHANGED WORLD IS LEFT ALONE) ───────────────────────────
+// Left last, once the store and both .gexf files are written, so it never says
+// more than was done. A seal that cannot be left is said, and costs only the
+// next run its skip.
+if (SEAL && stored?.seal && gexf) {
+  try {
+    writeSeal(resolve(SEAL), { tag_sha: stored.tag_sha, office_sha: stored.office_sha, settlement: stored.settlement,
+      tables: stored.seal, gexf: gexf.map((g) => gexfMark(g.out)), sealed_at: new Date().toISOString() });
+  } catch (e) { console.error(`the seal was NOT left at ${resolve(SEAL)} (${e?.code ?? e?.message ?? e}); the next hydration writes in full again`); }
 }
 
 // ── report ───────────────────────────────────────────────────────────────────

@@ -69,6 +69,15 @@ if [ -z "${STAMP_LINES:-}" ] && [ -r /etc/postmark-office.env ]; then
   export STAMP_LINES
 fi
 
+# WHERE THE SITE REFRESH'S POKES GO (POS-1522, slice 1e; the foot of this script leaves one). The same shape as the
+# switch above and for the same reason: the ferry's run inherits the line from /etc/postmark-office.env, and the
+# timer's unit reads another env file, so this reads that one line from its one home. Only when the variable is
+# UNSET: set and empty is "leave no poke" (the site refresh hands its own levelling run exactly that), and is
+# never looked up again here. Unset there, unset here, and no poke is left by anyone.
+if [ -z "${SITE_REFRESH_POKE_DIR+set}" ] && [ -r /etc/postmark-office.env ]; then
+  SITE_REFRESH_POKE_DIR="$(sed -n 's/^SITE_REFRESH_POKE_DIR=//p' /etc/postmark-office.env | tail -n 1 | tr -d "\"'")"
+fi
+
 LOCK="$WORLD2_STATE_DIR/.town-index.lock"
 if ! { mkdir -p "$WORLD2_STATE_DIR" && exec 9>>"$LOCK"; } 2>/dev/null; then
   echo "[town-index] cannot open $LOCK (is $WORLD2_STATE_DIR writable here?)" >&2
@@ -171,6 +180,21 @@ if ! out="$(run "$TARGET")"; then
   echo "[town-index] the delta to $TARGET did not ingest: $(tail -n 5 "$ERR")" >&2
   w2_state "$STATE" "\"status\":\"failed\",\"at_sha\":\"$TARGET\",\"detail\":$(detail "$out")"
   exit 1
+fi
+# ── A POKE FOR THE SITE REFRESH, WHEN THE INDEX'S HEAD MOVED (POS-1522, slice 1e) ──
+# The site refresh keys on the index's version (deploy/site-refresh.sh), and until now learned that it had moved at its
+# next half-hour tick. Here, with the head moved and every row of it committed, an empty file named `ingest` is left in
+# SITE_REFRESH_POKE_DIR, which a path unit watches: the refresh surveys now. The file says nothing; the survey reads
+# the version for itself. Moved is read from this run's own answers: a seal was ingested, or the delta carried commits
+# ("(N commits)", N above zero). A run that found nothing new leaves no poke.
+# IT CAN NEITHER FAIL NOR SLOW THIS RUN, and that is the ferry's run too: one touch, its failure one line and nothing
+# more, and it sits above the run's last line so the exit code is still the state file's. OFF unless the variable names a
+# directory that exists (this never makes it). A poke that is not left costs nothing: the refresh's own timer surveys.
+moved=""
+[ -z "$seals" ] || moved=1
+case "$out" in *"("[1-9]*" commits)"*) moved=1 ;; esac
+if [ -n "$moved" ] && [ -n "${SITE_REFRESH_POKE_DIR:-}" ] && [ -d "$SITE_REFRESH_POKE_DIR" ]; then
+  touch "$SITE_REFRESH_POKE_DIR/ingest" 2>/dev/null || echo "[town-index] no poke could be left in $SITE_REFRESH_POKE_DIR for the site refresh (its next tick surveys anyway)" >&2
 fi
 echo "[town-index] $out"
 w2_state "$STATE" "\"status\":\"ok\",\"sha\":\"$TARGET\",\"audits\":[$audits],\"detail\":$(printf '%s' "$out" | w2_json_escape)"

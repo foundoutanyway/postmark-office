@@ -10,19 +10,23 @@
 //   · a say and a walk do NOT move it, nor a take, a bug or a self-description: the token would never rest, and none is baked;
 //   · a standing mark, the registry and a settlement move it, and a pen that writes back the bytes already there does not;
 //   · it is a function of the rows alone: another process states the same token, and an office that restarts states the same one;
-//   · the read is the box door's: the public port answers the 404 every unknown path gets.
+//   · the read is the box door's: the public port answers the 404 every unknown path gets;
+//   · the two halves joined: the SHIPPED store_as_of() and survey() (deploy/site-refresh.sh, under bash) read this office's box door,
+//     and a store-only change moves the script's key, so the header's name is one name on both sides;
+//   · a store that does not answer in time is a 503 inside the read's bound, never a hang or a 500; an edit to a retired mark moves nothing.
 //
 //   node --test test/baked-store-as-of.test.mjs
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { fn, keyWithStore, runSurvey, surveyDir } from "./helpers/site-refresh-survey.mjs";
 import { bootOnFreePort, freePort } from "./spawn-office.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -153,6 +157,10 @@ test("THE ROWS WITH NO ACT: a standing mark, the registry and a settlement move 
   assert.equal(edited.moved, true, "a mark's words changing does");
   const retired = await across(() => owner.query("UPDATE marks SET status = 'retired', retired_window = 1 WHERE slug = 'host/a-spark'"));
   assert.equal(retired.moved, true, "a mark leaving the standing register does");
+  // a retired mark is on no baked page (the register read is standing marks only), so what happens to it afterwards is not a move
+  const afterRetiring = await across(() => owner.query("UPDATE marks SET body = 'edited after it left the register', data = '{\"k\":1}' WHERE slug = 'host/a-spark'"));
+  assert.equal(afterRetiring.moved, false, "an edit to a RETIRED mark does not move the token");
+  assert.equal((await owner.query("SELECT body FROM marks WHERE slug = 'host/a-spark'")).rows[0].body, "edited after it left the register", "and the edit really landed");
 
   const houses = { schema_version: 1, households: { "host-house": { name: "Host House", residents: ["host"], since: "2026-01-01", declared_by: "host" } } };
   const pins = { host: { login: "host-login", id: 101 } };
@@ -183,6 +191,7 @@ const stop = async (child) => {
 };
 const children = [];
 after(async () => { for (const c of children) await stop(c); });
+let liveBox = null;   // the box door of the office the first test below leaves running, for the tests after it
 const ask = async (port, path = "/box/baked-store-as-of", init = {}) => {
   const res = await fetch(`http://127.0.0.1:${port}${path}`, init);
   return { status: res.status, header: res.headers.get(BAKED_STORE_HEADER), body: await res.json().catch(() => null) };
@@ -224,6 +233,78 @@ test("THE BOX DOOR STATES IT, AND ONLY THE BOX DOOR: the header and the body agr
   const moved = await ask(BOX2);
   assert.notEqual(moved.header, mine, "a baked row written after the restart moves what the door states");
   assert.equal(moved.header, await token());
+  liveBox = BOX2;
+});
+
+// ── the two halves joined: the SHIPPED script against the REAL office ─────────
+//
+// Everything above reads the header through the module's own constant, and test/site-refresh-store-as-of.test.mjs runs the
+// script against a stand-in office with the header's name typed in. Each half is green alone if the two names ever part,
+// and then the script reads "unknown" at every survey, keeps its key and builds nothing for a store change, which looks
+// exactly like a quiet town. So here the script's own store_as_of() and survey() ask this office's own box door.
+
+test("THE SHIPPED SCRIPT READS WHAT THE OFFICE STATES: store_as_of() prints the office's token, and a store-only change moves the shipped survey()'s key", async () => {
+  assert.ok(liveBox, "the box-door test above left an office running");
+  const api = `http://127.0.0.1:${liveBox}`;
+  const shipped = spawnSync("bash", ["-c", `set -Eeuo pipefail\nAPI=${JSON.stringify(api)}\n${fn("store_as_of")}\nout="$(store_as_of)"\nprintf '%s' "$out"`], { encoding: "utf8" });
+  assert.equal(shipped.status, 0, shipped.stderr);
+  const stated = await token();
+  assert.equal(shipped.stdout, stated, "the script's own read of the box door prints the token the office states (the header's name is one name)");
+
+  // the survey: the town, the site, the tag and the world are a fake git's and never move; the index and the store are this office's
+  const TOWN = "a".repeat(40);
+  const dir = surveyDir(TOWN);
+  const before = await runSurvey({ api, dir });
+  assert.equal(before.status, 0, before.err);
+  assert.equal(before.store, stated);
+  assert.ok(before.index, "the same office states its index version too, as on the box");
+  assert.equal(before.key, keyWithStore(TOWN, stated, before.index), "the key carries the office's token");
+
+  // ONE STORE-ONLY CHANGE: an idea post, written through the office's own pen. No git anywhere.
+  await postIdea({ title: "A lamp at the ferry steps", body: "So the late crossing can be met." }, HOST, { now: Date.now(), env: ENV });
+  const after_ = await runSurvey({ api, dir, vars: { STORE_KEYED: stated, INDEX_KEYED: before.index } });
+  assert.equal(after_.status, 0, after_.err);
+  const now_ = await token();
+  assert.notEqual(now_, stated, "the idea moved the office's token");
+  assert.equal(after_.key, keyWithStore(TOWN, now_, before.index), "and the shipped survey's key carries the new one");
+  assert.notEqual(after_.key, before.key, "THE POINT: a change that lives only in the store moves the refresh's key, end to end");
+  assert.equal(after_.key.replace(now_, stated), before.key, "and nothing else in the key moved");
+});
+
+test("A STORE THAT DOES NOT ANSWER IN TIME is a 503 within the read's bound, never a hang and never a 500, and the next read answers", async () => {
+  assert.ok(liveBox, "the box-door test above left an office running");
+  const stated = await token();
+  // one of the four statements cannot run: the marks table is held by another session
+  const holder = await store.connect("world2_owner");
+  try {
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE marks IN ACCESS EXCLUSIVE MODE");
+    const t0 = Date.now();
+    // (raced against a clock, so a read with no bound is a red here in nine seconds and not a file that never ends)
+    let clock;
+    const hung = new Promise((ok) => { clock = setTimeout(() => ok("STILL WAITING"), 9_000); });
+    const outcome = await Promise.race([read().then(() => "ANSWERED", (e) => e), hung]);
+    clearTimeout(clock);
+    assert.notEqual(outcome, "STILL WAITING", "the read is bounded: it does not wait for the lock to go");
+    assert.notEqual(outcome, "ANSWERED", "and it does not answer from a table it could not read");
+    assert.ok(outcome.code === 503 && /cannot be read/.test(outcome.defect) && typeof outcome.hint === "string",
+      `the read refuses in the pen's own shape, a 503 (got ${outcome.code}: ${outcome.defect ?? outcome.message})`);
+    const took = Date.now() - t0;
+    assert.ok(took >= 1_500 && took < 8_000, `the statement was ended at its two-second bound (took ${took} ms): bounded, and not refused before it tried`);
+    // and over the door: the refresh reads any non-2xx as unknown, but a 500 would be the office reporting its own fault
+    const t1 = Date.now();
+    const door = await ask(liveBox);
+    assert.equal(door.status, 503, "the box door answers 503");
+    assert.equal(door.header, null, "and states no token it did not read");
+    assert.equal(door.body?.error, "bounce");
+    assert.ok(Date.now() - t1 < 8_000, "inside the ten seconds the refresh gives it");
+  } finally {
+    await holder.query("ROLLBACK").catch(() => {});
+    await holder.end();
+  }
+  assert.equal(await token(), stated, "the store answers again, and states what it stated before: nothing was left held");
+  const door = await ask(liveBox);
+  assert.deepEqual([door.status, door.header], [200, stated]);
 });
 
 test("an office with no box door answers the read nowhere", async () => {

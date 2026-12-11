@@ -11,7 +11,9 @@
 //   · an office that answers: the key carries the token, after the world tags and before the index term;
 //   · the read flaps (a 503, a refused connection, a restart): the key does not move;
 //   · the token is read back out of the last key the way the index's version is, and reading one never disturbs the other;
-//   · SITE_REFRESH_STORE_KEY=0 is its off: the read is never asked and the key is the five-input key.
+//   · SITE_REFRESH_STORE_KEY=0 is its off: the read is never asked and the key is the five-input key;
+//   · a moved key is said by the NAMES of the terms that moved, never a value; and the quiet line names the store only for what
+//     the tick knows of it (read and unmoved, not readable, or not named at all when the key carries no token).
 // deploy/site-refresh-selftest.sh holds the same cases on the whole script, on a POSIX box.
 //
 //   node --test test/site-refresh-store-as-of.test.mjs
@@ -162,4 +164,60 @@ test("where it goes: into the key and nowhere else (it is not stamped: the site'
   assert.ok(survey.indexOf("level_index") < survey.indexOf('STORE_AS_OF="$(store_as_of)"'), "asked after the index is read and levelled");
   const build = fn("build_once");
   assert.doesNotMatch(build, /STORE_AS_OF|STORE_KEYED|BUILD_STORE/, "the pass hands the stamper nothing new");
+});
+
+// ── which inputs moved, by name; and a quiet line that claims only what the tick knows (POS-1522) ──
+
+/** The shipped decision between the first survey and the first pass (quiet, or which inputs moved), run verbatim over a state file holding `last`. */
+function decide({ last, key, storeAsOf = "", storeKeyed = "" }) {
+  const block = SCRIPT.match(/^LAST="\$\([^\n]*\n[\s\S]*?\n(?:#[^\n]*\n)*if \[ -n "\$LAST" \]; then moved_terms [^\n]*moved since the last build[^\n]*\n/m);
+  assert.ok(block, "deploy/site-refresh.sh no longer decides quiet-or-moved the way this test reads it");
+  const dir = surveyDir(TOWN);
+  const state = join(dir, "state.json").replace(/\\/g, "/");
+  if (last != null) writeFileSync(state, `{\n "key": "${last}",\n "built_at": "2026-12-10T00:00:00Z"\n}\n`);
+  const r = spawnSync("bash", ["-c", [
+    "set -Eeuo pipefail",
+    `STATE=${JSON.stringify(state)}`, `KEY=${JSON.stringify(key)}`, `TOWN_SHA=${JSON.stringify(TOWN)}`, 'TAG="release/2026-w50"',
+    `STORE_AS_OF=${JSON.stringify(storeAsOf)}`, `STORE_KEYED=${JSON.stringify(storeKeyed)}`,
+    'say() { echo "[site-refresh] $*"; }', "report() { :; }",
+    fn("key_term"), fn("moved_terms"), block[0], 'echo "[the run goes on to build]"',
+  ].join("\n")], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim().split("\n");
+}
+
+test("MOVED TERMS, BY NAME: the survey says which inputs differ from the last build's key, and never a value", () => {
+  const moved = (a, b) => {
+    const r = spawnSync("bash", ["-c", `set -Eeuo pipefail\n${fn("key_term")}${fn("moved_terms")}moved_terms ${JSON.stringify(a)} ${JSON.stringify(b)}; printf '%s' "$MOVED"`], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const TOWN_2 = "b".repeat(40);
+  assert.equal(moved(keyWithStore(TOWN, TOKEN_1, TOWN), keyWithStore(TOWN, TOKEN_1, TOWN)), "", "the same key: nothing");
+  assert.equal(moved(keyWithStore(TOWN, TOKEN_1, TOWN), keyWithStore(TOWN, TOKEN_2, TOWN)), "store", "the store alone");
+  assert.equal(moved(keyWithStore(TOWN, TOKEN_1, TOWN), keyWithStore(TOWN_2, TOKEN_1, TOWN_2)), "town, index", "a commit, with the index level with it");
+  assert.equal(moved(keyBefore(TOWN, "old"), keyBefore(TOWN, TOWN)), "index", "the index catching up");
+  assert.equal(moved(keyBefore(TOWN, TOWN), keyWithStore(TOWN, TOKEN_1, TOWN)), "store", "the first token an office states is a moved store");
+  assert.equal(moved(keyWithStore(TOWN, TOKEN_1, TOWN), keyBefore(TOWN, TOWN)), "store", "and a token dropped (SITE_REFRESH_STORE_KEY=0) is one too");
+  assert.equal(moved(keyBefore(TOWN, TOWN).replace("tag:release/2026-w50@", "tag:release/2026-w49@"), keyBefore(TOWN, TOWN)), "tag");
+  assert.equal(moved(keyBefore(TOWN, TOWN).replace(/ world:[0-9a-f]+/, " world:0000"), keyBefore(TOWN, TOWN)), "world");
+  assert.equal(moved(keyBefore(TOWN, TOWN).replace(/ site:[0-9a-f]+/, " site:0000"), keyBefore(TOWN, TOWN)), "site");
+
+  // and the survey says it, once, before the first pass
+  const started = decide({ last: keyWithStore(TOWN, TOKEN_1, TOWN), key: keyWithStore(TOWN, TOKEN_2, TOWN), storeAsOf: TOKEN_2, storeKeyed: TOKEN_2 });
+  assert.deepEqual(started, ["[site-refresh] moved since the last build: store", "[the run goes on to build]"]);
+  assert.doesNotMatch(started.join("\n"), new RegExp(`${TOKEN_1}|${TOKEN_2}`), "the token itself is never printed");
+  assert.deepEqual(decide({ last: null, key: keyBefore(TOWN, TOWN) }), ["[site-refresh] no earlier build's key on this box: every input is new", "[the run goes on to build]"]);
+});
+
+test("THE QUIET LINE CLAIMS ONLY WHAT THE TICK KNOWS OF THE STORE: read and unmoved, unreadable, or not named at all", () => {
+  const BEFORE = "[site-refresh] quiet: town, site main, release/2026-w50, the settlement tags and the office index are all where the last build left them";
+  // no token in the key (an office that never stated one, or SITE_REFRESH_STORE_KEY=0): the line it always was, to the byte
+  assert.deepEqual(decide({ last: keyBefore(TOWN, TOWN), key: keyBefore(TOWN, TOWN) }), [BEFORE]);
+  // read this tick, and unmoved
+  assert.deepEqual(decide({ last: keyWithStore(TOWN, TOKEN_1, TOWN), key: keyWithStore(TOWN, TOKEN_1, TOWN), storeAsOf: TOKEN_1, storeKeyed: TOKEN_1 }),
+    [`${BEFORE}; so is the office's baked store`]);
+  // not readable this tick: the key keeps its token, and the line says that is an assumption
+  assert.deepEqual(decide({ last: keyWithStore(TOWN, TOKEN_1, TOWN), key: keyWithStore(TOWN, TOKEN_1, TOWN), storeAsOf: "", storeKeyed: TOKEN_1 }),
+    [`${BEFORE}; the office's baked store could not be read this tick and is taken as unmoved`]);
 });

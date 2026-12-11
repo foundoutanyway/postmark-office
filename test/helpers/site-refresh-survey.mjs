@@ -90,7 +90,9 @@ export function surveyDir(town) {
 export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "store_as_of", "level_index", "survey"], env = {} }) {
   const d = posix(dir);
   const set = { API: api, TOWN: "town", SITE: "site", DATA_BRANCH: "main", CODE_BRANCH: "", WORLD_REMOTE: "world",
-    LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1", ...vars };
+    LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1",
+    // the run's clock, as the script sets it: a run that has just begun, with its whole time budget ahead of it
+    MAX_MINUTES: "40", RUN_START: String(Math.floor(Date.now() / 1000)), ...vars };
   const program = [
     "set -Eeuo pipefail",
     `DIR=${JSON.stringify(d)}`,

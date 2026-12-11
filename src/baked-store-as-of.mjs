@@ -77,8 +77,11 @@ export const BAKED_ACT_CLASSES = Object.freeze(["event", "idea", "quest", "stanc
 /** The header the box door states the token in, beside its body. */
 export const BAKED_STORE_HEADER = "x-postmark-baked-store-as-of";
 
-// The read's bound, per statement: the refresh gives the door ten seconds (site-refresh.sh § store_as_of) and there are four
-// statements, so at two seconds each the office answers its own 503 first, and never holds a pen connection past the caller.
+// The read's bound, per statement: there are four, so once the read has a pen connection it holds it for eight seconds at
+// most, and a statement that runs past two is ended by Postgres and answered as this read's 503. That is under the ten
+// seconds the refresh gives the door (site-refresh.sh § store_as_of), but the wait FOR a connection comes first and is the
+// pool's own (WORLD2_PG_ACQUIRE_MS), so under a busy pool the answer can arrive after the caller has stopped listening.
+// The caller then reads "unknown" and keeps its token; the connection is still home within the eight.
 const READ_BOUND_MS = 2_000;
 
 const ACTS_SQL = `SELECT class, count(*)::text AS n, max(id)::text AS top
@@ -101,7 +104,13 @@ export function tokenOf(sources) {
   return h.digest("hex").slice(0, 40);
 }
 
-/** The source versions, read on `client` inside one read-only transaction (one snapshot: they are of one moment). */
+/**
+ * The source versions, read on `client` inside one read-only transaction. NOT ONE SNAPSHOT: the pen's read transaction is
+ * READ COMMITTED (world2-pen.mjs § officeRead), so each of the four statements sees the store as of its own start, and a
+ * write that commits between two of them is in the later sources and not the earlier. Nothing is missed by that: the next
+ * read sees it everywhere, the token moves again, and the cost is at most one pass that bakes nothing new. A single
+ * snapshot would need another isolation level on the pen's shared read, which is not this read's to change.
+ */
 export async function bakedSourcesVia(client) {
   const sources = {};
   const { rows: acts } = await client.query(ACTS_SQL, [[...BAKED_ACT_CLASSES]]);

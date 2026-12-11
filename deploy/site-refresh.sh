@@ -113,7 +113,9 @@
 # enough on the box: the ingest needs the law pen's password, which this unit
 # does not carry (postmark-site-refresh.service loads no credential and its env
 # file holds none). Without it the ingest exits 2, level_index() says so in one
-# line, and every pass is the old one.
+# line, and every pass is the old one. (The ingest also writes that refusal into
+# its own state file, $WORLD2_STATE_DIR/town-index.json, over the timer's last
+# "ok", until the timer's next run: a person reading that file should know.)
 #
 # THE OFFICE'S STORE IS A SIXTH INPUT (POS-1522). Much of what the site bakes is
 # read from the office's own record and is in no git repo: the calendar and each
@@ -331,9 +333,12 @@ LOCK="$ROOT/refresh.lock"
 # OFF unless SITE_REFRESH_LEVEL_INDEX=1: unset, survey() never calls it, and the script and its key are what they were.
 # The ingest is the office tree's own, beside this script, the one file the town-index timer and the ferry run; the
 # path is a variable only so the falsifiers can stand a stub in its place. The bound is in seconds, and level_index()
-# says why it is 120.
+# says why it is 120. A bound of 0 would be NO bound (that is what `timeout 0` means), so 0, an empty value and anything
+# that is not a whole number are the default; the 10# reads "090" as ninety, where bash would otherwise read it as octal and stop.
 LEVEL_INDEX="${SITE_REFRESH_LEVEL_INDEX:-0}"
 LEVEL_INDEX_SECS="${SITE_REFRESH_LEVEL_INDEX_SECS:-120}"
+case "$LEVEL_INDEX_SECS" in ''|*[!0-9]*) LEVEL_INDEX_SECS=120;; esac
+LEVEL_INDEX_SECS=$((10#$LEVEL_INDEX_SECS)); [ "$LEVEL_INDEX_SECS" -gt 0 ] || LEVEL_INDEX_SECS=120
 INDEX_INGEST="${SITE_REFRESH_INDEX_INGEST:-$SELF_DIR/town-index-ingest.sh}"
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -366,6 +371,33 @@ report() { # status detail
     "$(printf '%s' "$2" | tr -d '\n' | tr '"' "'")" > "$OUT" 2>/dev/null || true
 }
 say() { echo "[site-refresh] $*"; }
+
+# WHICH INPUTS MOVED (POS-1522). The key is six named terms, and until now a moved key was reported as "the town moved" whatever
+# had moved, which was loose for the index and is wrong more often now that the office's store is a term. moved_terms prints
+# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index), and never a value: the journal
+# already carries the town's and site's short shas on the pass line, and the store's token is nobody's to read there. A term
+# one key has and the other lacks has moved. key_term <key> <name> leaves one term's value in KEY_TERM (empty when the key
+# has no such term); moved_terms <old key> <new key> leaves the names in MOVED. Both answer in a variable and start no
+# process, so asking costs nothing on a box that is building.
+key_term() {
+  local parts t
+  KEY_TERM=""
+  read -ra parts <<< "$1" || true
+  for t in ${parts[@]+"${parts[@]}"}; do
+    case "$t" in "$2":*) KEY_TERM="${t#"$2":}"; return 0;; esac
+  done
+  return 0
+}
+moved_terms() {
+  local t was
+  MOVED=""
+  for t in town site tag world store index; do
+    key_term "$1" "$t"; was="$KEY_TERM"
+    key_term "$2" "$t"
+    [ "$was" = "$KEY_TERM" ] || MOVED="${MOVED:+$MOVED, }$t"
+  done
+  return 0
+}
 
 # THE BUILD'S STDOUT, LESS ONE LINE PER PAGE (POS-557). Astro prints every page
 # it writes ("13:10:01   ├─ /mail/<slug>/index.html (+3ms)"), about 5,300 a
@@ -501,10 +533,20 @@ store_as_of() {
 #    (SITE_REFRESH_MAX_MINUTES, 40) and the unit's kill (45), and the survey
 #    after the last pass is not counted against the budget, so the bound is 120 s:
 #    under half of that slack, with the rest left for a pass that ran long. At
-#    the bound the ingest is stopped (TERM, then KILL 10 s later) exactly as its
-#    own unit would stop it. Each sha it ingests is one transaction, so a stopped
-#    ingest leaves the index at a commit it finished, never between two, and
-#    the next run of it, from any caller, goes on from that head.
+#    the bound the ingest is stopped: TERM, then KILL 10 s later. (Its own unit
+#    stops it the same way at 600 s, but waits systemd's stop timeout before the
+#    KILL, so this is the harder stop of the two.) What a stopped ingest leaves:
+#    the STORE at a commit it finished, never between two, because each sha it
+#    ingests is one transaction. Its CLONE can be left mid-checkout, or after a
+#    KILL with git's index.lock in it; the next run of the ingest, from any
+#    caller, takes that over (a forced checkout, and the stale lock removed
+#    under the ingest's own lock: deploy/town-index-ingest.sh) and goes on from
+#    the store's head.
+#  * Start an ingest it may not have time to finish. Near the end of a long run
+#    the survey after the last pass is all that stands before the unit's kill,
+#    so when the run has less of its time budget left than the bound and the
+#    10 s to stop it, no ingest is started, one line says so, and the next tick
+#    (whose budget is whole) levels it.
 #  * Take the town's lock, or touch the office's town clone. The ingest has its
 #    own clone and its own lock, and this holds only refresh.lock.
 #
@@ -517,6 +559,11 @@ level_index() {
   local was="$INDEX_AS_OF" rc=0 after
   if [ ! -f "$INDEX_INGEST" ] || ! command -v timeout >/dev/null 2>&1; then
     say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: no ingest at $INDEX_INGEST, or no timeout on PATH — surveying with the index as it stands"
+    return 0
+  fi
+  local left=$(( MAX_MINUTES * 60 - ( $(date -u +%s) - RUN_START ) ))
+  if [ "$left" -lt $(( LEVEL_INDEX_SECS + 10 )) ]; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: ${left}s of this run's $MAX_MINUTES-minute budget are left, less than the ingest's bound (${LEVEL_INDEX_SECS}s, and 10 to stop it) — surveying with the index as it stands; the next tick levels it"
     return 0
   fi
   timeout -k 10 "$LEVEL_INDEX_SECS" bash "$INDEX_INGEST" >/dev/null 2>&1 || rc=$?
@@ -585,9 +632,16 @@ fi
 LAST="$( [ -f "$STATE" ] && sed -n 's/.*"key": "\(.*\)".*/\1/p' "$STATE" || true )"
 if [ "$KEY" = "$LAST" ]; then
   report quiet "nothing moved since the last build (town $(echo "$TOWN_SHA" | cut -c1-8), $TAG)"
-  say "quiet: town, site main, $TAG, the settlement tags, the office index and the office's baked store are all where the last build left them"
+  # The store is named only for what this tick knows of it (POS-1522): read and unmoved; not readable, so taken as unmoved; or, when
+  # the key carries no token (an office that never stated one, or SITE_REFRESH_STORE_KEY=0), not named at all: the line it always was.
+  STORE_SAID=""
+  if [ -n "$STORE_AS_OF" ]; then STORE_SAID="; so is the office's baked store"
+  elif [ -n "$STORE_KEYED" ]; then STORE_SAID="; the office's baked store could not be read this tick and is taken as unmoved"; fi
+  say "quiet: town, site main, $TAG, the settlement tags and the office index are all where the last build left them$STORE_SAID"
   exit 0
 fi
+# Which inputs started this build, by name (moved_terms, above). A box with no earlier build has no key to compare with.
+if [ -n "$LAST" ]; then moved_terms "$LAST" "$KEY"; say "moved since the last build: $MOVED"; else say "no earlier build's key on this box: every input is new"; fi
 
 # ── dependencies, installed only when the lockfile actually changed ─────────
 # npm ci is a minute we do not want on every build, and the lockfile is the only
@@ -1102,20 +1156,29 @@ while :; do
     say "converged: nothing moved during the build"
     break
   fi
+  # WHAT MOVED, SAID AS WHAT IT WAS (POS-1522). These lines said "the town moved" for any moved input. They still do when the town
+  # is among what moved; when it is not (the office's store, the index, a tag), they name the inputs that did.
+  moved_terms "$BUILT_KEY" "$KEY"
+  say "moved during the build: $MOVED"
+  case ", $MOVED," in *", town,"*) WHAT="the town";; *) WHAT="an input other than the town ($MOVED)";; esac
   if [ "$PASSES" -ge "$MAX_PASSES" ]; then
-    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); the town moved again mid-build and $MAX_PASSES passes are spent — the next tick takes it"
-    say "the town moved again and the pass budget is spent — the next tick converges"
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); $WHAT moved again mid-build and $MAX_PASSES passes are spent — the next tick takes it"
+    say "$WHAT moved again and the pass budget is spent — the next tick converges"
     break
   fi
   # The time budget (STAR-135): a pass that would end past it is not started,
   # so the run ends on its own report rather than on the unit's kill.
   RUN_SECS=$(( $(date -u +%s) - RUN_START ))
   if [ $(( RUN_SECS + PASS_SECS )) -gt $(( MAX_MINUTES * 60 )) ]; then
-    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); the town moved again mid-build and the run's time is spent ($((RUN_SECS / 60)) min gone, the last pass took $((PASS_SECS / 60)), the budget is $MAX_MINUTES) — the next tick takes it"
-    say "the town moved again and the time budget is spent — the next tick converges"
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); $WHAT moved again mid-build and the run's time is spent ($((RUN_SECS / 60)) min gone, the last pass took $((PASS_SECS / 60)), the budget is $MAX_MINUTES) — the next tick takes it"
+    say "$WHAT moved again and the time budget is spent — the next tick converges"
     break
   fi
-  say "the town moved during the build ($(echo "$BUILT_TOWN" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8)) — building once more"
+  if [ "$WHAT" = "the town" ]; then
+    say "the town moved during the build ($(echo "$BUILT_TOWN" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8)) — building once more"
+  else
+    say "$WHAT moved during the build — building once more"
+  fi
 done
 
 exit 0

@@ -10,13 +10,15 @@
 //   · switch on, ingest fails, runs past its bound, or is missing: the old key, one line saying so, and the run goes on;
 //   · switch on, index already level: no ingest;
 //   · an office that states no version: no ingest (nothing could say whether it helped);
-//   · the ingest's own output never reaches the refresh's log.
+//   · the ingest's own output never reaches the refresh's log;
+//   · near the end of the run's time budget no ingest is started, and a bound of 0 (no bound at all, to `timeout`) is the default.
 // deploy/site-refresh-selftest.sh holds the same cases on the whole script, on a POSIX box.
 //
 //   node --test test/site-refresh-level-index.test.mjs
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -156,6 +158,49 @@ test("THE INGEST'S OWN OUTPUT NEVER REACHES THE REFRESH'S LOG, on any road", asy
     assert.ok(existsSync(join(dir, "stub-ingest.sh")));
     assert.doesNotMatch(r.out + r.err, /THE-INGEST-SAID-THIS/, "neither its stdout nor its stderr (a tool's stderr can carry a connection's words)");
   }
+});
+
+test("NEAR THE END OF THE RUN'S TIME BUDGET: no ingest is started, one line says so, and the key is the old key", async () => {
+  // The survey after the last pass is all that stands before the unit's kill. With less of the budget left than the bound and the
+  // ten seconds to stop it, an ingest begun now could be the thing the unit kills the run inside.
+  // a run that began long enough ago to have `left` seconds of a 40-minute budget now (asked at each call: a slow machine must not eat the margin)
+  const withLeft = (left) => String(Math.floor(Date.now() / 1000) - (40 * 60 - left));
+  const dir = fresh();
+  const late = await runSurvey({ api: office.api, dir, vars: { LEVEL_INDEX: "1", MAX_MINUTES: "40", RUN_START: withLeft(100) } });   // 100 s left; the bound needs 130
+  assert.equal(late.status, 0, late.err);
+  assert.equal(ingests(), 0, "no ingest was started");
+  assert.equal(late.key, keyBefore(TOWN_A, BEHIND), "the key is what it would have been with the switch off");
+  assert.equal(indexSaid(late).length, 1, "one line");
+  assert.match(indexSaid(late)[0], /not brought level: \d+s of this run's 40-minute budget are left, less than the ingest's bound \(120s, and 10 to stop it\) .* the next tick levels it$/);
+  // a run already past its budget (the survey after an overlong pass): the same road, never a negative wait
+  const over = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", RUN_START: withLeft(-60) } });
+  assert.deepEqual([over.status, ingests(), over.key], [0, 0, keyBefore(TOWN_A, BEHIND)]);
+  // the control: with room for it (130 s or more left), the ingest runs
+  const room = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", RUN_START: withLeft(600) } });
+  assert.deepEqual([room.status, ingests(), room.key], [0, 1, keyBefore(TOWN_A, TOWN_A)], "ten minutes left: levelled as usual");
+  // a shorter bound needs less room: the 100 s that was too little for 120 s is plenty for a 10 s bound (which needs 20)
+  const short = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", LEVEL_INDEX_SECS: "10", RUN_START: withLeft(100) } });
+  assert.deepEqual([short.status, ingests()], [0, 1]);
+});
+
+test("THE BOUND IS ALWAYS A BOUND: 0, an empty value and anything that is not a whole number are the default 120 s", () => {
+  const lines = SCRIPT.match(/^LEVEL_INDEX_SECS="\$\{SITE_REFRESH_LEVEL_INDEX_SECS:-120\}"\n(?:[^\n]*LEVEL_INDEX_SECS[^\n]*\n)+/m);
+  assert.ok(lines, "deploy/site-refresh.sh no longer sets LEVEL_INDEX_SECS the way this test reads it");
+  const bound = (value) => {
+    const env = { ...process.env };
+    if (value === undefined) delete env.SITE_REFRESH_LEVEL_INDEX_SECS; else env.SITE_REFRESH_LEVEL_INDEX_SECS = value;
+    const r = spawnSync("bash", ["-c", `set -Eeuo pipefail\n${lines[0]}printf '%s' "$LEVEL_INDEX_SECS"`], { encoding: "utf8", env });
+    assert.equal(r.status, 0, `${JSON.stringify(value)}: ${r.stderr}`);
+    return r.stdout;
+  };
+  assert.equal(bound(undefined), "120", "unset");
+  assert.equal(bound("0"), "120", "`timeout 0` means no bound at all, so 0 is never handed to it");
+  assert.equal(bound("000"), "120");
+  assert.equal(bound(""), "120");
+  for (const junk of ["soon", "12s", "-5", "1.5", "1 2", "$(id)"]) assert.equal(bound(junk), "120", JSON.stringify(junk));
+  assert.equal(bound("90"), "90", "a whole number of seconds is taken");
+  assert.equal(bound("090"), "90", "and read as decimal, never as octal (which would stop the run at 08 or 09)");
+  assert.equal(bound("600"), "600");
 });
 
 test("where it sits: behind the switch, after the version is read and before the key is made; and it reaches nothing but the ingest and the town's fetch", () => {

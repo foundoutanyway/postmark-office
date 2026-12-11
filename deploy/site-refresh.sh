@@ -482,7 +482,8 @@ die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
 # read, never after: that order is the whole of why a poke cannot be lost (the header). Only a name an emitter would write is
 # printed (lowercase letters, digits and a dash); anything else in the directory is removed all the same and printed as "other",
 # so nothing a stranger could name a file reaches the journal. A poke that cannot be removed would have the path unit start this
-# service again and again, so it is said loudly; systemd's own start limit is what then stops the path unit, never the timer.
+# service again and again, so it is said loudly. systemd's own start limit stops the path unit (never the timer) only while the
+# starts are quick, as held ones are; starts that survey take seconds and never reach it, so the remedy is a hand's (the path unit's header).
 take_pokes() {
   POKED=""
   [ -n "$POKE_DIR" ] || return 0
@@ -491,7 +492,7 @@ take_pokes() {
     [ -e "$f" ] || [ -L "$f" ] || continue
     name="${f##*/}"
     case "$name" in ''|*[!a-z0-9-]*) name="other";; esac
-    rm -rf -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until systemd's start limit stops it; remove it by hand"
+    rm -rf -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until it is removed by hand (or the path unit is stopped)"
     POKED="${POKED:+$POKED, }$name"
   done
   return 0

@@ -46,12 +46,16 @@ Description=Postmark site refresh, started when something on the box says "surve
 # meepo, and never by a script: no directory is the trigger switched off.
 #
 # IF A POKE COULD NOT BE REMOVED, the service would be started again and again. The
-# script says so by name on every such start, and systemd's own limit on how often a
-# unit may be started is what ends it: this path unit fails (and says "start-limit"
-# or "trigger-limit" in its status) and stops watching, the service is startable
-# again ten seconds later, and the timer goes on as the floor. So the thing that
-# breaks is the trigger, never the refresh. `systemctl status
-# postmark-site-refresh.path` reads "failed" until someone restarts it.
+# script says so by name on every such start. systemd's own limit on how often a unit
+# may be started ends it ONLY WHEN THE STARTS ARE QUICK: held starts (inside the gap)
+# are, and then this path unit fails (and says "start-limit" or "trigger-limit" in its
+# status) and stops watching, the service is startable again ten seconds later, and
+# the timer goes on as the floor. A start that SURVEYS takes seconds (three git calls
+# to GitHub), so with nothing changed and no pass inside the gap (or at gap 0) the
+# starts never reach the limit: the service is started again after every quiet
+# survey, until someone removes the file or stops this unit. A file meepo cannot
+# remove means a hand put something there as another user; the one remedy is the
+# hand's: remove it, or `systemctl stop postmark-site-refresh.path`.
 
 [Path]
 DirectoryNotEmpty=/srv/postmark-office/refresh-poke
@@ -61,7 +65,8 @@ MakeDirectory=no
 # The backstop named above, stated rather than left to the manager's default (200 in
 # 2 s): forty starts in ten seconds is far past anything the emitters can do (a pen
 # commit takes about two seconds; a held start is over in a blink), and a poke that
-# cannot be removed passes it within the ten.
+# cannot be removed passes it within the ten while the starts are held (not when they
+# survey: above).
 TriggerLimitIntervalSec=10s
 TriggerLimitBurst=40
 

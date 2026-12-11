@@ -115,15 +115,16 @@ json_head() {
   printf '"%s"' "$s"
 }
 
-run_pen() {                     # run_pen <world|town|world-blessed> <tool> <repo-flag> [extra flag]
-  local which="$1" tool="$2" flag="$3" extra="${4:-}" dir="$WORLD2_LAB/ingest-clones/$1" sha out rc
+run_pen() {                     # run_pen <world|town|world-blessed> <tool> <repo-flag> [extra flags]
+  local which="$1" tool="$2" flag="$3" dir="$WORLD2_LAB/ingest-clones/$1" sha out rc
+  shift 3
   sha="$("$HERE/world2-refresh-clone.sh" "$which" 2>&1 | tail -n1)"
   if [ "${#sha}" -ne 40 ]; then
     echo "[world2-ingest] $which: checkout refresh failed — $sha" >&2
     PEN_RC=2; PEN_SHA=""; PEN_OUT="checkout refresh failed: $sha"
     return
   fi
-  out="$(cd "$WORLD2_OFFICE" && node "world2/tools/$tool" "$flag" "$dir" --sha "$sha" ${extra:+"$extra"} 2>&1)"
+  out="$(cd "$WORLD2_OFFICE" && node "world2/tools/$tool" "$flag" "$dir" --sha "$sha" "$@" 2>&1)"
   rc=$?                         # captured BEFORE anything pipes it
   echo "$out"
   PEN_RC=$rc; PEN_SHA=$sha; PEN_OUT=$out
@@ -144,10 +145,53 @@ TOWN_RC=0; TOWN_SHA=""; TOWN_LINE=""; TOWN_OUT=""
 # the snapshot's law_sha) is that settlement's law. One run now writes both
 # the rows and the pin, so the separate `--blessed` run below (POS-270) has
 # nothing left to add in `law` mode and does not run there.
+#
+# ── THE UNCHANGED LAW IS LEFT ALONE (the Clocks campaign, POS-1522) ─────────
+# The newest settlement moves twice a day and this unit fires 96 times, and
+# until this change every fire refreshed the checkout (a fetch, a hard reset, a
+# clean), parsed every mark and rewrote every row of a law the store already
+# held. Now the pen ASKS FIRST, with the two cheapest things it has: origin's
+# own answer for which commit is blessed (world2-refresh-clone.sh --sha-only:
+# the ls-remote every run already made, and no checkout), and the store's
+# answer for whether it holds exactly the rows this pen last wrote for that
+# commit, with the pin on it (law-ingest.mjs --holds, § THE SEAL). Held: no
+# fetch, no derive, no write, and the state file says `"unchanged":true` beside
+# an honest `ok`: the pen ran, looked, and the law in the store is the newest
+# settlement's. `at` and `ok_at` are stamped as on any healthy run, which is
+# what the roll-call row and the sentinel read; nothing here says "ingested".
+#
+# SKIPPING THE REFRESH IS SAFE because the checkout has one reader, the derive,
+# and a held run derives nothing; the next run that does derive resets and
+# cleans it first, as every run always has.
+#
+# IT NEVER HOLDS THE LAW BACK. Anything short of the pen's own UNCHANGED line
+# with exit 0 (a pin that is unset, behind or held; rows that differ from the
+# seal; a new release; a day since the last full write; an origin or a store
+# that will not answer; a law-ingest.mjs too old to know the question) falls
+# through to the full run below, which is this script as it always was.
+# W2_LAW_FORCE=1 skips the question and rewrites in full: one hand run, or a
+# unit drop-in's Environment= to switch the skip off altogether.
+LAW_SEAL="$WORLD2_STATE_DIR/ingest-law.seal.json"
+law_unchanged() {               # 0, and PEN_* set, only when the store holds the newest settlement's law
+  local sha out
+  [ "${W2_LAW_FORCE:-0}" = 1 ] && return 1
+  sha="$("$HERE/world2-refresh-clone.sh" world-blessed --sha-only 2>/dev/null | tail -n1)"
+  [ "${#sha}" -eq 40 ] || return 1
+  out="$(cd "$WORLD2_OFFICE" && node world2/tools/law-ingest.mjs --holds "$sha" --seal "$LAW_SEAL" 2>&1)" || { echo "$out"; return 1; }
+  echo "$out"
+  case "$out" in *"[law-ingest] UNCHANGED"*) ;; *) return 1 ;; esac
+  PEN_RC=0; PEN_SHA=$sha; PEN_OUT=$out
+}
 if [ "$RUN_LAW" -eq 1 ]; then
-  run_pen world-blessed law-ingest.mjs --law-repo
+  if ! law_unchanged; then
+    if [ "${W2_LAW_FORCE:-0}" = 1 ]; then run_pen world-blessed law-ingest.mjs --law-repo --seal "$LAW_SEAL" --force
+    else                                  run_pen world-blessed law-ingest.mjs --law-repo --seal "$LAW_SEAL"
+    fi
+  fi
   LAW_RC=$PEN_RC; LAW_SHA=$PEN_SHA; LAW_OUT=$PEN_OUT
-  LAW_LINE="$(printf ',"law":{"exit":%d,"sha":"%s"}' "$LAW_RC" "$LAW_SHA")"
+  LAW_UNCHANGED=""
+  case "$LAW_OUT" in *"[law-ingest] UNCHANGED"*) LAW_UNCHANGED=',"unchanged":true' ;; esac
+  LAW_LINE="$(printf ',"law":{"exit":%d,"sha":"%s"%s}' "$LAW_RC" "$LAW_SHA" "$LAW_UNCHANGED")"
   [ "$LAW_RC" -ne 0 ] && echo "[world2-ingest] LAW INGEST FAILED (exit $LAW_RC)" >&2
   # ── A LAW THE PARSER WOULD READ DIMINISHED IS REFUSED WHOLE (POS-619) ──────
   # law-ingest exits 1 with "REFUSED: …" and the lint's sentence per lossy mark,

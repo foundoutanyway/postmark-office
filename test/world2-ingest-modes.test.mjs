@@ -178,7 +178,7 @@ test("UNIT: the roll-call's law row reads the law pen's own state file", () => {
  * Run the WHOLE shipped script against a stubbed tree and return the pen files
  * it invoked, in order, plus its exit code and the state files it wrote.
  */
-function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = null } = {}) {
+function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = null, holdsBody = "exit 3", shaOnlyBody = null, extraEnv = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "w2-ingest-modes-"));
   const ops = join(dir, "ops"), bin = join(dir, "bin"), lab = join(dir, "lab");
   for (const d of [ops, bin, lab, join(lab, "state"), join(dir, "office")]) mkdirSync(d, { recursive: true });
@@ -194,13 +194,21 @@ function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = nul
   const SHA = "0".repeat(40);
   // It logs which checkout it was asked for, so a test can say whose law the pen read (POS-364).
   const refreshLog = join(dir, "refresh.log");
-  writeFileSync(join(ops, "world2-refresh-clone.sh"), `#!/bin/bash\necho "$1" >> ${JSON.stringify(refreshLog)}\necho ${SHA}\n`);
+  // `--sha-only` (POS-1522) asks which commit is blessed and refreshes no checkout, so it
+  // is logged apart: `checkouts` stays the checkouts that were refreshed.
+  const shaOnlyLog = join(dir, "sha-only.log");
+  writeFileSync(join(ops, "world2-refresh-clone.sh"), `#!/bin/bash\nif [ "\${2:-}" = --sha-only ]; then echo "$1" >> ${JSON.stringify(shaOnlyLog)}\n${shaOnlyBody ?? `echo ${SHA}`}\nexit 0\nfi\necho "$1" >> ${JSON.stringify(refreshLog)}\necho ${SHA}\n`);
   // A `node` that records which pen it was asked to run and, by default, exits 0
   // (`penBody` replaces what it prints and how it exits: POS-619's refusal) — the pen
   // that did not really run. A `--blessed` run is logged with its flag, so the
   // law mode's two law-ingest runs can be told apart (POS-270).
   const log = join(dir, "calls.log");
-  writeFileSync(join(bin, "node"), `#!/bin/bash\ncase " $* " in *" --blessed "*) printf '%s --blessed\\n' "$1" ;; *) printf '%s\\n' "$1" ;; esac >> ${JSON.stringify(log)}\n${penBody}\n`);
+  // The pen's `--holds` question (POS-1522) ingests nothing, so it is logged apart, with
+  // its whole argv: `pens` stays the pens that were run to ingest. `holdsBody` is its
+  // answer; by default 3, "to be written", so every older test still drives the full run.
+  // Every ingesting call's whole argv is kept too (`argv`), for the flags handed through.
+  const holdsLog = join(dir, "holds.log"), argvLog = join(dir, "argv.log");
+  writeFileSync(join(bin, "node"), `#!/bin/bash\ncase " $* " in *" --holds "*) printf '%s\\n' "$*" >> ${JSON.stringify(holdsLog)}\n${holdsBody}\n;; esac\nprintf '%s\\n' "$*" >> ${JSON.stringify(argvLog)}\ncase " $* " in *" --blessed "*) printf '%s --blessed\\n' "$1" ;; *) printf '%s\\n' "$1" ;; esac >> ${JSON.stringify(log)}\n${penBody}\n`);
   for (const f of ["world2-refresh-clone.sh", "world2-ingest.sh", "world2-lib.sh"]) chmodSync(join(ops, f), 0o755);
   chmodSync(join(bin, "node"), 0o755);
 
@@ -215,6 +223,7 @@ function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = nul
     WORLD2_ENV_FILE: join(dir, "no-such-env-file"),
     PG_LAW_INGESTER_PASSWORD: "stub-not-a-secret",
     WORLD2_DB: "stubdb",
+    ...extraEnv,
   };
 
   let code = 0;
@@ -225,9 +234,11 @@ function runShipped(mode, { penBody = "echo stubbed-pen-ok\nexit 0", prior = nul
   }
   const pens = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
   const checkouts = existsSync(refreshLog) ? readFileSync(refreshLog, "utf8").trim().split("\n").filter(Boolean) : [];
+  const lines = (f) => (existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : []);
   const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  const asked = { holds: lines(holdsLog), shaOnly: lines(shaOnlyLog), argv: lines(argvLog) };
   rmSync(dir, { recursive: true, force: true });
-  return { code, pens, state, checkouts };
+  return { code, pens, state, checkouts, ...asked };
 }
 
 function bashAvailable() {
@@ -374,4 +385,86 @@ test("EXECUTED: a refused run carries the old ok_at; with none before it, it wri
   assert.equal(carried.state.pin, undefined, "a failed run says nothing about the pin");
   const fresh = runShipped("law", { penBody: refuse });
   assert.equal(fresh.state.ok_at, undefined, "a pen never healthy since this file began has no ok_at to show");
+});
+
+// ── POS-1522: THE UNCHANGED LAW IS LEFT ALONE ───────────────────────────────
+// The newest settlement moves twice a day and the unit fires 96 times. The pen
+// asks first (world2-refresh-clone.sh --sha-only, then law-ingest.mjs --holds),
+// and when the store already holds that law it refreshes no checkout and runs no
+// ingest. What is held here is the SHELL's side of that: which calls it makes, in
+// which order, and what the state file says. That the store's rows are untouched,
+// and what "holds" means, is test/law-skip-unchanged.test.mjs, on a real Postgres.
+const HELD = [
+  `echo "[law-ingest] UNCHANGED — the store already holds the law at ${LAW_SHA}: 3 rows (digest d), ingested 2026-12-10T18:54:09.000Z. Nothing derived, nothing rewritten."`,
+  `echo "  projection_heads['world-law'] = ${LAW_SHA}"`,
+  "exit 0",
+].join("\n");
+
+test("EXECUTED: a law the store already holds — no checkout refreshed, no ingest run, and the state reads ok and unchanged (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  const { code, pens, checkouts, holds, shaOnly, state } = runShipped("law", { holdsBody: HELD, prior: { at: OLD_OK, status: "ok", ok_at: OLD_OK } });
+  assert.equal(code, 0);
+  assert.deepEqual(shaOnly, ["world-blessed"], "the blessed commit is asked of origin, once");
+  assert.equal(holds.length, 1, "the store is asked once");
+  assert.match(holds[0], new RegExp(`^world2/tools/law-ingest\.mjs --holds ${LAW_SHA} --seal .*/state/ingest-law\.seal\.json$`),
+    "the question names the sha origin answered and the law pen's own seal, beside its state file");
+  assert.deepEqual(checkouts, [], "a held law refreshed a checkout nothing was going to read");
+  assert.deepEqual(pens, [], "a held law ran an ingest");
+  assert.equal(state.status, "ok", "a run that looked and found the newest settlement's law in place is a healthy run");
+  assert.deepEqual(state.law, { exit: 0, sha: LAW_SHA, unchanged: true }, "the state says it rewrote nothing, in a field of its own");
+  assert.deepEqual(state.pin, { state: "current", sha: LAW_SHA }, "held means the pin names this law, and the state says where it stands");
+  assert.ok(Date.parse(state.ok_at) > Date.parse(OLD_OK), "the heartbeat the roll-call reads moved: the pen ran and looked");
+  // (not the dash: `detail` goes through python's json.dumps, which a Windows locale spells differently)
+  assert.match(state.detail, /^law: \[law-ingest\] UNCHANGED .* the store already holds the law at 0{40}/);
+});
+
+test("EXECUTED: a law that is to be written — the question, then the full run exactly as before, with the seal handed to the pen (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  const { code, pens, checkouts, holds, shaOnly, argv, state } = runShipped("law", { penBody: movedPen });
+  assert.equal(code, 0);
+  assert.deepEqual(shaOnly, ["world-blessed"]);
+  assert.equal(holds.length, 1);
+  assert.deepEqual(checkouts, ["world-blessed"], "the checkout is refreshed for the run that reads it");
+  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs"]);
+  assert.match(argv[0], new RegExp(`^world2/tools/law-ingest\.mjs --law-repo .*/ingest-clones/world-blessed --sha ${LAW_SHA} --seal .*/state/ingest-law\.seal\.json$`),
+    "the ingest is handed the seal's path and no --force: it leaves the seal the next fire reads");
+  assert.equal(state.status, "ok");
+  assert.deepEqual(state.law, { exit: 0, sha: LAW_SHA }, "a run that ingested does not say unchanged");
+});
+
+test("EXECUTED: W2_LAW_FORCE=1 asks nothing and rewrites in full (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  const { code, pens, checkouts, holds, shaOnly, argv } = runShipped("law", { holdsBody: HELD, penBody: movedPen, extraEnv: { W2_LAW_FORCE: "1" } });
+  assert.equal(code, 0);
+  assert.deepEqual([shaOnly, holds], [[], []], "a forced run asked whether it could skip");
+  assert.deepEqual(checkouts, ["world-blessed"]);
+  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs"]);
+  assert.match(argv[0], / --seal \S+ --force$/, "the pen is told to write without asking its seal, and still leaves one");
+});
+
+test("EXECUTED: exit 0 without the pen's own UNCHANGED line is NOT held — the law is never held back on a guess (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  // A `node` that answers 0 to a question it did not understand (a wrapper, an alias, a pen that changed).
+  const { pens, checkouts, state } = runShipped("law", { holdsBody: "echo something-else\nexit 0", penBody: movedPen });
+  assert.deepEqual(checkouts, ["world-blessed"]);
+  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs"]);
+  assert.equal(state.law.unchanged, undefined);
+});
+
+test("EXECUTED: an origin that will not say which commit is blessed falls through to the full run (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  const { code, pens, checkouts, holds, state } = runShipped("law", { shaOnlyBody: "echo 'no settlement/S<n> tag' >&2\nexit 2", holdsBody: HELD, penBody: movedPen });
+  assert.equal(code, 0);
+  assert.deepEqual(holds, [], "the store was asked about a sha origin never gave");
+  assert.deepEqual(checkouts, ["world-blessed"], "the full run's own refresh is the one that says what is wrong with origin, as before");
+  assert.deepEqual(pens, ["world2/tools/law-ingest.mjs"]);
+  assert.equal(state.status, "ok");
+});
+
+test("EXECUTED: the ledger pen is never asked the law's question (POS-1522)", (t) => {
+  if (!bashAvailable()) { t.skip("bash is not on PATH here"); return; }
+  const { pens, holds, shaOnly, argv } = runShipped("stamps", { holdsBody: HELD });
+  assert.deepEqual([shaOnly, holds], [[], []]);
+  assert.deepEqual(pens, ["world2/tools/stamp-ingest.mjs"]);
+  assert.doesNotMatch(argv[0], /--seal|--force/, "the stamp pen was handed the law pen's seal");
 });

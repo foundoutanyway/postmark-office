@@ -22,9 +22,11 @@
 //     rebase, or clean one;
 //   · NEVER writes to that checkout, and never runs a git command that mutates
 //     it (the only git it runs is `rev-parse HEAD`, to check the caller's `--sha`);
-//   · keeps NO state between runs — every run is a full re-derivation of one sha,
-//     and re-running the same sha is a no-op by construction (DELETE then INSERT
-//     inside one transaction).
+//   · keeps NO state between runs — every run that writes is a full re-derivation
+//     of one sha, and re-running the same sha is a no-op by construction (DELETE
+//     then INSERT inside one transaction). The one thing a caller may hand it is
+//     a SEAL path (`--seal`, § THE SEAL below): the caller's file, as the checkout
+//     is the caller's, and never an input to a derivation.
 //
 // The caller supplies a fresh or pinned checkout and disposes of it. That is the
 // whole of the seam: if the checkout is wrong, the `--sha` guard refuses; if the
@@ -55,13 +57,25 @@
 //
 //   --dry-run   derive and print the row census; touch no database
 //   --json      machine-readable summary on stdout
+//   --seal <f>  leave an unchanged store alone (§ THE SEAL): when the store already
+//               holds exactly the rows this pen last wrote for this sha, with the
+//               pin on it, derive nothing and write nothing; after a write, leave
+//               the seal at <f>. Without it every run rewrites, as it always did.
+//   --force     with --seal: rewrite in full without asking the seal
+//
+//   node world2/tools/law-ingest.mjs --holds <sha> --seal <f>
+//               the same question with no checkout at all, for a caller that
+//               would rather not refresh one: exit 0 the store holds <sha>'s law
+//               (nothing to do) · 3 it is to be written · 1 could not ask
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { join, resolve, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
-import { actionEntriesOf } from "../../src/world-store.mjs";
+import { actionEntriesOf, OFFICE_ROOT } from "../../src/world-store.mjs";
+import { readReleaseStamp } from "../../src/release.mjs";
+import { FULL_RUN_HOURS, readSeal, writeSeal } from "./unchanged-seal.mjs";
 import { classNodeNameOf, dialsOfClassNode, extendsFromMarks, isSited, kindFieldOf, propertyParentId } from "../../src/world-grants.mjs"; // the kind rung (LOGOS v2, O1)
 
 export const LAW_REPO_KEY = "world-law"; // projection_heads.repo for this pen
@@ -577,7 +591,7 @@ export function ancestryIn(repo) {
   };
 }
 
-export async function writeLaw(client, { lawSha, rows, blessed = false, isAncestor = null }) {
+export async function writeLaw(client, { lawSha, rows, blessed = false, isAncestor = null, seal = false }) {
   await client.query("BEGIN");
   try {
     await client.query("DELETE FROM law_projection WHERE law_sha = $1", [lawSha]);
@@ -619,13 +633,121 @@ export async function writeLaw(client, { lawSha, rows, blessed = false, isAncest
        ON CONFLICT (repo) DO UPDATE SET sha = EXCLUDED.sha, ingested_at = EXCLUDED.ingested_at`,
       [LAW_REPO_KEY, lawSha]);
 
+    // THE SEAL (§ THE SEAL, below): the store's own count and digest of the rows
+    // just written, asked INSIDE this transaction so they describe exactly what
+    // this pen wrote and nothing a later hand did. Behind a savepoint: a store
+    // that will not answer the question costs the seal, never the law.
+    let sealed = null;
+    if (seal) {
+      await client.query("SAVEPOINT seal");
+      try { sealed = (await client.query(LAW_SEAL_SQL, [lawSha])).rows[0]; await client.query("RELEASE SAVEPOINT seal"); }
+      catch { await client.query("ROLLBACK TO SAVEPOINT seal"); }
+    }
+
     await client.query("COMMIT");
-    return { pin: "moved", why: verdict.why };
+    return { pin: "moved", why: verdict.why, ...(sealed ? { seal: sealed } : {}) };
   } catch (e) {
     await client.query("ROLLBACK");
     throw e;
   }
 }
+
+// ── THE SEAL: an unchanged law is left alone ─────────────────────────────────
+//
+// The law unit fires every fifteen minutes and its input, the newest settlement,
+// moves twice a day. Until the Clocks campaign (POS-1522) every fire refreshed
+// the checkout, parsed every mark and rewrote every row of a law that was already
+// in the store: a no-op in outcome, a full rewrite in work. With `--seal` a run
+// first asks whether the store ALREADY HOLDS this law, and if it does, stops
+// before the derive (world2/tools/unchanged-seal.mjs carries the doctrine).
+//
+// "HOLDS" IS ALL OF THESE, and each is what a rewrite would have left:
+//   · the seal names THIS law sha, and was left by THIS office commit. The rows
+//     are a function of the checkout at the sha and of this office's deriver
+//     (`actionEntriesOf`, `dialsOfClassNode`, this file), so a new release
+//     re-derives once, as the hydrator's key carries the office sha;
+//   · projection_heads['world-law'] names this sha. The pin is this pen's to
+//     move, and a pin that is unset, behind or HELD is never "unchanged": the
+//     run goes on to writeLaw, which moves it or says why it did not;
+//   · law_projection's rows for this sha are, by count and digest, the rows the
+//     sealed write left. A row deleted, added or edited since is a different
+//     digest, so a damaged projection is rewritten on the next fire, as it
+//     always was ("the red-proof restores itself by running again");
+//   · the pin's `ingested_at` is younger than FULL_RUN_HOURS. Past that the
+//     law is derived and written in full whatever the seal says.
+//
+// WHAT A HELD RUN LEAVES ALONE: every law_projection row, and the pin row whole.
+// `ingested_at` means "ingested at" on both tables and does not move on a run
+// that ingested nothing; that a held run LOOKED is the caller's to record (the
+// law unit's state file stamps `at` and `ok_at` on it, deploy/world2-ingest.sh).
+//
+// NEVER asked on a `--blessed` run (it writes rows beside the pin and seals
+// nothing), and never the reason a run fails: `heldNow` answers "not held" for
+// every question it could not ask.
+
+/** The store's count and digest of one law sha's rows: content only, in one fixed order. */
+export const LAW_SEAL_SQL = `
+  SELECT count(*)::int AS rows,
+         md5(coalesce(string_agg(md5(jsonb_build_array(kind, path, key, data)::text), ''
+                                 ORDER BY kind COLLATE "C", key COLLATE "C"), '')) AS digest
+    FROM law_projection WHERE law_sha = $1`;
+
+/**
+ * The office commit whose code this pen is: the checkout's HEAD, else the release
+ * train's receipt, as world-hydrate.mjs resolves `as_of_office`. Null when the
+ * office can name neither, and then nothing is ever held.
+ */
+export function officeSha(root = OFFICE_ROOT) {
+  try {
+    const [top, head] = execFileSync("git", ["-C", root, "rev-parse", "--show-toplevel", "HEAD"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
+    if (resolve(top).toLowerCase() === resolve(root).toLowerCase()) return head;
+  } catch { /* not a checkout of its own: the receipt is asked next */ }
+  const stamp = readReleaseStamp(root);
+  return stamp.deployed ? stamp.sha : null;
+}
+
+/**
+ * Does the store already hold the law at `lawSha`, exactly as this pen's sealed
+ * write left it? One read-only statement, so the pin and the rows are read at
+ * one instant and no lock a writer would wait on is taken.
+ * → `{ held: true, rows, digest, ingested_at }` or `{ held: false, why }`.
+ */
+export async function lawHeld(client, { lawSha, seal, derivedBy, maxAgeHours = FULL_RUN_HOURS }) {
+  const no = (why) => ({ held: false, why });
+  if (!seal) return no("there is no seal, so nothing says which rows this pen last wrote");
+  if (seal.law_sha !== lawSha) return no(`the seal is for the law at ${String(seal.law_sha).slice(0, 12)}, not ${lawSha.slice(0, 12)}`);
+  if (!derivedBy) return no("this office cannot name its own commit (not a checkout, no release.json), so it cannot say the seal's deriver was this one");
+  if (seal.derived_by !== derivedBy) return no(`the seal was left by office ${String(seal.derived_by).slice(0, 12)} and this is office ${derivedBy.slice(0, 12)}, whose deriver may read the same law differently`);
+  const { rows: [now] } = await client.query(
+    `SELECT s.rows, s.digest, h.sha, h.ingested_at, h.ingested_at < now() - $2::int * interval '1 hour' AS due
+       FROM (${LAW_SEAL_SQL}) s LEFT JOIN projection_heads h ON h.repo = $3`, [lawSha, maxAgeHours, LAW_REPO_KEY]);
+  if (now.sha !== lawSha) return no(now.sha ? `the clearing's pin stands at ${now.sha.slice(0, 12)}, not at this law` : "there is no world-law pin yet");
+  if (now.rows !== seal.rows || now.digest !== seal.digest) {
+    return no(`law_projection holds ${now.rows} rows (digest ${now.digest}) for this law and the sealed write left ${seal.rows} (digest ${seal.digest})`);
+  }
+  if (now.due) return no(`the last full write was ${new Date(now.ingested_at).toISOString()}, more than ${maxAgeHours} hours ago`);
+  return { held: true, rows: now.rows, digest: now.digest, ingested_at: new Date(now.ingested_at).toISOString() };
+}
+
+/** `lawHeld` on a connection of its own. A question that could not be asked is "not held". */
+async function heldNow(lawSha, sealPath) {
+  try {
+    const { default: pg } = await import("pg");
+    const client = new pg.Client();               // PGHOST/PGDATABASE/PGUSER/PGPASSWORD
+    await client.connect();
+    try { return await lawHeld(client, { lawSha, seal: readSeal(sealPath), derivedBy: officeSha() }); }
+    finally { await client.end(); }
+  } catch (e) {
+    return { held: false, why: `the store could not be asked (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})` };
+  }
+}
+
+// What a held run says. The second line is the one deploy/world2-ingest.sh reads
+// the pin from, and it is true: a held law is one whose pin names it.
+const unchangedLines = (lawSha, v) =>
+  `[law-ingest] UNCHANGED — the store already holds the law at ${lawSha}: ${v.rows} rows (digest ${v.digest}), ingested ${v.ingested_at}. Nothing derived, nothing rewritten.\n` +
+  `  projection_heads['${LAW_REPO_KEY}'] = ${lawSha}`;
 
 export const censusOf = (rows) => {
   const c = {};
@@ -641,11 +763,33 @@ const flag = (name) => process.argv.includes(name);
 async function main() {
   const lawRepo = argOf("--law-repo");
   const declared = argOf("--sha");
+  const sealPath = argOf("--seal");
+  const holds = argOf("--holds");
+  // `--holds <sha>`: the seal's question alone, before any checkout exists (§ THE SEAL).
+  if (holds && sealPath) {
+    const v = await heldNow(holds, sealPath);
+    if (v.held) { console.log(flag("--json") ? JSON.stringify({ repo: LAW_REPO_KEY, law_sha: holds, unchanged: true, ...v }, null, 2) : unchangedLines(holds, v)); return; }
+    console.error(`[law-ingest] the law at ${holds} is to be written: ${v.why}`);
+    process.exitCode = 3;
+    return;
+  }
   if (!lawRepo || !declared) {
-    console.error("usage: law-ingest.mjs --law-repo <checkout> --sha <law_sha> [--blessed] [--dry-run] [--json]");
+    console.error("usage: law-ingest.mjs --law-repo <checkout> --sha <law_sha> [--blessed] [--dry-run] [--json] [--seal <file> [--force]]\n" +
+      "       law-ingest.mjs --holds <law_sha> --seal <file>");
     process.exit(2);
   }
   const lawSha = assertSha(lawRepo, declared);
+  // A sealed run asks first, and stops here when the store already holds this law:
+  // before the derive, which is most of what a run costs (§ THE SEAL).
+  const sealing = Boolean(sealPath) && !flag("--blessed");
+  if (sealing && !flag("--dry-run")) {
+    if (flag("--force")) console.error("[law-ingest] --force: writing in full without asking the seal");
+    else {
+      const v = await heldNow(lawSha, sealPath);
+      if (v.held) { console.log(flag("--json") ? JSON.stringify({ repo: LAW_REPO_KEY, law_sha: lawSha, unchanged: true, ...v }, null, 2) : unchangedLines(lawSha, v)); return; }
+      console.error(`[law-ingest] writing in full: ${v.why}`);
+    }
+  }
   const { rows, lossy, lossyChecked } = await deriveLaw({ lawRepo });
   if (!lossyChecked) console.error(LAW_LOSSY_NOT_CHECKED);
   const refusal = lossyRefusal(lawSha, lossy);
@@ -671,8 +815,17 @@ async function main() {
   await client.connect();
   const isAncestor = ancestryIn(lawRepo);
   let wrote;
-  try { wrote = await writeLaw(client, { lawSha, rows, blessed, isAncestor }); }
+  try { wrote = await writeLaw(client, { lawSha, rows, blessed, isAncestor, seal: sealing }); }
   finally { await client.end(); }
+  // The seal is left only for a write that moved the pin onto this law, by an
+  // office that can name itself. Any other outcome leaves the old seal, which no
+  // longer matches, so the next run writes in full again. A seal that cannot be
+  // written is said and never fails a run whose law is already in the store.
+  const derivedBy = sealing ? officeSha() : null;
+  if (wrote?.seal && derivedBy) {
+    try { writeSeal(sealPath, { law_sha: lawSha, derived_by: derivedBy, ...wrote.seal, sealed_at: new Date().toISOString() }); }
+    catch (e) { console.error(`[law-ingest] the seal was NOT left at ${sealPath} (${e?.code ?? e?.message ?? e}); the next run writes in full again`); }
+  }
   if (wrote?.pin === "held") {
     console.error(`[law-ingest] PIN HELD — projection_heads['${LAW_REPO_KEY}'] stays at ${wrote.current}: ${wrote.why}`);
     summary.pin = "held"; summary.pin_at = wrote.current;

@@ -538,10 +538,12 @@ store_as_of() {
 #    KILL, so this is the harder stop of the two.) What a stopped ingest leaves:
 #    the STORE at a commit it finished, never between two, because each sha it
 #    ingests is one transaction. Its CLONE can be left mid-checkout, or after a
-#    KILL with git's index.lock in it; the next run of the ingest, from any
-#    caller, takes that over (a forced checkout, and the stale lock removed
-#    under the ingest's own lock: deploy/town-index-ingest.sh) and goes on from
-#    the store's head.
+#    KILL with one of git's lock files in it. The next run of the ingest, from
+#    any caller, takes over the two commonest of those (a half-moved checkout,
+#    by a forced one; a stale index.lock, removed under the ingest's own lock:
+#    deploy/town-index-ingest.sh) and goes on from the store's head. A KILL that
+#    leaves .git/HEAD.lock or a ref's lock is NOT taken over: every ingest then
+#    fails, by name in its state file, until someone removes that lock by hand.
 #  * Start an ingest it may not have time to finish. Near the end of a long run
 #    the survey after the last pass is all that stands before the unit's kill,
 #    so when the run has less of its time budget left than the bound and the
@@ -562,6 +564,7 @@ level_index() {
     return 0
   fi
   local left=$(( MAX_MINUTES * 60 - ( $(date -u +%s) - RUN_START ) ))
+  [ "$left" -ge 0 ] || left=0   # a run already past its budget has none left, not a negative amount
   if [ "$left" -lt $(( LEVEL_INDEX_SECS + 10 )) ]; then
     say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: ${left}s of this run's $MAX_MINUTES-minute budget are left, less than the ingest's bound (${LEVEL_INDEX_SECS}s, and 10 to stop it) — surveying with the index as it stands; the next tick levels it"
     return 0

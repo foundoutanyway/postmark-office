@@ -175,6 +175,11 @@ test("NEAR THE END OF THE RUN'S TIME BUDGET: no ingest is started, one line says
   // a run already past its budget (the survey after an overlong pass): the same road, never a negative wait
   const over = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", RUN_START: withLeft(-60) } });
   assert.deepEqual([over.status, ingests(), over.key], [0, 0, keyBefore(TOWN_A, BEHIND)]);
+  assert.match(indexSaid(over)[0], /not brought level: 0s of this run's 40-minute budget are left/, "a run past its budget has none left: the line never prints a negative number of seconds");
+  // THE TEN SECONDS ARE PART OF THE BOUND: with the bound itself left, and not the ten more it takes to stop a hung ingest, none is started
+  const margin = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", RUN_START: withLeft(129) } });   // 120 < 129 < 130
+  assert.deepEqual([margin.status, ingests(), margin.key], [0, 0, keyBefore(TOWN_A, BEHIND)], "the bound alone is not room enough");
+  assert.match(indexSaid(margin)[0], /not brought level: 1[0-2]\ds of this run's 40-minute budget are left/);
   // the control: with room for it (130 s or more left), the ingest runs
   const room = await runSurvey({ api: office.api, dir: fresh(), vars: { LEVEL_INDEX: "1", RUN_START: withLeft(600) } });
   assert.deepEqual([room.status, ingests(), room.key], [0, 1, keyBefore(TOWN_A, TOWN_A)], "ten minutes left: levelled as usual");

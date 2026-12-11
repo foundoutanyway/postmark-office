@@ -101,13 +101,19 @@ fi
 # ── A CLONE A STOPPED RUN LEFT HALF-MOVED (POS-1522) ─────────────────────────
 # A run can be stopped while git is moving the checkout: its unit's limit, and
 # since POS-1522 the site refresh's own bound on the run it starts (120 s, then
-# KILL). Two things can be left behind, and each used to stop every later run,
-# from every caller, until someone repaired the clone by hand:
+# KILL). Two of the things that can be left behind are handled here; each used
+# to stop every later run, from every caller, until someone repaired the clone
+# by hand:
 #   · HEAD and the index at the old commit with some files already the new
 #     one's, which a plain `git checkout` refuses ("your local changes would be
 #     overwritten"). run() below now checks out with --force.
 #   · after a KILL, git's own .git/index.lock, which stops every git command
 #     that writes the index. It is removed here.
+# NOT HANDLED, and still a hand repair: a KILL that lands in the narrower moment
+# when git holds .git/HEAD.lock (the checkout) or a ref's own lock, such as
+# refs/remotes/origin/main.lock (the fetch). git clears its locks itself on a
+# TERM, so these need the KILL. Nothing here removes them: the run then fails
+# as it did before, by name in its state file, until someone deletes the lock.
 # REMOVING THE LOCK IS SAFE ONLY BECAUSE OF WHERE THIS LINE IS. This run holds
 # $LOCK, every run takes it before its first git step, and the clone is this
 # script's alone (the header): so no other ingest is in the clone, and an

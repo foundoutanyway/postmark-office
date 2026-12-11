@@ -103,6 +103,17 @@
 # look; an index that advances during a build is one more moved input for the
 # convergence loop below, inside its same pass and time budgets.
 #
+# THE INDEX CAN BE BROUGHT LEVEL FIRST (POS-1522, off by default). With
+# SITE_REFRESH_LEVEL_INDEX=1 a survey that finds the index behind the town runs
+# the town-index ingest itself, bounded, before it makes the key (level_index()),
+# so one commit is one pass and no pass bakes new town files beside old office
+# rows. The `index:` term stays in the key: level, it is the town's sha; when the
+# ingest cannot run or fails, it is what it was before. The switch alone is not
+# enough on the box: the ingest needs the law pen's password, which this unit
+# does not carry (postmark-site-refresh.service loads no credential and its env
+# file holds none). Without it the ingest exits 2, level_index() says so in one
+# line, and every pass is the old one.
+#
 # Site main is in the key for the transition: while sync-atlas.yml is still
 # enabled it commits every 30 minutes, so main moves every tick and the quiet
 # path will rarely fire. That is correct — it means this timer keeps pace with
@@ -135,7 +146,8 @@
 # Env (unit): SITE_REFRESH_ROOT, SITE_WEBROOT, SITE_REMOTE, TOWN_REMOTE,
 #             WORLD_REMOTE, WORLD_PACKAGE, POSTMARK_API, SITE_REFRESH_REPORT,
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
-#             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional).
+#             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
+#             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS.
 # Cwd: irrelevant — every path is absolute.
 # Exit: 0 published / quiet / stood down behind the lock · 1 the build failed
 #       · 143 stopped by the unit's TERM (the board says so first).
@@ -296,6 +308,14 @@ RELEASES="$ROOT/releases"
 STATE="$ROOT/state.json"
 MANIFESTS="$ROOT/manifests" # one incremental-build manifest per release, named for it; never inside the served tree
 LOCK="$ROOT/refresh.lock"
+# THE INDEX BROUGHT LEVEL BEFORE THE KEY IS MADE (POS-1522; level_index() below says what for and what it must never do).
+# OFF unless SITE_REFRESH_LEVEL_INDEX=1: unset, survey() never calls it, and the script and its key are what they were.
+# The ingest is the office tree's own, beside this script, the one file the town-index timer and the ferry run; the
+# path is a variable only so the falsifiers can stand a stub in its place. The bound is in seconds, and level_index()
+# says why it is 120.
+LEVEL_INDEX="${SITE_REFRESH_LEVEL_INDEX:-0}"
+LEVEL_INDEX_SECS="${SITE_REFRESH_LEVEL_INDEX_SECS:-120}"
+INDEX_INGEST="${SITE_REFRESH_INDEX_INGEST:-$SELF_DIR/town-index-ingest.sh}"
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
@@ -411,6 +431,74 @@ index_as_of() {
   return 0
 }
 
+# ── the index brought level with the town, before the key is made (POS-1522) ─
+# WHAT IT IS FOR. The index keeps its own clock (:05, :20, :35, :50), so a survey
+# often finds the town a commit or more ahead of it. That pass then bakes the new
+# town files beside the office's old rows, and when the index catches up the key
+# moves a second time and the same commit is built again. The ferry never has
+# this at a crossing: it runs the ingest itself, between the delivery and the
+# mint (deploy/ferry-crossing.sh). This does the same thing here, with the same
+# file, so the pass that follows reads one town: `index:` in the key then equals
+# the town's sha and moves exactly when the town does.
+#
+# ONLY WHEN IT IS BEHIND, AND ONLY WHEN THAT CAN BE TOLD. It runs when the office
+# stated a version and that version is not the town sha just fetched. An office
+# that states none (down, restarting, older than the header) cannot say whether
+# the ingest helped either, so nothing is run and the survey is the old one.
+#
+# WHAT IT MUST NEVER DO.
+#  * Fail the run. A missing ingest, a refusal, a timeout and an office that
+#    stops answering are each one line here and the survey goes on with the
+#    index as it stands, which is what every pass did before this existed.
+#  * Print what the ingest prints. The ingest's own lines can carry a tool's
+#    stderr; this unit's journal gets the exit code and nothing else, and the
+#    reason stays where the ingest writes it ($WORLD2_STATE_DIR/town-index.json).
+#  * Wait without a bound. The ingest waits up to 300 s for its own lock
+#    (.town-index.lock, shared with the timer's run and the ferry's) and its unit
+#    allows it 600 s. A run here has 5 minutes between its own budget
+#    (SITE_REFRESH_MAX_MINUTES, 40) and the unit's kill (45), and the survey
+#    after the last pass is not counted against the budget, so the bound is 120 s:
+#    under half of that slack, with the rest left for a pass that ran long. At
+#    the bound the ingest is stopped (TERM, then KILL 10 s later) exactly as its
+#    own unit would stop it. Each sha it ingests is one transaction, so a stopped
+#    ingest leaves the index at a commit it finished, never between two, and
+#    the next run of it, from any caller, goes on from that head.
+#  * Take the town's lock, or touch the office's town clone. The ingest has its
+#    own clone and its own lock, and this holds only refresh.lock.
+#
+# ONE STEP PAST. The ingest fetches the town for itself, so a commit that landed
+# between this survey's fetch and its own leaves the index ahead of TOWN_SHA.
+# The town is then fetched once more, so the pair is level again; if it still
+# is not, the survey carries both as read and says so.
+level_index() {
+  [ -n "$INDEX_AS_OF" ] && [ "$INDEX_AS_OF" != "$TOWN_SHA" ] || return 0
+  local was="$INDEX_AS_OF" rc=0 after
+  if [ ! -f "$INDEX_INGEST" ] || ! command -v timeout >/dev/null 2>&1; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: no ingest at $INDEX_INGEST, or no timeout on PATH — surveying with the index as it stands"
+    return 0
+  fi
+  timeout -k 10 "$LEVEL_INDEX_SECS" bash "$INDEX_INGEST" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: the ingest exited $rc (124 or 137 is the ${LEVEL_INDEX_SECS}s bound; its own reason is in its state file) — surveying with the index as it stands"
+    return 0
+  fi
+  after="$(index_as_of)"
+  if [ -z "$after" ]; then
+    say "index: the ingest ran, and the office did not state a version after it — surveying with the one read before ($(echo "$was" | cut -c1-8))"
+    return 0
+  fi
+  INDEX_AS_OF="$after"
+  if [ "$INDEX_AS_OF" != "$TOWN_SHA" ] && git -C "$TOWN" fetch -q --prune origin 2>/dev/null; then
+    TOWN_SHA="$(git -C "$TOWN" rev-parse origin/main 2>/dev/null || printf '%s' "$TOWN_SHA")"
+  fi
+  if [ "$INDEX_AS_OF" = "$TOWN_SHA" ]; then
+    say "index: brought level with the town ($(echo "$was" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8))"
+  else
+    say "index: the ingest ran and the index is at $(echo "$INDEX_AS_OF" | cut -c1-8), the town at $(echo "$TOWN_SHA" | cut -c1-8) — surveying with both as read"
+  fi
+  return 0
+}
+
 # ── what the world looks like right now ─────────────────────────────────────
 survey() {
   git -C "$TOWN" fetch -q --prune origin
@@ -434,6 +522,8 @@ survey() {
   # reads the SAME version stays quiet instead of rebuilding twice for one blip. It never claims a version it did not read: the STAMP gets INDEX_AS_OF, which is
   # empty when unknown (build_once), and a script that has never read one (an office without the header) keeps the old key byte for byte.
   INDEX_AS_OF="$(index_as_of)"
+  # POS-1522: with the switch on, an index behind the town is brought level here, before the key is made (level_index, above); off, nothing is called.
+  [ "$LEVEL_INDEX" != 1 ] || level_index
   [ -z "$INDEX_AS_OF" ] || INDEX_KEYED="$INDEX_AS_OF"
   KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${INDEX_KEYED:+ index:$INDEX_KEYED}"
 }

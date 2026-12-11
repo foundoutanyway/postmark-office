@@ -630,6 +630,103 @@ check "that pass's stamp is the version it surveyed, not the newer one the build
 run POSTMARK_API="$OFFICE"
 echo "$OUT" | grep -q "pass 1 —" && ok "and the next tick takes the remainder (the advance that was left over)" || bad "the leftover advance was lost: $OUT"
 check "stamped with the newer version" "$(stampv)" "idxE0000000000000000000000000000000000000"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522 · THE INDEX IS BROUGHT LEVEL BEFORE THE KEY IS MADE, BEHIND SITE_REFRESH_LEVEL_INDEX
+#
+# The index keeps its own clock, so a survey often finds the town a commit ahead of it: that pass bakes new town files beside the office's old rows, and when the index
+# catches up the key moves again and the same commit is built twice (§ 17 reproduces it with the switch off). Switched on, the survey runs the town-index ingest itself
+# first, bounded. THE STAND-IN INGEST below is what the real one is to this script: a file it runs, which leaves the office's index at the town's head. It counts its
+# runs in $SANDBOX/ingest-calls, refuses while $SANDBOX/ingest-fails exists, hangs while $SANDBOX/ingest-hangs exists, and prints a line that must never reach the log.
+
+cat > "$SANDBOX/stub-ingest.sh" <<EOF
+#!/usr/bin/env bash
+echo ran >> "$SANDBOX/ingest-calls"
+echo "THE-INGEST-SAID-THIS"; echo "THE-INGEST-SAID-THIS" >&2
+[ ! -f "$SANDBOX/ingest-fails" ] || exit 1
+[ ! -f "$SANDBOX/ingest-hangs" ] || exec sleep 60
+git -C "$TOWN_SRC" rev-parse HEAD | tr -d '\n' > "$SANDBOX/index-as-of"
+EOF
+ingests() { if [ -f "$SANDBOX/ingest-calls" ]; then wc -l < "$SANDBOX/ingest-calls" | tr -d ' '; else echo 0; fi; }
+townhead() { git -C "$TOWN_SRC" rev-parse HEAD; }
+# The key as the script made it before POS-1522, from the sandbox's own inputs: five terms, the last the index version named.
+oldkey() { # index-version
+  local tag; tag="$(git -C "$SITE_SRC" tag -l 'release/*' --sort=-creatordate | head -1)"
+  printf 'town:%s site:%s tag:%s@%s world:%s index:%s' "$(townhead)" "$(git -C "$SITE_SRC" rev-parse main)" "$tag" \
+    "$(git -C "$SITE_SRC" rev-parse "refs/tags/$tag^{commit}")" "$(git ls-remote "$WORLD_SRC" 'refs/tags/settlement/*' | sha1sum | cut -d' ' -f1)" "$1"
+}
+LEVEL=(SITE_REFRESH_LEVEL_INDEX=1 SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh")
+STALE="idxE0000000000000000000000000000000000000"
+
+head_ "16 · SWITCH OFF: the index behind the town, no ingest is run, and the key is the old key byte for byte"
+echo "crossing 14" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the town moves and the index has not caught up"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh"
+check "exit 0" "$RC" "0"
+check "the ingest was not run (the switch is unset)" "$(ingests)" "0"
+check "THE KEY IS THE OLD KEY, byte for byte: the town's new sha beside the index's old version" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+echo "$OUT" | grep -q "\[site-refresh\] index:" && bad "the survey said something about levelling with the switch off: $OUT" || ok "and the survey says nothing new"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_LEVEL_INDEX=0 SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh"
+check "SITE_REFRESH_LEVEL_INDEX=0 is off too: no ingest" "$(ingests)" "0"
+
+head_ "17 · SWITCH ON, INDEX BEHIND: the ingest runs once, the key's index term is the town's sha, and one commit is one pass"
+# THE DEFECT FIRST, with the switch off: one commit, two builds (the pass that surveyed ahead of the index, then the one the catch-up starts).
+echo "crossing 15" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "one commit, switch off"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switch off: the commit is built against the index's old version" || bad "no build: $OUT"
+setindex "$(townhead)"                      # the index's own timer catches up, and nothing else moves
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switch off: the SAME commit is built a second time when the index catches up (the defect, reproduced)" || bad "the catch-up did not rebuild, so this is not the defect: $OUT"
+# THE POINT, with the switch on: the same shape, one build.
+echo "crossing 16" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "one commit, switch on"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "exit 0" "$RC" "0"
+check "the ingest ran ONCE (the survey after the pass found the index level and ran none)" "$(ingests)" "1"
+echo "$OUT" | grep -q "index: brought level with the town" && ok "one line says the index was brought level" || bad "no levelling line: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the commit is built" || bad "no build: $OUT"
+echo "$OUT" | grep -q "pass 2 —" && bad "a second pass ran for one commit" || ok "in one pass"
+echo "$OUT" | grep -q "converged: nothing moved during the build" && ok "and the run converged" || bad "no convergence line: $OUT"
+check "THE KEY'S INDEX TERM IS THE TOWN'S SHA" "$(jget "$ROOT/state.json" key)" "$(oldkey "$(townhead)")"
+check "and the stamp names the version the pass read after the ingest" "$(stampv)" "$(townhead)"
+echo "$OUT" | grep -q "THE-INGEST-SAID-THIS" && bad "the ingest's own output reached the refresh's log: $OUT" || ok "the ingest's own output never reaches the log"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+echo "$OUT" | grep -q "pass 1 —" && bad "the next tick rebuilt the same commit" || ok "and the next tick is quiet: one commit, one pass"
+
+head_ "18 · SWITCH ON AND THE INGEST FAILS, RUNS PAST ITS BOUND, OR IS MISSING: the old key, a line saying so, and the run goes on"
+rm -f "$SANDBOX/ingest-calls"; STALE="$(townhead)"
+echo "crossing 17" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the ingest refuses"
+touch "$SANDBOX/ingest-fails"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "a failed ingest: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "not brought level: the ingest exited 1" && ok "and it says the ingest failed, with its exit code" || bad "no failure line: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the pass runs as it always did" || bad "no build: $OUT"
+check "on the OLD key: the town's new sha beside the index's old version" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+echo "$OUT" | grep -q "THE-INGEST-SAID-THIS" && bad "a failed ingest's output reached the log: $OUT" || ok "a failed ingest's output stays out of the log too"
+rm -f "$SANDBOX/ingest-fails"; touch "$SANDBOX/ingest-hangs"
+echo "crossing 18" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the ingest hangs"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}" SITE_REFRESH_LEVEL_INDEX_SECS=1
+check "an ingest stopped at its bound: exit 0" "$RC" "0"
+echo "$OUT" | grep -Eq "not brought level: the ingest exited (124|137)" && ok "and it says the ingest was stopped at the bound" || bad "no bound line: $OUT"
+check "on the old key" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+rm -f "$SANDBOX/ingest-hangs"
+echo "crossing 19" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "no ingest on this box"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_LEVEL_INDEX=1 SITE_REFRESH_INDEX_INGEST="$SANDBOX/no-such-ingest.sh"
+check "no ingest at that path: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "not brought level: no ingest at" && ok "and it names the missing ingest" || bad "no missing-ingest line: $OUT"
+check "on the old key" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+
+head_ "19 · SWITCH ON, INDEX ALREADY LEVEL: no ingest is run"
+rm -f "$SANDBOX/ingest-calls"
+setindex "$(townhead)"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"       # the index term moved (it caught up), so this builds; what matters is that nothing was ingested
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "two ticks with the index level: the ingest was never run" "$(ingests)" "0"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "and the second is quiet" || bad "no quiet line: $OUT"
 kill "$MOCK_PID" 2>/dev/null || true
 
 # ═══════════════════════════════════════════════════════════════════════════

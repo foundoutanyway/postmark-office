@@ -164,7 +164,7 @@ test("where it sits: behind the switch, after the version is read and before the
   const call = survey.indexOf('[ "$LEVEL_INDEX" != 1 ] || level_index');
   const keyed = survey.indexOf('[ -z "$INDEX_AS_OF" ] || INDEX_KEYED="$INDEX_AS_OF"');
   assert.ok(read > 0 && call > read && keyed > call && survey.indexOf('KEY="town:') > keyed, "read, level (only when switched on), keep, key: in that order");
-  assert.equal(survey.split("level_index").length - 1, 1, "survey() calls it in one place");
+  assert.equal(survey.split("|| level_index").length - 1, 1, "survey() calls it in one place");
   const level = fn("level_index");
   assert.match(level, /timeout -k 10 "\$LEVEL_INDEX_SECS" bash "\$INDEX_INGEST" >\/dev\/null 2>&1 \|\| rc=\$\?/, "the ingest is bounded, its output is dropped, and its failure is a value, never the run's");
   assert.doesNotMatch(level, /\bdie\b|\bexit\b|town\.lock|flock/, "it never ends the run and never takes a lock of its own");

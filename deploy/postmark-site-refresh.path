@@ -1,0 +1,66 @@
+[Unit]
+Description=Postmark site refresh, started when something on the box says "survey now" (a poke), beside its timer
+# NOT INSTALLED, and installed by nothing automatic. A PROPOSAL (POS-1522, the Clocks
+# campaign's slice 1e): a unit that starts another unit is a change to how the live
+# box is run, and that is the founder's and Wright's. Repo copy only, until one of
+# them installs it by hand. The whole argument, and every rule a poke lives by, is in
+# the header of the script this starts:
+#   /srv/postmark-office/deploy/site-refresh.sh  § THE TRIGGER
+#
+# WHAT INSTALLING IT DOES. The refresh's timer (postmark-site-refresh.timer, :10 and
+# :40) is untouched and stays the floor. This unit adds a second way the same service
+# is started: while the directory below holds any file, systemd starts
+# postmark-site-refresh.service. The things on the box that move one of the refresh's
+# key inputs leave an empty file there the moment they do (the office's pen and its
+# baked acts, the town-index ingest, the keeping tick's settlements step), each only
+# once SITE_REFRESH_POKE_DIR names this directory in its own environment. The script
+# removes the files at the top of its survey, so the directory is empty again while
+# the run goes on, and a poke left during the run starts exactly one more when it
+# ends. A poke carries nothing: the survey reads the same inputs it always read.
+#
+# IT STARTS THE TIMER'S OWN SERVICE, never a second one. One unit cannot run twice,
+# so a poke that arrives mid-run waits for the run to end (that is what
+# DirectoryNotEmpty= does: the condition is looked at again when the service goes
+# inactive). Two services over one lock would have the second stand down and be
+# started again, at once, for as long as the first ran.
+#
+# WHAT INSTALLING IT DOES NOT DO ON ITS OWN. Nothing, until the service is told where
+# the pokes are (deploy/postmark-site-refresh.service-dropin-trigger.conf) and at
+# least one emitter is too (one line in /etc/postmark-office.env). With the path unit
+# enabled and nobody writing pokes, it watches an empty directory.
+#
+# THE DIRECTORY, AND WHY THERE. /srv/postmark-office/refresh-poke: the one place every
+# emitter's unit and this one see as the same directory and can write. The office
+# (postmark-office.service) and the ferry, which runs the ingest
+# (postmark-ferry.service), are both ProtectSystem=strict with
+# ReadWritePaths=/srv/postmark-office and a private /tmp, so a poke in /tmp or under
+# /srv/postmark-site-refresh would be a file they cannot make, or one only they can
+# see (the ferry's first crossing under its own unit stopped on exactly that, a
+# private /tmp, POS-1529). The keeping tick, the index timer's own ingest and the
+# refresh run as meepo with no sandbox and reach it too. It is a top-level folder of
+# the office tree that no release carries, so a deploy's rsync leaves it alone, like
+# town-clone/ and crossing-snapshot/ beside it. It is made once by hand, owned by
+# meepo, and never by a script: no directory is the trigger switched off.
+#
+# IF A POKE COULD NOT BE REMOVED, the service would be started again and again. The
+# script says so by name on every such start, and systemd's own limit on how often a
+# unit may be started is what ends it: this path unit fails (and says "start-limit"
+# or "trigger-limit" in its status) and stops watching, the service is startable
+# again ten seconds later, and the timer goes on as the floor. So the thing that
+# breaks is the trigger, never the refresh. `systemctl status
+# postmark-site-refresh.path` reads "failed" until someone restarts it.
+
+[Path]
+DirectoryNotEmpty=/srv/postmark-office/refresh-poke
+Unit=postmark-site-refresh.service
+# Never made by systemd (it would be root's): see THE DIRECTORY above.
+MakeDirectory=no
+# The backstop named above, stated rather than left to the manager's default (200 in
+# 2 s): forty starts in ten seconds is far past anything the emitters can do (a pen
+# commit takes about two seconds; a held start is over in a blink), and a poke that
+# cannot be removed passes it within the ten.
+TriggerLimitIntervalSec=10s
+TriggerLimitBurst=40
+
+[Install]
+WantedBy=paths.target

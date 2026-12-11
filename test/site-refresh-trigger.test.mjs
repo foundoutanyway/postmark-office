@@ -1,0 +1,278 @@
+// site-refresh-trigger.test.mjs — POS-1522, slice 1e: the box can say "survey now" to the site refresh, beside the timer.
+//
+// THE INSTANCE. The refresh surveys at :10 and :40. A change that lands at :41 waits twenty-nine minutes to be looked at, though every thing that can move the
+// refresh's key lives on this box and knows the moment it moved. So each of them may leave an empty file, a POKE, in one directory (SITE_REFRESH_POKE_DIR), and a
+// path unit starts the refresh's own service while the directory is not empty. A poke carries nothing: the survey reads the same six inputs and decides from them.
+//
+// WHAT THIS HOLDS, on the shipped text of deploy/site-refresh.sh run under bash (test/helpers/site-refresh-survey.mjs), with a stand-in for the path unit that does
+// what systemd's does (start the service again while the directory is not empty):
+//   · off: with no poke directory nothing is looked for, removed, said or stamped;
+//   · the pokes are removed BEFORE the inputs are read, every survey; a poke left during the survey survives it and starts exactly one more run;
+//   · a poke with nothing changed ends in one quiet survey and the script leaves no poke behind: it never creates one, anywhere;
+//   · a start the path unit made inside the gap is held: the pokes go, one line says so, nothing is surveyed; a timed start and a run by hand never are;
+//   · a start that stands down behind the lock takes the pokes with it, so the path unit does not start it again and again;
+//   · the levelling ingest the refresh runs is handed no poke directory.
+// The emitters have their own tests (test/refresh-poke.test.mjs for the office's; test/ferry-ingest-sandbox.test.mjs for the ingest's; the keeping tick's beside it).
+// deploy/site-refresh-selftest.sh holds the consume-at-survey rule on the whole script, on a POSIX box.
+//
+//   node --test test/site-refresh-trigger.test.mjs
+
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { SCRIPT, fn, keyBefore, localOffice, runSurvey, surveyDir } from "./helpers/site-refresh-survey.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
+
+const posix = (p) => p.replace(/\\/g, "/");
+const TOWN = "a".repeat(40);
+
+// the shipped pieces that sit outside any function
+const piece = (re, what) => { const m = SCRIPT.match(re); assert.ok(m, `deploy/site-refresh.sh no longer has ${what}; this test reads it`); return m[0]; };
+const VARS = () => piece(/^POKE_DIR="\$\{SITE_REFRESH_POKE_DIR:-\}"\n[\s\S]*?^POKED=""\n/m, "the trigger's settings (POKE_DIR to POKED)");
+const GAP = () => piece(/^if by_trigger && [^\n]*\n[\s\S]*?\n^fi\n/m, "the trigger's gap (the held start)");
+const STAND_DOWN = () => piece(/^exec 9>"\$LOCK"\n[\s\S]*?\n^fi\n/m, "the single-flight lock and its stand-down");
+
+// A scratch root with a poke directory in it. `poke(name)` is what an emitter does; `pokes()` what the path unit looks at.
+function box() {
+  const root = tempDir("site-refresh-trigger-");
+  const dir = join(root, "refresh-poke");
+  mkdirSync(dir);
+  return {
+    root, dir,
+    poke: (name) => writeFileSync(join(dir, name), ""),
+    pokes: () => readdirSync(dir).sort(),
+    // the last pass began or ended `secs` ago
+    lastPass: (secs) => { const f = join(root, "last-pass.stamp"); writeFileSync(f, ""); const t = Date.now() / 1000 - secs; utimesSync(f, t, t); },
+  };
+}
+
+/**
+ * The top of a run, verbatim: the trigger's settings, the gap, then the lock and its stand-down. `env` is the unit's environment; `busy` makes the lock taken
+ * (a stand-in flock: this machine has none, and the question here is what the script does once flock has answered). Prints "[went on to survey]" if it got there.
+ */
+function top(b, { env = {}, busy = false } = {}) {
+  const program = [
+    "set -Eeuo pipefail",
+    `ROOT=${JSON.stringify(posix(b.root))}`, 'LOCK="$ROOT/refresh.lock"',
+    'say() { echo "[site-refresh] $*"; }',
+    VARS(), fn("take_pokes"), fn("by_trigger"), GAP(),
+    `flock() { ${busy ? "return 1" : "return 0"}; }`,
+    STAND_DOWN(),
+    'echo "[went on to survey]"',
+  ].join("\n");
+  const clean = { ...process.env };
+  for (const k of ["TRIGGER_UNIT", "INVOCATION_ID", "SITE_REFRESH_POKE_DIR", "SITE_REFRESH_TRIGGER_MIN_GAP_SECS"]) delete clean[k];
+  const r = spawnSync("bash", ["-c", program], { encoding: "utf8", env: { ...clean, SITE_REFRESH_POKE_DIR: posix(b.dir), ...env } });
+  return { status: r.status, lines: r.stdout.trim().split("\n").filter(Boolean), err: r.stderr, wentOn: r.stdout.includes("[went on to survey]") };
+}
+const BY_PATH = { TRIGGER_UNIT: "postmark-site-refresh.path", INVOCATION_ID: "0123456789abcdef" };
+const BY_TIMER = { TRIGGER_UNIT: "postmark-site-refresh.timer", INVOCATION_ID: "0123456789abcdef" };
+
+// the office the surveys ask: level with the town, and no store read (the trigger is about when a survey runs, never what it finds)
+let onIndexRead = () => {};
+const office = await localOffice({ "/residents": () => { onIndexRead(); return { status: 200, headers: { "x-postmark-town-index-as-of": TOWN } }; } });
+after(() => office.close());
+
+/** One start of the service, as far as the end of its first survey: the gap, then survey(). `env` is the unit's environment for this start. */
+function start(b, { env = BY_PATH, gap = "1800", dir = surveyDir(TOWN) } = {}) {
+  return runSurvey({ api: office.api, dir, env,
+    vars: { POKE_DIR: posix(b.dir), TRIGGER_MIN_GAP: gap, PASS_STAMP: `${posix(b.root)}/last-pass.stamp` },
+    prelude: `${fn("by_trigger")}${GAP()}` });
+}
+/** The path unit, as systemd runs a DirectoryNotEmpty= one: while the directory is not empty and the service is not running, start it. Answers each start. */
+async function pathUnit(b, opts = {}) {
+  const starts = [];
+  while (b.pokes().length && starts.length < 6) starts.push(await start(b, opts));
+  return starts;
+}
+
+test("OFF: with no poke directory nothing is looked for, removed or said, whatever the unit's environment says", async () => {
+  const b = box();
+  b.poke("pen"); b.lastPass(10);
+  // the survey, as on a box where the setting is unset: POKE_DIR is empty
+  const r = await runSurvey({ api: office.api, dir: surveyDir(TOWN), env: BY_PATH });
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.key, keyBefore(TOWN, TOWN));
+  assert.deepEqual(r.said, [], "the survey says nothing it did not say before");
+  assert.deepEqual(b.pokes(), ["pen"], "and a file in some directory is nobody's to remove");
+  // the top of the run: unset, or naming a directory that is not there, is off (the script never makes the directory)
+  for (const env of [{ SITE_REFRESH_POKE_DIR: "" }, { SITE_REFRESH_POKE_DIR: `${posix(b.root)}/no-such-directory` }]) {
+    const t = top(b, { env: { ...BY_PATH, ...env } });
+    assert.deepEqual([t.status, t.lines], [0, ["[went on to survey]"]], `${JSON.stringify(env)}: ${t.err}`);
+    const busy = top(b, { env: { ...BY_PATH, ...env }, busy: true });
+    assert.deepEqual(busy.lines, ["[site-refresh] a build is already running — this tick stands down (the running pass converges)"], "the stand-down's one old line, and nothing else");
+  }
+  assert.deepEqual(b.pokes(), ["pen"]);
+  assert.equal(existsSync(join(b.root, "no-such-directory")), false, "the directory is never made by the script");
+});
+
+test("THE POKES ARE REMOVED FIRST, THEN THE INPUTS ARE READ: one survey takes them all, and says who left them by name", async () => {
+  const b = box();
+  b.poke("pen"); b.poke("act");
+  let presentAtTheRead = null;
+  onIndexRead = () => { presentAtTheRead = b.pokes(); };
+  const r = await start(b, { env: BY_TIMER });
+  onIndexRead = () => {};
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(presentAtTheRead, [], "by the time the survey asked the office anything, the pokes were already gone");
+  assert.deepEqual(b.pokes(), []);
+  assert.deepEqual(r.said, ["[site-refresh] poked by: act, pen"], "two pokes, one survey, both named");
+  assert.equal(r.key, keyBefore(TOWN, TOWN), "and the key is made of the inputs alone: a poke carries nothing");
+  const survey = fn("survey");
+  assert.ok(survey.indexOf("take_pokes") > 0 && survey.indexOf("take_pokes") < survey.indexOf('git -C "$TOWN" fetch'), "take_pokes is the survey's first act, before its first fetch");
+});
+
+test("only a name an emitter would write reaches the journal; anything else in the directory is removed and called other", async () => {
+  const b = box();
+  b.poke("settlements"); b.poke("Some File;rm -rf x"); mkdirSync(join(b.dir, "a-folder")); writeFileSync(join(b.dir, "a-folder", "inside"), "x");
+  const r = await start(b, { env: BY_TIMER });
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(b.pokes(), [], "everything went, a folder with something in it included (left there, the path unit would never rest)");
+  assert.equal(r.said.length, 1);
+  assert.match(r.said[0], /^\[site-refresh\] poked by: (?:a-folder|other|settlements)(?:, (?:a-folder|other|settlements)){2}$/);
+  assert.doesNotMatch(r.said[0], /Some File|rm -rf/);
+});
+
+test("A POKE WITH NOTHING CHANGED: one quiet survey, and the script leaves no poke behind, so nothing starts it again", async () => {
+  const b = box();
+  b.poke("pen");
+  const starts = await pathUnit(b);
+  assert.equal(starts.length, 1, "the path unit started the service once");
+  assert.equal(starts[0].key, keyBefore(TOWN, TOWN), "it surveyed, and found what the last build left (the quiet path)");
+  assert.deepEqual(b.pokes(), [], "and the directory is empty: the path unit rests");
+  // BY CONSTRUCTION: nothing in the script writes into the poke directory. It removes, and it tests for a file; no more.
+  const uses = SCRIPT.split("\n").filter((l) => !l.trimStart().startsWith("#") && /POKE_DIR/.test(l));
+  for (const l of uses) assert.doesNotMatch(l, /\b(touch|mkdir|cp|mv|ln|tee|install)\b[^|;&]*\$POKE_DIR|>\s*"?\$POKE_DIR/, `a line that could create something in the poke directory: ${l.trim()}`);
+  assert.ok(uses.length >= 6, "(the check above read the lines it was meant to)");
+});
+
+test("A POKE DURING THE SURVEY survives it, and starts exactly one more run", async () => {
+  const b = box();
+  b.poke("pen");
+  let once = true;
+  onIndexRead = () => { if (once) { once = false; b.poke("act"); } };   // an act commits while the survey is reading its inputs
+  const starts = await pathUnit(b);
+  onIndexRead = () => {};
+  assert.equal(starts.length, 2, "one more run, and then rest");
+  assert.deepEqual(starts.map((s) => s.said), [["[site-refresh] poked by: pen"], ["[site-refresh] poked by: act"]]);
+  assert.deepEqual(b.pokes(), []);
+});
+
+test("A START THE PATH UNIT MADE INSIDE THE GAP IS HELD: the pokes go, one line says so, nothing is surveyed", async () => {
+  const b = box();
+  b.poke("pen"); b.lastPass(100);
+  office.asked.length = 0;
+  const starts = await pathUnit(b);
+  assert.equal(starts.length, 1, "one start, held, and the path unit rests: no loop");
+  assert.equal(starts[0].status, 0, starts[0].err);
+  assert.equal(starts[0].key, null, "no survey ran");
+  assert.equal(office.asked.length, 0, "nothing was asked of the office (and nothing fetched: the hold is before the lock)");
+  assert.equal(starts[0].said.length, 1);
+  assert.match(starts[0].said[0], /^\[site-refresh\] trigger: held \(poked by: pen\) — the last pass was (9\d|1\d\d)s ago, inside the 1800s gap; nothing is surveyed now, and the next tick takes whatever moved$/);
+  assert.deepEqual(b.pokes(), []);
+  // THE TICK THAT FOLLOWS is not held, though it is just as soon after the pass: the gap is the trigger's alone
+  b.poke("act");
+  const tick = await start(b, { env: BY_TIMER });
+  assert.equal(tick.key, keyBefore(TOWN, TOWN), "the timed start surveyed");
+  assert.deepEqual(tick.said, ["[site-refresh] poked by: act"]);
+});
+
+test("the gap: past it, at 0, or with no pass yet, a triggered start surveys; the setting is a whole number or the default", () => {
+  const went = (b, env) => { const t = top(b, { env: { ...BY_PATH, ...env } }); assert.equal(t.status, 0, t.err); return t.wentOn; };
+  const b = box();
+  b.poke("pen");
+  assert.equal(went(b, {}), true, "no pass has ever run here: nothing to be too soon after");
+  b.lastPass(1700);
+  assert.equal(went(b, {}), false, "1700 s after a pass, default gap 1800: held");
+  b.poke("pen"); b.lastPass(1900);
+  assert.equal(went(b, {}), true, "1900 s after: past the gap");
+  b.lastPass(5);
+  assert.equal(went(b, { SITE_REFRESH_TRIGGER_MIN_GAP_SECS: "0" }), true, "0 is no gap at all");
+  assert.equal(went(b, { SITE_REFRESH_TRIGGER_MIN_GAP_SECS: "600" }), false, "600: five seconds after a pass is inside it");
+  b.poke("pen"); b.lastPass(700);
+  assert.equal(went(b, { SITE_REFRESH_TRIGGER_MIN_GAP_SECS: "600" }), true);
+  assert.equal(went(b, { SITE_REFRESH_TRIGGER_MIN_GAP_SECS: "0600" }), true, "read as decimal, never as octal");
+  for (const junk of ["", "soon", "-1", "1.5", "10m"]) {
+    b.poke("pen"); b.lastPass(700);
+    assert.equal(went(b, { SITE_REFRESH_TRIGGER_MIN_GAP_SECS: junk }), false, `${JSON.stringify(junk)} is the default 1800, so 700 s is inside it`);
+  }
+  assert.deepEqual(b.pokes(), [], "(each held start took its poke)");
+  // a stamp from the future (a clock set back) holds nothing
+  b.poke("pen"); b.lastPass(-600);
+  assert.equal(went(b, {}), true);
+});
+
+test("WHOSE START IT IS: the timer's and a hand's are never held; where systemd does not say, a start under it with a poke present is the trigger's", () => {
+  const b = box();
+  const held = (env) => { b.lastPass(60); const t = top(b, { env }); assert.equal(t.status, 0, t.err); return !t.wentOn; };
+  b.poke("pen");
+  assert.equal(held(BY_TIMER), false, "the timer's start, a minute after a pass, with a poke lying there: it surveys (the floor is the floor)");
+  assert.deepEqual(b.pokes(), ["pen"], "and the poke is the survey's to take, not the gap's");
+  assert.equal(held({}), false, "a run by hand (no INVOCATION_ID) is never held either");
+  assert.equal(held({ INVOCATION_ID: "0123456789abcdef" }), true, "an older systemd names no trigger: under it, with a poke present, the start is taken for the path unit's");
+  assert.deepEqual(b.pokes(), []);
+  assert.equal(held({ INVOCATION_ID: "0123456789abcdef" }), false, "and with no poke present it is the timer's");
+  b.poke("pen");
+  assert.equal(held(BY_PATH), true, "systemd saying so settles it");
+});
+
+test("A START THAT STANDS DOWN BEHIND THE LOCK takes the pokes with it, so the path unit does not start it again for as long as the other run lasts", () => {
+  const b = box();
+  b.poke("pen"); b.poke("ingest");
+  const t = top(b, { env: BY_PATH, busy: true });
+  assert.equal(t.status, 0, t.err);
+  assert.equal(t.wentOn, false);
+  assert.deepEqual(t.lines, [
+    "[site-refresh] trigger: the pokes (ingest, pen) are removed and left to the running pass's own re-survey",
+    "[site-refresh] a build is already running — this tick stands down (the running pass converges)",
+  ]);
+  assert.deepEqual(b.pokes(), [], "nothing is left to start it again");
+});
+
+test("THE LEVELLING INGEST IS HANDED NO POKE DIRECTORY: the refresh's own ingest cannot poke the refresh", async () => {
+  const b = box();
+  let version = "0".repeat(40);
+  const local = await localOffice({
+    "/residents": () => ({ status: 200, headers: { "x-postmark-town-index-as-of": version } }),
+    "/__ingest": () => { version = TOWN; return { status: 200, headers: {} }; },
+  });
+  try {
+    const dir = surveyDir(TOWN);
+    // the unit's own environment names the poke directory (that is how the script knows it); the ingest must not inherit it
+    const r = await runSurvey({ api: local.api, dir, vars: { LEVEL_INDEX: "1", POKE_DIR: posix(b.dir) }, env: { SITE_REFRESH_POKE_DIR: posix(b.dir) } });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.key, keyBefore(TOWN, TOWN), "the ingest ran and levelled the index");
+    assert.equal(readFileSync(join(dir, "ingest-saw-poke-dir"), "utf8"), "", "it was handed the setting EMPTY (set, and naming nothing): it does not fall back to the box's env file either");
+  } finally { await local.close(); }
+});
+
+test("where the stamp is touched, and only with the trigger on: at each pass's start and end, never in the loop or the survey", () => {
+  const build = fn("build_once");
+  const touches = build.split("\n").filter((l) => l.includes("PASS_STAMP"));
+  assert.equal(touches.length, 2, "build_once touches it twice");
+  for (const l of touches) assert.match(l, /^\s*\[ -z "\$POKE_DIR" \] \|\| touch "\$PASS_STAMP" 2>\/dev\/null \|\| true/, "only when the trigger is on, and never able to fail the pass");
+  assert.ok(build.indexOf("PASS_STAMP") < build.indexOf('git -C "$TOWN" checkout'), "the first is before anything in the pass runs (so a pass that fails is not tried again on every poke)");
+  assert.doesNotMatch(fn("survey") + piece(/^while :; do\n[\s\S]*?\n^done\n/m, "the convergence loop"), /PASS_STAMP|POKE_DIR/, "the loop and the survey's reads know nothing of it");
+});
+
+test("the proposed units: the path unit starts the timer's own service while the poke directory is not empty, and the drop-in names the same directory", () => {
+  const read = (f) => readFileSync(new URL(`../deploy/${f}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const path = read("postmark-site-refresh.path");
+  const dropin = read("postmark-site-refresh.service-dropin-trigger.conf");
+  const set = (text, key) => text.split("\n").filter((l) => l.startsWith(`${key}=`)).map((l) => l.slice(key.length + 1));
+  assert.deepEqual(set(path, "Unit"), ["postmark-site-refresh.service"], "the same service the timer starts: one unit never runs twice, so a poke mid-run waits for the run to end");
+  const watched = set(path, "DirectoryNotEmpty");
+  assert.equal(watched.length, 1, "level-triggered on one directory (not PathChanged=: a poke left during a run must still start one more)");
+  assert.deepEqual(set(path, "PathChanged").concat(set(path, "PathModified"), set(path, "PathExists")), []);
+  assert.deepEqual(set(dropin, "Environment"), [`SITE_REFRESH_POKE_DIR=${watched[0]}`], "the service is told the directory the path unit watches, and nothing else is set (the gap stays the script's default)");
+  assert.ok(watched[0].startsWith("/srv/postmark-office/"), "inside the one path the office's and the ferry's sandboxes can both write (ReadWritePaths=/srv/postmark-office)");
+  for (const unit of ["postmark-office.service", "postmark-ferry.service"]) assert.match(read(unit), /^ReadWritePaths=\/srv\/postmark-office$/m, `${unit} can write there`);
+  assert.deepEqual(set(path, "MakeDirectory"), ["no"], "systemd never makes the directory: no directory is the trigger switched off");
+  for (const text of [path, dropin]) assert.match(text, /NOT INSTALLED/, "each says it is a proposal");
+  // and the timer, the floor, is what it was
+  assert.deepEqual(set(read("postmark-site-refresh.timer"), "OnCalendar"), ["*:10,40"]);
+  assert.doesNotMatch(read("postmark-site-refresh.service"), /POKE|TRIGGER|StartLimit/, "the service's own unit file is untouched: the trigger is a drop-in and a path unit beside it");
+});

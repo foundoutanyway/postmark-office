@@ -67,6 +67,8 @@ const STUB_INGEST = [
   // what must never reach the refresh's log: the ingest's own lines, a tool's stderr among them
   'echo "[town-index] THE-INGEST-SAID-THIS-ON-STDOUT"',
   'echo "[town-index] THE-INGEST-SAID-THIS-ON-STDERR" >&2',
+  // the poke directory it was handed, as it saw it: UNSET, or the value (POS-1522: the refresh hands its own ingest an empty one)
+  'printf "%s" "${SITE_REFRESH_POKE_DIR-UNSET}" > "$STUB_DIR/ingest-saw-poke-dir"',
   '[ -z "${STUB_SLEEP:-}" ] || exec sleep "$STUB_SLEEP"',
   'curl -fsS --max-time 5 "$STUB_API/__ingest" >/dev/null 2>&1 || exit 9',
   '[ -z "${STUB_TOWN_MOVES_TO:-}" ] || printf \'%s\' "$STUB_TOWN_MOVES_TO" > "$STUB_DIR/town-remote"',
@@ -87,12 +89,14 @@ export function surveyDir(town) {
  * shipped functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed,
  * and the KEY, TOWN_SHA, INDEX_AS_OF and STORE_AS_OF it ended with.
  */
-export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "store_as_of", "level_index", "survey"], env = {} }) {
+export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "level_index", "survey"], env = {}, prelude = "" }) {
   const d = posix(dir);
   const set = { API: api, TOWN: "town", SITE: "site", DATA_BRANCH: "main", CODE_BRANCH: "", WORLD_REMOTE: "world",
     LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1",
     // the run's clock, as the script sets it: a run that has just begun, with its whole time budget ahead of it
-    MAX_MINUTES: "40", RUN_START: String(Math.floor(Date.now() / 1000)), ...vars };
+    MAX_MINUTES: "40", RUN_START: String(Math.floor(Date.now() / 1000)),
+    // the trigger (POS-1522, slice 1e): off, as on a box where nobody made a poke directory
+    POKE_DIR: "", POKED: "", ...vars };
   const program = [
     "set -Eeuo pipefail",
     `DIR=${JSON.stringify(d)}`,
@@ -111,11 +115,15 @@ export function runSurvey({ api, dir, vars = {}, functions = ["index_as_of", "st
     "  esac",
     "}",
     ...functions.map(fn),
+    prelude,   // shipped text a test wants run between the functions and the survey (the trigger's gap, say)
     "survey",
     "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\"",
   ].join("\n");
+  // Run from a file, never as `bash -c <program>`: with every shipped function in it the program is longer than a Windows command line may be
+  // (32,767 characters), and what bash is then handed is the program cut off mid-word.
+  writeFileSync(join(dir, "survey-probe.sh"), program);
   return new Promise((ok) => {
-    const p = spawn("bash", ["-c", program], { env: { ...process.env, STUB_API: api, STUB_DIR: d, ...env } });
+    const p = spawn("bash", [`${d}/survey-probe.sh`], { env: { ...process.env, STUB_API: api, STUB_DIR: d, ...env } });
     let out = "", err = "";
     p.stdout.on("data", (c) => { out += c; }); p.stderr.on("data", (c) => { err += c; });
     p.on("close", (status) => {

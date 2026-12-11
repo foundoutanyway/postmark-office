@@ -134,6 +134,50 @@
 # the site's stamper names its fields, and this is not one of them. Its off is
 # SITE_REFRESH_STORE_KEY=0: the read is never asked and the key is the five.
 #
+# ── THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER (POS-1522, slice 1e) ───────
+#
+# The timer is the floor and stays exactly as it is. Beside it, the things on
+# this box that move a key input can say so the moment they do: the office's pen
+# when a town commit lands, the office when an act in a baked class commits, the
+# town-index ingest when the index's head moves, the keeping tick when it writes
+# a settlement's row. Each leaves an empty file (a POKE) in one directory,
+# SITE_REFRESH_POKE_DIR, and a path unit (deploy/postmark-site-refresh.path, a
+# proposal, installed by nothing) starts this same service while the directory
+# is not empty.
+#
+# A POKE CARRIES NOTHING. Every signal is already a key input, so a poke means
+# only "survey now": the survey reads the same six inputs it always read and
+# decides from them alone. A dropped poke loses nothing (the next tick surveys);
+# a doubled or a mistaken one costs a quiet survey. The rules that make that so:
+#
+#  * THE POKES ARE REMOVED FIRST, THEN THE INPUTS ARE READ (take_pokes, at the
+#    top of survey(), every survey). A poke left before the removal is covered
+#    by the reads that follow it; one left after survives the run and starts one
+#    more. An emitter pokes only after its change is where a survey can read it.
+#  * THIS SCRIPT NEVER CREATES A POKE. It only removes them. So there is no path
+#    from a run back to a run: every start is the timer's, or a poke an emitter
+#    left for a change of its own. A run that ends with its key still moved says
+#    "the next tick takes it", as it always has, and leaves nothing behind. (The
+#    levelling ingest this script runs is handed no poke directory, so it cannot
+#    poke either.)
+#  * A START THE PATH UNIT MADE TOO SOON AFTER A PASS IS HELD. A pass costs ten
+#    minutes and more of this box, so a start the trigger made within
+#    SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800) of the last pass's start
+#    or end removes the pokes, says so in one line, and exits: no survey, no
+#    report, nothing built. The next tick takes whatever moved, which is what
+#    happened before there was a trigger. At the default the trigger can only
+#    act after a tick that built nothing, so the runs that build in a day never
+#    outnumber the ticks; lowering it is the founder's.
+#  * A TIMED START IS NEVER HELD, and a run by hand is not either: the gap is the
+#    trigger's alone. Which is which comes from systemd ($TRIGGER_UNIT, since
+#    252); where it does not say, a start under systemd with a poke present is
+#    taken for the trigger's.
+#  * A START THAT STANDS DOWN BEHIND THE LOCK REMOVES THE POKES TOO, or the path
+#    unit would start it again at once, for as long as the other run lasted.
+#
+# With SITE_REFRESH_POKE_DIR unset, or naming no directory, none of this runs:
+# no poke is looked for, no stamp is written, and the script is what it was.
+#
 # Site main is in the key for the transition: while sync-atlas.yml is still
 # enabled it commits every 30 minutes, so main moves every tick and the quiet
 # path will rarely fire. That is correct — it means this timer keeps pace with
@@ -168,7 +212,9 @@
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
 #             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS,
-#             SITE_REFRESH_STORE_KEY (on unless 0).
+#             SITE_REFRESH_STORE_KEY (on unless 0),
+#             SITE_REFRESH_POKE_DIR (the trigger; off unless it names a directory),
+#             SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800; 0 is no gap).
 # Cwd: irrelevant — every path is absolute.
 # Exit: 0 published / quiet / stood down behind the lock · 1 the build failed
 #       · 143 stopped by the unit's TERM (the board says so first).
@@ -353,6 +399,17 @@ STORE_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* store:\([^" ]*\)[" ].*
 # On unless it is 0, because an office that has no such read already leaves the key alone; this is for a box whose office HAS it and whose key should not.
 STORE_KEY="${SITE_REFRESH_STORE_KEY:-1}"
 [ "$STORE_KEY" != 0 ] || STORE_KEYED=""
+# THE TRIGGER (POS-1522, slice 1e; the header says what a poke is and the rules it lives by). OFF unless SITE_REFRESH_POKE_DIR names a
+# directory that exists: this script never makes it, so a box where nobody made it has no trigger whatever the variable says.
+# The gap is in seconds between the last pass (its start or its end, whichever is later: PASS_STAMP, touched by build_once and only
+# when the trigger is on) and a start the path unit made. 0 is no gap; an empty value or anything that is not a whole number is the default.
+POKE_DIR="${SITE_REFRESH_POKE_DIR:-}"
+[ -n "$POKE_DIR" ] && [ -d "$POKE_DIR" ] || POKE_DIR=""
+TRIGGER_MIN_GAP="${SITE_REFRESH_TRIGGER_MIN_GAP_SECS:-1800}"
+case "$TRIGGER_MIN_GAP" in ''|*[!0-9]*) TRIGGER_MIN_GAP=1800;; esac
+TRIGGER_MIN_GAP=$((10#$TRIGGER_MIN_GAP))
+PASS_STAMP="$ROOT/last-pass.stamp"
+POKED=""
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 
@@ -420,6 +477,38 @@ quiet_build_log() {
 }
 die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
 
+# ── the pokes (POS-1522, slice 1e) ──────────────────────────────────────────
+# take_pokes removes every poke in the directory and leaves who left them in POKED, by name. It is called BEFORE the inputs are
+# read, never after: that order is the whole of why a poke cannot be lost (the header). Only a name an emitter would write is
+# printed (lowercase letters, digits and a dash); anything else in the directory is removed all the same and printed as "other",
+# so nothing a stranger could name a file reaches the journal. A poke that cannot be removed would have the path unit start this
+# service again and again, so it is said loudly; systemd's own start limit is what then stops the path unit, never the timer.
+take_pokes() {
+  POKED=""
+  [ -n "$POKE_DIR" ] || return 0
+  local f name
+  for f in "$POKE_DIR"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name="${f##*/}"
+    case "$name" in ''|*[!a-z0-9-]*) name="other";; esac
+    rm -rf -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until systemd's start limit stops it; remove it by hand"
+    POKED="${POKED:+$POKED, }$name"
+  done
+  return 0
+}
+# Was this start the path unit's? systemd says so since 252 (TRIGGER_UNIT). Where it does not, a start under systemd (INVOCATION_ID)
+# with a poke present is taken for one; a run by hand never is.
+by_trigger() {
+  [ -n "$POKE_DIR" ] || return 1
+  case "${TRIGGER_UNIT:-}" in *.path) return 0;; *.timer) return 1;; esac
+  [ -n "${INVOCATION_ID:-}" ] || return 1
+  local f
+  for f in "$POKE_DIR"/*; do
+    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
+  done
+  return 1
+}
+
 # EVERY failure writes the board, not just the ones with a `|| die` on them.
 # Without this, an unguarded command failing under `set -e` exits with its own
 # code and leaves the LAST run's report standing — so a dashboard reading the
@@ -463,8 +552,25 @@ trap on_term TERM
 # build re-checks the town when it finishes and runs again if it moved, so the
 # work this tick declined to do is not lost, only deferred to the pass that can
 # actually see the newer state.
+# ── THE TRIGGER'S GAP (POS-1522, slice 1e) ─────────────────────────────────
+# A start the path unit made, too soon after a pass, is HELD: the pokes are removed, one line says so, and it ends here. Before the
+# lock and before any fetch, so a held start costs this box nothing but its own few lines. No survey and no report: the board keeps
+# the last real survey's stamp, exactly as a tick that stands down leaves it. The header says why the gap, and why 1800.
+if by_trigger && [ "$TRIGGER_MIN_GAP" -gt 0 ] && [ -f "$PASS_STAMP" ]; then
+  SINCE_PASS=$(( $(date -u +%s) - $(stat -c %Y "$PASS_STAMP" 2>/dev/null || echo 0) ))
+  if [ "$SINCE_PASS" -ge 0 ] && [ "$SINCE_PASS" -lt "$TRIGGER_MIN_GAP" ]; then
+    take_pokes
+    say "trigger: held (poked by: ${POKED:-nothing}) — the last pass was ${SINCE_PASS}s ago, inside the ${TRIGGER_MIN_GAP}s gap; nothing is surveyed now, and the next tick takes whatever moved"
+    exit 0
+  fi
+fi
+
 exec 9>"$LOCK"
 if ! flock -n 9; then
+  # POS-1522: the pokes go with the stand-down. Left there, the path unit would start this service again the moment it exits, and
+  # again, for as long as the other run lasts. Nothing is lost: the running pass re-surveys when it ends.
+  take_pokes
+  [ -z "$POKED" ] || say "trigger: the pokes ($POKED) are removed and left to the running pass's own re-survey"
   say "a build is already running — this tick stands down (the running pass converges)"
   exit 0
 fi
@@ -569,7 +675,8 @@ level_index() {
     say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: ${left}s of this run's $MAX_MINUTES-minute budget are left, less than the ingest's bound (${LEVEL_INDEX_SECS}s, and 10 to stop it) — surveying with the index as it stands; the next tick levels it"
     return 0
   fi
-  timeout -k 10 "$LEVEL_INDEX_SECS" bash "$INDEX_INGEST" >/dev/null 2>&1 || rc=$?
+  # (the ingest is handed no poke directory: it leaves a poke when the index's head moves, and this run is already surveying)
+  SITE_REFRESH_POKE_DIR="" timeout -k 10 "$LEVEL_INDEX_SECS" bash "$INDEX_INGEST" >/dev/null 2>&1 || rc=$?
   if [ "$rc" -ne 0 ]; then
     say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: the ingest exited $rc (124 or 137 is the ${LEVEL_INDEX_SECS}s bound; its own reason is in its state file) — surveying with the index as it stands"
     return 0
@@ -593,6 +700,10 @@ level_index() {
 
 # ── what the world looks like right now ─────────────────────────────────────
 survey() {
+  # POS-1522: the pokes are taken FIRST, and the inputs read after. A poke left before this line is covered by the reads below; one
+  # left after it survives this run and starts one more. Never the other way round.
+  take_pokes
+  [ -z "$POKED" ] || say "poked by: $POKED"
   git -C "$TOWN" fetch -q --prune origin
   TOWN_SHA="$(git -C "$TOWN" rev-parse origin/main)"
   git -C "$SITE" fetch -q --prune --tags --force origin
@@ -763,6 +874,8 @@ seed_events_archive() {
 # ── one build pass ──────────────────────────────────────────────────────────
 build_once() {
   PASSES=$((PASSES + 1))
+  # POS-1522: the trigger's gap is counted from the last pass, begun or ended, so a pass that fails is not tried again on every poke.
+  [ -z "$POKE_DIR" ] || touch "$PASS_STAMP" 2>/dev/null || true
   # THE INDEX VERSION THIS PASS SURVEYED (POS-1034): taken here, before anything in the pass runs, so the stamp names what the pass saw first and never a later look.
   local index_seen="$INDEX_AS_OF"
   say "pass $PASSES — town $(echo "$TOWN_SHA" | cut -c1-8) · site main $(echo "$SITE_MAIN" | cut -c1-8) · code $TAG"
@@ -1137,6 +1250,7 @@ build_once() {
     [ -e "$m" ] || continue
     [ -d "$RELEASES/$(basename "$m" .json)" ] || rm -f "$m"
   done
+  [ -z "$POKE_DIR" ] || touch "$PASS_STAMP" 2>/dev/null || true   # the pass ended (POS-1522: the trigger's gap counts from here)
 }
 
 # ── build, then converge ────────────────────────────────────────────────────

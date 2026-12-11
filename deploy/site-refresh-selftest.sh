@@ -831,6 +831,91 @@ echo "$OUT" | grep -q "the office index are all where the last build left them$"
 run POSTMARK_API="$OFFICE"
 echo "$OUT" | grep -q "pass 1 —" && ok "switched back on, the token is read and built once" || bad "no build when the token came back: $OUT"
 check "and it is in the key again" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_A" "$LEVELLED")"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522, slice 1e · THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER
+#
+# The things on the box that move a key input may leave an empty file, a poke, in SITE_REFRESH_POKE_DIR, and a path unit starts this same
+# service while the directory is not empty. A poke carries nothing: the survey decides from its six inputs. What is held here, on the whole
+# script: the pokes are taken at the survey; a run never leaves one behind (quiet, built, or out of passes); a start the path unit made
+# inside the gap is held and surveys nothing; the timer's start is never held. The path unit itself is systemd's and is not run here:
+# TRIGGER_UNIT and INVOCATION_ID below are what it and the timer put in the service's environment.
+POKES="$SANDBOX/refresh-poke"; mkdir -p "$POKES"
+TRIG=(SITE_REFRESH_POKE_DIR="$POKES")
+BYPATH=(TRIGGER_UNIT=postmark-site-refresh.path INVOCATION_ID=selftest)
+BYTIMER=(TRIGGER_UNIT=postmark-site-refresh.timer INVOCATION_ID=selftest)
+pokes() { ls -A "$POKES" | wc -l | tr -d ' '; }
+cp "$SANDBOX/npm.default" "$SANDBOX/bin/npm"   # the plain shim back: nothing advances mid-build until § 26 asks for it
+
+head_ "24 · THE POKES ARE TAKEN AT THE SURVEY: off they are nobody's; on, one survey takes them and a run leaves none behind"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE"
+check "no poke directory named: a file lying in one is not removed" "$(pokes)" "1"
+echo "$OUT" | grep -q "poked by\|trigger:" && bad "the script spoke of pokes with the trigger off: $OUT" || ok "and nothing is said of it"
+[ -e "$ROOT/last-pass.stamp" ] && bad "a pass stamp was written with the trigger off" || ok "and no pass stamp exists: with the setting unset the script is what it was"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}"
+check "exit 0" "$RC" "0"
+echo "$OUT" | grep -q "poked by: pen$" && ok "the survey says who poked it, by name" || bad "no poked-by line: $OUT"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "A POKE WITH NOTHING CHANGED ends in a quiet survey" || bad "a poke alone caused something other than a quiet survey: $OUT"
+check "and the directory is empty: the script left no poke, so the path unit rests" "$(pokes)" "0"
+echo "crossing 21" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit lands, and the pen pokes"
+: > "$POKES/pen"; : > "$POKES/ingest"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}"
+echo "$OUT" | grep -q "poked by: ingest, pen$" && ok "two pokes, one survey, both named" || bad "the two pokes were not taken together: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the change is built on the trigger's start (no pass had run with the trigger on: nothing to be too soon after)" || bad "no build: $OUT"
+check "a run that built leaves no poke behind" "$(pokes)" "0"
+[ -f "$ROOT/last-pass.stamp" ] && ok "and the pass left its stamp, which the gap is counted from" || bad "no pass stamp after a pass with the trigger on"
+
+head_ "25 · THE GAP: a start the path unit made just after a pass is held; the timer's is not; at gap 0 the trigger's builds"
+echo "crossing 22" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "another commit, seconds after a pass"
+: > "$POKES/act"
+AT_BEFORE="$(jget "$REPORT" at)"; LINK_BEFORE="$(readlink -f "$WEBROOT")"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}"
+check "a held start: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "trigger: held (poked by: act)" && ok "it says it is held, and who poked" || bad "no held line: $OUT"
+echo "$OUT" | grep -q "inside the 1800s gap" && ok "by the default gap of 1800 s" || bad "the held line names no gap: $OUT"
+echo "$OUT" | grep -q "pass 1 —\|quiet:" && bad "a held start surveyed or built: $OUT" || ok "NOTHING is surveyed and nothing built, though the town moved"
+check "the webroot stands" "$(readlink -f "$WEBROOT")" "$LINK_BEFORE"
+check "the board keeps the last real survey's stamp (a held start writes no report)" "$(jget "$REPORT" at)" "$AT_BEFORE"
+check "and the poke is gone, so the path unit does not start it again" "$(pokes)" "0"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}"
+echo "$OUT" | grep -q "pass 1 —" && ok "THE TICK THAT FOLLOWS builds it: the timer's start is never held, however soon after a pass" || bad "the timer's start was held: $OUT"
+echo "crossing 23" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit with the gap at 0"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}" SITE_REFRESH_TRIGGER_MIN_GAP_SECS=0
+echo "$OUT" | grep -q "pass 1 —" && ok "SITE_REFRESH_TRIGGER_MIN_GAP_SECS=0: the trigger's start builds at once" || bad "gap 0 was held: $OUT"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}"
+echo "$OUT" | grep -q "trigger: held" && bad "a run by hand was held: $OUT" || ok "a run by hand (no INVOCATION_ID) is never held"
+
+head_ "26 · A RUN THAT ENDS WITH ITS KEY STILL MOVED LEAVES NO POKE FOR ITSELF: the next tick takes it, as it always has"
+cat > "$SANDBOX/bin/npm" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  ci|install) mkdir -p node_modules; exit 0;;
+  run) if [ "\${2:-}" = "build" ]; then
+         mkdir -p dist-town; date -u +%s%N > dist-town/index.html
+         if [ -f "$SANDBOX/advance-index" ]; then
+           printf '%s' "\$(cat "$SANDBOX/advance-index")" > "$SANDBOX/index-as-of"
+           rm -f "$SANDBOX/advance-index"
+         fi
+       fi; exit 0;;
+esac
+exit 0
+EOF
+chmod +x "$SANDBOX/bin/npm"
+echo "crossing 24" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit, and the index moves under the one pass allowed"
+printf '%s' "idxF0000000000000000000000000000000000000" > "$SANDBOX/advance-index"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}" SITE_REFRESH_MAX_PASSES=1
+echo "$OUT" | grep -q "pass budget is spent" && ok "the run ends with its key still moved and its passes spent" || bad "the run converged, so this is not the case: $OUT"
+check "AND IT LEAVES NO POKE: nothing starts it again but the timer or a change of someone's" "$(pokes)" "0"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}"
+echo "$OUT" | grep -q "pass 1 —" && ok "and the next tick takes the remainder" || bad "the remainder was lost: $OUT"
 kill "$MOCK_PID" 2>/dev/null || true
 
 # ═══════════════════════════════════════════════════════════════════════════

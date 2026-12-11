@@ -811,6 +811,20 @@ if settled="$(node world2/tools/settlements-backfill.mjs --apply --prod --quiet 
 else
   keep_step settlements refused "exit:$?"; echo "[office-keep] settlements or carried rows NOT written (non-fatal) — $settled — the next tick tries again; world2/tools/settlements-backfill.mjs --verify and mark-carried-backfill.mjs --verify say where the tables stand" >&2
 fi
+# A POKE FOR THE SITE REFRESH, WHEN A SETTLEMENT'S ROW WAS WRITTEN (POS-1522, slice 1e). The baked site's World is the
+# newest settlement's, and the site refresh keys on the store's settlements (src/baked-store-as-of.mjs): until now it
+# learned of a new row at its next half-hour tick. When the step above says it wrote one ("wrote N row(s)", N above
+# zero), an empty file named `settlements` is left in SITE_REFRESH_POKE_DIR, which a path unit watches, and the refresh
+# surveys now. The file says nothing; the survey reads the store for itself. OFF unless the variable (from
+# /etc/postmark-office.env, with this tick's other settings) names a directory that exists; this never makes it. It can
+# neither fail nor slow the tick: one touch, its failure one line, and under `set -e` the `||` is what keeps a touch
+# that cannot from ending the run. A poke that is not left costs nothing: the refresh's own timer surveys.
+case "$settled" in
+  "wrote "[1-9]*" row(s)"*)
+    if [ -n "${SITE_REFRESH_POKE_DIR:-}" ] && [ -d "$SITE_REFRESH_POKE_DIR" ]; then
+      touch "$SITE_REFRESH_POKE_DIR/settlements" 2>/dev/null || echo "[office-keep] no poke could be left in $SITE_REFRESH_POKE_DIR for the site refresh (its next tick surveys anyway)"
+    fi ;;
+esac
 # The same run's four soft steps get their OWN keep steps (POS-612 and POS-627,
 # review-612): each is non-fatal, so its failure leaves the run's exit 0 and
 # `settlements ok` above, and would otherwise reach no alarm. Read from the

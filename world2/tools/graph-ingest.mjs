@@ -17,7 +17,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { FULL_RUN_HOURS } from "./unchanged-seal.mjs";
+import { FULL_RUN_HOURS, sealTooNearADeploy } from "./unchanged-seal.mjs";
 
 /** The snapshot's key and the rows beneath it, from a hydration's tables. */
 export function graphSnapshotFromTables(tables) {
@@ -83,7 +83,9 @@ export async function graphSealOf(client, tagSha, officeSha) {
 
 /**
  * Does the store already hold the snapshot a hydration at this key would write?
- * ALL of: the seal is for this key; the key is the store's NEWEST snapshot, by
+ * ALL of: the seal is for this key; its run started clear of a deploy (`landedMs`:
+ * when the office's release last landed on disk, unchanged-seal.mjs § THE DEPLOY
+ * WINDOW); the key is the store's NEWEST snapshot, by
  * the order the office loads in (so a snapshot the office would not load is
  * rewritten, and becomes the newest); its settlement is the seal's; every stamp
  * in `stamps` (what the hydration writes from outside the tag's tree, as meta
@@ -93,12 +95,14 @@ export async function graphSealOf(client, tagSha, officeSha) {
  * one instant and Postgres itself refuses a write.
  * -> `{ held: true, built_at, rows }` or `{ held: false, why }`.
  */
-export async function graphHeld(client, { tagSha, officeSha, stamps = {}, seal, maxAgeHours = FULL_RUN_HOURS }) {
+export async function graphHeld(client, { tagSha, officeSha, stamps = {}, seal, landedMs, maxAgeHours = FULL_RUN_HOURS }) {
   const no = (why) => ({ held: false, why });
   if (!seal) return no("there is no seal, so nothing says which rows this hydration last wrote");
   if (seal.tag_sha !== tagSha || seal.office_sha !== officeSha) {
     return no(`the seal is for world ${String(seal.tag_sha).slice(0, 12)} · office ${String(seal.office_sha).slice(0, 12)}, not ${tagSha.slice(0, 12)} · ${officeSha.slice(0, 12)}`);
   }
+  const nearADeploy = sealTooNearADeploy(seal, landedMs);
+  if (nearADeploy) return no(nearADeploy);
   await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
     const at = [tagSha, officeSha];

@@ -63,7 +63,7 @@ import { createGraphRows, graphTablesOf, graphCounts, writeRowsFile } from "./wo
 import { blessedHeld } from "./world-branches.mjs";
 import { importWorldToolAt, isWorldPinStop, logWorldPinStop } from "./world-tool.mjs"; // POS-1078: marks-fold under the World pins' at rule
 import { readReleaseStamp } from "./release.mjs";
-import { readSeal, writeSeal } from "../world2/tools/unchanged-seal.mjs";
+import { officeNow, readSeal, runStartedAt, writeSeal } from "../world2/tools/unchanged-seal.mjs";
 import { classFieldOf, classNodeNameOf, dialsOfClassNode, kindFieldOf, standingOf } from "./world-grants.mjs"; // the kind rung: one answer for both forms (LOGOS v2, O1)
 import { truth, whole } from "./holding-law.mjs"; // a record's true/false and whole number, in the spellings the parser leaves them
 
@@ -225,6 +225,10 @@ const STAMPS = {
 // a single mark is parsed. It stops when ALL of this is so (graph-ingest.mjs §
 // graphHeld, and world2/tools/unchanged-seal.mjs for why a seal is exact):
 //   · the store's newest snapshot, the one the office loads, is this key's;
+//   · the seal's run started clear of a deploy: at least thirty minutes after
+//     this office's release last landed on disk, so the rows under the office
+//     sha were derived by that release's code and not by the one before it,
+//     caught mid-copy (unchanged-seal.mjs § THE DEPLOY WINDOW);
 //   · every STAMP above is what that snapshot's meta already says, so a main
 //     that moved ahead of the blessing (`candidate_ahead`), a later settlement
 //     tagged on the same commit, a moved clone or a new Node all hydrate in full;
@@ -246,6 +250,11 @@ const STAMPS = {
 // Asked only in the tick's own shape (the store, lints and gexf on, no rows
 // file), so a seal always describes a whole hydration.
 const SEAL = TO_STORE && !ROWS_OUT && !flag("--no-lints") && !flag("--no-gexf") ? argOf("--seal", null) : null;
+// When this run started, and when this office's release landed: read here, before
+// anything is derived, and the seal at the end is written from the same values.
+// The landing is believed only of the office the sha above was read from.
+const STARTED_AT = runStartedAt();
+const LANDED = (() => { const o = SEAL ? officeNow(OFFICE) : null; return o && o.sha === officeSha ? o.landedMs : null; })();
 const gexfMark = (path) => { const bytes = readFileSync(path); return { file: basename(path), bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }; };
 const sayWhy = (line) => (JSON_OUT ? console.error : console.log)(line);   // never into a --json answer
 if (SEAL && flag("--force")) sayWhy("--force: hydrating in full without asking the seal");
@@ -254,7 +263,7 @@ else if (SEAL && officeSha) {
   try {
     const { graphHeld } = await import("../world2/tools/graph-ingest.mjs");
     const seal = readSeal(resolve(SEAL));
-    held = await withStoreClient((client) => graphHeld(client, { tagSha: worldSha, officeSha, stamps: STAMPS, seal }));
+    held = await withStoreClient((client) => graphHeld(client, { tagSha: worldSha, officeSha, stamps: STAMPS, seal, landedMs: LANDED }));
     const gexfHeld = () => Array.isArray(seal.gexf) && seal.gexf.length > 0 && seal.gexf.every((g) => {
       try { return gexfMark(join(OFFICE, String(g.file))).sha256 === g.sha256; } catch { return false; }
     });
@@ -1477,7 +1486,7 @@ if (!flag("--no-gexf")) {
 if (SEAL && stored?.seal && gexf) {
   try {
     writeSeal(resolve(SEAL), { tag_sha: stored.tag_sha, office_sha: stored.office_sha, settlement: stored.settlement,
-      tables: stored.seal, gexf: gexf.map((g) => gexfMark(g.out)), sealed_at: new Date().toISOString() });
+      tables: stored.seal, gexf: gexf.map((g) => gexfMark(g.out)), started_at: STARTED_AT, sealed_at: new Date().toISOString() });
   } catch (e) { console.error(`the seal was NOT left at ${resolve(SEAL)} (${e?.code ?? e?.message ?? e}); the next hydration writes in full again`); }
 }
 

@@ -3045,6 +3045,15 @@ WORLD IS LEFT ALONE.
 - **Any doubt writes in full**, as before this change: a new settlement or release, a
   row that differs from the seal, a missing or held pin, a missing seal, and in any
   case once the last full write is 24 hours old.
+- **After every deploy, both jobs write in full for 30 minutes, then once more, then
+  rest**: three runs each. The release train copies `release.json` before the code, so
+  a run that fires mid-copy derives with the old code under the new release's name. A
+  seal is therefore believed only if its run started at least 30 minutes after
+  `release.json` last landed on this disk (its change time, as the box sees it). The
+  journal says so: "the seal's run started …, less than 30 minutes after this office's
+  release landed on disk". `world2/tools/unchanged-seal.mjs` § THE DEPLOY WINDOW.
+- **The law mode only.** The parked unit's run (`world2-ingest.sh` with no argument)
+  asks nothing, skips nothing and writes no seal.
 
 **Install.** The hydration needs nothing: the keep unit runs the release's own
 `deploy/office-world-hydrate.sh`. The law pen's two scripts are hand copies, and until

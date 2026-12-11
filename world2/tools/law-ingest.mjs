@@ -74,8 +74,7 @@ import { join, resolve, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 import { actionEntriesOf, OFFICE_ROOT } from "../../src/world-store.mjs";
-import { readReleaseStamp } from "../../src/release.mjs";
-import { FULL_RUN_HOURS, readSeal, writeSeal } from "./unchanged-seal.mjs";
+import { FULL_RUN_HOURS, officeNow, readSeal, runStartedAt, sealTooNearADeploy, writeSeal } from "./unchanged-seal.mjs";
 import { classNodeNameOf, dialsOfClassNode, extendsFromMarks, isSited, kindFieldOf, propertyParentId } from "../../src/world-grants.mjs"; // the kind rung (LOGOS v2, O1)
 
 export const LAW_REPO_KEY = "world-law"; // projection_heads.repo for this pen
@@ -665,7 +664,11 @@ export async function writeLaw(client, { lawSha, rows, blessed = false, isAncest
 //   · the seal names THIS law sha, and was left by THIS office commit. The rows
 //     are a function of the checkout at the sha and of this office's deriver
 //     (`actionEntriesOf`, `dialsOfClassNode`, this file), so a new release
-//     re-derives once, as the hydrator's key carries the office sha;
+//     re-derives, as the hydrator's key carries the office sha;
+//   · the seal's run started clear of a deploy: at least thirty minutes after
+//     this office's release last landed on disk (unchanged-seal.mjs § THE DEPLOY
+//     WINDOW), so its rows were derived by the code that commit names and not by
+//     the release before it, caught mid-copy;
 //   · projection_heads['world-law'] names this sha. The pin is this pen's to
 //     move, and a pin that is unset, behind or HELD is never "unchanged": the
 //     run goes on to writeLaw, which moves it or says why it did not;
@@ -693,19 +696,11 @@ export const LAW_SEAL_SQL = `
     FROM law_projection WHERE law_sha = $1`;
 
 /**
- * The office commit whose code this pen is: the checkout's HEAD, else the release
- * train's receipt, as world-hydrate.mjs resolves `as_of_office`. Null when the
- * office can name neither, and then nothing is ever held.
+ * The office commit whose code this pen is (unchanged-seal.mjs § officeNow, which
+ * also says when it landed). Null when the office cannot name it, and then
+ * nothing is ever held.
  */
-export function officeSha(root = OFFICE_ROOT) {
-  try {
-    const [top, head] = execFileSync("git", ["-C", root, "rev-parse", "--show-toplevel", "HEAD"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\n");
-    if (resolve(top).toLowerCase() === resolve(root).toLowerCase()) return head;
-  } catch { /* not a checkout of its own: the receipt is asked next */ }
-  const stamp = readReleaseStamp(root);
-  return stamp.deployed ? stamp.sha : null;
-}
+export const officeSha = (root = OFFICE_ROOT) => officeNow(root).sha;
 
 /**
  * Does the store already hold the law at `lawSha`, exactly as this pen's sealed
@@ -713,12 +708,14 @@ export function officeSha(root = OFFICE_ROOT) {
  * one instant and no lock a writer would wait on is taken.
  * → `{ held: true, rows, digest, ingested_at }` or `{ held: false, why }`.
  */
-export async function lawHeld(client, { lawSha, seal, derivedBy, maxAgeHours = FULL_RUN_HOURS }) {
+export async function lawHeld(client, { lawSha, seal, derivedBy, landedMs, maxAgeHours = FULL_RUN_HOURS }) {
   const no = (why) => ({ held: false, why });
   if (!seal) return no("there is no seal, so nothing says which rows this pen last wrote");
   if (seal.law_sha !== lawSha) return no(`the seal is for the law at ${String(seal.law_sha).slice(0, 12)}, not ${lawSha.slice(0, 12)}`);
   if (!derivedBy) return no("this office cannot name its own commit (not a checkout, no release.json), so it cannot say the seal's deriver was this one");
   if (seal.derived_by !== derivedBy) return no(`the seal was left by office ${String(seal.derived_by).slice(0, 12)} and this is office ${derivedBy.slice(0, 12)}, whose deriver may read the same law differently`);
+  const nearADeploy = sealTooNearADeploy(seal, landedMs);
+  if (nearADeploy) return no(nearADeploy);
   const { rows: [now] } = await client.query(
     `SELECT s.rows, s.digest, h.sha, h.ingested_at, h.ingested_at < now() - $2::int * interval '1 hour' AS due
        FROM (${LAW_SEAL_SQL}) s LEFT JOIN projection_heads h ON h.repo = $3`, [lawSha, maxAgeHours, LAW_REPO_KEY]);
@@ -731,12 +728,12 @@ export async function lawHeld(client, { lawSha, seal, derivedBy, maxAgeHours = F
 }
 
 /** `lawHeld` on a connection of its own. A question that could not be asked is "not held". */
-async function heldNow(lawSha, sealPath) {
+async function heldNow(lawSha, sealPath, office) {
   try {
     const { default: pg } = await import("pg");
     const client = new pg.Client();               // PGHOST/PGDATABASE/PGUSER/PGPASSWORD
     await client.connect();
-    try { return await lawHeld(client, { lawSha, seal: readSeal(sealPath), derivedBy: officeSha() }); }
+    try { return await lawHeld(client, { lawSha, seal: readSeal(sealPath), derivedBy: office.sha, landedMs: office.landedMs }); }
     finally { await client.end(); }
   } catch (e) {
     return { held: false, why: `the store could not be asked (${String(e?.message ?? e).split("\n")[0].slice(0, 160)})` };
@@ -765,9 +762,15 @@ async function main() {
   const declared = argOf("--sha");
   const sealPath = argOf("--seal");
   const holds = argOf("--holds");
+  // Whose code this run is, and when its run started: read ONCE, here, before
+  // anything is derived, and the seal is written from these same values. Read
+  // again after the write, a release landing mid-derive would put its name on
+  // rows the release before it derived (unchanged-seal.mjs § THE DEPLOY WINDOW).
+  const office = sealPath ? officeNow(OFFICE_ROOT) : { sha: null, landedMs: null };
+  const startedAt = runStartedAt();
   // `--holds <sha>`: the seal's question alone, before any checkout exists (§ THE SEAL).
   if (holds && sealPath) {
-    const v = await heldNow(holds, sealPath);
+    const v = await heldNow(holds, sealPath, office);
     if (v.held) { console.log(flag("--json") ? JSON.stringify({ repo: LAW_REPO_KEY, law_sha: holds, unchanged: true, ...v }, null, 2) : unchangedLines(holds, v)); return; }
     console.error(`[law-ingest] the law at ${holds} is to be written: ${v.why}`);
     process.exitCode = 3;
@@ -785,7 +788,7 @@ async function main() {
   if (sealing && !flag("--dry-run")) {
     if (flag("--force")) console.error("[law-ingest] --force: writing in full without asking the seal");
     else {
-      const v = await heldNow(lawSha, sealPath);
+      const v = await heldNow(lawSha, sealPath, office);
       if (v.held) { console.log(flag("--json") ? JSON.stringify({ repo: LAW_REPO_KEY, law_sha: lawSha, unchanged: true, ...v }, null, 2) : unchangedLines(lawSha, v)); return; }
       console.error(`[law-ingest] writing in full: ${v.why}`);
     }
@@ -821,9 +824,8 @@ async function main() {
   // office that can name itself. Any other outcome leaves the old seal, which no
   // longer matches, so the next run writes in full again. A seal that cannot be
   // written is said and never fails a run whose law is already in the store.
-  const derivedBy = sealing ? officeSha() : null;
-  if (wrote?.seal && derivedBy) {
-    try { writeSeal(sealPath, { law_sha: lawSha, derived_by: derivedBy, ...wrote.seal, sealed_at: new Date().toISOString() }); }
+  if (wrote?.seal && office.sha) {
+    try { writeSeal(sealPath, { law_sha: lawSha, derived_by: office.sha, ...wrote.seal, started_at: startedAt, sealed_at: new Date().toISOString() }); }
     catch (e) { console.error(`[law-ingest] the seal was NOT left at ${sealPath} (${e?.code ?? e?.message ?? e}); the next run writes in full again`); }
   }
   if (wrote?.pin === "held") {

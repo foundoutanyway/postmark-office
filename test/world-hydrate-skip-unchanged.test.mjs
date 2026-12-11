@@ -24,11 +24,19 @@
 //      snapshot the office would not load, a seal for another key: none is held;
 //      and once it is a day old it is not held either
 //   5  main moving ahead of the blessing (meta.candidate_ahead) is not a function
-//      of the tag's tree, so it hydrates in full, and so does anything else in STAMPS
+//      of the tag's tree, so it hydrates in full, and so does anything else in
+//      STAMPS: three more of them (node_version, world_path, as_of_settlement) are
+//      driven through the real CLI, each naming its stamp
 //   6  a new blessing hydrates as it always did, beside the old snapshot, untouched
+//   7  the deploy window: a seal made within thirty minutes of the office's
+//      receipt landing is not believed; the first run clear of it hydrates in full
 //
-// The flip, run before this file was committed: make `graphHeld` skip its
-// per-table count-and-digest comparison, and 4 goes red at its first damaged row.
+// The flips, each run before its test was committed: make `graphHeld` skip its
+// per-table count-and-digest comparison, and 4 goes red at its first damaged row;
+// have the hydrator hand `graphHeld` its stamps without node_version, and 5's
+// node_version test goes red; with only candidate_ahead and node_version, 5's
+// world_path and as_of_settlement tests go red; drop `graphHeld`'s deploy-grace
+// check, and 7 goes red (the run thirty-one minutes on reads "unchanged").
 //
 //   node --test test/world-hydrate-skip-unchanged.test.mjs
 
@@ -43,7 +51,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { worldClone, NO_WORLD, OFFICE_ROOT } from "./fixture-paths.mjs";
 import { graphHeld } from "../world2/tools/graph-ingest.mjs";
-import { readSeal } from "../world2/tools/unchanged-seal.mjs";
+import { officeNow, readSeal } from "../world2/tools/unchanged-seal.mjs";
 
 const skip = NO_WORLD || false;
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -85,10 +93,17 @@ function fixture() {
 const fx = skip ? null : fixture();
 const GEXF = skip ? [] : ["world-graph.gexf", "world-graph-static.gexf"].map((f) => join(fx.office, f));
 
+// WHEN A RUN STARTED. A seal is believed only if its run started thirty minutes
+// clear of the office's release landing on disk (unchanged-seal.mjs § THE DEPLOY
+// WINDOW), and this fixture's receipt was written a moment ago. So every run
+// names its start (the seam answers only under node --test): two hours on, clear
+// of any landing, unless the test is about the window itself (test 7).
+const CLEAR = () => new Date(Date.now() + 2 * 3600_000).toISOString();
+
 /** The hydrator, as the keeping tick runs it (deploy/office-world-hydrate.sh), plus whatever the case adds. */
 function hydrate(args = [], extraEnv = {}) {
   const u = new URL(store.url("law_ingester"));
-  const env = { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir,   // a private world cache: another suite's hydration must not prune this one's tree
+  const env = { ...process.env, UNCHANGED_SEAL_STARTED_AT: CLEAR(), TMP: dir, TEMP: dir, TMPDIR: dir,   // a private world cache: another suite's hydration must not prune this one's tree
     PGHOST: u.hostname, PGPORT: u.port, PGUSER: u.username, PGPASSWORD: u.password, PGDATABASE: u.pathname.slice(1), ...extraEnv };
   const t0 = process.hrtime.bigint();
   const r = spawnSync(process.execPath, [join(OFFICE_ROOT, "src", "world-hydrate.mjs"), ...args, "--world", fx.world, "--office", fx.office, "--ref", "blessed", "--to-store"],
@@ -154,7 +169,7 @@ const fileMark = (path) => { const b = readFileSync(path); return { bytes: b.len
 const STAMP_KEYS = ["world_ref", "as_of_settlement", "candidate_ahead", "canon_disclosed", "world_path", "world_tree_path", "office_path", "node_version"];
 const stampsOf = (d, sha) => Object.fromEntries(d.world_graph_meta.filter((r) => r.row.tag_sha === sha && STAMP_KEYS.includes(r.row.key)).map((r) => [r.row.key, r.row.value]));
 const asPen = async (fn) => { const c = await store.connect("law_ingester"); try { return await fn(c); } finally { await c.end(); } };
-const heldNow = (stamps, over = {}) => asPen((c) => graphHeld(c, { tagSha: fx.sha, officeSha: OFFICE_SHA, stamps, seal: readSeal(fx.seal), ...over }));
+const heldNow = (stamps, over = {}) => asPen((c) => graphHeld(c, { tagSha: fx.sha, officeSha: OFFICE_SHA, stamps, seal: readSeal(fx.seal), landedMs: officeNow(fx.office).landedMs, ...over }));
 
 let held = null;   // the store as the sealed hydration left it
 
@@ -331,6 +346,26 @@ test("5 · what is not a function of the tag's tree is held to the run's own sta
   held = after_;
 });
 
+// THE HYDRATOR ITSELF, stamp by stamp (the review's finding 2). The loop above proves `graphHeld` refuses whatever stamp it is
+// handed; it does not prove the hydrator hands them over. So here the STORE is made to say something else in one meta row, and
+// the real CLI is run: it must refuse the skip and name the stamp it would have written differently. One of each sort: what the
+// machine is (node_version), where things are (world_path), and what the clone's refs say (as_of_settlement). `graphHeld` asks
+// the stamps before the digests, so the line names the stamp and not the meta table the edit also moved.
+for (const key of ["node_version", "world_path", "as_of_settlement"]) {
+  test(`5 · the hydrator holds the store to its own ${key}: a snapshot that says another is hydrated in full, and the line names the stamp`, { skip, timeout: 175_000 }, async () => {
+    const mine = stampsOf(held, fx.sha)[key];
+    const { rowCount } = await owner.query("UPDATE world_graph_meta SET value = $4 WHERE tag_sha = $1 AND office_sha = $2 AND key = $3", [fx.sha, OFFICE_SHA, key, `${mine}-as-another-run-left-it`]);
+    assert.equal(rowCount, 1);
+    const r = sealed();
+    assert.equal(r.status, 0, r.stderr.slice(-600));
+    assert.ok(r.stdout.split("\n").includes(`hydrating in full: meta.${key} would be ${JSON.stringify(mine)} and the snapshot says ${JSON.stringify(`${mine}-as-another-run-left-it`)}`),
+      `the hydrator did not refuse the skip on ${key}: ${r.stdout.split("\n").slice(0, 2).join(" / ")}`);
+    const after_ = await dump();
+    assert.equal(stampsOf(after_, fx.sha)[key], mine, "the full run wrote the stamp this run would write");
+    held = after_;
+  });
+}
+
 test("6 · a new blessing hydrates as it always did: a new snapshot beside the old one, which is not touched", { skip, timeout: 175_000 }, async () => {
   // The keeper blesses the next settlement: here, the commit before the last one, under the next number.
   git(fx.world, "tag", `settlement/S${fx.n + 1}`, fx.parent);
@@ -344,5 +379,30 @@ test("6 · a new blessing hydrates as it always did: a new snapshot beside the o
   assert.deepEqual([seal.tag_sha, seal.settlement], [fx.parent, fx.n + 1], "the seal is the new snapshot's");
   const again = sealed();
   assert.match(again.stdout, new RegExp(`^unchanged: the store already holds the world graph for S${fx.n + 1} ${fx.parent.slice(0, 12)} `));
+  assert.deepEqual(await dump(), after_);
+});
+
+test("7 · the deploy window: a snapshot sealed while a release was landing is not believed; the first run thirty minutes clear of it hydrates in full, and the next is left alone", { skip, timeout: 175_000 }, async () => {
+  // The release train copies the receipt before the code (unchanged-seal.mjs § THE DEPLOY WINDOW). The receipt lands again:
+  // the same commit here, since what is held is that the hydrator reads the landing off the disk and the start off the run.
+  writeFileSync(join(fx.office, "release.json"), readFileSync(join(fx.office, "release.json")));
+  const landed = officeNow(fx.office).landedMs;
+  assert.ok(Math.abs(landed - Date.now()) < 120_000, "the receipt's landing is this disk's own time for it");
+  const at = (minute) => ({ UNCHANGED_SEAL_STARTED_AT: new Date(landed + minute * 60_000).toISOString() });
+  const run = (minute, ...more) => hydrate(["--seal", fx.seal, ...more], at(minute));
+  // a tick fires one minute into the copy and writes (forced here: the seal before it was made long clear of this landing)
+  const inWindow = run(1, "--force");
+  assert.equal(inWindow.status, 0, inWindow.stderr.slice(-600));
+  assert.equal(readSeal(fx.seal).started_at, at(1).UNCHANGED_SEAL_STARTED_AT, "the seal says when its run started");
+  const before = await dump();
+  // thirty-one minutes after the landing: the seal on disk is from inside the window, so this run does not believe it
+  const past = run(31);
+  assert.equal(past.status, 0, past.stderr.slice(-600));
+  assert.match(past.stdout, /^hydrating in full: the seal's run started \S+, less than 30 minutes after this office's release landed on disk \(\S+\): a deploy may still have been copying code under it$/m);
+  const after_ = await dump();
+  const [was, now] = [before, after_].map((d) => ofKey(d, fx.parent).world_graph_nodes);
+  assert.ok(now.length > 100 && now.every((n, i) => n.at !== was[i].at), "the run past the grace rewrote the snapshot");
+  // and the run after it holds a seal made clear of the deploy
+  assert.match(run(45).stdout, /^unchanged: /);
   assert.deepEqual(await dump(), after_);
 });

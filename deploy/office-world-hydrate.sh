@@ -32,8 +32,10 @@
 # it already has.
 #
 # AN UNCHANGED WORLD IS LEFT ALONE (the Clocks campaign, POS-1522). The tick runs
-# this 96 times a day and the snapshot's key, (the newest blessing, this office),
-# moves about twice; `--seal` lets the hydration ask the store first and write
+# this 96 times a day; the snapshot's key, (the newest blessing, this office),
+# moves about twice, and world main moves ahead of the blessing in six or seven
+# quarter-hours more, which the snapshot also records. So 87 to 89 of the 96 have
+# nothing to write: `--seal` lets the hydration ask the store first and write
 # nothing when it already holds what this run would write (src/world-hydrate.mjs
 # § THE UNCHANGED WORLD IS LEFT ALONE). The seal sits beside the two .gexf files
 # it vouches for, in the office's root, and is this script's hydration's alone to

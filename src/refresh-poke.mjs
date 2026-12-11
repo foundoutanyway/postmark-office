@@ -32,17 +32,27 @@ const NAME = /^[a-z0-9-]{1,32}$/;
 
 let said = false;
 
+// COALESCED (the review's M3). Inside the refresh's gap every poke costs one held start, and a burst of baked acts could reach the
+// service's start limit. So at most one poke per name every POKE_WINDOW_MS in this process: a later call inside the window is
+// dropped, because the poke already asked for covers it (a poke carries nothing, and the next survey or tick reads what moved).
+export const POKE_WINDOW_MS = 10_000;
+const lastPoke = new Map();
+
 /** The poke directory this process was told of, or "" when the trigger is off here. */
 export const refreshPokeDir = (env = process.env) => String(env[POKE_DIR_ENV] ?? "").trim();
 
 /**
- * Leave a poke named `name`, and do not wait for it. Answers at once: true when a poke was asked for, false when the trigger
+ * Leave a poke named `name`, and do not wait for it. Answers at once: true when a poke was asked for (or one asked for inside the
+ * window covers it), false when the trigger
  * is off here (or the name is not one). `done(left)` is for a test that needs to know the file call has finished; nothing in
  * the office passes it.
  */
-export function pokeRefresh(name, { env = process.env, done = null } = {}) {
+export function pokeRefresh(name, { env = process.env, done = null, now = Date.now() } = {}) {
   const dir = refreshPokeDir(env);
   if (!dir || !NAME.test(String(name))) { done?.(false); return false; }
+  const last = lastPoke.get(String(name));
+  if (last !== undefined && now - last >= 0 && now - last < POKE_WINDOW_MS) { done?.(false); return true; }   // covered by the one asked for
+  lastPoke.set(String(name), now);
   const cannot = (err) => {
     if (!said) {
       said = true;
@@ -62,3 +72,5 @@ export function pokeRefresh(name, { env = process.env, done = null } = {}) {
 
 /** TEST SEAM: forget that the one log line was said, so a suite can hold "once" more than once. */
 export function __resetPokeSaidForTest() { said = false; }
+/** TEST SEAM: forget every poke's window, so a suite can ask for the same name twice in a row. */
+export function __resetPokeWindowForTest() { lastPoke.clear(); }

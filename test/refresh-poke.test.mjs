@@ -27,7 +27,7 @@ const store = await startStore({ db: "pos1522_refresh_poke_test" });
 after(() => store.stop());
 const ENV = { ...process.env, WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), WORLD2_PG_IDLE_TX_MS: "2000", IDEA_POSTS: "1" };
 
-const { pokeRefresh, refreshPokeDir, POKE_DIR_ENV, __resetPokeSaidForTest } = await import("../src/refresh-poke.mjs");
+const { pokeRefresh, refreshPokeDir, POKE_DIR_ENV, POKE_WINDOW_MS, __resetPokeSaidForTest, __resetPokeWindowForTest } = await import("../src/refresh-poke.mjs");
 const { BAKED_ACT_CLASSES } = await import("../src/baked-store-as-of.mjs");
 const { officeWrite, insertAct } = await import("../src/world2-pen.mjs");
 const { postIdea } = await import("../src/idea-store.mjs");
@@ -39,7 +39,8 @@ const scratch = tempDir("refresh-poke-");
 const POKES = join(scratch, "refresh-poke");
 mkdirSync(POKES);
 const pokes = () => readdirSync(POKES).sort();
-const clear = () => { for (const f of pokes()) rmSync(join(POKES, f), { recursive: true, force: true }); };
+// (each also forgets the pokes' ten-second window, so a test that asks again is asking afresh; the window has its own test)
+const clear = () => { __resetPokeWindowForTest(); for (const f of pokes()) rmSync(join(POKES, f), { recursive: true, force: true }); };
 // The office's own switch is its environment: on and off here are what the box's env file line does.
 const on = (dir = POKES) => { process.env[POKE_DIR_ENV] = dir; };
 const off = () => { delete process.env[POKE_DIR_ENV]; };
@@ -50,7 +51,7 @@ async function appears(name) {
   for (let i = 0; i < 100 && !pokes().includes(name); i++) await new Promise((ok) => setTimeout(ok, 50));
   return pokes().includes(name);
 }
-const left = (name, opts = {}) => new Promise((ok) => { pokeRefresh(name, { ...opts, done: ok }); });
+const left = (name, opts = {}) => new Promise((ok) => { __resetPokeWindowForTest(); pokeRefresh(name, { ...opts, done: ok }); });
 
 const HOST = { household: "host-house", handles: new Set(["host"]) };
 const actRow = (cls, action) => ({
@@ -101,6 +102,24 @@ test("a poke that cannot be left is one log line in the process's life, and the 
   assert.equal(errors.length, 1, "said once, however often it fails");
   assert.match(errors[0], /^\[refresh-poke\] no poke could be left in .* \(E[A-Z]+\): the site refresh surveys on its own timer anyway\. Said once; this process will not say it again\.$/);
   __resetPokeSaidForTest();
+  clear();
+});
+
+test("COALESCED (M3): a burst of 100 pokes of one name writes one; inside the window a later one is dropped; after it, another is written", async () => {
+  on();
+  clear();
+  const t0 = 1_000_000;
+  const written = await Promise.all(Array.from({ length: 100 }, (_, i) => new Promise((ok) => { pokeRefresh("act", { now: t0 + i, done: ok }); })));
+  assert.equal(written.filter(Boolean).length, 1, "one file call for the whole burst: the first; the other 99 are covered by it");
+  assert.deepEqual(pokes(), ["act"]);
+  rmSync(join(POKES, "act"));   // the refresh took it
+  assert.equal(await new Promise((ok) => { pokeRefresh("act", { now: t0 + POKE_WINDOW_MS - 1, done: ok }); }), false, "still inside the window: dropped");
+  await settle();
+  assert.deepEqual(pokes(), []);
+  assert.equal(await new Promise((ok) => { pokeRefresh("pen", { now: t0 + 5, done: ok }); }), true, "the window is per name: the pen's poke is its own");
+  assert.equal(await new Promise((ok) => { pokeRefresh("act", { now: t0 + POKE_WINDOW_MS, done: ok }); }), true, "past the window: written again");
+  assert.deepEqual(pokes(), ["act", "pen"]);
+  assert.equal(POKE_WINDOW_MS, 10_000);
   clear();
 });
 

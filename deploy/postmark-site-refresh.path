@@ -62,7 +62,8 @@ Unit=postmark-site-refresh.service
 MakeDirectory=no
 # The backstop named above, stated rather than left to the manager's default (200 in
 # 2 s): forty starts in ten seconds is far past anything the emitters can do (a pen
-# commit takes about two seconds; a held start is over in a blink).
+# commit takes about two seconds, and the office's pokes come at most once per name per
+# ten seconds per process, src/refresh-poke.mjs).
 TriggerLimitIntervalSec=10s
 TriggerLimitBurst=40
 

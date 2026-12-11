@@ -33,6 +33,7 @@ const TOWN = "a".repeat(40);
 // the shipped pieces that sit outside any function
 const piece = (re, what) => { const m = SCRIPT.match(re); assert.ok(m, `deploy/site-refresh.sh no longer has ${what}; this test reads it`); return m[0]; };
 const VARS = () => piece(/^POKE_DIR="\$\{SITE_REFRESH_POKE_DIR:-\}"\n[\s\S]*?^POKED=""\n/m, "the trigger's settings (POKE_DIR to POKED)");
+const GUARD = () => piece(/^if \[\[ "\$\{TRIGGER_UNIT:-\}" == \*\.path \]\]; then\n[\s\S]*?\n^fi\n/m, "the path start that could never rest (M2)");
 const GAP = () => piece(/^if by_trigger && [^\n]*\n[\s\S]*?\n^fi\n/m, "the trigger's gap (the held start)");
 const STAND_DOWN = () => piece(/^exec 9>"\$LOCK"\n[\s\S]*?\n^fi\n/m, "the single-flight lock and its stand-down");
 
@@ -59,7 +60,7 @@ function top(b, { env = {}, busy = false } = {}) {
     "set -Eeuo pipefail",
     `ROOT=${JSON.stringify(posix(b.root))}`, 'LOCK="$ROOT/refresh.lock"',
     'say() { echo "[site-refresh] $*"; }',
-    VARS(), fn("take_pokes"), fn("by_trigger"), GAP(),
+    VARS(), fn("take_pokes"), fn("by_trigger"), GUARD(), GAP(),
     `flock() { ${busy ? "return 1" : "return 0"}; }`,
     STAND_DOWN(),
     'echo "[went on to survey]"',
@@ -81,7 +82,7 @@ after(() => office.close());
 function start(b, { env = BY_PATH, gap = "1800", dir = surveyDir(TOWN) } = {}) {
   return runSurvey({ api: office.api, dir, env,
     vars: { POKE_DIR: posix(b.dir), TRIGGER_MIN_GAP: gap, PASS_STAMP: `${posix(b.root)}/last-pass.stamp` },
-    prelude: `${fn("by_trigger")}${GAP()}` });
+    prelude: `${fn("by_trigger")}${GUARD()}${GAP()}` });
 }
 /** The path unit, as systemd runs a DirectoryNotEmpty= one: while the directory is not empty and the service is not running, start it. Answers each start. */
 async function pathUnit(b, opts = {}) {
@@ -99,11 +100,12 @@ test("OFF: with no poke directory nothing is looked for, removed or said, whatev
   assert.equal(r.key, keyBefore(TOWN, TOWN));
   assert.deepEqual(r.said, [], "the survey says nothing it did not say before");
   assert.deepEqual(b.pokes(), ["pen"], "and a file in some directory is nobody's to remove");
-  // the top of the run: unset, or naming a directory that is not there, is off (the script never makes the directory)
-  for (const env of [{ SITE_REFRESH_POKE_DIR: "" }, { SITE_REFRESH_POKE_DIR: `${posix(b.root)}/no-such-directory` }]) {
-    const t = top(b, { env: { ...BY_PATH, ...env } });
+  // the top of the run: unset, or naming a directory that is not there, is off (the script never makes the directory), for a start by hand or the
+  // timer's (a path start with no directory is no longer quiet: M2, below)
+  for (const env of [{ SITE_REFRESH_POKE_DIR: "" }, { SITE_REFRESH_POKE_DIR: `${posix(b.root)}/no-such-directory` }]) for (const unit of [{}, BY_TIMER]) {
+    const t = top(b, { env: { ...unit, ...env } });
     assert.deepEqual([t.status, t.lines], [0, ["[went on to survey]"]], `${JSON.stringify(env)}: ${t.err}`);
-    const busy = top(b, { env: { ...BY_PATH, ...env }, busy: true });
+    const busy = top(b, { env: { ...unit, ...env }, busy: true });
     assert.deepEqual(busy.lines, ["[site-refresh] a build is already running — this tick stands down (the running pass converges)"], "the stand-down's one old line, and nothing else");
   }
   assert.deepEqual(b.pokes(), ["pen"]);
@@ -250,6 +252,31 @@ test("WHOSE START IT IS: the timer's and a hand's are never held; where systemd 
   assert.equal(held({ INVOCATION_ID: "0123456789abcdef" }), false, "and with no poke present it is the timer's");
   b.poke("pen");
   assert.equal(held(BY_PATH), true, "systemd saying so settles it");
+});
+
+test("A PATH START THAT COULD NEVER REST FAILS (M2): no poke directory, or a poke left once taken, is exit 1 before the lock; the timer's start with the same state is as it was", () => {
+  const b = box();
+  const NO_DIR = "[site-refresh] trigger: started by the path unit, but SITE_REFRESH_POKE_DIR names no directory here; exit 1, so the start limit fails the path unit instead of a quiet loop";
+  // 1. the refresh's drop-in missing, or naming a directory that is not there: the emitters' pokes would start quiet surveys back to back
+  for (const env of [{ SITE_REFRESH_POKE_DIR: "" }, { SITE_REFRESH_POKE_DIR: `${posix(b.root)}/no-such-directory` }]) {
+    for (const busy of [false, true]) {
+      const t = top(b, { env: { ...BY_PATH, ...env }, busy });
+      assert.deepEqual([t.status, t.lines], [1, [NO_DIR]], `${JSON.stringify(env)}, lock ${busy ? "held" : "free"}: before the lock, so no stand-down line`);
+    }
+    const timer = top(b, { env: { ...BY_TIMER, ...env } });
+    assert.deepEqual([timer.status, timer.lines], [0, ["[went on to survey]"]], "the timer's start with the same state: exactly as before");
+  }
+  // 2. a poke that cannot be taken (here a subdirectory, which take_pokes refuses): pokes remain, so the path start fails
+  b.poke("pen"); mkdirSync(join(b.dir, "stuck")); b.lastPass(100);
+  for (const busy of [false, true]) {
+    const t = top(b, { env: BY_PATH, busy });
+    assert.equal(t.status, 1, t.err);
+    assert.equal(t.wentOn, false);
+    assert.deepEqual(t.lines.slice(-1), [`[site-refresh] trigger: started by the path unit, and pokes are still in ${posix(b.dir)} once taken; exit 1, so the start limit fails the path unit instead of a quiet loop`]);
+  }
+  assert.deepEqual(b.pokes(), ["pen", "stuck"], "nothing was removed from a refused directory");
+  const timer = top(b, { env: BY_TIMER });
+  assert.deepEqual([timer.status, timer.lines], [0, ["[went on to survey]"]], "the timer's start, a minute after a pass, with the stuck file there: it surveys, as before (the floor is the floor)");
 });
 
 test("A START THAT STANDS DOWN BEHIND THE LOCK takes the pokes with it, so the path unit does not start it again for as long as the other run lasts", () => {

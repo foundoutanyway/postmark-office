@@ -409,6 +409,7 @@ TRIGGER_MIN_GAP="${SITE_REFRESH_TRIGGER_MIN_GAP_SECS:-1800}"
 case "$TRIGGER_MIN_GAP" in ''|*[!0-9]*) TRIGGER_MIN_GAP=1800;; esac
 TRIGGER_MIN_GAP=$((10#$TRIGGER_MIN_GAP))
 PASS_STAMP="$ROOT/last-pass.stamp"
+PRE_POKED=""
 POKED=""
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
@@ -482,15 +483,15 @@ die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
 # read, never after: that order is the whole of why a poke cannot be lost (the header). Only a name an emitter would write is
 # printed (lowercase letters, digits and a dash); anything else in the directory is removed all the same and printed as "other",
 # so nothing a stranger could name a file reaches the journal. A poke that cannot be removed would have the path unit start this
-# service again and again, so it is said loudly. systemd's own start limit stops the path unit (never the timer) only while the
-# starts are quick, as held ones are; starts that survey take seconds and never reach it, so the remedy is a hand's (the path unit's header).
+# service again and again, so it is said loudly, and a path start that finds pokes left fails at once (§ A PATH START THAT COULD
+# NEVER REST FAILS), so the start limit stops the path unit (never the timer).
 #
 # A POKE IS A FILE, NEVER A TREE (the review's M1). One typo in the setting (/srv/postmark-office, one component short) once
 # meant `rm -rf` on the office's own tree. So only plain files and links are removed, with `rm -f`, and a directory that does
 # not look like a poke directory is refused whole, with one line and nothing removed: one that is /, not absolute, not this
 # user's, or holding anything but plain files and links. A refused directory keeps its pokes, which a path start then stops on.
 take_pokes() {
-  POKED=""
+  POKED="${PRE_POKED:-}"; PRE_POKED=""   # names a path start's own early take left for the next one to say
   [ -n "$POKE_DIR" ] || return 0
   local f name why=""
   case "$POKE_DIR" in /*) ;; *) why="it is not an absolute path";; esac
@@ -510,7 +511,7 @@ take_pokes() {
     [ -e "$f" ] || [ -L "$f" ] || continue
     name="${f##*/}"
     case "$name" in ''|*[!a-z0-9-]*) name="other";; esac
-    rm -f -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until it is removed by hand (or the path unit is stopped)"
+    rm -f -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — a path start fails on it until it is removed by hand"
     POKED="${POKED:+$POKED, }$name"
   done
   return 0
@@ -571,6 +572,20 @@ trap on_term TERM
 # build re-checks the town when it finishes and runs again if it moved, so the
 # work this tick declined to do is not lost, only deferred to the pass that can
 # actually see the newer state.
+# ── A PATH START THAT COULD NEVER REST FAILS (POS-1522, slice 1e, the review's M2) ─────────────────────────────────────
+# A start the path unit made (systemd's TRIGGER_UNIT ends in .path; that alone, never the INVOCATION_ID fallback, so a timer
+# start can never be taken for one) exits 1 before the lock and before any fetch when it could only loop: no poke directory
+# here (the drop-in missing, or naming nothing that exists), or pokes still there once taken (one that cannot be removed, or a
+# refused directory). A survey takes seconds, so quiet starts never reach a start limit; quick failing ones do, and the path
+# unit then fails where the roll-call sees it. The timer's start never comes here, so a stuck file never stops the floor.
+if [[ "${TRIGGER_UNIT:-}" == *.path ]]; then
+  [ -n "$POKE_DIR" ] || { say "trigger: started by the path unit, but SITE_REFRESH_POKE_DIR names no directory here; exit 1, so the start limit fails the path unit instead of a quiet loop"; exit 1; }
+  take_pokes
+  for left_poke in "$POKE_DIR"/*; do
+    if [ -e "$left_poke" ] || [ -L "$left_poke" ]; then say "trigger: started by the path unit, and pokes are still in $POKE_DIR once taken; exit 1, so the start limit fails the path unit instead of a quiet loop"; exit 1; fi
+  done
+  PRE_POKED="$POKED"
+fi
 # ── THE TRIGGER'S GAP (POS-1522, slice 1e) ─────────────────────────────────
 # A start the path unit made, too soon after a pass, is HELD: the pokes are removed, one line says so, and it ends here. Before the
 # lock and before any fetch, so a held start costs this box nothing but its own few lines. No survey and no report: the board keeps

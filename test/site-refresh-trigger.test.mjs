@@ -26,7 +26,8 @@ import { join } from "node:path";
 import { SCRIPT, fn, keyBefore, localOffice, runSurvey, surveyDir } from "./helpers/site-refresh-survey.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
-const posix = (p) => p.replace(/\\/g, "/");
+// bash's own spelling of a path: on Windows (Git Bash) a drive is /g/…, so a poke directory reads as absolute there as it does on the box
+const posix = (p) => p.replace(/\\/g, "/").replace(/^([A-Za-z]):\//, (_, d) => `/${d.toLowerCase()}/`);
 const TOWN = "a".repeat(40);
 
 // the shipped pieces that sit outside any function
@@ -125,15 +126,47 @@ test("THE POKES ARE REMOVED FIRST, THEN THE INPUTS ARE READ: one survey takes th
   assert.ok(survey.indexOf("take_pokes") > 0 && survey.indexOf("take_pokes") < survey.indexOf('git -C "$TOWN" fetch'), "take_pokes is the survey's first act, before its first fetch");
 });
 
-test("only a name an emitter would write reaches the journal; anything else in the directory is removed and called other", async () => {
+test("only a name an emitter would write reaches the journal; any other file in the directory is removed and called other", async () => {
   const b = box();
-  b.poke("settlements"); b.poke("Some File;rm -rf x"); mkdirSync(join(b.dir, "a-folder")); writeFileSync(join(b.dir, "a-folder", "inside"), "x");
+  b.poke("settlements"); b.poke("Some File;rm -rf x");
   const r = await start(b, { env: BY_TIMER });
   assert.equal(r.status, 0, r.err);
-  assert.deepEqual(b.pokes(), [], "everything went, a folder with something in it included (left there, the path unit would never rest)");
+  assert.deepEqual(b.pokes(), []);
   assert.equal(r.said.length, 1);
-  assert.match(r.said[0], /^\[site-refresh\] poked by: (?:a-folder|other|settlements)(?:, (?:a-folder|other|settlements)){2}$/);
+  assert.match(r.said[0], /^\[site-refresh\] poked by: (?:other|settlements), (?:other|settlements)$/);
   assert.doesNotMatch(r.said[0], /Some File|rm -rf/);
+});
+
+// take_pokes alone, pointed at `dir` as bash spells it
+function takeIn(dir) {
+  const program = ['say() { echo "[site-refresh] $*"; }', fn("take_pokes"), `POKE_DIR=${JSON.stringify(dir)}`, "take_pokes", 'echo "POKED=$POKED"'].join("\n");
+  const r = spawnSync("bash", ["-c", program], { encoding: "utf8" });
+  return { status: r.status, lines: r.stdout.trim().split("\n").filter(Boolean), err: r.stderr };
+}
+
+test("A POKE IS A FILE, NEVER A TREE (M1): a setting that names the office's own tree removes nothing, and says so once", () => {
+  // the stand-in for /srv/postmark-office: a typo one component short names this, not refresh-poke/
+  const tree = tempDir("site-refresh-not-a-poke-dir-");
+  mkdirSync(join(tree, "town-clone"));
+  writeFileSync(join(tree, "town-clone", "README.md"), "the town");
+  writeFileSync(join(tree, "deploy.sh"), "a file beside it");
+  const r = takeIn(posix(tree));
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(r.lines, [
+    `[site-refresh] trigger: nothing is removed from ${posix(tree)}: it holds something that is not a plain file or a link, so it is not taken for a poke directory`,
+    "POKED=",
+  ]);
+  assert.deepEqual(readdirSync(tree).sort(), ["deploy.sh", "town-clone"], "the file beside the subdirectory is left too: nothing is removed from a refused directory");
+  assert.equal(readFileSync(join(tree, "town-clone", "README.md"), "utf8"), "the town", "and the subdirectory's file is untouched");
+  // a relative setting is refused the same way, whatever it would resolve to
+  const b = box();
+  b.poke("pen");
+  const rel = spawnSync("bash", ["-c", ['say() { echo "[site-refresh] $*"; }', fn("take_pokes"), 'POKE_DIR="refresh-poke"', "take_pokes", 'echo "POKED=$POKED"'].join("\n")], { encoding: "utf8", cwd: b.root });
+  assert.match(rel.stdout, /nothing is removed from refresh-poke: it is not an absolute path/);
+  assert.deepEqual(b.pokes(), ["pen"]);
+  // and a plain poke directory is still emptied
+  assert.deepEqual(takeIn(posix(b.dir)).lines, ["POKED=pen"]);
+  assert.deepEqual(b.pokes(), []);
 });
 
 test("A POKE WITH NOTHING CHANGED: one quiet survey, and the script leaves no poke behind, so nothing starts it again", async () => {

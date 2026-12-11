@@ -484,15 +484,33 @@ die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
 # so nothing a stranger could name a file reaches the journal. A poke that cannot be removed would have the path unit start this
 # service again and again, so it is said loudly. systemd's own start limit stops the path unit (never the timer) only while the
 # starts are quick, as held ones are; starts that survey take seconds and never reach it, so the remedy is a hand's (the path unit's header).
+#
+# A POKE IS A FILE, NEVER A TREE (the review's M1). One typo in the setting (/srv/postmark-office, one component short) once
+# meant `rm -rf` on the office's own tree. So only plain files and links are removed, with `rm -f`, and a directory that does
+# not look like a poke directory is refused whole, with one line and nothing removed: one that is /, not absolute, not this
+# user's, or holding anything but plain files and links. A refused directory keeps its pokes, which a path start then stops on.
 take_pokes() {
   POKED=""
   [ -n "$POKE_DIR" ] || return 0
-  local f name
+  local f name why=""
+  case "$POKE_DIR" in /*) ;; *) why="it is not an absolute path";; esac
+  [ -n "$why" ] || ! [ "$POKE_DIR" -ef / ] || why="it is /"
+  [ -n "$why" ] || [ -O "$POKE_DIR" ] || why="it is not owned by the user this runs as"
+  if [ -z "$why" ]; then
+    for f in "$POKE_DIR"/*; do
+      if [ -L "$f" ] || [ -f "$f" ] || ! [ -e "$f" ]; then continue; fi
+      why="it holds something that is not a plain file or a link"; break
+    done
+  fi
+  if [ -n "$why" ]; then
+    say "trigger: nothing is removed from $POKE_DIR: $why, so it is not taken for a poke directory"
+    return 0
+  fi
   for f in "$POKE_DIR"/*; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     name="${f##*/}"
     case "$name" in ''|*[!a-z0-9-]*) name="other";; esac
-    rm -rf -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until it is removed by hand (or the path unit is stopped)"
+    rm -f -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — the path unit will go on starting this service until it is removed by hand (or the path unit is stopped)"
     POKED="${POKED:+$POKED, }$name"
   done
   return 0

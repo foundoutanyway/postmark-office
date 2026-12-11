@@ -19,8 +19,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 
 import { tempDir } from "./helpers/temp-dir.mjs";
+
+const fsCjs = createRequire(import.meta.url)("node:fs");   // the one fs object node:fs's ESM exports are synced from (the slow-write test)
 
 const { startStore } = await import("./helpers/embedded-store.mjs");
 const store = await startStore({ db: "pos1522_refresh_poke_test" });
@@ -148,6 +151,73 @@ test("A BAKED ACT COMMITS: the poke is left AFTER the commit, never inside the t
   // through a real door: an idea post
   await postIdea({ title: "A bench by the quay", body: "Somewhere to watch the ferry from." }, HOST, { now: Date.now(), env: ENV });
   assert.equal(await appears("act"), true, "an idea posted through the office's own door leaves the same poke");
+  clear();
+});
+
+// Holds the COMMIT the office sends on `client` for `ms`, and answers with what the poke directory held at that moment; `fail` makes the COMMIT fail (rolled back).
+function atCommit(client, { ms = 400, fail = false } = {}) {
+  const own = Object.prototype.hasOwnProperty.call(client, "query"), query = client.query;
+  const seen = { pokes: null };
+  client.query = async function (sql, ...rest) {
+    if (typeof sql === "string" && /^\s*COMMIT\b/i.test(sql)) {
+      await new Promise((ok) => setTimeout(ok, ms));   // every chance for a poke made before the COMMIT to appear
+      seen.pokes = pokes();
+      if (fail) throw new Error("the commit failed");
+    }
+    return query.call(this, sql, ...rest);
+  };
+  seen.restore = () => { if (own) client.query = query; else delete client.query; };
+  return seen;
+}
+
+test("THE POKE COMES AFTER COMMIT (D3): none is there while the COMMIT is on its way, and a transaction whose COMMIT fails leaves none", async () => {
+  on();
+  clear();
+  let seen = null;
+  try {
+    await officeWrite(async (client) => { seen = atCommit(client); await insertAct(client, actRow("stance", "oppose")); }, { env: ENV });
+  } finally { seen?.restore(); }
+  assert.deepEqual(seen.pokes, [], "at the moment the COMMIT was sent, no poke: a survey then would read a store without the act");
+  assert.equal(await appears("act"), true, "after it, the poke");
+  clear();
+  seen = null;
+  try {
+    await assert.rejects(officeWrite(async (client) => { seen = atCommit(client, { fail: true }); await insertAct(client, actRow("stance", "oppose")); }, { env: ENV }), /the commit failed/);
+  } finally { seen?.restore(); }
+  await settle();
+  assert.deepEqual(pokes(), [], "rolled back at its COMMIT: nothing committed, nothing to survey");
+});
+
+test("THE POKE NEVER DELAYS ITS CALLER (D3): with the poke directory's write slow, officeWrite returns in its usual time and pokeRefresh at once", async () => {
+  on();
+  clear();
+  const usual = Date.now();
+  await act("stance", "oppose");
+  const usualMs = Date.now() - usual;
+  assert.equal(await appears("act"), true);
+  clear();
+  const was = fsCjs.writeFile;
+  fsCjs.writeFile = (path, ...rest) => (String(path).startsWith(POKES)
+    ? setTimeout(() => was(path, ...rest), 3000)   // a slow disk, or a hung mount: the poke's file call takes three seconds
+    : was(path, ...rest));
+  syncBuiltinESMExports();
+  try {
+    const t0 = Date.now();
+    await act("stance", "oppose");
+    const ms = Date.now() - t0;
+    assert.ok(ms < 1000, `officeWrite took ${ms} ms with the poke's write held three seconds (its usual time here: ${usualMs} ms): it waited for the poke`);
+    assert.deepEqual(pokes(), [], "and it returned before the poke was there");
+    __resetPokeWindowForTest();
+    const t1 = Date.now();
+    assert.equal(pokeRefresh("pen"), true);
+    assert.ok(Date.now() - t1 < 50, "pokeRefresh answers at once");
+    assert.deepEqual(pokes(), []);
+    for (let i = 0; i < 80 && pokes().length < 2; i++) await new Promise((ok) => setTimeout(ok, 50));
+    assert.deepEqual(pokes(), ["act", "pen"], "the slow writes land later, on their own");
+  } finally {
+    fsCjs.writeFile = was;
+    syncBuiltinESMExports();
+  }
   clear();
 });
 

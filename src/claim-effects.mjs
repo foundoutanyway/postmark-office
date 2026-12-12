@@ -88,6 +88,7 @@ import { lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 import { causeOf, refusalCheckOf, opposedLawOf, receiptFrom } from "./mark-receipt.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 import { settlementOfWindow } from "./alerts.mjs"; // POS-731: the settlement a retirement window names (review-220-577 4a)
+import { pageRows } from "./page-rows.mjs"; // POS-732: the outcomes page
 
 /** How many ferry crossings back the doorstep's `outcomes` and my-marks' `refused` look. */
 export const RULINGS_SINCE_CROSSINGS = 2;
@@ -401,6 +402,25 @@ export async function doorstepRulings(handle, { key = null, sinceCrossings = RUL
     }),
     events,
   };
+}
+
+// ── THE OUTCOMES PAGE (POS-732) ────────────────────────────────────────────
+//
+// Rivet's Settled on the shape STOP (2026-12-10): "Outcomes pages events inside the crossings window, whose meaning stays." One function for
+// the read and the doorstep's segment, because the segment IS the read's answer at the same args (doorstep-bundle.test.mjs, THE BUNDLE).
+// A window that fits one page, asked for no page, is answered as it was, with no pager fields: the quiet morning stays four short fields
+// (the page's budget above), and this is the stakes read's own rule (doorstep-stakes.mjs § withOneContract, POS-1102: "a house that fits
+// one page carries no pager fields"). A longer window, or any asked `limit` or `offset`, is a page: `limit` (default 20) and `offset` walk
+// the events, oldest first, and `count` stays the window's every event.
+/** One page of a doorstepRulings answer. `asked` is the caller's `{ limit, offset }` as they arrived. */
+export function outcomesPage(whole, asked = {}) {
+  const events = whole?.events;
+  if (!Array.isArray(events)) return whole;
+  const askedPage = asked?.limit != null || asked?.offset != null;
+  const { events: _all, ...around } = whole;
+  const page = pageRows(events, asked ?? {}, { noun: "event", key: "events", around });
+  if (!askedPage && page.complete && page.shown === events.length) return whole;
+  return page;
 }
 
 // ── MY-MARKS' `refused` (POS-241 part 5) ──────────────────────────────────

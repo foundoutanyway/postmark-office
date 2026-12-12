@@ -56,12 +56,13 @@ import { officeRead, officeWrite } from "./world2-pen.mjs";
 import { keyHouseholdOf } from "./world2-claims.mjs";
 import { isHttpStatus } from "./fault-words.mjs";
 import { refuse } from "./events.mjs";
+import { pageWindow, keepOrder } from "./page-rows.mjs"; // POS-732: the refusals page
 
 /** How long a refusal is kept (Darko, 2026-11-13): migration 098 and the read both say it. */
 export const RETENTION_DAYS = 90;
 /** The most rows one read answers. */
 export const READ_MAX = 200;
-export const READ_DEFAULT = 50;
+export const READ_DEFAULT = 20; // POS-732: the one default (Darko, 2026-11-16: "limit (default 20)"); was 50
 export const TARGET_VALUE_MAX = 80;
 export const DEFECT_MAX = 400;
 export const HINT_MAX = 600;
@@ -290,15 +291,22 @@ export async function readOwnRefusals(key, { limit, offset, handle } = {}, { env
     // THE RESIDENT'S OWN (the ruling: "their own … and nobody else's"; letter notes ride the key that holds the resident the same way, POS-730):
     // a row whose resident the key holds, or a row no resident could be named for (a key holding several, none named) that a key
     // holding every resident the filing key held. A key holding only a2 never reads a1's tries.
-    const rows = await officeWrite(async (c) => (await c.query(
-      `SELECT at, act, target, handle, door, code, defect, hint FROM refused_acts
-        WHERE household = $1 AND at > now() - make_interval(days => $2)
+    // POS-732: the five fields (a count of every row the window holds, in the same transaction) and the page held under the cap
+    const WHERE = `WHERE household = $1 AND at > now() - make_interval(days => $2)
           AND ((handle = ANY($3::text[])) OR (handle IS NULL AND cardinality(held) > 0 AND held <@ $3::text[]))
-          AND ($4::text IS NULL OR handle = $4)
-        ORDER BY at DESC, id DESC LIMIT $5 OFFSET $6`, [mine, RETENTION_DAYS, named ? [named] : held, named, lim + 1, off])).rows, { env, household: mine });
-    const more = rows.length > lim;
-    return { household: mine, refusals: rows.slice(0, lim).map(refusalRow), count: Math.min(rows.length, lim),
-      ...(more ? { more: true, next_offset: off + lim, more_note: `more refusals stand — call again with offset: ${off + lim}` } : {}), kept_days: RETENTION_DAYS, note: REFUSALS_NOTE };
+          AND ($4::text IS NULL OR handle = $4)`;
+    const params = [mine, RETENTION_DAYS, named ? [named] : held, named];
+    const { rows, total } = await officeWrite(async (c) => ({
+      rows: (await c.query(`SELECT at, act, target, handle, door, code, defect, hint FROM refused_acts ${WHERE}
+        ORDER BY at DESC, id DESC LIMIT $5 OFFSET $6`, [...params, lim, off])).rows,
+      total: Number((await c.query(`SELECT count(*)::int AS n FROM refused_acts ${WHERE}`, params)).rows[0]?.n ?? 0),
+    }), { env, household: mine });
+    // the read's own names stay beside the five: `count` is the rows on this page, `more` says a page follows; both ride in the
+    // measured page at their widest (count at the asked limit, more present), so they cannot carry it past the cap
+    const { more: _more, ...page } = pageWindow(rows.map(refusalRow), { total, limit: lim, offset: off },
+      { key: "refusals", around: { household: mine, count: lim, more: true, kept_days: RETENTION_DAYS, note: REFUSALS_NOTE }, moreNote: (left, next) => `${left} more refusal${left === 1 ? "" : "s"} stand — call again with offset: ${next}` });
+    return keepOrder({ household: mine, refusals: null, count: null, more: null, next_offset: null, more_note: null, kept_days: null, note: null },
+      { ...page, count: page.shown, ...(page.complete ? {} : { more: true }) });
   } catch (e) {
     // unknown, never zero: the read says it could not look
     if (isMissingTable(e) || e?.name === "NoRecordError")

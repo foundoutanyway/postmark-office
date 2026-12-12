@@ -23,6 +23,9 @@ import { stopsOfService, straightLineM } from "./world-ride.mjs";
 import { classFieldOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 
 export const FIND_CAP = 10;
+/** find's walk-on sentence, once, in the words of the door it was asked at: findMarks answers it, and the world door's held page (POS-732) the same. */
+export const findMoreNote = (left, next, q, words = { offset: "offset", limit: "limit" }) =>
+  `${left} further mark${left === 1 ? "" : "s"} match "${q}" — call again with ${words.offset}: ${next} (${words.limit} up to ${FIND_MAX})`;
 export const FIND_MAX = 50;
 
 const SMALL_WORDS = new Set(["the", "of", "at", "on", "by", "and", "a", "an", "in", "to"]);
@@ -134,7 +137,7 @@ export function findMarks(marks = [], q, { at = null, service = null, offset = 0
     shown: hits.length,
     limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${total - next} further mark${total - next === 1 ? "" : "s"} match "${q}" — call again with ${words.offset}: ${next} (${words.limit} up to ${FIND_MAX})` }),
+      more_note: findMoreNote(total - next, next, q, words) }),
     stops: stops.map((s) => s.markId),
     hits,
   };

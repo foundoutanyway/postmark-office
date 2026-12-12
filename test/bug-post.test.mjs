@@ -1129,8 +1129,12 @@ test("12 · the bug read pages in the office's grammar: total, shown, limit, off
   assert.deepEqual([p2.shown, p2.offset, p2.complete, "next_offset" in p2, "more_note" in p2], [1, 2, true, false, false]);
   assert.deepEqual([...p1.posts, ...p2.posts].map((p) => p.id), all.posts.map((p) => p.id), "the pages are not the one order, cut");
   for (const p of p1.posts) assert.ok(Array.isArray(p.history), "a paged row lost its history");
+  // until 2026-12-10 this asserted the bare read's page was BUG_PAGE (50) at every door; POS-732 (Rivet's Settled) moved the agent's
+  // doors to the one default, 20, and the plain REST list keeps the bug class's own 50 for its snapshot readers
   const bare = await postsAtOffice({ class: "bug" }, { now: NOW, roll: ROLL });
-  assert.equal(bare.limit, BUG_PAGE);
+  assert.equal(bare.limit, 20, "at the agent's doors the bug class's default page is the one default");
+  const plainList = await postsAtOffice({ class: "bug" }, { now: NOW, roll: ROLL, whole: true });
+  assert.equal(plainList.limit, BUG_PAGE, "and the plain REST list keeps the class's own");
   assert.equal(BUG_PAGE, 50);
   assert.equal((await postsAtOffice({ class: "bug", limit: 999 }, { now: NOW, roll: ROLL })).limit, 200);
   assert.equal((await postsAtOffice({ class: "bug", limit: "x", offset: -4 }, { now: NOW, roll: ROLL })).offset, 0);
@@ -1162,7 +1166,8 @@ test("12 · the bug read walks the jar's order across a page cut: open by the fu
   setup();
   const at = { now: NOW, roll: ROLL };
   const post = async (title, house) => { await postAtTown({ class: "bug", title, body: `${title}, as it happened.` }, house, at); };
-  const idOf = async (title) => (await postsAtOffice({ class: "bug", limit: 200 }, at)).posts.find((p) => p.title === title).id;
+  // the whole list, unheld: the plain REST list (POS-732 holds the agent's page under the cap, and bug rows carry their history)
+  const idOf = async (title) => (await postsAtOffice({ class: "bug", limit: 200 }, { ...at, whole: true })).posts.find((p) => p.title === title).id;
   // POS-713: the rungs below a stage are skipped on the record first; a side exit leaves from where it stands
   const go = async (title, to, extra = {}) => {
     const id = await idOf(title);
@@ -1179,7 +1184,7 @@ test("12 · the bug read walks the jar's order across a page cut: open by the fu
   await postAtTown({ class: "bug", title: "Reported, newer", body: "Reported, newer, as it happened.", for: "ada" }, WRIGHT, at);
   await post("A legacy fix, newer", ERRANT); await go("A legacy fix, newer", "shipped");
   const want = ["Fixed, named", "Confirmed", "Reported, newer", "Reported, older", "Shipped, named", "A legacy fix, newer", "The legacy fix, older", "Not one"];
-  const all = await postsAtOffice({ class: "bug", limit: 200 }, at);
+  const all = await postsAtOffice({ class: "bug", limit: 200 }, { ...at, whole: true });
   assert.deepEqual(all.posts.map((p) => p.title), want);
   const pages = [];
   for (let offset = 0; offset < all.total; offset += 3) pages.push((await postsAtOffice({ class: "bug", limit: 3, offset }, at)).posts.map((p) => p.title));

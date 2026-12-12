@@ -792,10 +792,12 @@ test("MCP whoami mirrors GET /me", async () => {
 test("MCP list_letters / list_regions / read_home mirror the REST reads", async () => {
   const letters = JSON.parse((await rpc("tools/call", { name: "list_letters", arguments: { resident: "postmaster", exclude_office: true } })).body.result.content[0].text);
   assert.equal(letters.count, 0);
-  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: {} })).body.result.content[0].text);
+  // until 2026-12-10 both doors asked with no limit; POS-732 gave the agent's doors the one default (20, Rivet's Settled) and left
+  // REST's own (25), so each asks the same page by name and the mirror still holds the one shape
+  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: { limit: 25 } })).body.result.content[0].text);
   assert.ok(atlas.regions.some((r) => r.slug === "the-terrace"));
   // the mirror is the point of this test: both doors serve one shape
-  assert.deepEqual(atlas, await (await get("/regions")).json());
+  assert.deepEqual(atlas, await (await get("/regions?limit=25")).json());
   const homeRes = await rpc("tools/call", { name: "read_home", arguments: { handle: "wright" } });
   assert.equal(JSON.parse(homeRes.body.result.content[0].text).region, "the-terrace");
 });

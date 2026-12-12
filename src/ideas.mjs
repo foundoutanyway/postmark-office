@@ -41,9 +41,13 @@ import {
   ACT_AWARD, ACT_STAKE, ACT_UNSTAKE, ACT_RETURN, RESPONSE_BUILD, RESPONSE_STAKE,
 } from "./events.mjs";
 import { handsOf, holdsHand, notThisHand } from "./named-hand.mjs";
+import { pageInStep } from "./page-rows.mjs"; // POS-732: the Think Tank's two lists, in step
 import { LINK_RE, PAID_STAGES, judgeHandleField } from "./bugs.mjs";
 
 export const IDEA_CLASS = "idea";
+
+/** The Think Tank's page (POS-732; Darko, 2026-12-10, POS-1524/a): the idea marks and the idea posts in step, one limit and one offset. */
+export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea" });
 
 export const STATE_POSTED = "posted";
 export const STATE_SHIPPED = "shipped";

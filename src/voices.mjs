@@ -60,6 +60,10 @@ import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
 import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once
+import { PAGE_BYTES } from "./household-read-page.mjs"; // POS-732: the page budget a hear's reply is held under
+// POS-732 (Darko, 2026-12-10, POS-1524/a): a reply's people lists (listeners, a conversation's participants) carry this many, with a count
+const LIST_CAP = 20;
+const SNAP = Symbol("snapshot"), PRESENT = Symbol("present");   // a build's own reads, handed to a rebuild (reply § voicesMax)
 
 // The class the dials hang on. Named once, beside the reader, for the same
 // reason STRIDE_CLASS_NAME is: the slow-walk bug was a lookup asking for a
@@ -187,7 +191,7 @@ export const LOG_MAX_BYTES = 8 * 1024 * 1024;
 // (`hearing_disclosed`). It is not raised for the window, measured: clustering
 // the memory runs on every say, ~70 ms at 2,000 voices and ~1.1 s at 8,000
 // (docs/2026-09-28/rail/pos-226/REPORT.md).
-const MEMORY_MAX_VOICES = 2000;
+export const MEMORY_MAX_VOICES = 2000;   // exported for the size-at-scale test (POS-732), which walks back to it
 
 export const voicesLogPath = () => process.env.VOICES_LOG ?? join(ROOT, "voices-log.jsonl");
 
@@ -901,7 +905,9 @@ export function createVoices({
       ...(boundaries.length ? {} : { settlement_disclosed: "settlements not yet read: until this office has read the last settlement from the world repo, every conversation here reads as open" }),
       started: agoWords(t - voices[0].at).replace(/^just now$/, "moments ago") + " (" + new Date(voices[0].at).toISOString() + ")",
       ...(rootPlaceOf(mine) ? { place_mark: rootPlaceOf(mine) } : {}), // POS-1152: where this room's conversation started, as recorded
-      participants,
+      // POS-732 (Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the first LIST_CAP to speak, and the count of all
+      participants: participants.slice(0, LIST_CAP),
+      ...(participants.length > LIST_CAP ? { participants_total: participants.length } : {}),
       voice_count: voices.length,
       latest_ms: voices.at(-1).at,
       // POS-1035: the room's own voices, for the circle views `reply` builds; never served as they are (reply removes it)
@@ -953,14 +959,29 @@ export function createVoices({
   // someone's talk. `spokenSay` is the say this reply is the receipt of: its id, the say it answers and how that was resolved.
   // `doorExtra(out)` (POS-1035) answers the fields the door will add to this reply after it returns, so the circle budget counts
   // the final text; `trailing` are fields this module adds after the reply (a nonce receipt's), placed last as they always were.
-  async function reply(handle, here, t, spoke, since = null, { snap = null, presentIn, before = null, standAs = null, counted = true, circleAsk = null, spokenSay = null, doorExtra = null, trailing = {} } = {}) {
+  // POS-732 (Darko, 2026-12-10, POS-1524/a): a reply that runs past the page budget (PAGE_BYTES, measured as the caller reads it) is
+  // built again with fewer voices, the newest kept, so every marker and cursor is this reply's own: `older` names the oldest voice it
+  // carried, and `before: older` reads on from there, so every voice stays reachable. `voicesMax` is the number this build takes.
+  async function reply(handle, here, t, spoke, since = null, opts = {}) {
+    const { voicesMax = hearMax, ...rest } = opts;
+    const priorSent = sent.get(handle);   // delta's memory of the caller's last reply, which a rebuild must compare against, not this build's
+    const out = await replyOf(handle, here, t, spoke, since, { ...rest, voicesMax });
+    const carried = out.voices?.length ?? 0;
+    if (carried > 1 && mcpBytes(out) > PAGE_BYTES) {
+      if (priorSent === undefined) sent.delete(handle); else sent.set(handle, priorSent);
+      return reply(handle, here, t, spoke, since, { ...rest, snap: out[SNAP], presentIn: out[PRESENT], voicesMax: Math.max(1, Math.floor((carried * 3) / 4)) });
+    }
+    delete out[SNAP]; delete out[PRESENT];
+    return out;
+  }
+  async function replyOf(handle, here, t, spoke, since = null, { snap = null, presentIn, before = null, standAs = null, counted = true, circleAsk = null, spokenSay = null, doorExtra = null, trailing = {}, voicesMax = hearMax } = {}) {
     const fresh = (v) => !(Number.isFinite(since) && v.at <= since);
     await speakerBook(); // POS-1132: the book the sync line shapers below read
     snap ??= await snapshot(t);
     const everHeard = heardBy(here, snap);
     const heard = everHeard.filter(fresh);
     const page = Number.isFinite(before) ? heard.filter((v) => v.at < before) : heard;
-    const within = page.slice(-hearMax); // newest last
+    const within = page.slice(-voicesMax); // newest last
 
     // WHO IS HERE vs WHO HAS BEEN TALKING (issue #5 §2).
     //
@@ -997,7 +1018,9 @@ export function createVoices({
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
       // caller, and you are not your own audience. The conversations page
       // stays third-person and keeps everyone.
-      listeners: here_,
+      // POS-732 (Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the first LIST_CAP, and the count of all
+      listeners: here_.slice(0, LIST_CAP),
+      ...(here_.length > LIST_CAP ? { listeners_total: here_.length } : {}),
       voices: within.map((v) => ({
         handle: v.handle,
         // the speaker's standing (POS-739): "visitor" for a berth, "resident" otherwise
@@ -1126,7 +1149,8 @@ export function createVoices({
     }
     Object.assign(out, trailing);
     const done = delta(handle, out, { since, t, convo, present: Boolean(present) });
-    return Object.assign(done, next);
+    // the snapshot and presence this build read, handed to a rebuild with fewer voices (reply, above) so it reads neither twice; symbols, never serialized
+    return Object.assign(done, next, { [SNAP]: snap, [PRESENT]: present });
   }
 
   // ── THE DELTA (POS-265, the Snug night) ─────────────────────────────────────
@@ -1174,7 +1198,7 @@ export function createVoices({
 
     const same = (k) => prior?.latest === since && prior.lists[k] !== undefined && prior.lists[k] === lists[k];
     const unchanged = [];
-    const listenerCount = out.listeners.length;
+    const listenerCount = out.listeners_total ?? out.listeners.length;   // POS-732: the whole count, the list capped at LIST_CAP
     if (same("listeners")) { delete out.listeners; unchanged.push("listeners"); }
     if (present && same("at_the_door")) { delete out.at_the_door; unchanged.push("at_the_door"); }
     if (out.conversation) {

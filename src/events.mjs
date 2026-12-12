@@ -27,6 +27,8 @@
 // town's; the RSVP records how a harness would take a wake and never delivers
 // one (POS-208 C is a later row).
 
+import { pageInStep } from "./page-rows.mjs"; // POS-732: the calendar's three lists, in step (a pure pager, as this module is pure)
+
 export const EVENT_CLASS = "event";
 // The 026 act names. FROZEN: acts already written under them stay as they are
 // (the act log is never rewritten), and the one fold below still reads them.
@@ -696,3 +698,10 @@ export function calendarFrom(rows, rsvpsByEvent, now, announcementsByEvent = new
     .sort((a, b) => Date.parse(b.ends) - Date.parse(a.ends) || a.id.localeCompare(b.id));
   return { as_of: new Date(now).toISOString(), now: current, coming, ended, total: current.length + coming.length + ended.length };
 }
+
+/**
+ * The calendar's page at the agent's door (POS-732; Darko, 2026-12-10, POS-1524/a): now, coming and ended page in step, one limit and
+ * one offset (page-rows.mjs § pageInStep). A calendar that fits one page and asks for none is answered as it was. GET /calendar, the
+ * site's snapshot, reads the calendar whole and never comes here.
+ */
+export const calendarPage = (calendar, asked = {}) => pageInStep(calendar, ["now", "coming", "ended"], asked, { noun: "event" });

@@ -134,6 +134,9 @@ export async function embeddedScan({ handles, clone, urls }) {
 // rows: a household of thumbnails can hold hundreds of files inside it. ✎ A
 // proposal.
 const MEDIA_PAGE = 20; // POS-732: the one paging pattern's default (was 25)
+/** The media read's walk-on sentence, once: the read answers it, and the household door's held page (POS-732) answers the same. */
+export const mediaMoreNote = (left, next) =>
+  `${left} further upload${left === 1 ? "" : "s"} in your ledger — call again with offset: ${next}. Your quota above is measured in BYTES and counts every one of them, listed or not.`;
 
 export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limit, offset } = {}) {
   const store = openStore();
@@ -193,7 +196,7 @@ export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limi
       quota: { ...quota, law: quoted(BYTE_ACCOUNTING_LAW) },
       ...(mediaNext < rows.length
         ? { next_offset: mediaNext,
-            more_note: `${rows.length - mediaNext} further upload${rows.length - mediaNext === 1 ? "" : "s"} in your ledger — call again with offset: ${mediaNext}. Your quota above is measured in BYTES and counts every one of them, listed or not.` }
+            more_note: mediaMoreNote(rows.length - mediaNext, mediaNext) }
         : {}),
       uploads: page.map((r) => ({ ...r, embedded: hint(r.url) })),
       embedded_check: {

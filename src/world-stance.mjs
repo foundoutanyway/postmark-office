@@ -1195,6 +1195,16 @@ export function withEdgeWords(answer) {
 }
 
 /**
+ * The world door's shadow of declare-stance-on, as it goes out (POS-732; Rivet told, under Darko's POS-1524/a): the edge words on each
+ * candidate, then the household door's own pager for this same derivation (household-read-page.mjs § pageStances, CORE-88), so an
+ * answer past the connector's cap comes in pages by size with its cursor and parts, and one that fits comes back untouched.
+ */
+export async function stanceShadowPage(answer, cursor = null) {
+  const { pageStances } = await import("./household-read-page.mjs");
+  return pageStances(withEdgeWords(answer), { cursor });
+}
+
+/**
  * One candidate, as the ambient block shows it: one line each.
  *
  * ── `says` IS OMITTED WHEN THERE IS NO BODY TO SAY (POS-195, 2026-09-22) ────

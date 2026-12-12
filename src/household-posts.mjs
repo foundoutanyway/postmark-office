@@ -64,7 +64,7 @@ import { registryFor } from "./house-bundle.mjs";
 import { EVENT_CLASS, ENDED_LIST_DAYS, STATE_CANCELLED, phaseAt } from "./events.mjs";
 import { ideaPostsOn } from "./ideas.mjs";
 import { BUG_CLASS } from "./bugs.mjs";
-import { pageRows } from "./page-rows.mjs";
+import { pageRows, holdByLimit } from "./page-rows.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TOWN_CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -465,26 +465,33 @@ export async function householdPosts(handle, { now = Date.now(), env = process.e
   // (named apart from the module's `tableRowsAll` reader above: a local of that name would shadow it, and the call would hit its temporal dead zone)
   const tableRowList = halves.flatMap((x) => x.rows ?? []);
   const rows = [...tableRowList, ...unconvertedMarks(ideas.rows ?? [], tableRowList)].sort(postOrder);
-  const list = (role) => {
+  const list = (role, n) => {
     const all = rows.filter((r) => r.role === role);
     const plain = ({ [STARTS]: _starts, [RESPONDENTS]: _who, [FIELDS]: _fields, [BODY]: _body, ...r }) => r;
     // POS-732: a call that names `limit` or `offset` walks each list in the one paging pattern (default POSTS_CAP). A call that
     // names neither keeps the bounded preview the doorstep's segment is (the segment IS this read's answer at the same args),
     // and a cut preview now says how to go on: the same `next_offset` and `more_note`.
-    if (page && (page.limit != null || page.offset != null)) return pageRows(all.map(plain), page, { noun: "post", dflt: POSTS_CAP, hold: false });
-    const shown = Math.min(all.length, POSTS_CAP);
-    const more = all.length - shown;
-    return { total: all.length, shown, rows: all.slice(0, POSTS_CAP).map(plain),
-      ...(more > 0 ? { next_offset: shown, more_note: `${more} further post${more === 1 ? "" : "s"} — call again with offset: ${shown}` } : {}) };
+    // POS-732, the older reads (Rivet's Settled, 2026-12-10: each list held and walked): a paged list is held under the cap on its
+    // own. The preview keeps its shape where it is whole (the doorstep's segment is this answer, and a quiet morning stays as it
+    // was: POS-1102's rule, an answer that fits one page carries no pager fields); a cut preview carries all five beside its rows,
+    // held the same way, and walks on by offset as before.
+    if (paged) return pageRows(all.map(plain), { ...page, limit: n }, { noun: "post", dflt: POSTS_CAP });
+    if (all.length <= n) return { total: all.length, shown: all.length, rows: all.map(plain) };
+    const { total, shown, limit, offset, complete, next_offset, more_note, rows: cut } = pageRows(all.map(plain), { limit: n }, { noun: "post", dflt: POSTS_CAP });
+    return { total, shown, rows: cut, next_offset, more_note, limit, offset, complete };
   };
   // a half that cannot be read is said, in class order, unless its class is closed (QUIET_WHEN_CLOSED)
   const gaps = halves.map((x, i) => (QUIET_WHEN_CLOSED[classes[i]]?.(env) ? null : x.unavailable));
   const unavailable = [house.unread, ...gaps, ideas.unavailable].filter(Boolean);
-  return {
+  // POS-732: the two lists are held as one answer, in step (POS-1102's rule for the stakes read's two parts, Darko 2026-11-17: when
+  // they run past the cap together, the page takes fewer rows of each, both saying the smaller `limit`), so the whole answer fits
+  const paged = Boolean(page && (page.limit != null || page.offset != null));
+  const asked = paged ? Math.min(Math.max(Math.floor(Number(page.limit)) || POSTS_CAP, 1), 200) : POSTS_CAP;
+  return holdByLimit((n) => ({
     household: mine.key,
     residents: mine.members,
-    put_up: list("author"),
-    taking_part: list("participant"),
+    put_up: list("author", n),
+    taking_part: list("participant", n),
     ...(unavailable.length ? { unavailable } : {}),
-  };
+  }), asked);
 }

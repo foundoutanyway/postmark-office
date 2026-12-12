@@ -35,6 +35,7 @@ import { composeAnchor } from "./world-journal.mjs";
 import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";
 import { standpointHandle, announcementsOf } from "./events-store.mjs";
 import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT, standingFirstRsvps } from "./earpiece.mjs";
+import { pageRows } from "./page-rows.mjs";
 
 const EVENT_COLUMNS = "id, title, host, household, place_mark, place_x, place_y, doors_open, starts, ends, cancelled";
 const iso = (v) => (v == null ? null : new Date(v).toISOString());
@@ -175,12 +176,13 @@ export async function earpieceAtOffice(fields, key, { env = process.env } = {}) 
       const wakes = await wakesOf(c, event, handle);
       const budget = Number(rs[0].budget);
       const used = wakes.filter((w) => w.kind !== KIND_ANNOUNCEMENT && CHARGED.includes(w.status)).length;
-      return {
+      // POS-732: the wakes page (`limit`, default 20, and `offset`); the budget is counted over every wake, before the cut
+      const rows = wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
+        budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) }));
+      return pageRows(rows, { limit: fields?.limit, offset: fields?.offset }, { noun: "wake", key: "wakes", around: {
         event, handle, harness: rs[0].harness, budget, budget_left: Math.max(0, budget - used),
-        wakes: wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
-          budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) })),
         note: "your own wakes for this event, newest first; delivered and fell_back are charged to the budget, failed is not; an announcement's wake (kind: \"announcement\", wake_n is its number) is never charged",
-      };
+      } });
     }, { env, household });
   } catch (e) {
     if (e && typeof e.code === "number" && typeof e.defect === "string") throw e;

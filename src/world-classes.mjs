@@ -42,6 +42,7 @@ import { rosterOf, dialsOf, predicatesOf, predicateNodeOf, propertiesOf, snapPro
 import { lineageOf, propertyValue } from "./world-grants.mjs"; // the kind rung's lineage walk (LOGOS v2, O1)
 import { deepFreeze } from "./hoist.mjs"; // POS-1086: the kept tank is handed out frozen
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
+import { pageRows } from "./page-rows.mjs"; // POS-732: the bounty board's page
 
 // ── THE FOURTH RUNG, ABOVE THE OTHER THREE (POS-270, 2026-09-27) ─────────────
 // The class layer answers from the STORE first: law_projection at the newest
@@ -482,6 +483,15 @@ export function bountyBoard() {
   } catch (e) {
     return answer([], "floor", `the world store would not open (${plainReason(e, "files", "the board")}) — the board could not be read`);
   }
+}
+
+/**
+ * town { read: "bounties" }'s page (POS-732): the notices page (`limit`, default 20, and `offset`), open first and then by id, as the board
+ * orders them; the rest of the board rides with every page. A board whose notices are not a list is returned as it came.
+ */
+export function noticesPage(board, asked = {}) {
+  const { notices, ...around } = board ?? {};
+  return Array.isArray(notices) ? pageRows(notices, asked ?? {}, { noun: "notice", key: "notices", around }) : board;
 }
 
 /** The roster as a sorted array, for a schema `enum` or a bounce that lists it. */

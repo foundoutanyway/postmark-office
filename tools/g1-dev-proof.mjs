@@ -215,9 +215,19 @@ function classes(me) {
       // twin (server.mjs, ahead of the keyless router because "your marks need
       // your resident household identity"): it answers the key's own household,
       // and a draft is in `drafts` by its `by/slug` id — or, past the page
-      // bound, named by id in `withheld.drafts`. The probe sends the SAME
+      // bound, on a later page: POS-732 (Darko, POS-1524/a) pages the five
+      // shelves in step and counts what a page holds back, so the probe walks
+      // `next_offset` and gathers every page's drafts. The probe sends the SAME
       // Bearer key the write was made with, so the reader asks as the author.
-      read: async () => call("GET", MARK_READER, null, { keyed: true }),
+      read: async () => {
+        const first = await call("GET", MARK_READER, null, { keyed: true });
+        const drafts = Array.isArray(first.json?.drafts) ? [...first.json.drafts] : [];
+        for (let page = first, n = 0; page.ok && Number.isInteger(page.json?.next_offset) && n < 100; n++) {
+          page = await call("GET", `${MARK_READER}?offset=${page.json.next_offset}`, null, { keyed: true });
+          if (page.ok && Array.isArray(page.json?.drafts)) drafts.push(...page.json.drafts);
+        }
+        return first.ok ? { ...first, json: { ...first.json, drafts } } : first;
+      },
       find: (wrote, got) => {
         if (!wrote.ok) return { ok: false, said: `the door refused the draft — ${why(wrote)}` };
         if (!got.ok) return { ok: false, said: `the mark was written but ${MARK_READER} did not answer — ${why(got)}` };
@@ -225,8 +235,7 @@ function classes(me) {
         // draft is unstaked, so `drafts` is where the portfolio files it; the
         // slug turning up anywhere else is not this read-back's answer.
         const shown = Array.isArray(got.json?.drafts) ? got.json.drafts.map((m) => m?.id) : [];
-        const withheld = Array.isArray(got.json?.withheld?.drafts) ? got.json.withheld.drafts : [];
-        return shown.includes(markId) || withheld.includes(markId)
+        return shown.includes(markId)
           ? { ok: true, said: `${MARK_READER} holds the draft ${markId}` }
           : { ok: false, said: `the door took the draft and ${MARK_READER} does not list ${markId} among the key's drafts — the write did not reach the reader` };
       },

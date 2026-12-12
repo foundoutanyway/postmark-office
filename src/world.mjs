@@ -18,6 +18,7 @@
 // tier 1) so two households do not queue behind one working tree.
 
 import { wholeNumber } from "./whole-number.mjs";
+import { pageAsked, holdByLimit } from "./page-rows.mjs"; // POS-732: the portfolio's five lists, paged in step and held
 import { worldFreezeBounce } from "./freeze.mjs";
 import { STARTER_SLOTS, starterHint } from "./entity-predicates.mjs"; // WLD-83: the describe card's starter set
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
@@ -3940,14 +3941,50 @@ const MARKS_PAGE = 20;
  * The caller can therefore still reach everything: each withheld id is exactly
  * what `world { read: "leave-mark", args: { mark: <id> } }` takes.
  */
-export function markPage(rows, offset = 0) {
-  const start = Math.min(Math.max(wholeNumber(offset) || 0, 0), Math.max(rows.length - 1, 0));
-  const page = rows.slice(start, start + MARKS_PAGE);
-  const rest = [...rows.slice(0, start), ...rows.slice(start + page.length)].map((m) => m.id);
-  return { page, rest, offset: start, complete: rest.length === 0 };
+// POS-732 (Darko, POS-1524/a: "one limit and one offset move every list together … a list of held-back ids becomes a count"): the five
+// lists are cut at the same window, [offset, offset + limit), and what a page holds back is counted, not named. An offset past a list's
+// end is that list's empty page (it no longer clamps to the last row, which would serve a row twice in step).
+export function markPage(rows, offset = 0, limit = MARKS_PAGE) {
+  const start = Math.max(wholeNumber(offset) || 0, 0);
+  const page = rows.slice(start, start + limit);
+  return { page, rest: rows.length - page.length, after: Math.max(rows.length - (start + page.length), 0), offset: start, complete: start + page.length >= rows.length };
 }
 
-export async function worldMyMarks(key = null, { offset = 0 } = {}) {
+export const PORTFOLIO_LISTS = ["drafts", "docket", "locked", "published", "backed"];
+/**
+ * THE PORTFOLIO'S FIVE LISTS, ONE PAGE (POS-732; Darko, POS-1524/a). Both doors that answer your marks compose their tail here: 1.0's
+ * worldMyMarks and 2.0's portfolioAnswerFrom (world2/tools/portfolio-reads.mjs, handed this as its pager). `lists` holds the five
+ * whole lists; `asked` the caller's `limit` (default 20, at most 200) and `offset`; `answer(tail)` builds the whole answer around a
+ * tail, so the page is held under the cap as a whole (page-rows.mjs § holdByLimit): over it, every list takes fewer rows, all saying
+ * the smaller `limit`. The tail keeps the read's own names: `counts` (each list's whole length) and `shown` (each list's rows here),
+ * beside `total`, `limit`, `offset`, `complete`, and while any list has more, `next_offset` and `more_note`; `withheld` is the count
+ * of your marks this page does not show.
+ */
+export function portfolioTail(lists, asked = {}, answer = (tail) => tail) {
+  const { limit: n0, offset } = pageAsked(asked, { dflt: MARKS_PAGE });
+  const counts = Object.fromEntries(PORTFOLIO_LISTS.map((k) => [k, (lists[k] ?? []).length]));
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  return holdByLimit((n) => {
+    const pages = Object.fromEntries(PORTFOLIO_LISTS.map((k) => [k, markPage(lists[k] ?? [], offset, n)]));
+    const withheld = PORTFOLIO_LISTS.reduce((t, k) => t + pages[k].rest, 0);
+    const complete = PORTFOLIO_LISTS.every((k) => pages[k].complete);
+    const next = offset + n;
+    const left = PORTFOLIO_LISTS.filter((k) => pages[k].after > 0).map((k) => `${pages[k].after} ${k}`);
+    return answer({
+      ...Object.fromEntries(PORTFOLIO_LISTS.map((k) => [k, pages[k].page])),
+      counts,
+      shown: Object.fromEntries(PORTFOLIO_LISTS.map((k) => [k, pages[k].page.length])),
+      total, limit: n, offset, complete,
+      ...(complete ? {} : { next_offset: next, more_note: `further marks (${left.join(", ")}) — call again with offset: ${next}` }),
+      ...(withheld === 0 ? {} : {
+        withheld,
+        withheld_note: `${withheld} of your marks are not on this page — counts is the whole of what you own; offset walks every list together, and world { read: "leave-mark", args: { mark: "<by>/<slug>" } } opens any one of them`,
+      }),
+    });
+  }, n0);
+}
+
+export async function worldMyMarks(key = null, { offset = 0, limit = null } = {}) {
   const delta = await guardedDraftsForKey(WORLD_CLONE, key);   // B1: the overlay's journal half, behind W2_GUARDS
   if (delta?.error) return delta;
 
@@ -4097,21 +4134,11 @@ export async function worldMyMarks(key = null, { offset = 0 } = {}) {
   // one change, never two — and this is the half that was missing.
   //
   // COUNT FIRST, SLICE AFTER. The lengths are taken from `drafts`,
-  // `published` and `stake.backed` before `markPage` touches them.
-  const counts = {
-    drafts: drafts.length,
-    docket: docket.length,
-    locked: locked.length,
-    published: published.length,
-    backed: stake.backed.length,
-  };
-  const d = markPage(drafts, offset);
-  const k = markPage(docket, offset);
-  const lk = markPage(locked, offset);
-  const p = markPage(published, offset);
-  const b = markPage(stake.backed, offset);
-  const withheld = d.rest.length + k.rest.length + lk.rest.length + p.rest.length + b.rest.length;
-  return {
+  // `published` and `stake.backed` before `markPage` touches them
+  // (portfolioTail counts the whole lists before it cuts them, POS-732).
+  const refused = await myMarksRefused(stake.residents, { key });
+  const lists = { drafts, docket, locked, published, backed: stake.backed };
+  return portfolioTail(lists, { offset, limit }, ({ drafts: dPage, docket: kPage, locked: lkPage, published: pPage, backed: bPage, counts, shown, ...pager }) => ({
     household: delta.household,
     // WHOSE HOUSEHOLD THIS IS, BY NAME (2026-09-07, #2556). The stake slice has
     // always resolved this and the answer never carried it, so a reader holding
@@ -4128,17 +4155,17 @@ export async function worldMyMarks(key = null, { offset = 0 } = {}) {
     branch: delta.branch,
     main: delta.main,
     draft: delta.draft,
-    drafts: d.page,
-    docket: k.page,
-    locked: lk.page,
-    published: p.page,
-    backed: b.page,
+    drafts: dPage,
+    docket: kPage,
+    locked: lkPage,
+    published: pPage,
+    backed: bPage,
     // WHAT THE CANDLE REFUSED (POS-241 part 5): your own claims refused in the
     // last two crossings, each with its window and the check that refused it.
     // Before this a refused amend simply left the docket and the page fell
     // silent about it. claim-effects.mjs § myMarksRefused is the one derivation
     // (the doorstep's `outcomes`, kept to yours), and the twin calls it too.
-    refused: await myMarksRefused(stake.residents, { key }),
+    refused,
     // AN UNREAD DOCKET IS NOT AN EMPTY SHELF (bug post #4014). `locked` comes from
     // the same store `refused` does, and `refused` already says when that store
     // could not be read; the shelf says it too, on the failing path only, so an
@@ -4159,20 +4186,11 @@ export async function worldMyMarks(key = null, { offset = 0 } = {}) {
       backed: "YOUR STAMPS ON SOMEBODY'S MARK — `yours` says whether the mark itself is one of your residents'.",
     },
     counts,
-    shown: { drafts: d.page.length, docket: k.page.length, locked: lk.page.length, published: p.page.length, backed: b.page.length },
-    complete: withheld === 0,
-    // Named, not dropped — the ids of every mark this page did not expand.
-    // Each one is exactly what read: "leave-mark", args: { mark: <id> } takes.
-    ...(withheld === 0 ? {} : {
-      offset: p.offset,
-      withheld: { ...(d.rest.length ? { drafts: d.rest } : {}),
-        ...(k.rest.length ? { docket: k.rest } : {}),
-        ...(lk.rest.length ? { locked: lk.rest } : {}),
-        ...(p.rest.length ? { published: p.rest } : {}),
-        ...(b.rest.length ? { backed: b.rest } : {}) },
-      withheld_note: `${withheld} of your marks are named above by id rather than shown in full — counts is the whole of what you own, and world { read: "leave-mark", args: { mark: "<by>/<slug>" } } opens any one of them`,
-    }),
-  };
+    shown,
+    // POS-732 (Darko, POS-1524/a): the five lists page in step, and what a page holds back is counted (`withheld`), no longer named
+    // by id; `offset` walks every list together (world.mjs § portfolioTail)
+    ...pager,
+  }));
 }
 
 // The acting resident's note, from its one home: the store (note-store.mjs,
@@ -7962,9 +7980,10 @@ export const WORLD_TOOLS = [
       handle: { type: "string", description: "optional and ignored — this read answers the same for everyone; accepted so a call shaped like world's or household's is not refused" },
     }, required: ["mark"], additionalProperties: false } },
   { name: "world_my_marks",
-    description: "Your household portfolio in FIVE shelves, and the first two are the line between your drafts and the town's canon: drafts (not the town's canon — they live only in your own reading of the world, on no docket), docket (staked and standing PUBLICLY, where anyone may read them, waiting for a candle), locked (PUBLIC too: the candle ruled for them and no settlement has carried them to the world yet; kept to the last two crossings, and a claim held for review is on none of the shelves yet), published (carried by a settlement; the record holds them), and backed (open escrow positions you hold on somebody's mark). `labels` says all five on the page. A mark can stand on two shelves when two claims are true of it: docket and backed both list a mark you have staked, and docket and locked both list a mark you amended while an earlier claim of it was locked. A backed row's `yours` is computed from the mark's AUTHOR, so a mark of yours the world has not published yet is still yours. Household is the exposure grain; resident remains the action/author grain. THREE DIFFERENT BACKING NUMBERS, deliberately named apart: a published mark's `stamps` is its raw escrow and its `weight` is the effective ✦ including everything fanning up, while a backed position's `holder_weight` is only that one holder's row — your own stake, never the mark's standing. A published mark's `weight_parts` breaks its ✦ down; null there means nothing to explain (zero escrow, zero weight), never unknown, except beside a nonzero `weight`, which means the world was folded before the breakdown existed. Each shelf renders up to 20 marks at a time; `counts` is always the WHOLE of what you own, and every mark a page did not expand is named by id under `withheld` — each one ready for read: \"leave-mark\", args: { mark }.",
+    description: "Your household portfolio in FIVE shelves, and the first two are the line between your drafts and the town's canon: drafts (not the town's canon — they live only in your own reading of the world, on no docket), docket (staked and standing PUBLICLY, where anyone may read them, waiting for a candle), locked (PUBLIC too: the candle ruled for them and no settlement has carried them to the world yet; kept to the last two crossings, and a claim held for review is on none of the shelves yet), published (carried by a settlement; the record holds them), and backed (open escrow positions you hold on somebody's mark). `labels` says all five on the page. A mark can stand on two shelves when two claims are true of it: docket and backed both list a mark you have staked, and docket and locked both list a mark you amended while an earlier claim of it was locked. A backed row's `yours` is computed from the mark's AUTHOR, so a mark of yours the world has not published yet is still yours. Household is the exposure grain; resident remains the action/author grain. THREE DIFFERENT BACKING NUMBERS, deliberately named apart: a published mark's `stamps` is its raw escrow and its `weight` is the effective ✦ including everything fanning up, while a backed position's `holder_weight` is only that one holder's row — your own stake, never the mark's standing. A published mark's `weight_parts` breaks its ✦ down; null there means nothing to explain (zero escrow, zero weight), never unknown, except beside a nonzero `weight`, which means the world was folded before the breakdown existed. Each shelf renders up to 20 marks a shelf at a time; `counts` is always the WHOLE of what you own, `withheld` counts the marks a page did not show, and one `limit` and one `offset` walk every shelf together (`next_offset` while any shelf has more) — any one mark opens with read: \"leave-mark\", args: { mark }.",
     inputSchema: { type: "object", properties: {
-      offset: { type: "number", description: "how many marks to skip in each shelf — the shelves are long-lived and this walks them" },
+      offset: { type: "number", description: "how many marks to skip in each shelf, every shelf together — the `next_offset` a cut page handed you" },
+      limit: { type: "number", description: "how many marks each shelf carries on a page, the five in step (default 20, at most 200)" },
     }, additionalProperties: false } },
   { name: "world_leave_mark",
     description: "Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHES, below). One mark = one claim: stakes and rivalries attach per mark, so a bundled mark cannot be individually backed or contested. A sited mark's answer, preview or written, also names what it lands among, beside `parent` (the smallest strictly-larger mark that holds it): `overlaps` lists every other placed mark that shares ground with it, by the engine's own overlap test, so your own marks and the mark that holds it appear too (touching an edge is not overlapping), and `contains` lists the marks that would become its children (the same containment rule that names the parent). Each row is `{ id, name, household }`. When the town cannot read the ground, the lists are absent, never empty. It is one call: nothing to confirm. Your author (`by`) is your own handle; GEOMETRY decides which mark it nests inside; the town's own lint + fold gate it. HOW IT PUBLISHES: at the next Settlement, homes inside their own parcel and constitution marks publish automatically; commons marks (any ground not your household's own) publish ONLY while backed by escrow — pass stamps: 1 to stake it in the same act, or leave stamps at 0 (the default) for a draft: not the town's canon, living only in your own reading of the world. A parcel is its own ground and publishes free: stamps: 0 puts it forward with nothing to buy. The answer's `publishing` note tells you which case you are in, with the stake call ready. Walk targets still resolve against published main, so a draft becomes walkable only after it crosses. A slot is the rivalry key: on one parent, values in the same slot compete on ✦weight and the top value determines at Settlement; different slots coexist. Reusing a generic slot twice on one parent makes your own predicates rival each other.",
@@ -8340,7 +8359,7 @@ export async function callWorldTool(name, args = {}, key = null, ctx = {}) {
     case "world_orient": return worldOrient(args, key);
     case "world_open_your_eyes": return worldEyes(args, key);
     case "world_investigate": return worldInvestigate(args, key);
-    case "world_my_marks": return worldMyMarks(key, { offset: args?.offset });
+    case "world_my_marks": return worldMyMarks(key, { offset: args?.offset, limit: args?.limit });
     case "world_leave_mark": return leaveMarkViaOffice(WORLD_CLONE, args, key);
     case "world_withdraw_mark": return withdrawMarkViaOffice(WORLD_CLONE, args, key);
     case "world_note": return worldNoteViaOffice(WORLD_CLONE, args, key);

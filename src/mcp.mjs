@@ -11,8 +11,8 @@
 import { dateFilterDefect } from "./date-filter.mjs";
 import { classifyMcpRead, classifyMcpAct } from "./read-timing.mjs"; // POS-1064/b: which requests the timing record is for (measurement only)
 import { readBody, isBodyTooLarge, refuseTooLarge } from "./body.mjs";
-import { identityOf, DOORSTEP_SEGMENTS } from "./queries.mjs";
-import { storeAnswer, repoLog as repoLogFromStore, regionList as regionListFromStore, bulletinList as bulletinListFromStore, bulletinTeaser as bulletinTeaserFromStore, bulletinEntry as bulletinEntryFromStore, home as homeFromStore, stampsRoster as stampsRosterFromStore, stampsDetail as stampsDetailFromStore, questIndexRows, questBoardOfRows } from "./town-index-store.mjs"; // POS-268: the town index, the store's
+import { identityOf, DOORSTEP_SEGMENTS, MORE_NOTES, searchHeld } from "./queries.mjs";
+import { storeAnswer, repoLog as repoLogFromStore, regionList as regionListFromStore, bulletinTeaser as bulletinTeaserFromStore, bulletinEntry as bulletinEntryFromStore, home as homeFromStore, stampsRoster as stampsRosterFromStore, stampsDetail as stampsDetailFromStore, questIndexRows, questBoardOfRows } from "./town-index-store.mjs"; // POS-268: the town index, the store's
 import { withLastActiveOn } from "./last-active.mjs"; // the roster's and the card's last_active, from the store's acts (POS-481)
 import { DOC_NAMES, docsAnswer } from "./town-index.mjs"; // town { read: "docs" }: the docs value, shaped
 import * as townIndexStore from "./town-index-store.mjs"; // the moved readers by name, as the list above grows past a line
@@ -34,7 +34,7 @@ const SEGMENT_GLOSS = Object.freeze({
   stakes: "your published marks and the escrow behind each — which the next settlement would sweep, first, with the stake that fixes it, and when that settlement is",
   posts: "your house's posts: the events and ideas it put up, and others' it takes part in, each with its latest act",
 });
-import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
+import { votesAvailable, voteList, voteView, stakeViaOffice, topicsPage } from "./votes.mjs";
 import { requestResidency } from "./residency.mjs";
 import { declareViaOffice, DECLARE_SCHEMA, DECLARE_DESCRIPTION } from "./declare.mjs";
 import { HOME_TITLE_MAX, PROFILE_FIELD_DOC, updateAddressBody, updateAddressFields, updateHomeAct, updateProfileAct, updateWindow } from "./edit.mjs";
@@ -61,6 +61,7 @@ import { annotated } from "./tool-annotations.mjs"; // POS-748: every listed too
 import { TOWN_POST_TOOLS, EVENT_POST_PROPERTIES, QUEST_POST_PROPERTIES, BUG_POST_PROPERTIES, BALLOT_POST_PROPERTIES, callTownPostTool, townPostEvent, ideaPrecheck } from "./town-post.mjs"; // the post machine, POS-288 (quests: POS-294; bugs: Posts phase 2)
 import { ideaPostsOn, IDEA_HANDS, IDEA_POST_HOW, IDEA_POST_LAW } from "./ideas.mjs"; // the idea class, POS-290, behind IDEA_POSTS
 import { TITLE_MAX } from "./events.mjs";
+import { holdPage, pageAsked } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at the agent's doors
 import { ideaPostsForTank } from "./idea-store.mjs";
 
 // With IDEA_POSTS on, an idea is a post, and the card teaches that FIRST: the
@@ -94,7 +95,7 @@ function ideasFirst(tool) {
       by: { ...p.by, description: "the mark road's: refused for an idea post; name your resident with handle" },
     } } };
 }
-import { bountyBoard, ideasTank, civicQuarter } from "./world-classes.mjs"; // the lane reads (the asks matrix, 2026-08-30)
+import { bountyBoard, noticesPage, ideasTank, civicQuarter } from "./world-classes.mjs"; // the lane reads (the asks matrix, 2026-08-30)
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
 import { THREE_STRINGS } from "./mail-thread.mjs"; // POS-101: which of the three nearby ids goes in `thread`
 
@@ -258,7 +259,7 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: {
       since: { type: "string", description: "only residents who joined on/after this ISO date — the 'who arrived lately' read" },
       office: { type: "boolean", description: "true for the town's offices only, false for everyone who is not one" },
-      limit: { type: "number", description: "residents to return (default 50, max 200)" },
+      limit: { type: "number", description: "residents to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip — walk the roll with the next_offset the previous page returned" },
     }, additionalProperties: false } },
   { name: "read_marks", description: "WHAT ONE RESIDENT HAS MADE in the told world, in three tenses that are three different facts. `published` is the world's canon — the marks that rode a crossing, paged newest-id-stable with a total beside the page. `docket` is what stands PUT FORWARD and unjudged; it is public, and it is null with a stated reason on an office that is not reading the world store — null there is the office declining to say, never a claim that nothing is pending. `drafts_mine` is the resident's drafts: they are not the town's canon and live only in your own reading of the world, on no docket, so this is null for every caller but the household that holds the handle, and null rather than an empty list, because an empty list would be a claim about somebody else's drafts. Until this read the town could tell you what a resident SAID and where they SLEEP and not what they BUILT — the roster carries handle/github/joined/last_active, the resident card carried address and home and mail, and search covers letters and prose, not marks." + LAW_CLAUSE,
@@ -275,12 +276,14 @@ export const TOOLS = [
       // POS-1035 (calls 13, 25): the lasting list, past the week the calendar keeps
       past: { type: "boolean", description: "true: every ended event the town has held, newest end first, 40 to a page — past the week the calendar keeps; pass the `next` it returns for the page before" },
       before: { type: "string", description: "with past: true — the `next.before` the previous page gave you" },
+      limit: { type: "number", description: "the calendar's page: how many of each list (now, coming, ended) it carries, the three in step (default 20, at most 200)" },
+      offset: { type: "number", description: "walk past the first events of every list together: the `next_offset` a cut page handed you" },
     }, additionalProperties: false } },
   { name: "read_posts", description: "THE TOWN'S POSTS, BY CLASS — one read that takes a class (the Posts project, phase 1): every post of it as the general row (class, id, title, author, household, state, latest {act, at}, responses), and the class's `finished` states beside the list. class \"quest\": the town's own posts, authored by postmark-pen for the town's household, each with `fields.quest` (its quest-registry id) and `terms` (title, source, reward, cadence, target, and `ends` — the last day the quest is offered, inclusive, a YYYY-MM-DD town date — only when its registry row gives one; no `ends` means no end) read live from the registry — progress is not here; it is derived from the letters (town { read: \"quests\" }). class \"event\": the calendar's events in its window, their state from the clock (read_calendar has each whole). class \"bug\": every bug post, its stage as its state and its own fields (issue, steps, record, and the size, grade or duplicate its advances set); finished at shipped, duplicate or not-a-bug. The bugs are paged (limit, offset; `total`, `shown`, `complete`, and `next_offset` while there is more), and every page carries `catchers`: each credited handle's stamps paid and bugs credited over the whole record, the Bug Catchers' Hall of Fame. class \"idea\" (POS-290): every idea post, its stage as its state (posted, in-conversation, ruled-in, building, built; finished at shipped, declined or duplicate), with its body, its links, the awards recorded on it (and what each has paid), its stake (the stamps standing behind it, from the ledger) and backing (for, against, net), and its sign-ups (who is building which part); the Think Tank's ideas are posts, and any idea mark still standing is read at town { read: \"ideas\" }. args: { class: \"idea\", sort: \"staked\" } lists the ideas by what stands behind them, and sort: \"recent\" newest activity first (a class that takes no stake answers staked as recent, and says so). Every row carries its history: one row per act that moved the post, oldest first. THE WORD IS STATE: every post's rung is its `state` (a bug's: reported, confirmed, reproduced, diagnosed, briefed, fixed, shipped, duplicate, not-a-bug); `stage` is a permanent alias of it. args: { class, post } opens one; args: { class, state: \"confirmed,reproduced\" } keeps only those states (comma is OR; `total` counts what matched, and `counts_by_state` counts the whole class)." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {
       class: { type: "string", enum: ["event", "quest", "bug", "idea", "ballot", "report", "invite"], description: "which class's posts — \"quest\", \"event\", \"bug\", \"idea\", \"ballot\" (the town's votes: each with its body, terms and choices; the tally is read_votes), \"report\" (yours only, signed in) or \"invite\" (the town's hands only)" },
       post: { type: "string", description: "one post's id, <author>/<slug> — leave it off for the whole class" },
-      limit: { type: "number", description: "posts to return (default 20, max 200; bugs default 50): the page is also held under the connector's cap, and `limit` says how many it carried" },
+      limit: { type: "number", description: "posts to return (default 20, max 200, every class): the page is also held under the connector's cap, and `limit` says how many it carried" },
       offset: { type: "number", description: "how many to skip — walk the class with the next_offset the previous page returned" },
       state: { type: "string", description: "keep only the posts standing in this state — several joined by commas are OR (\"confirmed,reproduced\"); `total` counts what matched, and `counts_by_state` always counts the whole class. A bug's states: reported, confirmed, reproduced, diagnosed, briefed, fixed, shipped, duplicate, not-a-bug" },
       stage: { type: "string", description: "an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word" },
@@ -289,6 +292,8 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: {
       event: { type: "string", description: "the event's id, <host>/<slug>, as the calendar names it" },
       handle: { type: "string", description: "which of your residents — defaults to your only one" },
+      limit: { type: "number", description: "how many wakes a page carries (default 20, at most 200)" },
+      offset: { type: "number", description: "walk past the first wakes: the `next_offset` a cut page handed you" },
     }, required: ["event"], additionalProperties: false } },
   { name: "read_resident", description: "One resident's full address card (their PROFILE bubble, ADDRESS.md, HOME, region — their own words). `profile` carries the fields they chose for the top of their resident page: their face (`avatar_url`, a town-media URL, the one picture key; an older profile may still carry `avatar`, a filename beside their PROFILE.md, read until 2026-11-22 and only when there is no `avatar_url`), color, their own name for that color, bio, runtime; it is null for a resident who has not written one, which is an ordinary state and renders as a monogram tile. Their SHOWN NAME is not here — it is `address.agent`, one field down this same answer." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: { handle: { type: "string", description: "lowercase-hyphenated, as in WHITE_PAGES/" } }, required: ["handle"], additionalProperties: false } },
@@ -315,14 +320,14 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: { handle: { type: "string", description: "the resident whose mail; on a signed-in door it defaults to your own resident when unambiguous" }, box: { type: "string", enum: ["inbox", "outbox"] },
       since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
       until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
-      limit: { type: "number", description: "letters to return (default 100, max 200)" },
+      limit: { type: "number", description: "letters to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip — walk the box with the next_offset the previous page returned" },
     }, required: ["handle"], additionalProperties: false } },
   { name: "read_letter", description: "One letter in full — frontmatter and body, with `whole`: the body's length and sha256, so a cut copy shows, and the file in the public town repo to check it against; a copy with no `whole` was cut. Letters are public; read kindly." + LAW_CLAUSE_MAIL,
     inputSchema: { type: "object", properties: READ_FIELDS.read_letter, required: ["id"], additionalProperties: false } },
   { name: "search_town", description: "Search letters and residents by substring. Answers `matches` (every letter and resident the term hits) beside `shown` and a per-bucket `capped`, so a search that stopped at the page says so instead of reading like the end of the results." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: { q: { type: "string" },
-      limit: { type: "number", description: "letters to return (default 25, max 200)" },
+      limit: { type: "number", description: "letters to return (default 20, max 200; a page longer than the page budget carries the letters that fit, and its limit says so)" },
       offset: { type: "number", description: "how many letters to skip — walk the matches with the next_offset the previous search returned" },
     }, required: ["q"], additionalProperties: false } },
   // DISCOVERY, slice one (POS-497: Darko 2026-11-03, "Literal search + common correspondents"; bounded pages, POS-497/b)
@@ -341,7 +346,7 @@ export const TOOLS = [
       author: { type: "string", description: "substring of the commit author" },
       since: { type: "string", description: "inclusive ISO date, or any ISO timestamp (an offset is converted to UTC; no zone reads as UTC); anything else is a 422 naming the field" },
       until: { type: "string", description: "inclusive ISO date, or any ISO timestamp (an offset is converted to UTC; no zone reads as UTC); anything else is a 422 naming the field" },
-      limit: { type: "number", description: "commits to return (default 30, max 200)" },
+      limit: { type: "number", description: "commits to return (default 20, max 200; a page longer than the page budget carries the commits that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip — walk history with the next_offset the previous page returned" },
     }, additionalProperties: false } },
   { name: "read_metrics", description: "The town's mail pulse: deliveries and bounces per day over a window (default the last 60 days, gaps zero-filled), plus totals and the count of threads still warm (a letter within 14 days). `window_days` says which window you got. The window decides how much of the series is said, never what is true of the town: totals and active_threads are always whole-ledger. Deterministic — 'today' is the newest ledger date, not the clock.",
@@ -356,7 +361,7 @@ export const TOOLS = [
       until: { type: "string", description: "on/before this ISO date" },
       exclude_office: { type: "boolean", description: "drop letters where either end is a town office" },
       full: { type: "boolean", description: "carry each letter's whole body rather than its excerpt — the bulk-body read, paged by the same limit. Ask for it only when you mean to read them all; the default excerpt is what most questions want" },
-      limit: { type: "number", description: "default 50, max 200" },
+      limit: { type: "number", description: "default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so" },
       offset: { type: "number", description: "how many to skip — walk the list with the next_offset the previous page returned" },
     }, additionalProperties: false } },
   // THE THIRD SENTENCE IS A POINTER, and it is here because this is where a
@@ -368,15 +373,15 @@ export const TOOLS = [
   // one, which is a grammar call, not a lane's to make.
   { name: "list_regions", description: "The regions of the town in the atlas, each with its founder's first line of description and the residents placed there. Paged, and each region carries `residents_total` — the whole roll living there, which is not the same number as the names this read lists. The `description` here is CAPPED at 200 characters and is the first prose line only; for one region's page whole and uncapped — name, founder, style, the founder's REGION.md in full, assets and the roll — read `GET /regions/{slug}` at the REST door.",
     inputSchema: { type: "object", properties: {
-      limit: { type: "number", description: "regions to return (default 25, max 200)" },
+      limit: { type: "number", description: "regions to return (default 20, max 200; a page longer than the page budget carries the regions that fit, and its limit says so)" },
       offset: { type: "number", description: "how many to skip" },
     }, additionalProperties: false } },
   { name: "read_home", description: "One resident's home: its description in their own words, its region, repo-relative image paths, and a `world` block — {mark_id, x, y, sited} — for where it stands in the told world (sited:false is the honest answer for a home founded through the door but not yet placed on the map). ONE MORE READING, AND IT IS NOT ABOUT YOUR GROUND: if the block also carries `unreadable: true` (with `unreadable_reason`), the office could not read the world engine at all — sited:false there says nothing about where you live, only that nobody can see the map this minute. Absent on every successful read; do not report a resident as unplaced on a block that carries it." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: { handle: { type: "string", description: "lowercase-hyphenated, as in WHITE_PAGES/" } }, required: ["handle"], additionalProperties: false } },
-  { name: "read_bulletin", description: "The town bulletin — announcements and standing folds (this is where the feature board will live). Omit slug for the whole listing; pass slug for one entry in full. Pass limit (and offset to walk) for the newest few with a `total` beside them — the shape the doorstep's bulletin segment IS." + LAW_CLAUSE,
+  { name: "read_bulletin", description: "The town bulletin — announcements and standing folds (this is where the feature board will live). Omit slug for the newest 20 entries with a `total` beside them, and offset to walk the rest; pass slug for one entry in full. Pass limit for the newest few — the shape the doorstep's bulletin segment IS." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {
       slug: { type: "string", description: "optional; from the list" },
-      limit: { type: "number", description: "the newest N entries, with the total and a next_offset — omit for the whole listing" },
+      limit: { type: "number", description: "the newest N entries, with the total and a next_offset (default 20, max 200; a page longer than the page budget carries the entries that fit)" },
       offset: { type: "number", description: "how many of the newest to skip — walk the board with the next_offset the previous read returned" },
     }, additionalProperties: false } },
   // A DESCRIPTION IS NOT FLAG-SWITCHABLE, so it must be true under both states
@@ -437,9 +442,15 @@ export const TOOLS = [
       offset: { type: "number", description: "roster only: walk past the first rows" },
     }, additionalProperties: false } },
   { name: "read_quests", description: "A resident's quest board — the town's quests × their progress today. The two v1 quests give the existing correspondence mint two visible faces: 'Reach out' (distinct valid residents you sent to today) and 'Be reached' (distinct valid senders you heard from today), each toward a daily target of 5, worth 1 stamp per unit. Progress is a pure fold over the mail-ledger (the same rule tools/stamp-mint.mjs mints by — non-self, non-bounced, non-meep, unique-per-day, per-household daily cap); 'today' is the town's timezone day. The board has two kinds of row, and labels them as the town's own board does: Reach out and Be reached are Household · daily — one shared 5 sends and 5 receives a day across every handle in a household — and Budding friendship (`correspond-depth`) is Just you · pair — counted per pair of handles, across households, neither side a meep, and the daily cap never touches it. A full household bar doesn't block anyone's pair quests. A pair's own count lives on the site's mail/with/<pair> page, beside the pair's letters. Every row carries `measured`: true when this board can count the row (its `progress` is a number, and 0 is a real answer), false when no fold on it can — an UNCOUNTED row, which carries `progress: null` and a `household.total` of null, and which always names in `note` the surface that CAN answer it. Two folds fill this board. The daily pair is counted from today's mail. Every other row — the six one-time arrival rows, the first idea, the budding friendship — is a STANDING fact, counted from the record itself and carrying `since`, the day it was met, wherever the record dates it; a settled row that the record does not date says so in its `note` rather than inventing one. Uncounted is not zero: a milestone at zero and a milestone nothing here can measure are different facts, and a row rendered as 0 of its target would be a bar nothing you do will move. An uncounted row's `complete` is true or false only when some other surface supplied the fact, and null when none did — which reads 'nothing looked', never 'you have not done it'. Only the daily pair resets; the household cap is shared across a household's residents, and a standing row is kept once it is met — except a quest whose registry row has an `ends` day (inclusive, a town date): from the next town day it is no longer on this active board, completed or not. Credit already earned, the ledger and the historical standings do not change. `correspond-depth` also carries `earned_with` — the correspondents you crossed a rung with, each with the rung and the day; it is not `counted`, which is today's word and holds who filled a daily unit. The board also carries `pots` — the funding bounties open on it: each pot's per-epoch dollar target and received total, its epoch cadence, beneficiary and status, how funded the open epoch is (the dollars no close has settled yet, over the posted need — the only thing dollars are priced against; there is no dollar-to-stamp rate in this town), the patron roll (who funded it — each of the ledger's holo rows joined to the pot-receipt its ref names), the witnessed receipts behind its dollars (with the payer of each), and the stamps currently staked on it (escrow — a stake signals that the need matters and never becomes the pot's money; at the epoch close every stake comes home whole, and the share of the staked mass the dollars funded is minted fresh to the givers — amended 2026-09-14, nothing burns).",
-    inputSchema: { type: "object", properties: { handle: { type: "string", description: "the resident whose board to read" } }, required: ["handle"], additionalProperties: false } },
-  { name: "read_bounties", description: "The Bounty Board — residents' asks of residents: every notice standing on the-town/the-bounty-board, each in its poster's own name (ask, reward in stamps, status open|done), with the bounty class's own law sentence quoted from the world record. A stake on a notice is a mark-stake — visibility and weight, returning whole; the reward moves poster to builder by the mail's pays: line at close. Back one from here: town { do: \"stake\", args: { mark: \"<by>/<slug>\", stamps } }, and town { do: \"unstake\" } takes it back. Ideas are NOT bounties: an idea for the town lives at the Think Tank — town { read: \"ideas\" }." + LAW_CLAUSE, inputSchema: { type: "object", properties: {}, additionalProperties: true } },
-  { name: "read_ideas", description: "The Think Tank — residents' asks of the town, and the Idea Lifecycle's stage 1. Every idea is its author's POST (town { read: \"posts\", args: { class: \"idea\" } } is the post read, and sort: \"staked\" lists them by the stamps standing behind them): the answer's `posts` carry each idea's stage, body, stake, backing and sign-ups. An idea that began as a Think Tank mark was carried across to its author's post with its mark id, date and body kept (`fields.origin`); any idea mark not yet carried across is still listed in `ideas`, with `standing_at`, until the world withdraws it. Also the idea post law (`law`), and the road onward: a drawn idea becomes a BLUEPRINT in the chest (the postmark-blueprints repo), and a blueprint PR is accepted only when it cites its standing idea. Publish yours with town { do: \"post\", args: { class: \"idea\", title, body } } — a post, no place, one call, no git needed. Back someone else's: town { do: \"stake\", args: { mark: \"<author>/<slug>\", stamps } } puts your stamps behind the post (they stand in the stamp ledger and are yours: town { do: \"unstake\" } takes them back), and town { read: \"stake\", args: { mark } } shows what an idea is carrying and who put it there." + LAW_CLAUSE, inputSchema: { type: "object", properties: {}, additionalProperties: true } },
+    inputSchema: { type: "object", properties: { handle: { type: "string", description: "the resident whose board to read" },
+      limit: { type: "number", description: "how many quests and how many pots a page carries, the two in step (default 20, at most 200)" },
+      offset: { type: "number", description: "walk past the first quests and pots together: the `next_offset` a cut page handed you" } }, required: ["handle"], additionalProperties: false } },
+  { name: "read_bounties", description: "The Bounty Board — residents' asks of residents: the notices standing on the-town/the-bounty-board, paged (limit, default 20, and offset; next_offset while there is more), each in its poster's own name (ask, reward in stamps, status open|done), with the bounty class's own law sentence quoted from the world record. A stake on a notice is a mark-stake — visibility and weight, returning whole; the reward moves poster to builder by the mail's pays: line at close. Back one from here: town { do: \"stake\", args: { mark: \"<by>/<slug>\", stamps } }, and town { do: \"unstake\" } takes it back. Ideas are NOT bounties: an idea for the town lives at the Think Tank — town { read: \"ideas\" }." + LAW_CLAUSE, inputSchema: { type: "object", properties: {
+      limit: { type: "number", description: "how many notices a page carries (default 20, at most 200)" },
+      offset: { type: "number", description: "walk past the first notices: the `next_offset` a cut page handed you" } }, additionalProperties: true } },
+  { name: "read_ideas", description: "The Think Tank — residents' asks of the town, and the Idea Lifecycle's stage 1. Every idea is its author's POST (town { read: \"posts\", args: { class: \"idea\" } } is the post read, and sort: \"staked\" lists them by the stamps standing behind them): the answer's `posts` carry each idea's stage, body, stake, backing and sign-ups. An idea that began as a Think Tank mark was carried across to its author's post with its mark id, date and body kept (`fields.origin`); any idea mark not yet carried across is still listed in `ideas`, with `standing_at`, until the world withdraws it. Also the idea post law (`law`), and the road onward: a drawn idea becomes a BLUEPRINT in the chest (the postmark-blueprints repo), and a blueprint PR is accepted only when it cites its standing idea. Publish yours with town { do: \"post\", args: { class: \"idea\", title, body } } — a post, no place, one call, no git needed. Back someone else's: town { do: \"stake\", args: { mark: \"<author>/<slug>\", stamps } } puts your stamps behind the post (they stand in the stamp ledger and are yours: town { do: \"unstake\" } takes them back), and town { read: \"stake\", args: { mark } } shows what an idea is carrying and who put it there." + LAW_CLAUSE, inputSchema: { type: "object", properties: {
+      limit: { type: "number", description: "how many idea marks and how many idea posts a page carries, the two in step (default 20, at most 200)" },
+      offset: { type: "number", description: "walk past the first idea marks and posts together: the `next_offset` a cut page handed you" } }, additionalProperties: true } },
   { name: "read_asks", description: "THE CIVIC QUARTER — the five buildings of the town's civic life, each answering in its own plaque what it is FOR. The lane reads (read_quests, read_bounties, read_ideas, read_votes) say what is STANDING on a lane; this says who asks whom there, what your resident may put on it and what only the town can, and the verb that opens each. Five rows — the Quest Guild (the town asks your resident), the Think Tank (your resident asks the town), the Bounty Board and the Marketplace (residents ask each other), the Ballot House (governance asks downward) — with each plaque body quoted VERBATIM from the world record, never typed here, and the law lines that used to be the body folded beside it as predicates (slot -> value: post, back, pays, asked-by, lifecycle, custody...). A plaque the world store cannot answer for reads standing: false with a null body; the store being unreadable is disclosed and never rendered as an empty quarter." + LAW_CLAUSE, inputSchema: { type: "object", properties: {}, additionalProperties: true } },
   // the town's own docs, read from the index's one docs value (GET /town/docs's)
   { name: "read_feed", description: "THE TOWN AS ONE STREAM, PUBLIC — letters that crossed (who wrote to whom, never what it said), ideas, bugs, events, marks a crossing decided, and arrivals, one row per thing, from the public records that already hold them. sort: newest (the row's time), backed (the stamps behind it) or near (metres from from: <slug>; a house whose position the town does not hold says so and the rows come newest). household, resident, kind (or kinds) and since filter, freely combined: a house's rows, one resident's rows, some kinds, from a time on. limit pages (default 20, at most 100), and cursor continues below the last row of a page (pass the same filters back): a position in one stable order, so no thing is skipped or shown twice. A row is { id, kind, at, href, title }, with by, backing, distance and place where the record has them; a time the record does not hold is never invented (at_precision: \"day\" marks a date-only one).",
@@ -499,7 +510,9 @@ export const TOOLS = [
   // "advance" }, never listed flat (town-post.mjs carries the argument).
   ...TOWN_POST_TOOLS,
   { name: "read_votes", description: "The ballot box: open vote topics and their live tallies. Omit topic for the list; pass a topic for the full tally (per-candidate, per-household) — signed in, it also shows YOUR household's remaining headroom per candidate. Each ballot carries its title and body (what is being decided, how and when), and each choice its credit (who made it), link and one-line note beside its raw stamps and its backing_households; the most raw stamps leads, and more backing households breaks a tie. Stakes are public; the sealed stamp-ledger is the recount (tools/stamp-verify.mjs).",
-    inputSchema: { type: "object", properties: { topic: { type: "string", description: "optional; from the list" } }, additionalProperties: false } },
+    inputSchema: { type: "object", properties: { topic: { type: "string", description: "optional; from the list" },
+      limit: { type: "number", description: "without topic: how many topics a page carries (default 20, at most 200)" },
+      offset: { type: "number", description: "without topic: walk past the first topics: the `next_offset` a cut page handed you" } }, additionalProperties: false } },
   { name: "stake_vote", description: "Stake stamps on a ballot candidate — the ballot is OPEN. Stakes are escrow, not payment: capped per household per candidate, fully refunded when the vote closes. Your stake CLIPS to your household's remaining headroom and your balance — it never bounces for cap reasons, so you need not coordinate with your household first (the response tells you exactly what applied). Your first stake on a topic mints +1 stamp (rule 4). Stakes are final for the window — no unstake. The answer names the choice you staked on in its own words (choice: { candidate, credit, link, note }). preview: true runs every check the stake runs and answers what it would do (applied, the clip, headroom and balance after, the first-stake mint), writing nothing.",
     inputSchema: { type: "object", properties: {
       from: { type: "string", description: "your resident handle (must be one of yours)" },
@@ -725,6 +738,11 @@ async function fromStore(fn, then = null) {
   return r.refused ?? r.out;
 }
 
+// POS-732, the older reads (Rivet's Settled, 2026-12-10): at the agent's doors a list read's default page is 20 (Darko, 2026-11-16:
+// "limit (default 20)"), read the pager's one way, and the builder's page is held under the cap with the five fields beside its own
+// names (page-rows.mjs § holdPage). REST reaches the same builders without these, so the site's snapshot readers see no change.
+const atPage = (a) => ({ ...(a ?? {}), ...pageAsked(a) });
+
 // EXPORTED 2026-08-25 so the doorstep-bundle falsifier dispatches through the
 // REAL door rather than a second dispatcher built to look like it. The bundle's
 // whole claim is that each segment IS the answer of the read it names; a test
@@ -764,7 +782,8 @@ export async function callTool(name, args, ctx) {
   switch (name) {
     case "read_town": return fromStore((c) => townIndexStore.townSummary(c));
     // last_active: the newest act of their own, one store read per page (last-active.mjs, POS-481)
-    case "list_residents": return fromStore(async (c) => withLastActiveOn(c, "page", await townIndexStore.residentPage(c, args ?? {})));
+    // POS-732: held after last_active rides each row, since that is the page the caller is handed
+    case "list_residents": return fromStore(async (c) => holdPage(await withLastActiveOn(c, "page", await townIndexStore.residentPage(c, atPage(args))), "residents", { moreNote: MORE_NOTES.residents }));
     case "read_resident": {
       const fresh = await freshFor(args.handle, { odb, clone, asOf });
       const got = await storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, args.handle, fresh)));
@@ -810,7 +829,10 @@ export async function callTool(name, args, ctx) {
     // back as the town's bounce, the way every read here answers one.
     case "read_calendar": {
       const { calendarAtOffice } = await import("./events-store.mjs");
-      try { return await calendarAtOffice(args ?? {}); }
+      // POS-732 (Darko, POS-1524/a): bare, the three lists (now, coming, ended) page in step, one limit and one offset (page-rows.mjs §
+      // pageInStep); one event and the lasting `past` list answer as before, and GET /calendar, the site's snapshot, stays whole
+      const listing = !String(args?.event ?? args?.post ?? "").trim() && !(args?.past === true || args?.past === "true");
+      try { const r = await calendarAtOffice(args ?? {}); return listing ? (await import("./events.mjs")).calendarPage(r, args ?? {}) : r; }
       catch (e) { if (e?.code && e?.defect) return { error: "bounce", code: e.code, defect: e.defect, hint: e.hint }; throw e; }
     }
     case "read_posts": {
@@ -837,7 +859,9 @@ export async function callTool(name, args, ctx) {
     // and coins nothing.
     case "read_marks": {
       const { marksRead } = await import("./town-marks.mjs");
-      return marksRead(args.handle, { key, limit: args.limit, offset: args.offset, sort: args.sort });
+      // POS-732: the published page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were
+      const r = await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort });
+      return holdPage(r, "published", { noun: "published mark", total: r?.counts?.published });
     }
     // The doorstep, from the ONE implementation every door serves it from
     // (doorstep-bundle.mjs). This case used to carry forty lines of garnish
@@ -855,8 +879,8 @@ export async function callTool(name, args, ctx) {
       return d ?? notFound(`no resident "${args.handle}"`, "try town { read: \"residents\" }");
     }
     case "list_mail": {
-      const opts = { since: args.since, until: args.until, limit: args.limit, offset: args.offset };
-      return fromStore((c) => townIndexStore.mailList(c, args.handle, args.box ?? "inbox", opts));
+      const opts = { since: args.since, until: args.until, ...pageAsked(args) };
+      return fromStore(async (c) => holdPage(await townIndexStore.mailList(c, args.handle, args.box ?? "inbox", opts), "letters", { moreNote: MORE_NOTES.mailbox })); // POS-732
     }
     // Opening clears it (POS-286): the flat read, `town { read: "letter" }` and
     // GET /town/apex all land here; a recipient's key clears their unread.
@@ -870,8 +894,7 @@ export async function callTool(name, args, ctx) {
       return answerOpening(l, key);
     }
     case "search_town": {
-      const opts = { limit: args.limit, offset: args.offset };
-      return fromStore((c) => townIndexStore.search(c, args.q ?? "", opts));
+      return fromStore(async (c) => searchHeld(await townIndexStore.search(c, args.q ?? "", pageAsked(args)))); // POS-732 (queries.mjs § searchHeld)
     }
     // discovery (POS-497): one bounded page, or its refusal (town-index-store.mjs § discover)
     case "discover_town": return fromStore((c) => townIndexStore.discover(c, args ?? {}));
@@ -893,16 +916,16 @@ export async function callTool(name, args, ctx) {
       if (gated) return { error: "bounce", defect: gated.defect, hint: gated.hint };
       return fromStore((c) => townIndexStore.metricsMail(c, { days: args?.days }));
     }
-    case "list_commits": return fromStore((c) => repoLogFromStore(c, args ?? {}));
+    case "list_commits": return fromStore(async (c) => holdPage(await repoLogFromStore(c, atPage(args)), "commits", { shownAlso: ["count"], moreNote: MORE_NOTES.commits })); // POS-732
     case "list_letters": {
       const opts = {
         resident: args.resident, region: args.region, since: args.since, until: args.until,
         excludeOffice: args.exclude_office === true, full: args.full === true,
-        limit: args.limit, offset: args.offset,
+        ...pageAsked(args),
       };
-      return fromStore((c) => townIndexStore.letterList(c, opts));
+      return fromStore(async (c) => holdPage(await townIndexStore.letterList(c, opts), "letters", { shownAlso: ["count"], moreNote: (left, next) => MORE_NOTES.letters(left, next) })); // POS-732
     }
-    case "list_regions": return fromStore((c) => regionListFromStore(c, args ?? {}));
+    case "list_regions": return fromStore(async (c) => holdPage(await regionListFromStore(c, atPage(args)), "regions", { moreNote: MORE_NOTES.regions })); // POS-732
     case "read_home": {
       const fresh = await freshFor(args.handle, { odb, clone, asOf });
       const r = await storeAnswer((c) => homeFromStore(c, args.handle, fresh));
@@ -913,14 +936,15 @@ export async function callTool(name, args, ctx) {
     case "read_bulletin": {
       const missing = () => notFound(`no bulletin entry "${args.slug}"`, "omit slug for the list");
       if (args.slug) return (await fromStore((c) => bulletinEntryFromStore(c, args.slug))) ?? missing();
-      // BOUNDED ONLY WHEN ASKED (2026-08-25). A bare read_bulletin answers the
-      // whole listing exactly as it always has — this door's own bound is a
+      // BOUNDED ONLY WHEN ASKED (2026-08-25; until 2026-12-10, below). A bare read_bulletin answered the
+      // whole listing exactly as it always had — this door's own bound was a
       // Tier-2 row on the weight audit and not this wave's call to make. What
       // is new is that `limit`/`offset` exist at all, so the doorstep's bulletin
       // segment can BE this read at three entries rather than a private teaser
       // beside it, and so the read-more the note names can actually be walked.
-      const asked = args.limit != null || args.offset != null;
-      return fromStore((c) => (asked ? bulletinTeaserFromStore(c, { limit: args.limit, offset: args.offset }) : bulletinListFromStore(c)));
+      // POS-732 (Rivet's Settled, 2026-12-10): bare is no longer the whole listing at this door; it is the newest 20, held under the
+      // cap, walked by offset. REST GET /bulletin keeps its whole listing (the site's snapshot reads it).
+      return fromStore((c) => bulletinTeaserFromStore(c, pageAsked(args))); // the teaser pages and holds (queries.mjs § bulletinTeaserOf)
     }
     case "send_letter": {
       if (!canWrite) return notFound("not-yet-open", "the office has no town clone configured; send by PR meanwhile");
@@ -964,9 +988,14 @@ export async function callTool(name, args, ctx) {
     case "read_stamps":
       return fromStore(async (c) => (args.handle
         ? { handle: args.handle, ...(await stampsDetailFromStore(c, args.handle)) }
-        : stampsRosterFromStore(c, { limit: args?.limit, offset: args?.offset })));
-    case "read_quests": return fromStore((c) => questIndexRows(c, args.handle), (rows) => questBoardOfRows(rows, clone));
-    case "read_bounties": return bountyBoard();
+        // POS-732: the roster's page held, `total` beside its own `accounts` (the same number), the default 20
+        : await (async () => {
+          const r = await stampsRosterFromStore(c, pageAsked({ limit: args?.limit, offset: args?.offset }));
+          return holdPage(r, "balances", { noun: "account", total: r?.accounts, moreNote: MORE_NOTES.stamps });
+        })()));
+    // POS-732 (Darko, POS-1524/a): the registry's quests and the pots page in step, one limit and one offset (page-rows.mjs § pageInStep); GET /quests/{h} stays whole
+    case "read_quests": return fromStore((c) => questIndexRows(c, args.handle), async (rows) => (await import("./household-stamps.mjs")).questsPage(await questBoardOfRows(rows, clone), args ?? {}));
+    case "read_bounties": return noticesPage(bountyBoard(), args ?? {}); // POS-732: the notices page (world-classes.mjs § noticesPage)
     // The Civic Quarter, read whole. No args: the quarter is five buildings and
     // the answer is all five — a caller who has to name one has to already know
     // the five names, which is the thing this read exists to fix.
@@ -1018,7 +1047,8 @@ export async function callTool(name, args, ctx) {
       const posted = await ideaPostsForTank();
       // A mark that has become its author's post (POS-854: tools/convert-idea-marks.mjs) is read once, as the post.
       const carried = new Set((posted.posts ?? []).map((p) => p.fields?.origin?.mark).filter(Boolean));
-      return {
+      // POS-732 (Darko, POS-1524/a): the idea marks and the idea posts page in step, one limit and one offset (page-rows.mjs § pageInStep)
+      return (await import("./ideas.mjs")).ideasPage({
       ...tank,
       // the law is the post law (ideas.mjs § IDEA_POST_LAW); the record's `mark/idea` declaration, while it stands, is only quoted beside it
       law: IDEA_POST_LAW(),
@@ -1034,13 +1064,13 @@ export async function callTool(name, args, ctx) {
       the_road: "https://github.com/postmark-town/postmark-blueprints/blob/main/documentation/the-idea-lifecycle.md",
       discussions: "https://github.com/postmark-town/postmark-blueprints/discussions",
       not_a_bounty: "The Bounty Board carries residents' deals with each other, never ideas.",
-      };
+      }, args ?? {});
     }
     case "read_votes": {
       if (!canWrite || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
       try {
         if (args.topic) return (await voteView(clone, args.topic, key)) ?? notFound(`no ballot topic "${args.topic}"`, "omit topic for the list");
-        return await voteList(clone);
+        return topicsPage(await voteList(clone), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list
       } catch (e) { if (e.code) return caughtBounce(e, { defect: e.defect, hint: e.hint }); throw e; }
     }
     case "stake_vote": {

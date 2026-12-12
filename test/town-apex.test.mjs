@@ -543,10 +543,12 @@ test("PARITY · the hint lists the names that WOULD have worked — the cold-rea
 });
 
 test("PARITY · a read whose tool takes nothing refuses the field by name and says so", async () => {
+  // until 2026-12-10 this asked read: "bounties", which now takes limit and offset (POS-732); asks is the same shape bounties was (no fields,
+  // additionalProperties true), so the rule is held on it
   const a = spy();
-  const r = await townApex({ read: "bounties", args: { bogus: 1 } }, key(), ctx({ call: a.call }));
+  const r = await townApex({ read: "asks", args: { bogus: 1 } }, key(), ctx({ call: a.call }));
   assert.equal(r.error, "bounce");
-  assert.equal(r.defect, 'unknown argument "bogus" for read_bounties');
+  assert.equal(r.defect, 'unknown argument "bogus" for read_asks');
   assert.equal(r.hint, "this read takes no arguments");
   assert.deepEqual(a.calls, []);
 });

@@ -125,10 +125,11 @@ function assertWalkedWhole({ seen, counts, stoppedBy }) {
 test("FALSIFIER — the walk reaches every mark the counts promise", async (t) => {
   if (!HAVE) return t.skip(WHY_NOT);
   assertWalkedWhole(await walkPublished((offset) => worldMyMarks(KEY(), { offset })));
-  // ⚑ AND THIS IS WHY `complete` IS NOT THE END-OF-WALK FLAG: it means "this ONE
-  // page holds everything", so past twenty it is false at EVERY offset and
-  // never becomes true. Reading it as "keep going" is an infinite walk; the
-  // counts are the real end, and this asserts that they are reachable.
+  // ⚑ `complete` WAS NOT THE END-OF-WALK FLAG: it meant "this ONE page holds
+  // everything", so past twenty it was false at EVERY offset. Since POS-732 (Darko,
+  // POS-1524/a: the five shelves page in step) it is true on the page that ends
+  // every shelf, with `next_offset` until then; the walk above still ends on the
+  // door's own tail and the counts, so it holds a door either way.
   const last = await worldMyMarks(KEY(), { offset: 0 });
   assert.equal(last.complete, false,
     "with more than one page, `complete` is false at offset 0 — and stays false everywhere");

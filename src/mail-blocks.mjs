@@ -42,6 +42,7 @@ import { officeRead, officeWrite } from "./world2-pen.mjs";
 import { householdKeyFor, keyHouseholdOf } from "./world2-claims.mjs";
 import { houseOfVia, sessionKeysVia } from "./household-deriver.mjs";
 import { refuse } from "./events.mjs";
+import { pageRows } from "./page-rows.mjs";
 
 /** The households whose mail is the town's own: never blocked, in either direction. */
 export const TOWN_HOUSES = Object.freeze(["hh:starforge", "hh:the-town"]);
@@ -186,14 +187,17 @@ export async function unblockAtOffice(fields, key, { env = process.env, now = Da
 // held for another row is still pending, so it sails at the next crossing now.
 export const UNBLOCK_NOTE = "lifted: letters between your two households sail from the next crossing, among them any of yours or theirs still waiting for a boat. A letter a crossing already stopped and passed does not come back";
 
-/** household { read: "blocks" } — your own household's standing blocks, and nobody else's. */
-export async function blocksAtOffice(key, { env = process.env } = {}) {
+/**
+ * household { read: "blocks" } — your own household's standing blocks, and nobody else's.
+ * POS-732: the blocks page (`limit`, default 20, and `offset`); `count` stays every standing block.
+ */
+export async function blocksAtOffice(key, { env = process.env, page = {} } = {}) {
   try {
     const mine = await officeRead(async (c) => (await keyHouseholdOf(c, key)).household, { env, by: "blocksAtOffice" });
     if (!mine) throw refuse(403, "blocks are a household's", "your key is in no household");
     const rows = await officeWrite(async (c) => (await c.query(
       "SELECT * FROM mail_blocks WHERE lifted_at IS NULL ORDER BY placed_at DESC")).rows, { env, household: mine });
-    return { household: mine, blocks: rows.map(blockRow), count: rows.length, note: BLOCKS_NOTE };
+    return pageRows(rows.map(blockRow), page, { noun: "block", key: "blocks", around: { household: mine, count: rows.length, note: BLOCKS_NOTE } });
   } catch (e) {
     // unknown, never zero: the read says it could not look
     if (notYetLanded(e) || e?.name === "NoRecordError")

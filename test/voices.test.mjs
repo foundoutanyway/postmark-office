@@ -8,7 +8,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -1316,3 +1316,51 @@ test("POS-886 — speech from a room later than the open voices leaves the open 
   const later = await run("pub", {});
   assert.deepEqual(later.conversation.participants, ["a1", "a2", "pub"], "the admitting control: a later open voice joins it");
 });
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ───────────────────────────────
+// world { read: "say" }: what a resident hears since the settlement, the newest HEAR_MAX, walked back by `older` passed as `before`
+// (the world door's shadow hands both through to world_say). ESTIMATED: a busy quay, 20 residents within earshot saying 300 things
+// since the settlement at Starforge's scale; 200 residents and 3,000 says at 10×. Each say 280 characters (the cap is 500). Every
+// reply within the pager's budget (PAGE_BYTES, measured with textBytes), every voice once, the walk ending where hearing reaches.
+for (const [label, people, says] of [["Starforge's scale", 20, 300], ["10×", 200, 3000]]) {
+  test(`world { read: "say" } at ${label} (${people} within earshot, ${says} says): every reply fits the page budget, and walking older ends where hearing reaches`, async (t) => {
+    const { PAGE_BYTES, textBytes } = await import("../src/household-read-page.mjs");
+    const handleOf = (i) => `a-resident-with-a-long-handle-${String(i).padStart(4, "0")}`;
+    const at = Object.fromEntries(Array.from({ length: people }, (_, i) => [handleOf(i), { x: i % 10, y: Math.floor(i / 10) % 10 }]));
+    const ear = "a-listener-who-says-nothing";   // a voice is not heard back by its own speaker, so the ear is someone who only listens
+    at[ear] = { x: 0, y: 0 };
+    // the says are written as the store's own log lines (§ the log line: at, handle, text, x, y, place, aboard), which it reads at start
+    // (hydrate), rather than said one by one: each say clusters the whole memory, which at 3,000 is minutes of bench and no more truth
+    const said = [];
+    const path = join(DIR, `voices-scale-${people}.jsonl`);
+    const lines = [];
+    for (let i = 0; i < says; i++) {
+      const text = `${String(i).padStart(5, "0")} ${"the lamps along the quay are lit early tonight, and the fog is coming in off the water. ".repeat(4)}`.slice(0, 280).trim();   // the store keeps a say trimmed
+      const p = at[handleOf(i % people)];
+      lines.push(JSON.stringify({ at: new Date(T0 + (i + 1) * 5_000).toISOString(), handle: handleOf(i % people), text, x: p.x, y: p.y, place: `the ground at ${p.x},${p.y}`, aboard: false }));
+      said.push(text);
+    }
+    writeFileSync(path, lines.join("\n") + "\n");
+    const { store, tick } = bench(at, { log: path });
+    tick((says + 1) * 5_000);
+    const heard = [];
+    let r = await store.hear(ear), pages = 0, largest = 0;
+    for (;;) {
+      pages += 1;
+      largest = Math.max(largest, textBytes(r));
+      assert.ok(textBytes(r) <= PAGE_BYTES, `reply ${pages}: ${textBytes(r)} bytes, over the page budget of ${PAGE_BYTES}`);
+      heard.push(...r.voices.map((v) => v.said));
+      if (r.older == null) break;
+      assert.ok(pages < 10_000, "the walk ends");
+      r = await store.hear(ear, { before: r.older });
+    }
+    t.diagnostic(`${pages} reply(ies), largest ${largest} bytes`);
+    assert.equal(new Set(heard).size, heard.length, "every voice once");
+    // hearing reaches as far back as the office's memory holds (MEMORY_MAX_VOICES, by design: POS-226's measured bound), and a reply
+    // says so when a crowd has said more; the conversations page keeps the rest
+    const { MEMORY_MAX_VOICES } = await import("../src/voices.mjs");
+    const reach = said.slice(-MEMORY_MAX_VOICES);
+    assert.deepEqual([...heard].sort(), [...reach].sort(), "and every say hearing reaches since the settlement, reached");
+    if (said.length > MEMORY_MAX_VOICES) assert.match(r.hearing_disclosed ?? "", /keeps at most/, "the memory's bound is said");
+  });
+}

@@ -1326,6 +1326,36 @@ test("#5000: the focused drop card explains maker-house eligibility and eligible
   });
 });
 
+// POS-732, audit "dead-end paging": the holdings these reads answer say "call again with offset", and until now the door refused `offset` by name
+// (WORLD_READ_FIELDS.give/drop/take were {}). The door now takes `limit` and `offset` and hands both to world_holdings, whose page says so.
+test("POS-732: read: \"drop\" takes limit and offset and the holdings page answers them, no refusal by name", async () => {
+  on();
+  const law = {
+    id: "the-town/resident", by: "the-town", kind: "sited", tier: "constitution",
+    at: { x: 2300, y: 2300 }, extent: { w: 10, h: 10 }, body: "A resident can set down a thing.",
+    props: { class: "resident", class_version: 5, ambient: true, actions: [{ action: "drop", residue: "the-town/sound" }] },
+  };
+  const path = join(repo, "apex-drop-page.db");
+  buildStore([...MARKS, law], path);
+  // The spy stands where the flat tool is called (readDomainFor's ctx.callWorldTool) and answers as world_holdings' own pager would; the
+  // holdings record itself needs the hold lane's store, which this fixture does not keep.
+  const sent = [];
+  const callWorldTool = async (tool, args) => { sent.push({ tool, args }); return { count: 9, shown: 1, limit: args.limit ?? 50, offset: args.offset ?? 0, complete: false }; };
+  await withStore(path, async () => {
+    const r = await worldApex({ read: "drop", args: { limit: 3, offset: 2 } }, KEY_ALPHA, { callWorldTool });
+    assert.doesNotMatch(JSON.stringify(r), /unknown argument/, "the door takes the holdings' own pager fields");
+    assert.equal(r.card?.action, "drop", JSON.stringify(r).slice(0, 400));
+    const asked = sent.filter((s) => s.tool === "world_holdings");
+    assert.equal(asked.length, 1, `the read asked world_holdings once: ${JSON.stringify(sent)}`);
+    assert.equal(asked[0].args.limit, 3, "the asked limit reached world_holdings");
+    assert.equal(asked[0].args.offset, 2, "…and the asked offset");
+    assert.equal(r.holdings?.offset, 2, "the page the door answers is the one asked for");
+    sent.length = 0;
+    await worldApex({ read: "drop" }, KEY_ALPHA, { callWorldTool });
+    assert.deepEqual(sent.find((s) => s.tool === "world_holdings")?.args, {}, "no pager asked: world_holdings is called as before, with nothing");
+  });
+});
+
 test("read: never performs — text on a say-read bounces, and the card still rides", async () => {
   on();
   const r = await worldApex({ read: "say", args: { text: "smuggled" } }, KEY_ALPHA);

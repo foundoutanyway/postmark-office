@@ -121,6 +121,22 @@ test("the glance: empty parts are left out, and a read that failed is named, not
   assert.ok(!("unavailable" in ok), "and nothing is claimed unavailable when every read answered");
 });
 
+// POS-732: read_bounties and read_votes page now (20 a page), and the glance counts open notices and open ballots over the
+// WHOLE list, so it walks their pages (page-rows.mjs § readAllPages). The fixture answers through the reads' own pagers
+// (noticesPage, topicsPage) over 250 notices and 230 topics: a count off page one would say 16 and 15.
+test("POS-732 · the counts are over every page: 200 open notices of 250 and 184 open ballots of 230, through the reads' own pagers", async () => {
+  const { noticesPage } = await import("../src/world-classes.mjs");
+  const { topicsPage } = await import("../src/votes.mjs");
+  const notices = Array.from({ length: 250 }, (_, i) => ({ id: `n${i}`, status: i % 5 === 4 ? "done" : "open" }));
+  const topics = Array.from({ length: 230 }, (_, i) => ({ topic: `t${i}`, status: i % 5 === 4 ? "closed" : "staking", title: `ballot ${i}`, candidates: [] }));
+  const t = town({ over: { read_bounties: (a) => noticesPage({ notices }, a), read_votes: (a) => topicsPage({ topics }, a) } });
+  const g = await townApex({}, null, t.ctx());
+  assert.equal(g.posts.open.bounty, 200, "open notices counted over every page");
+  assert.equal(g.votes.rows_shown, `${g.votes.rows.length} of 184`, "open ballots counted over every page");
+  const pages = t.calls.filter((c) => c.tool === "read_bounties");
+  assert.ok(pages.length >= 2 && pages.every((c) => c.fields.limit === 200), `the glance walked the notices' pages at the largest page: ${JSON.stringify(pages.map((c) => c.fields))}`);
+});
+
 test("the counts: idea marks join idea posts, bounties count only the open notices, and a class with none is left out", async () => {
   const g = await townApex({}, null, town({ ideaPosts: 3, marks: 91, quests: 0, ballots: 0 }).ctx());
   assert.deepEqual(g.posts.open, { bug: 40, event: 12, idea: 94, bounty: 2 });

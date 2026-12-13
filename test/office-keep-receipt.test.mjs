@@ -23,6 +23,13 @@
 //
 // KEEP_BASELINE_REF=<sha> runs the same tests over that commit's script (the
 // baseline-red proof: the train's script leaves no receipt).
+//
+// suite-file-timeout: 600000
+// (83 whole keep ticks, each the shipped script under sh with its own scratch town; no one test is long (the largest
+// ~10 s) and the process exits within ~1 s of its last test, so the file is the sum of its ticks. CI measured it at 173.6 s
+// on week 53 (run 49115036420, shard 3) and cut it at the 180 s default five times on week 52 (run 49115018463 twice,
+// run 49119829676 among them) with tests 67–83 not yet reported, its first 66 alone 146.1 s, so ~186 s whole. The cap
+// is about 3× that, as suite-lib.mjs § a file's own cap asks. Raise it when the ticks grow.)
 
 import test from "node:test";
 import assert from "node:assert/strict";

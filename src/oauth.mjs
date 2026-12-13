@@ -340,12 +340,72 @@ export async function oauthLookup(odb, db, clone, token) {
 
 const KEY_TTL_S = 100 * 365 * 24 * 3600;
 
+// ── ENDING A CO-SIGNED BERTH'S KEY (POS-1423; Darko 2026-12-07, "Build it now") ──
+//
+// A co-signed berth key upgrades in place and never sunsets (POS-1189), so a
+// household can live on one, and until this change nothing could end it: the
+// key desk minted a new key beside it and the old one kept working. Now the
+// human's mint ends it (below), and the founder ends one by hand
+// (berth-key-end.mjs). A berth is never deleted (031: no DELETE on
+// oauth_berths), so ending its key is forgetting the key's hash: the row, its
+// card and its co-sign stay on the record, its name stays held (berthTaken),
+// and berthLookup's `token_hash = sha256(token)` can never match a NULL.
+//
+// WHAT A BERTH KEY CAN MINT, AND WHY ITS ACCOUNT'S HUMAN-HAND KEYS END WITH IT.
+// An upgraded berth carries its co-signer's `ghId`, which is all POST /keys
+// asks, so a holder of the berth key can mint a `pmk_` in the human's hand
+// (held_by NULL). Nothing on that row says it came from a berth. Nothing else
+// is mintable from a berth alone: a claim key needs the human's browser
+// co-sign, a sign-in needs GitHub, and a resident's key needs a resident's
+// key to rotate it. So every act that ends a berth key here also ends the
+// account's human-hand household keys, in the same transaction, and every act
+// that ends those (a human-hand mint) also ends the berth key.
+
+/** Every key-desk act of one account takes this lock, so a mint and an ending never interleave. */
+export const householdKeyLock = (ghId) => `household-key:${ghId}`;
+
+/** End every co-signed berth key of this account, inside the caller's transaction; answers how many were live. */
+export async function endBerthKeys(t, ghId) {
+  return (await t.run("UPDATE berths SET token_hash = NULL WHERE cosigned_gh_id = ? AND token_hash IS NOT NULL", ghId)).changes;
+}
+
+// THE KEY THAT ASKED MUST STILL STAND WHEN THE MINT RUNS. The bearer is
+// resolved before the transaction opens, so without this a request admitted on
+// a key that an ending (or the owner's own mint) has since removed could still
+// mint: its DELETE would end the owner's new key and its INSERT would hand the
+// exposed side a fresh one. Asked under the account's lock, after any ending
+// it waited on has committed.
+async function stillStands(t, token) {
+  const hash = sha256(token);
+  if (token.startsWith("pmb_")) return Boolean(await t.get("SELECT 1 AS ok FROM berths WHERE token_hash = ?", hash));
+  if (token.startsWith("pmc_")) return Boolean(await t.get("SELECT 1 AS ok FROM key_claims WHERE token_hash = ?", hash));
+  return Boolean(await t.get("SELECT 1 AS ok FROM tokens WHERE token_hash = ? AND kind IN ('access', 'household', 'static')", hash));
+}
+
+export const KEY_ENDED = Object.freeze({
+  code: 401,
+  defect: "the key that asked has been ended",
+  hint: "this key was ended while the request was on its way (a newer key was made for this account, or the founders ended it), so nothing was minted. Make a key at postmark.town/join with your GitHub sign-in.",
+});
+
 export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
+  return (await rotateHouseholdKey(odb, ghId, ghLogin, custody)).key;
+}
+
+/**
+ * The key desk's act: mintHouseholdKey's rotation, answering `{ key, berthKeysEnded }`. `presented` is the
+ * bearer that asked (POST /keys); it must still stand under the account's lock, or nothing is minted (KEY_ENDED).
+ */
+export async function rotateHouseholdKey(odb, ghId, ghLogin, custody = null, { presented = null } = {}) {
   const key = "pmk_" + rand(32);
   // ONE TRANSACTION (POS-271): on the file each statement below committed on
   // its own; on the store a rotation that deleted the old key and then failed
   // to insert the new one would leave the account keyless. So it is one act.
   return asPaper(odb).tx(async (t) => {
+  await t.lock(householdKeyLock(ghId));
+  if (presented != null && !(await stillStands(t, presented)))
+    throw Object.assign(new Error(KEY_ENDED.defect), { ...KEY_ENDED });
+  let berthKeysEnded = 0;
   // ROTATION IS SCOPED BY WHOSE HAND THE KEY IS IN (the reviewer's repair 4).
   // It used to delete every household row for the account, so the resident's
   // own rotation silently killed their HUMAN's key — while the consent screen
@@ -364,6 +424,8 @@ export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
   // never a road.)
   if (held === null) {
     await t.run("DELETE FROM tokens WHERE kind = 'household' AND gh_id = ? AND held_by IS NULL", ghId);
+    // and the account's co-signed berth key (POS-1423): a new key in the human's hand ends it
+    berthKeysEnded = await endBerthKeys(t, ghId);
   } else if (custody.claimedHandle) {
     await t.run("DELETE FROM tokens WHERE kind = 'household' AND gh_id = ? AND held_by = 'resident' AND claimed_handle = ?",
       ghId, custody.claimedHandle);
@@ -396,7 +458,7 @@ export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
     sha256(key), ghId, ghLogin ?? null, now() + KEY_TTL_S, now(),
     held, custody?.claimedHandle ?? null,
     custody?.cosignedBy?.id ?? null, custody?.cosignedBy?.login ?? null);
-  return key;
+  return { key, berthKeysEnded };
   });
 }
 

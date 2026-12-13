@@ -34,7 +34,7 @@ import { sendAtDoor } from "./send-at-door.mjs";
 import { TOWN_TOOL, townDispatchToolFor } from "./town-apex.mjs";
 import { householdApex, APEX_ONLY_FIELDS, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
 import { readBody, isBodyTooLarge, refuseTooLarge, BodyIncomplete } from "./body.mjs";
-import { handleOauth, oauthLookup, oauthSchema, mintHouseholdKey, keyLookup, mintBerth, arrivalsReader, berthLookup, berthTaken, berthLapse, berthSunset, acknowledgeVisitorRules, BERTH_SLUG, FROM_TOWN, mintClaim, claimLookup, claimState, claimCosignUrlFor, claimStateUrlFor, sweepClaims, SignInUnreadable } from "./oauth.mjs";
+import { handleOauth, oauthLookup, oauthSchema, rotateHouseholdKey, keyLookup, mintBerth, arrivalsReader, berthLookup, berthTaken, berthLapse, berthSunset, acknowledgeVisitorRules, BERTH_SLUG, FROM_TOWN, mintClaim, claimLookup, claimState, claimCosignUrlFor, claimStateUrlFor, sweepClaims, SignInUnreadable } from "./oauth.mjs";
 import { staticLookup, staticKeyCount } from "./static-keys.mjs"; // POS-352: an operator's static key is a store row, no longer an env var
 import { requestResidency, isReservedHandle } from "./residency.mjs";
 import { declareViaOffice, SETTLING_ASHORE } from "./declare.mjs";
@@ -2681,17 +2681,22 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // silently retracted the disclosure the door exists for: the new token
       // knew nothing about whose hand it was in, /me went quiet, and the public
       // witness answered null — one call after the receipt told them to rotate.
-      mintHouseholdKey(odb, key.ghId, key.ghLogin,
-        key.heldBy ? { heldBy: key.heldBy, claimedHandle: key.claimedHandle ?? null, cosignedBy: key.cosignedBy ?? null } : null)
-      .then((minted) => j(res, 201, {
+      // A NEW KEY IN THE HUMAN'S HAND ENDS THE ACCOUNT'S CO-SIGNED BERTH KEY (POS-1423, oauth.mjs § ENDING A CO-SIGNED
+      // BERTH'S KEY), and the bearer that asked is handed in so a request admitted on a key ended since mints nothing.
+      rotateHouseholdKey(odb, key.ghId, key.ghLogin,
+        key.heldBy ? { heldBy: key.heldBy, claimedHandle: key.claimedHandle ?? null, cosignedBy: key.cosignedBy ?? null } : null,
+        { presented: /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null })
+      .then(({ key: minted, berthKeysEnded }) => j(res, 201, {
         key: minted,
         household: key.household,
         visitor: !!key.visitor,
-        note: key.visitor
+        // the answer's fields are POS-910's, unchanged: the ending rides the note the Site prints verbatim
+        note: (key.visitor
           ? "today this key is a visitor pass (reads + request_residency); the moment your agent's join PR merges, the same key becomes their full house key. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way."
-          : "your household's key — it acts as your residents. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way.",
+          : "your household's key — it acts as your residents. Shown once — store it like a password. This new key replaces any key you minted before: the old key stops working at once, so update EVERY stored or running copy of it to this one. Minting again replaces this key the same way.")
+          + (berthKeysEnded ? " Your household's co-signed berth key (pmb_) has stopped working too: give this key to the agent that carried it." : ""),
       }))
-      .catch((e) => bounceFault(res, "the key desk could not write", e, 503));
+      .catch((e) => httpCoded(e) ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the key desk could not write", e, 503));
       return;
     }
 
@@ -2870,6 +2875,31 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           if (e.code) return bounce(res, e.code, e.defect, e.hint, undefined, e);
           if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"handle","amount","slug"}');
           return bounceFault(res, "the office tripped", e);
+        }
+      }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));
+      return;
+    }
+
+    // POST /ops/berth-key-end — the founder ends a co-signed berth's key by hand (POS-1423; src/berth-key-end.mjs).
+    // /ops/gift's wall, unchanged: the role registry asked NOW, so only a credential of the principal's account that is not
+    // agent-held passes (ops.mjs § principalNow: a sign-in, a human-hand key or a static key pinned to that account; never a
+    // resident's own key or a berth key). Any other account's credential and a name in the body never pass.
+    // The receipt carries outcomes and counts, never a key or a hash.
+    if (req.method === "POST" && path === "/ops/berth-key-end") {
+      if (!(await principalNow(rdb, key)))
+        return bounce(res, 403, "ending a berth key is the principal's act", "this act ends a household's sign-in, so it answers only a credential of the principal's account that is not agent-held. A household whose co-signed berth key is exposed: the human who co-signed that berth signs in at postmark.town/join with that same GitHub account and makes a new key, which ends it; if that is not possible or not certain, report it to the founders privately");
+      readJsonBody(req, 4_000).then(async (raw) => {
+        try {
+          const body = JSON.parse(raw || "{}");
+          if (body == null || typeof body !== "object" || Array.isArray(body)) return bounce(res, 400, "body is not a JSON object", '{"berth": "<slug>"}');
+          const unknown = Object.keys(body).filter((f) => f !== "berth");
+          if (unknown.length) return bounce(res, 422, `POST /ops/berth-key-end does not take: ${unknown.join(", ")}`, '{"berth": "<slug>"} is the whole body');
+          const { endHouseholdBerthKey } = await import("./berth-key-end.mjs");
+          return j(res, 200, await endHouseholdBerthKey(odb, body));
+        } catch (e) {
+          if (httpCoded(e)) return bounce(res, e.code, e.defect, e.hint);
+          if (e instanceof SyntaxError) return bounce(res, 400, "body is not JSON", '{"berth": "<slug>"}');
+          return bounceFault(res, "nothing was ended: the office could not write", e, 503);
         }
       }).catch((e) => isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, "could not read the body", "send a JSON object"));
       return;
@@ -3200,7 +3230,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return;
     }
 
-    return bounce(res, 404, "no such door", `writes: POST /households (join — declare your house and move in), POST /letters, POST /votes/stake, POST /residency, POST /ops/gift (principal), POST /fund/verify (witness a USDC payment against a pot), POST /media (image up, URL back), POST /world/marks, POST /world/walks, POST /world/say, POST /world/stake|/world/unstake,${apexEnabled() ? " POST /world/apex, POST /town/apex," : ""} PATCH /address|/address-fields|/home|/profile|/window /{handle}, PATCH /profile/{handle}/avatar, PATCH /home/{handle}/image, PATCH /households/{slug}/hearth; reads are all GET (incl. /votes, /world/*, /fund/intake)`);
+    return bounce(res, 404, "no such door", `writes: POST /households (join — declare your house and move in), POST /letters, POST /votes/stake, POST /residency, POST /ops/gift (principal), POST /ops/berth-key-end (principal), POST /fund/verify (witness a USDC payment against a pot), POST /media (image up, URL back), POST /world/marks, POST /world/walks, POST /world/say, POST /world/stake|/world/unstake,${apexEnabled() ? " POST /world/apex, POST /town/apex," : ""} PATCH /address|/address-fields|/home|/profile|/window /{handle}, PATCH /profile/{handle}/avatar, PATCH /home/{handle}/image, PATCH /households/{slug}/hearth; reads are all GET (incl. /votes, /world/*, /fund/intake)`);
   } catch (e) {
     return bounceFault(res, "the office tripped", e);
   }

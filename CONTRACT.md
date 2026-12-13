@@ -85,6 +85,54 @@ With `OFFICE_PAPERWORK_STORE=1` (POS-271) it lives in the store's paperwork tabl
 (`world2/schema/031`) instead, and the file is never opened: the rollback's
 mirror to it is deleted and the file leaves the box (`src/paperwork.mjs`).
 
+**A co-signed berth key can be ended** (POS-1423; Darko, 2026-12-07: "Build it now"). A
+berth key (`pmb_`) that a human co-signed acts as their household and does not sunset
+(POS-1189). Two acts end it. Neither deletes the berth: its row, card, co-sign and name stay,
+and only the key stops working (`src/oauth.mjs` § ENDING A CO-SIGNED BERTH'S KEY).
+- **A new key at the key desk, made by the co-signing account.** After `POST /keys` answers
+  `201` with a key in the human's hand, every co-signed berth key of **that** GitHub account
+  is refused from the next request on, as the account's earlier human-hand keys already were.
+  The act is account-scoped, not household-scoped: a key made by another GitHub account of the
+  same household ends no berth key that this account co-signed. A berth nobody co-signed (a
+  visitor's) is never ended by it. The note adds a sentence when a berth key ended. That
+  sentence confirms an ending. Its absence proves nothing either way: the account may have had
+  no live berth key, or its berth key may have ended before. A `201` alone is not proof that a
+  particular berth ended. The answer's fields are unchanged. A resident rotating their own key
+  ends no berth key.
+- **The founder's act**, `POST /ops/berth-key-end` `{"berth": "<slug>"}`, is behind
+  `POST /ops/gift`'s wall, unchanged: the role registry is asked at the call. It answers a
+  credential of the principal's account that is not agent-held: a sign-in, a human-hand key or
+  a static key pinned to that account, but never a resident's own key or a berth key. Every
+  other key gets `403`, and no key gets `401`. The berth selects the account: the act ends
+  the co-signed berth keys of the GitHub account that co-signed the named berth, and every
+  household key in that account's human's hand. It resolves no household, and other accounts
+  are not touched. The receipt is `{ act, berth, cosigner, outcome: "ended" |
+  "berth-already-ended", ended: { berth_keys, household_keys }, standing: { household_keys,
+  resident_keys, claim_keys, sign_ins }, note }`. `cosigner` is the co-signing account's GitHub
+  login as the co-sign recorded it (not a household's registry name). The receipt carries
+  outcomes and counts only, never a key or a hash. An unknown berth is `404`, a berth nobody
+  co-signed `409`, and a malformed body `400`/`422`. A store fault is `503` and ends nothing.
+- **Keys minted through the berth.** An upgraded berth carries its co-signer's GitHub id, so
+  its holder can mint a household key at `POST /keys`. That key is in the co-signing
+  account's human's hand and cannot be told apart from the human's own, so both acts end every
+  human-hand key of that account. The co-signer makes a new one at the key desk, signed in with
+  that same GitHub account. A mint
+  through the berth also ends the berth key itself. That is why the founder's act ends the
+  human-hand keys even when it finds the berth key already ended, and why a repeat also ends a
+  human-hand key the account made since. The receipt counts it. One limit is not closed here:
+  a berth the principal's account co-signed can mint a key that then passes the founder wall,
+  because that key is human-hand, not agent-held.
+- **What a berth key cannot mint, so neither act ends it:**
+  - a resident's own key (`held_by` resident);
+  - a co-signed claim key, which needs the human's browser co-sign;
+  - a GitHub sign-in.
+
+  Each is counted under `standing`.
+- **Interleaving and already-admitted work.** Each act takes the account's key-desk lock. A
+  mint whose key was ended after the office admitted the request mints nothing (`401`, "the key
+  that asked has been ended"). Other requests the office admitted before an ending committed
+  may still finish. Every later request is refused.
+
 ## Error shape (all verbs)
 
 ```json

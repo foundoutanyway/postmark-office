@@ -2135,7 +2135,7 @@ function mirrorVoiceAct(voice, spoken = null) {
   void (async () => {
     try {
       const here = { x: voice.x, y: voice.y };
-      const { at, witnesses } = await witnessStampAt(voice.handle, here);
+      const { at, witnesses } = await witnessStampAt(voice.handle, here, null, { roll: spoken?.roll ?? null }); // POS-1549: the door's roll
       const nonce = spoken?.nonce && (await actsHaveNonce()) ? spoken.nonce : null;
       await mirrorLaneAct(voiceEntry(voice, spoken, { at, witnesses, crossing: currentCrossing(), nonce }));
     } catch (e) {
@@ -2167,7 +2167,7 @@ export async function penVoiceAct(voice, spoken = null, deps = {}) {
   const crossing = deps.currentCrossing ? deps.currentCrossing() : currentCrossing();
   const kept = deps.actsHaveNonce ?? actsHaveNonce;
   try {
-    const { at, witnesses } = await stamp(voice.handle, { x: voice.x, y: voice.y });
+    const { at, witnesses } = await stamp(voice.handle, { x: voice.x, y: voice.y }, null, { roll: spoken?.roll ?? null }); // POS-1549: the door's roll
     const nonce = spoken?.nonce && (await kept()) ? spoken.nonce : null;
     const row = await append(null, voiceEntry(voice, spoken, { at, witnesses, crossing, nonce }));
     return { ok: true, seq: row.seq ?? null, actId: row.actId ?? null };
@@ -2327,7 +2327,8 @@ export const heardAt = (at, opts = {}) => voices.heardAt(at, opts);
 export const earshotSnapshot = () => voices.earshotSnapshot();
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-export async function worldSay(args = {}, key = null) { return perceived(() => sayAct(args, key)); }
+// `roll`: the door's trusted town roll, for the say's witness stamp only (POS-1549); never a field of `args`.
+export async function worldSay(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayAct(args, key, { roll })); }
 /** A call's words (POS-672 D4: public like a say, heard by the shared ear), spoken unperceived: the creature it was aimed at answers it, and no other (D7). */
 export async function sayForCall(args = {}, key = null) { return sayAct(args, key); }
 
@@ -2361,7 +2362,7 @@ const sayDoorExtra = ({ logged = false, standingWith = null } = {}) => (out) => 
   return extra;
 };
 
-async function sayAct(args = {}, key = null) {
+async function sayAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
   if (circled.bounce) return circled.bounce;
@@ -2389,7 +2390,7 @@ async function sayAct(args = {}, key = null) {
       const { waitMs, bounce: badWait } = waitMsOf(args);
       if (badWait) return badWait;
       const doorExtra = sayDoorExtra();
-      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra })
+      const r = text.trim() ? await voices.say(speaker, text, { since, before, nonce: args.nonce, replyTo, doorExtra, roll })
         : waitMs ? await sayPush.wait(speaker, { since, waitMs }) : await voices.hear(speaker, { since, before, circleAsk, doorExtra });
       withNoticeBoard(r);
       return r;
@@ -2413,7 +2414,7 @@ async function sayAct(args = {}, key = null) {
     // served by the push's one-room-per-voice fan-out (say-push.mjs).
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
-    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }) })
+    const r = text.trim() ? await voices.say(choice.handle, text, { since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra: sayDoorExtra({ logged: true }), roll })
       : waitMs ? await sayPush.wait(choice.handle, { since, waitMs }) : await voices.hear(choice.handle, { since, before, circleAsk, doorExtra: sayDoorExtra() });
     // Which store is the RECORD for a spoken voice — said in the answer when the
     // lane is flipped, as the stance door says it.
@@ -2517,8 +2518,8 @@ async function humanStand(args = {}, key = null) {
 export const __humanStandForTest = humanStand;
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
-export async function worldSayHuman(args = {}, key = null) { return perceived(() => sayHumanAct(args, key)); }
-async function sayHumanAct(args = {}, key = null) {
+export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })); } // `roll` as worldSay's
+async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   // POS-1035: circles on the human's say too — but here `with` keeps its older meaning, the housemate the human stands beside
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()), withAllowed: false });
@@ -2537,7 +2538,7 @@ async function sayHumanAct(args = {}, key = null) {
     const { waitMs, bounce: badWait } = waitMsOf(args);
     if (badWait) return badWait;
     const doorExtra = sayDoorExtra({ standingWith: standAs });
-    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra })
+    const r = text.trim() ? await voices.say(speaker, text, { standAs, since, before, household: resolvedWorldHousehold(key), nonce: args.nonce, replyTo, doorExtra, roll })
       : waitMs ? await sayPush.wait(speaker, { standAs, since, waitMs }) : await voices.hear(speaker, { standAs, since, before, circleAsk, doorExtra });
     // Whose body you borrowed, said out loud. A human has no place of their own
     // — they stand with a housemate — and until this line the reply named the
@@ -4452,7 +4453,7 @@ export async function placeMarkAt(here, known = null) {
   } catch { return null; }
 }
 
-export async function witnessStampAt(handle, here, known = null) {
+export async function witnessStampAt(handle, here, known = null, { roll = null } = {}) {
   const unread = (reason) => ({ at: { anchor: null, dx: null, dy: null, unplaced: true }, witnesses: { source: "unread", reason, list: [] } });
   try {
     const w = known ?? await world();
@@ -4463,7 +4464,13 @@ export async function witnessStampAt(handle, here, known = null) {
     // office, and `{unavailable}` when it tripped. Both are "could not see",
     // and neither is "nobody was there".
     // WLD-74: a witness is heard in the actor's own room (the open, for an actor in none); hearing stops at a dungeon room's walls
-    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, ...(await keptPresence()) });
+    // POS-1549: the fold and the town roll ride in, as on the presence doors, so the roster is the whole union
+    // (positions.mjs § positionRoster): a resident who has never walked but stands on their ground is a witness, and so
+    // is one on the roll with neither, standing at the Origin (#2900). Before this the stamp was handed neither, and its
+    // roster was walks only. The roll is the door's trusted one, carried down the say (voices.say's `roll`); a writer
+    // handed none reads an empty roll, as before. It changes only stamps from here on: a published stamp is the record
+    // and stays as it was (Jetto, 2026-12-12; postmark-world LOGOS/state-and-time.md).
+    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, roll: roll ?? [], ...(await keptPresence()) });
     const witnesses = seen == null ? pinWitnesses({ unread: "presence-off" })
       : seen.unavailable ? pinWitnesses({ unread: seen.unavailable })
       : pinWitnesses({ residents: seen.residents ?? [], centreOf, chainAt: groundAt }); // a witness is pinned to ground too, never a thing (W4)
@@ -8299,7 +8306,7 @@ export async function callWorldTool(name, args = {}, key = null, ctx = {}) {
     case SPARK_TOOL: return sparkAct(args, key);
     case "world_walk": return walkViaOffice(WORLD_CLONE, args, key);
     case "world_walkers": return worldWalkers(WORLD_CLONE, null, { roll: ctx?.roll ?? null });
-    case "world_say": return worldSay(args, key);
+    case "world_say": return worldSay(args, key, { roll: ctx?.roll ?? null }); // POS-1549: the door's roll, for the witness stamp
     case "world_hold": case "world_holdings": return callHoldTool(name, args, key); // the object primitive
     default: return callWorldStakeTool(name, args, key); // P3; returns null for anything it doesn't own
   }

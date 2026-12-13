@@ -92,8 +92,10 @@ const sayThroughTheDoor = async (speaker, ctx, { apex = false, nonce = null } = 
   const says = pen.rows().filter((a) => a.action === "say");
   assert.equal(says.length, 1, "the door wrote one say to the record");
   const { witnesses } = says[0]; // the act's own column, as insertAct writes it
+  lastSay = says[0];
   return typeof witnesses === "string" ? JSON.parse(witnesses) : witnesses;
 };
+let lastSay = null; // the say's whole row, for its own `at` columns
 
 test("the ordinary presence control: a resident on the roll only stands at the Origin, and present names them", { skip: SKIP }, async () => {
   const here = await world.worldPresent({ x: String(ORIGIN.x), y: String(ORIGIN.y) }, { roll: ROLL });
@@ -102,9 +104,20 @@ test("the ordinary presence control: a resident on the roll only stands at the O
   assert.deepEqual(mira.at, ORIGIN, "the groundless default is the Origin, not the quay (#2900)");
 });
 
-test("a say handed no roll reads an empty roll, as before: mira is no witness (the control that the roll is the cause)", { skip: SKIP }, async () => {
-  const witnesses = await sayThroughTheDoor("rook", {});
-  assert.equal(witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(witnesses)}`);
+// POS-1561: a say handed no roll reads the store's roll as this process holds it (world.mjs § witnessStampAt). This file
+// never loads it, so there is none: not an empty town, an unread one (the FIX at ac043724). The loaded producer is
+// test/witness-writers.test.mjs.
+test("a say handed no roll, in a process whose store roll was never loaded, is stamped unread with the reason, and keeps its own place", { skip: SKIP }, async () => {
+  const witnesses = await sayThroughTheDoor("mira", {});
+  assert.deepEqual(witnesses, { source: "unread", reason: "town-roll-not-loaded", list: [] },
+    "an unloaded roll published a presence stamp that reads as complete, with the roll's residents silently left out");
+  assert.ok(lastSay.at_anchor != null && lastSay.at_dx != null && lastSay.at_dy != null,
+    `the act lost its own place with its witnesses: ${JSON.stringify(lastSay)}`);
+});
+
+test("a say carrying a genuinely empty roll is a presence stamp: mira is no witness (the control that the roll is the cause)", { skip: SKIP }, async () => {
+  const witnesses = await sayThroughTheDoor("rook", { roll: [] });
+  assert.equal(witnesses.source, "presence", `a carried empty roll is a roll, not an unread one: ${JSON.stringify(witnesses)}`);
   assert.ok(!witnesses.list.map((w) => w.handle).includes("mira"));
 });
 

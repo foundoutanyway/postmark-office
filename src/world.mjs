@@ -4467,10 +4467,20 @@ export async function witnessStampAt(handle, here, known = null, { roll = null }
     // POS-1549: the fold and the town roll ride in, as on the presence doors, so the roster is the whole union
     // (positions.mjs § positionRoster): a resident who has never walked but stands on their ground is a witness, and so
     // is one on the roll with neither, standing at the Origin (#2900). Before this the stamp was handed neither, and its
-    // roster was walks only. The roll is the door's trusted one, carried down the say (voices.say's `roll`); a writer
-    // handed none reads an empty roll, as before. It changes only stamps from here on: a published stamp is the record
-    // and stays as it was (Jetto, 2026-12-12; postmark-world LOGOS/state-and-time.md).
-    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, roll: roll ?? [], ...(await keptPresence()) });
+    // roster was walks only. The roll is the door's trusted one, carried down the say (voices.say's `roll`). It changes
+    // only stamps from here on: a published stamp is the record and stays as it was (Jetto, 2026-12-12; postmark-world
+    // LOGOS/state-and-time.md).
+    // POS-1561: a writer handed no roll (a creature's call or act, a mark, a stance, a holding, a walk, a landing, an
+    // encounter, the arrival tick, the flee sweep, the keep's event sparks, a maintenance tool) reads the store's roll as
+    // this process last loaded it (town-index-store.mjs § storeRollHandles), the same producer the doors' townRoll reads.
+    // A separate process loads it before its write (event-sparks-pass.mjs, town-signpost-amend.mjs). A carried roll wins,
+    // and a loaded one (an empty one too, and the last good load a refused refresh keeps) is the roll.
+    // NOT LOADED IS NOT AN EMPTY TOWN (POS-1561 FIX): with no carried roll and none loaded, the roll's residents are not
+    // known, so the stamp says `source: "unread"` with the reason, as it does when presence is off, and keeps the actor's
+    // own `at`. It never publishes a presence list that silently leaves them out, nor reads a household registry instead.
+    const rollNow = roll ?? (await import("./town-index-store.mjs")).storeRollHandles();
+    if (rollNow == null) return { at, witnesses: pinWitnesses({ unread: "town-roll-not-loaded" }) };
+    const seen = await presentNear(here, { exclude: [handle], hide: await hearersHiddenFrom(await roomOfNow(handle)), repo: WORLD_CLONE, world: w, roll: rollNow, ...(await keptPresence()) });
     const witnesses = seen == null ? pinWitnesses({ unread: "presence-off" })
       : seen.unavailable ? pinWitnesses({ unread: seen.unavailable })
       : pinWitnesses({ residents: seen.residents ?? [], centreOf, chainAt: groundAt }); // a witness is pinned to ground too, never a thing (W4)

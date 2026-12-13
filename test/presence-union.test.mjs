@@ -200,7 +200,9 @@ test("a say's witness stamp names the never-walked resident beside the walker, a
   assert.equal(named(here, "finn").distance_m, named(here, "jetto").distance_m, "the two stand equally near, so distance cannot be the difference");
 
   let entry = null;
-  const result = await world.penVoiceAct({ handle: "hal", text: "fixture hello", ...BETWEEN, at: Date.now() }, null, {
+  // the door's trusted roll, carried and genuinely empty: this world's residents are all walkers or on their ground. A say
+  // carrying none, in a process with no roll loaded, is unread instead (POS-1561 FIX; test/witness-writers.test.mjs)
+  const result = await world.penVoiceAct({ handle: "hal", text: "fixture hello", ...BETWEEN, at: Date.now() }, { roll: [] }, {
     appendActFlipped: async (_db, row) => { entry = row; return { seq: null, actId: 1 }; },
   });
   assert.equal(result.ok, true, JSON.stringify(result));

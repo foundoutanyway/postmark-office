@@ -295,7 +295,10 @@ nodeTest("W1: the apex, the flat MCP tools and the REST doors all dispatch the a
   // original, direct `walkViaOffice(WORLD_CLONE, args, key)` and nothing else. Bypassing that fallback (or wrapping it) must fail here.
   assert.match(apex, /\n  walk: \{ tool: "world_walk", run: \(args, key\) => walkHandlerForTest \? walkHandlerForTest\(args, key\) : walkViaOffice\(WORLD_CLONE, args, key\) \},/, "the apex's walk");
   assert.match(apex, /\nlet walkHandlerForTest = null;/, "the seam is null unless a test's own import sets it");
-  for (const [verb, fn] of [["say", "worldSay"], ['"leave-mark"', "leaveMarkViaOffice"], ["stake", "callWorldStakeTool"],
+  // POS-1549: the say's line may take the door's context as its third parameter (the town roll rides it to the witness
+  // stamp), and still dispatches to worldSay and nothing else
+  assert.match(apex, /\n  say: \{ tool: "world_say", run: \(args, key(, ctx)?\) => worldSay\(args, key[,)]/, "the apex's say");
+  for (const [verb, fn] of [['"leave-mark"', "leaveMarkViaOffice"], ["stake", "callWorldStakeTool"],
     ["give", "callHoldTool"], ["drop", "callHoldTool"], ["take", "callHoldTool"], ["enter", "enterViaOffice"], ["exit", "exitViaOffice"]])
     assert.match(apex, new RegExp(`\\n  ${verb}: \\{ tool: "[a-z_]+", run: \\(args, key\\) => ${fn}\\(`), `the apex's ${verb}`);
   assert.match(apex, /result = await worldSayHuman\(/, "the apex's human say");

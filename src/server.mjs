@@ -3155,9 +3155,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = judged.fields;
           // speaking is an act; listening (no words) is a read and is never refused for it
           if (payload.text != null && payload.text !== "" && await lawMovedRefused(res)) return;
+          // POS-1549: the trusted town roll (townRoll, as the position doors ask it) rides to the say's witness stamp
           const result = payload.human === true
-            ? await worldSayHuman(payload, key)
-            : await worldSay(payload, key);
+            ? await worldSayHuman(payload, key, { roll: townRoll() })
+            : await worldSay(payload, key, { roll: townRoll() });
           // A berth's first say comes back with the town's rules for visitors
           // (POS-300); every other refusal is the three fields it always was.
           if (result?.error === "bounce" && result.visitor_rules)

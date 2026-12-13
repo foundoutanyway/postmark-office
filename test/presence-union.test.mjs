@@ -177,6 +177,40 @@ test("world_walkers and present name the same residents — one derivation, two 
   }
 });
 
+// ── the say's witnesses · the same union (POS-1549) ──────────────────────────
+//
+// A say is stamped with who was near enough to hear it (`witnessStampAt`). Its
+// presence read was handed no fold, so its roster was walks only, and a resident
+// who has never walked was never a witness, though `present` saw them standing
+// there. Jetto's ruling on POS-1549 (12 December 2026): "Future witness stamps
+// use the same placed-presence inputs as ordinary presence, and
+// already-published stamps stay as they are" (postmark-world
+// LOGOS/state-and-time.md: the record is append-only). Rivet's probe, adapted:
+// the real say path, with only the record's append stubbed.
+//
+// hal speaks from the point equidistant from finn (never walked, on his own
+// ground) and jetto (a walker): about 237 m from each, inside presence's radius.
+const BETWEEN = { x: 1614, y: 4109.5 };
+
+test("a say's witness stamp names the never-walked resident beside the walker, as present does", async () => {
+  // the ordinary presence control: the same point, the same two residents
+  const here = await world.worldPresent({ x: String(BETWEEN.x), y: String(BETWEEN.y) });
+  assert.ok(named(here, "finn"), "the ordinary presence control must see the never-walked resident");
+  assert.ok(named(here, "jetto"), "the ordinary presence control must see the walker");
+  assert.equal(named(here, "finn").distance_m, named(here, "jetto").distance_m, "the two stand equally near, so distance cannot be the difference");
+
+  let entry = null;
+  const result = await world.penVoiceAct({ handle: "hal", text: "fixture hello", ...BETWEEN, at: Date.now() }, null, {
+    appendActFlipped: async (_db, row) => { entry = row; return { seq: null, actId: 1 }; },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(entry.witnesses.source, "presence", `an unread stamp cannot answer who was there: ${JSON.stringify(entry.witnesses)}`);
+  const witnesses = entry.witnesses.list.map((r) => r.handle);
+  assert.ok(witnesses.includes("jetto"), "the stamp control: the nearby walker is a witness");
+  assert.ok(witnesses.includes("finn"), "the say's stamp left out the equally nearby resident who has never walked (POS-1549)");
+  assert.ok(!witnesses.includes("hal"), "the speaker is not their own witness");
+});
+
 // ── the gap, when it cannot be closed, is named rather than silent ──────────
 
 test("a presence read handed no fold says which half it is answering", async () => {

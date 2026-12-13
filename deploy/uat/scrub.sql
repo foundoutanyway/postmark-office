@@ -112,6 +112,7 @@
 -- | town_rooms | KEEP | - | every white-pages room and the login its address names |
 -- | town_stamps | KEEP | - | a copy of the public town repo |
 -- | town_threads | KEEP | - | a copy of the public town repo |
+-- | uat_live_attachments | KEEP | - | UAT's own detaches (104); prod's copy is empty, since no role may write it on world2_dev, and it holds no key or hash |
 -- | windows | KEEP | - | the candle's public windows |
 -- | world_graph_edges | KEEP | - | the world's public graph |
 -- | world_graph_events | KEEP | - | the world's public graph |

@@ -102,8 +102,10 @@ export const RESPONSE_STAKE = "stake";
 // EVENT_MAX_DAYS is Wright's dial from the brief ("an event longer than 7 days
 // ... a dial, named in the code and in the PR; Keemin can change it"). It is
 // measured from `starts` to `ends`: doors may open early, and the length that
-// matters to a reader is how long the thing itself runs.
-export const EVENT_MAX_DAYS = 7;
+// matters to a reader is how long the thing itself runs. POS-1385: 31, for every
+// event (one dial, no special case), so the year's-end album can run 13 December
+// to 6 January.
+export const EVENT_MAX_DAYS = 31;
 // How long an ended event stays on the calendar's `ended` list. The record keeps
 // it forever and the one-event read still answers it; this is only the list.
 export const ENDED_LIST_DAYS = 7;

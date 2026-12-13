@@ -260,6 +260,31 @@ test("refusals · the interval: end before start, doors after start, already end
   assert.equal(pen.rows().length, 0);
 });
 
+// POS-1385: the year's-end album runs 13 December to 6 January. Fixed dates and a fixed pre-opening clock, and the numbers are written out
+// (not read from EVENT_MAX_DAYS), so restoring the old seven-day cap turns this red.
+test("the interval · the year's-end album (13 December to 6 January, 24 days) is hosted and amended on the ordinary path; 31 days is the top and a minute past it is refused", async () => {
+  const { pen } = setup();
+  const D = 24 * H;
+  // (1) the fixed witness: the album's own dates, judged at a fixed clock before it opens. The numbers are literals.
+  const before = Date.parse("2026-12-01T12:00:00Z");
+  const album = { starts: "2026-12-13T00:00:00Z", ends: "2027-01-06T23:59:00Z" };
+  assert.deepEqual(judgeInterval(album, before), { doors_open: "2026-12-13T00:00:00.000Z", starts: "2026-12-13T00:00:00.000Z", ends: "2027-01-06T23:59:00.000Z" });
+  assert.doesNotThrow(() => judgeInterval({ starts: "2026-12-13T00:00:00Z", ends: "2027-01-13T00:00:00Z" }, before), "31 days exactly");
+  assert.throws(() => judgeInterval({ starts: "2026-12-13T00:00:00Z", ends: "2027-01-13T00:01:00Z" }, before), (e) => e.code === 422 && /at most 31 days/.test(e.defect));
+  // (2) the real ordinary path (the pen stamps the office's own clock, so these are relative to it): a 24-day event is hosted and amended
+  // within the window, 31 days is the top, and a minute past it is refused on create and on amend.
+  const now = Date.now();
+  const s = now + 7 * D;
+  const long = { title: "A Little Light at Year's End", invitation: "Bring a picture.", place: { mark: "current-the-reader/the-snug-harbour" }, starts: iso(s), ends: iso(s + 24 * D) };
+  const { event } = await hostAtOffice(long, WRIGHT, { now });
+  const moved = await hostAtOffice({ event: event.id, ends: iso(s + 31 * D) }, WRIGHT, { now });
+  assert.deepEqual(moved.amended, ["ends"]);
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
+  await refusedWith(hostAtOffice({ ...long, title: "Thirty-one days and a minute", ends: iso(s + 31 * D + 60_000) }, WRIGHT, { now }), 422, /at most 31 days/);
+  assert.deepEqual(pen.rows().map((a) => a.action), ["post", "amend", "announce"], "post, amend and (POS-1393) the office's notice for the moved end; the refusals wrote nothing");
+  assert.equal(JSON.parse(pen.rows()[2].payload).office, true, "the third row is the office's own schedule-change notice (POS-1393)");
+});
+
 test("a point place: the payload keeps the absolute point, the act anchors to the world with the point as its offset", async () => {
   const { pen } = setup();
   const r = await hostAtOffice(HOST(Date.now(), { at: { x: 120, y: 64 } }), WRIGHT);

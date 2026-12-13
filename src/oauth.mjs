@@ -33,6 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { asPaper } from "./paperwork.mjs";
 import { probeOf } from "./index-probe.mjs";
 import { loadPins } from "./registry-store.mjs";
+import { liveDetachments, pinDetached, loginDetached } from "./uat-live-attachments.mjs"; // POS-1330: UAT's un-join, read on UAT only
 import { clientIp } from "./bouncer.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { CHARTERED_SHORES } from "../tools/harbor-watch.mjs";
@@ -95,7 +96,7 @@ export function oauthSchema(db) {
     CREATE TABLE IF NOT EXISTS berths  (slug TEXT PRIMARY KEY, token_hash TEXT UNIQUE,
       created INTEGER, expires INTEGER, card TEXT,
       cosigned_gh_id INTEGER, cosigned_gh_login TEXT, cosigned_at INTEGER,
-      from_town TEXT, rules_read_at INTEGER);
+      from_town TEXT, rules_read_at INTEGER, invite_receipt TEXT);
     CREATE TABLE IF NOT EXISTS key_claims (
       ask_hash TEXT PRIMARY KEY,          -- the capability: sha256 of the link's secret
       handle TEXT, token_hash TEXT UNIQUE,
@@ -129,6 +130,9 @@ export function oauthSchema(db) {
   // When the berth acknowledged the town's rules for visitors (POS-300,
   // visitor-rules.mjs). Null until then; the store's column is 051.
   try { db.exec("ALTER TABLE berths ADD COLUMN rules_read_at INTEGER"); } catch { /* already there */ }
+  // The Office's own sentence about the joiner's inviter, as the declaration committed it (POS-1433): kept at the berth co-sign, returned on
+  // /me as `invite`. Null for a berth with no inviter and for every berth co-signed before it; the store's column is 105.
+  try { db.exec("ALTER TABLE berths ADD COLUMN invite_receipt TEXT"); } catch { /* already there */ }
 }
 
 /** The housekeeping deletes. Exported for the suite's cleanup proofs (POS-485); the office runs it only through `sweepAfter`. */
@@ -236,15 +240,33 @@ async function storePins(env) {
   return pins;
 }
 
+/** UAT's live attachments could not be read while UAT asks for them (POS-1330): the same refusal, its own words. */
+export class DetachmentsUnreadable extends SignInUnreadable {
+  constructor(why) {
+    super(why);
+    this.hint = `this is UAT, and the office could not read its live attachments (uat_live_attachments), so it cannot say which residents this account still holds here. Nothing was decided; ${faultLogged(this.defect, { message: why })}`;
+  }
+}
+
+async function storeDetachments(env) {
+  try { return await liveDetachments(env); } catch (e) { throw new DetachmentsUnreadable(String(e?.message ?? e).slice(0, 120)); }
+}
+
+// UAT'S UN-JOIN (POS-1330). On UAT only, an (account, handle) attachment a detach recorded is dropped here, from both
+// roads: the pin match and the login fallback. Every pinned handle still enters `pinnedHandles`, so dropping a pin's
+// attachment never hands its handle to the login road. Off UAT `detached` is null and nothing below changes
+// (src/uat-live-attachments.mjs).
 export async function householdFor(db, ghId, ghLogin, env = process.env) {
   const handles = new Set();
   const pinnedHandles = new Set();
-  for (const [handle, rec] of Object.entries(await storePins(env))) {
+  const pins = await storePins(env);
+  const detached = await storeDetachments(env);
+  for (const [handle, rec] of Object.entries(pins)) {
     pinnedHandles.add(handle);
-    if (rec && rec.id === ghId) handles.add(handle);
+    if (rec && rec.id === ghId && !pinDetached(detached, ghId, handle)) handles.add(handle);
   }
   const login = (ghLogin ?? "").toLowerCase();
-  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) handles.add(h);
+  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) if (!loginDetached(detached, ghId, login, h)) handles.add(h);
   if (!handles.size) return null;
   // The arrival-ladder stamp (Keemin-ruled 2026-08-16): a household none of
   // whose handles stand in the residents index lives at the HARBOR — read +
@@ -555,6 +577,8 @@ export async function berthLookup(odb, db, clone, token) {
     // household sheds the berth marker entirely — its residents speak embodied,
     // from where they stand, like anyone else ashore.
     if (hh) return { ...hh, ghId: row.cosigned_gh_id, ghLogin: row.cosigned_gh_login, keyKind: "berth-upgraded",
+      // the Office's inviter sentence rides EVERY shape of this berth's key, the settled one that sheds `berth` included (POS-1433)
+      invite: row.invite_receipt ?? null,
       // cosigned rides the upgraded shape too — /api/me was answering false
       // beside /api/household's berth-cosigned tier (#1817, defect 2).
       cosigned: true,
@@ -565,6 +589,7 @@ export async function berthLookup(odb, db, clone, token) {
     household: null, handles: new Set(),
     cosigned: Boolean(row.cosigned_gh_id),
     rulesRead: Boolean(row.rules_read_at),
+    invite: row.invite_receipt ?? null,
   };
 }
 
@@ -848,6 +873,21 @@ const regLimited = (ip) => {
   return hits.length > 10;
 };
 
+// THE PAIR CHECK'S OWN BUDGET (POS-1466): 60 attempts per caller in a rolling hour, malformed ones included, in a counter of its own: it never
+// spends or replenishes registration's ten. The same caller identity (bouncer.mjs § clientIp) and the same process-local, restart-resets model as
+// registration; nothing is persisted. A refused attempt is still counted (registration's own rule), so a caller that keeps asking keeps waiting.
+const CHECK_PER_HOUR = 60;
+const CHECK_RETRY_AFTER_S = 30; // how long a caller is asked to wait when the check cannot read its record
+const checkHits = new Map();
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const checkWait = (ip) => {
+  const t = now(); const hits = (checkHits.get(ip) ?? []).filter((x) => x > t - 3600);
+  hits.push(t); checkHits.set(ip, hits);
+  if (hits.length <= CHECK_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but 59 of these hits have aged out of the hour: the (n-60)th oldest is the last to go
+  return Math.max(1, hits[hits.length - CHECK_PER_HOUR] + 3600 - t);
+};
+
 // ── metadata documents ───────────────────────────────────────────────────────
 
 const prm = () => ({
@@ -890,6 +930,40 @@ async function handleOauthRoute(req, res, ctx) {
   // fields readers check; a client that only wants endpoints gets them here.
   if (req.method === "GET" && /^\/\.well-known\/openid-configuration(\/api)?$/.test(path))
     return jres(res, 200, { ...asMetadata(), subject_types_supported: ["public"] });
+
+  // ── THE PAIR CHECK (POS-1466): is this cached client id registered here, and is this callback one of its redirects? ──────────────────────────
+  //
+  // A page that holds a cached client id asks this BEFORE it sends a browser to /oauth/authorize, so a pair the office does not know is
+  // found out on the page, not on the terminal "Unknown client" screen. ONE read of the same `clients` row authorize reads (asPaper); it
+  // registers nothing, parks no authorization, issues no code or token, takes no bearer and reveals nothing but the pair boolean. The callback is
+  // compared EXACTLY, as authorize compares it: no origin-only match, no normalization, no inferred redirect. An unknown id and a callback that
+  // is not the client's give the IDENTICAL `200 {"valid":false}`. A failure to read the record is never a miss: it is a 503 the caller retries.
+  // Authorize is untouched and keeps its own, independent client, callback and PKCE checks and its terminal 400 for an unknown client.
+  if (path === "/oauth/client-check") {
+    if (req.method !== "GET") return jres(res, 405, { error: "method_not_allowed", error_description: "GET only" }, { allow: "GET" });
+    const wait = checkWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `too many pair checks; try again in ${wait}s` }, { "retry-after": String(wait) });
+    const one = (name) => { const all = url.searchParams.getAll(name); return all.length === 1 && all[0] !== "" ? all[0] : null; };
+    const clientId = one("client_id"), callback = one("redirect_uri");
+    if (clientId == null || callback == null)
+      return oerr(res, 400, "invalid_request", "client_id and redirect_uri are both required, each once and not empty");
+    let valid;
+    try {
+      const row = await odb.get("SELECT json FROM clients WHERE client_id = ?", clientId);
+      if (!row) valid = false;
+      else {
+        const client = JSON.parse(row.json);
+        // a stored record that cannot be read as a client is an unreadable record, not an answer: never "false"
+        if (!Array.isArray(client?.redirect_uris)) throw new Error("the stored client has no redirect_uris list");
+        valid = client.redirect_uris.includes(callback);
+      }
+    } catch (e) {
+      console.error(`[oauth] the pair check could not read its record (answered 503) [${e?.code ?? e?.name ?? "?"}]: ${String(e?.message ?? e).slice(0, 200)}`);
+      return jres(res, 503, { error: "temporarily_unavailable", error_description: "the office could not read its record, so it cannot say whether this client is registered; try again after Retry-After seconds" },
+        { "retry-after": String(CHECK_RETRY_AFTER_S) });
+    }
+    return jres(res, 200, { valid });
+  }
 
   // RFC 7591 dynamic client registration — public clients, PKCE enforced later
   if (req.method === "POST" && path === "/oauth/register") {
@@ -1477,8 +1551,11 @@ async function handleOauthRoute(req, res, ctx) {
           { db: ctx.db, odb, dbPath: ctx.dbPath, mint: false, heardFrom: pending.slug });
         // THIS berth's row, by its token (POS-761): a sunset and re-boarding inside the founding
         // must never co-sign the stranger's row, which would let its key act as this household
-        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ? WHERE slug = ? AND token_hash = ?",
-          pending.gh_id, pending.gh_login, now(), pending.slug, berth.token_hash);
+        // THE OFFICE'S INVITER SENTENCE (POS-1433), as the declaration committed it, kept on this same row so the berth key's /me can tell the
+        // joiner, bound to the same slug and token hash as the co-sign itself. Null when no inviter was named; never re-judged here.
+        const inviteReceipt = typeof admitted?.invite === "string" ? admitted.invite : null;
+        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? WHERE slug = ? AND token_hash = ?",
+          pending.gh_id, pending.gh_login, now(), inviteReceipt, pending.slug, berth.token_hash);
         if (signed?.changes !== 1)
           console.error(`[oauth] the berth co-sign for ${pending.slug} co-signed ${signed?.changes ?? "an unknown number of"} rows, not 1: the berth changed during the founding, and no other visitor's berth was co-signed`);
         // NO TELEPORT (POS-740, Darko 2026-10-21): the new resident's first
@@ -1689,7 +1766,7 @@ async function handleOauthRoute(req, res, ctx) {
 // endpoint and dynamic registration are called and parsed by a client, never
 // walked by a browser, so a failure there reaches the JSON bounce too, however
 // the client's Accept header reads.
-const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register"]);
+const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register", "/oauth/client-check"]); // the pair check (POS-1466) is fetched and parsed by a page
 const browserFacing = (req) => {
   const path = new URL(req.url ?? "/", "http://localhost").pathname.replace(/\/+$/, "") || "/";
   if (MACHINE_FACING.has(path)) return false;

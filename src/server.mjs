@@ -50,6 +50,7 @@ import { householdsFor, withHouseholdBlock } from "./households.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns beside the name, from the profile
 import { storeRefresher, STORE_READ_BOUND_MS } from "./store-refresh.mjs"; // the poll's store read, one in flight and bounded (POS-639)
 import * as townIndexStore from "./town-index-store.mjs"; // the town index, the store's (POS-268)
+import { admittedRecord } from "./ashore.mjs"; // the record that a handle came ashore: the resident read's proof of admission (POS-1409)
 import { probeOf, isUnreachable, UNREACHABLE_DEFECT } from "./index-probe.mjs"; // the write path's questions of the index (POS-268)
 import { votesAvailable, voteList, voteView, stakeViaOffice } from "./votes.mjs";
 import { doorstepBundle } from "./doorstep-bundle.mjs"; // the doorstep, finished — one implementation, three doors
@@ -677,6 +678,27 @@ async function fromTownIndex(res, fn, onNull = null, onError = null, then = null
 // is synchronous.
 function missingResident(res, who) {
   return bounce(res, 404, `no resident "${who}"`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+}
+
+/**
+ * A RESIDENT THE TOWN HAS ADMITTED BUT NOT YET INDEXED (POS-1409; grey-donovan, 2026-12-03: "The first click after \"You're in\" says the
+ * town doesn't know you"). The town index is a copy that trails admission by minutes, and the card above needs its row, so a resident whose
+ * admission is complete read as unknown. Admission is complete when the store holds the record that they came ashore (ashore.mjs, written in
+ * the act that lands their address): a berth, a parked request and a household's registry row are not that, and stay unknown.
+ *
+ * The THIN card: the handle, and only what that record proves, the time and the road. Nothing of an indexed card is invented (no mail, no
+ * counts, no marks); `card_note` says it is thin. The site (page-fallback.mjs) reads a 200 with this handle as "on its way".
+ * Answers the card, or null when the handle is not admitted (the door's 404). It THROWS when the store cannot be read: the door answers 5xx.
+ */
+async function admittedCard(who) {
+  const rec = await admittedRecord(who);
+  if (!rec) return null;
+  return {
+    handle: who,
+    admitted_at: rec.at,
+    admitted_via: rec.road,
+    card_note: "this resident is admitted and the town index has not caught up, so this is the thin card: the full card (address, mail, marks) reads here once the index has them",
+  };
 }
 
 async function residentCard(who, key, { registry = null } = {}) {
@@ -1497,6 +1519,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (req.method !== "GET") return bounce(res, 405, "GET only", "GET /me reads your own identity");
     if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "GET /me tells you who you are at this door — sign in first. Connector lane: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). Shell lane: Authorization: Bearer <household-key>. Guide: https://postmark.town/join/"); }
     const me = identityOf(key);
+    // THE OFFICE'S INVITER SENTENCE (POS-1433): the berth key's own receipt from its co-sign, a string or null. Explicit, after identityOf, and
+    // not gated on `key.berth`: a settled, upgraded berth key sheds that marker and must still carry it. Other keys have no berth, so no field.
+    if (me && (key.berth || key.keyKind === "berth-upgraded")) me.invite = typeof key.invite === "string" ? key.invite : null;
     // the registry view per handle — household is the primary column (2026-08-07)
     // POS-317: the household a payment by this account goes in, and the one
     // resident who holds its stamps, from the SAME function the payment watchers
@@ -2038,10 +2063,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
 
       if ((m = /^\/residents\/([a-z0-9-]+)$/.exec(path))) {
         const who = m[1];
-        return residentCard(who, key).then((got) => {
+        return residentCard(who, key).then(async (got) => {
           if (got.refused) return bounce(res, 503, got.refused.defect, got.refused.hint);
           if (got.asOf) res.setHeader("x-postmark-town-index-as-of", got.asOf);
-          if (!got.card) return missingResident(res, who);
+          if (!got.card) {
+            // not in the town index: admitted a moment ago (the thin card), or not known at all (POS-1409)
+            let thin;
+            try { thin = await admittedCard(who); }
+            catch (e) { return bounceFault(res, "the office tripped reading who has come ashore", e, 503); } // unreadable is 5xx, never "unknown"
+            if (!thin) return missingResident(res, who);
+            return j(res, 200, thin);
+          }
           return j(res, 200, got.card);
         }).catch((e) => bounceFault(res, "the office tripped", e));
       }

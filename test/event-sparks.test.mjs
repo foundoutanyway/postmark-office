@@ -1266,3 +1266,190 @@ test("POS-1166 FIX · the pass goes on past a staked wait: every staked event du
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
   for (const id of ["wright/staked-one-of-two", "wright/staked-two-of-two"]) assert.equal((await postRow(id)).fields.completed, undefined, `${id} still due`);
 });
+
+// ── POS-1327: THE EVIDENCE PREPARED OFF THE LOCK, FENCED UNDER IT (on this real store) ──
+// A preparation is the evidence read in one REPEATABLE READ snapshot, every read it made fingerprinted there by Postgres (SHA-256 over
+// each row's length-prefixed text, in byte order: src/keep-preparation.mjs § FENCE_SQL), the event's own row by digest, the anchors
+// narrowed to the ones its says and presence name. Under the lock a completion uses it only while every fingerprint still answers the
+// same; otherwise `stale-preparation`, before anything is planned, signed, committed, claimed or frozen.
+const pen1327 = await import("../src/world2-pen.mjs");
+const { existsSync } = await import("node:fs");
+const sayOn = async (who, at, anchor, dx, dy) => owner.query(`INSERT INTO acts (at, crossing, actor, action, class, payload, at_anchor, at_dx, at_dy, household)
+  VALUES ($1, 0, $2, 'say', 'voice', $3, $4, $5, $6, $7)`, [new Date(at), who, JSON.stringify({ text: `${who} here`, place: "the lamp" }), anchor, dx, dy, `${who}-house`]);
+const lampAt = (slug, x, y) => owner.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+  VALUES (gen_random_uuid(), $1, 'spark', 'wright', 'wright-house', 'a lamp', $2, box(point($3, $4), point($3, $4)), 'standing', 1035, '{}')`, [slug, JSON.stringify({ at: { x, y } }), x, y]);
+const prepare1327 = (dir, row, now, edges) => S.prepareCompletion(row, { now, edges, env: completionEnv(dir), roomsPlace: worldRoomsPlace });
+/** The preparation as the tick's plan carries it: through JSON, as written to and read from the plan file. */
+const asPlanned = (p) => JSON.parse(JSON.stringify(p));
+/** Everything a completion could have written, to compare before and after a refusal. */
+const effects = async (dir, row) => ({ ledger: ledgerText(dir), head: git(dir, "rev-parse", "HEAD").trim(), status: git(dir, "status", "--porcelain").trim(),
+  completed: (await postRow(row.id)).fields.completed ?? null, planned: plannerCalls.length,
+  claims: (await claimOf(`wright/${row.id.split("/").slice(1).join("/")}`)).length,
+  frozen: (await owner.query("SELECT count(*)::int AS n FROM durable_event_memberships WHERE event_id = $1", [row.id])).rows[0].n });
+
+test("POS-1327 · prepared off the lock: the preparation's evidence and membership are the read-whole ones, its fence a SHA-256 print of every read (the named anchor only); a completion from it, handed no settlements, lands the same batch; a second apply pays nothing", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp rooms", { at: { x: 1300, y: 1300 } });
+  const doors = Date.parse(row.fields.doors_open ?? row.starts);
+  await lampAt("pos1327-lamp", 1250, 1300);
+  await sayOn("lamp-a", doors + 60_000, "pos1327-lamp", 0, 0);   // on the lamp: (1250, 1300)
+  await sayAt("lamp-b", doors + 30 * 60_000, 1350, 1300);         // 100 m off it: a second room
+  const edges = [doors - 3_600_000];
+
+  const prep = await prepare1327(dir, row, now, edges);
+  assert.equal(prep.kind, "event-completion-preparation");
+  assert.equal(prep.event, row.id);
+  assert.ok(prep.fence.length >= 4, `every read is fenced: ${prep.fence.map((f) => f.sql.slice(0, 40)).join(" | ")}`);
+  assert.ok(prep.fence.every((f) => /^[0-9a-f]{64}$/.test(f.print) && Number.isInteger(f.n)), "each a SHA-256 print and a count");
+  const anchors = prep.fence.filter((f) => /FROM marks/.test(f.sql));
+  assert.deepEqual(anchors.map((f) => [f.sql, f.params, f.n]), [[S.NAMED_ANCHORS_SQL, [["pos1327-lamp"]], 1]], "the anchors fenced are exactly the one a say names");
+
+  const read = {};
+  const whole = await S.eventEvidenceReleased(pen1327, row, { now, edges, collect: read, env: ENV });
+  assert.deepEqual(asPlanned(prep.evidence), asPlanned(whole), "the same evidence as the read-whole path");
+  assert.deepEqual(asPlanned(prep.membership), asPlanned(read.membership), "and the same membership to fix");
+  assert.equal(prep.evidence.rooms.length, 2);
+  assert.deepEqual(prep.decl.sparks.map((s) => s.room), whole.rooms.map((r) => r.id), "its declarations, one per room");
+  const before = await effects(dir, row);
+  assert.equal(before.planned, plannerCalls.length);
+  assert.equal(before.frozen, 0, "preparing wrote nothing: not even the membership freeze");
+
+  const planned = asPlanned(prep);
+  const out = await complete(dir, row, now, { edges: [], preparation: planned });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  const slug = row.id.split("/").slice(1).join("/");
+  assert.deepEqual(out.sparks, [`wright/${slug}`, `wright/${slug}-2`]);
+  assert.deepEqual(out.stake, { returned: 20, to: "wright", backing: 2, home: 18 });
+  assert.deepEqual(out.rooms.map((r) => r.id ?? r), prep.evidence.rooms.map((r) => r.id ?? r));
+  assert.equal(verifies(dir).status, 0, "the town's own verifier passes");
+  assert.deepEqual((await storeVerifies(dir)).problems, []);
+  assert.ok((await effects(dir, row)).frozen > 0, "the rooms were fixed by the completion, as before");
+
+  // NO DOUBLE PAY: the same preparation again (the row as it was prepared) and the row as it is now
+  const after = await effects(dir, row);
+  const again = await complete(dir, row, now + 60_000, { edges: [], preparation: planned });
+  assert.ok(again.error || again.held, JSON.stringify(again));
+  assert.match((await complete(dir, await eventRowAtOffice(row.id, { env: ENV }), now + 60_000, { edges: [], preparation: planned })).held, /not a staked, open event/);
+  assert.deepEqual(await effects(dir, row), after, "no line, commit, claim or receipt the second time");
+  assert.equal(await liquidOf(dir, "wright"), 23, "returned once: 5 left after the stake, 18 home");
+});
+
+test("POS-1327 · a preparation any of its inputs moved under is refused before every effect (stale-preparation): a say inside the window, the named anchor moved, the event's row amended, a print that is not SHA-256, none at all; a mark it never named moves nothing; a fresh one then completes", async () => {
+  const dir = townInABottle();
+  const { row: row0, after: now } = await endedEvent(dir, "Lamp, interleaved", { at: { x: 1700, y: 1700 } });
+  const doors = Date.parse(row0.fields.doors_open ?? row0.starts);
+  await lampAt("pos1327-lamp-2", 1650, 1700);
+  await lampAt("pos1327-elsewhere", 4000, 4000);
+  await sayOn("lamp-c", doors + 60_000, "pos1327-lamp-2", 0, 0);
+  const edges = [doors - 3_600_000];
+  let row = row0;
+  const refused = async (why, prep, pattern) => {
+    const was = await effects(dir, row);
+    const out = await complete(dir, row, now, { edges: [], preparation: prep });
+    assert.equal(out.error?.reason, "stale-preparation", `${why}: ${JSON.stringify(out)}`);
+    assert.equal(out.error.code, 409);
+    assert.match(out.error.defect, pattern, why);
+    assert.match(out.error.hint, /nothing was written/);
+    assert.deepEqual(await effects(dir, row), was, `${why}: nothing planned, signed, committed, claimed, received or frozen`);
+  };
+
+  // a mark it never named: the narrowed fence does not move (the all-marks read would have)
+  let prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE marks SET geometry = $2 WHERE slug = $1", ["pos1327-elsewhere", JSON.stringify({ at: { x: 4100, y: 4000 } })]);
+  assert.equal(await S.preparedStale(row, prep, { env: ENV }), null, "a mark no say or presence names is not this evidence's");
+
+  // a say landed inside the window after the preparation (anywhere: the rooms are clustered from the whole record)
+  await sayAt("late-filer", doors + 20 * 60_000, 6000, 6000);
+  await refused("a say inside the window", prep, /a read it was prepared from answers differently now/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE marks SET geometry = $2 WHERE slug = $1", ["pos1327-lamp-2", JSON.stringify({ at: { x: 1660, y: 1700 } })]);
+  await refused("the named anchor moved", prep, /answers differently now \(\d+ row\(s\) then, \d+ now: SELECT slug, status, geometry, data FROM marks WHERE slug/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await owner.query("UPDATE posts SET body = body || ' (amended)', revised = revised + 1 WHERE id = $1", [row.id]);
+  row = await eventRowAtOffice(row.id, { env: ENV });
+  await refused("the event's row amended", prep, /the event's own record changed since it was prepared/);
+
+  prep = asPlanned(await prepare1327(dir, row, now, edges));
+  await refused("an md5-length print", { ...prep, fence: prep.fence.map((f, i) => (i ? f : { ...f, print: f.print.slice(0, 32) })) }, /carries no SHA-256 fingerprint/);
+  await refused("a fence that is not there", { ...prep, fence: null }, /carries no fence/);
+  await refused("another event's preparation", { ...prep, event: "wright/someone-else" }, /not this event's preparation/);
+  await refused("none made for it", null, /none was made for it/);
+
+  // and the same preparation, still standing, completes: a stale one never was a lost completion
+  const out = await complete(dir, row, now, { edges: [], preparation: prep });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  assert.equal(verifies(dir).status, 0);
+});
+
+test("POS-1327 · unknown history stays held from a preparation: rooms the settlements cannot tell are held, never a guessed room or an empty success; nothing written", async () => {
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp, untold", { at: { x: 2100, y: 2100 } });
+  const prep = asPlanned(await prepare1327(dir, row, now, [Date.parse(row.ends)]));
+  assert.notEqual(prep.evidence.room_history, "complete");
+  assert.equal(prep.decl, null, "nothing is declared from history it could not tell");
+  const was = await effects(dir, row);
+  assert.match((await complete(dir, row, now, { edges: [], preparation: prep })).held, /rooms cannot be told/);
+  assert.deepEqual(await effects(dir, row), was);
+});
+
+test("POS-1327 · the pass: --prepare writes only its plan; --plan with no plan, a plan from another World, or a stale entry waits (exit 5) and signs nothing; a preparation that cannot read writes no plan", async () => {
+  const { main } = await import("../deploy/event-sparks-pass.mjs");
+  // this test's own event is the only one due: the earlier tests' events still due (by their own design) are taken out of its way
+  await owner.query(`UPDATE posts SET state = 'cancelled' WHERE class = 'event' AND state <> 'cancelled' AND NOT (fields ? 'completed')`);
+  const dir = townInABottle();
+  const { row, after: now } = await endedEvent(dir, "Lamp, by the pass", { at: { x: 2500, y: 2500 } });
+  const world = join(bottle, `world-${townN}`);
+  mkdirSync(world);
+  const wg = (at, ...a) => execFileSync("git", ["-C", world, ...a], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "k", GIT_AUTHOR_EMAIL: "k@k", GIT_COMMITTER_NAME: "k", GIT_COMMITTER_EMAIL: "k@k", GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
+  wg(new Date().toISOString(), "init", "-q", "-b", "main");
+  wg(new Date(Date.parse(row.starts) - 86_400_000).toISOString(), "commit", "-q", "--allow-empty", "-m", "settlement: sweep S1");
+  const plan = join(bottle, `sparks-plan-${townN}.json`);
+  const progress = join(bottle, `sparks-progress-${townN}`);
+  const env = completionEnv(dir);
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  const said = [], told = [];
+  const pass = async (argv, e = env) => {
+    const quiet = [console.error, console.log]; console.error = (s) => said.push(String(s)); console.log = (s) => told.push(String(s));
+    try { return await main(argv, e); } finally { [console.error, console.log] = quiet; }
+  };
+  const apply = () => pass(["--town", dir, "--key", KEY_FILE, "--world", world, "--verified-head", head, "--plan", plan, "--progress", progress]);
+  const was = await effects(dir, row);
+
+  assert.equal(await apply(), 5, `no plan yet: ${said.join("\n")}`);
+  assert.equal(readFileSync(progress, "utf8").trim(), "0");
+  assert.ok(said.some((s) => /wait for a preparation that stands/.test(s)), said.join("\n"));
+
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0, said.join("\n"));
+  assert.deepEqual(JSON.parse(told.at(-1)), { prepared: 1, kept: 0, failed: 0, due: 1 });
+  const p = JSON.parse(readFileSync(plan, "utf8"));
+  assert.deepEqual([p.kind, p.v, Object.keys(p.entries)], ["event-sparks-plan", 1, [row.id]]);
+  assert.match(p.world, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(p).includes("PRIVATE KEY"), false, "no key in a plan");
+  assert.deepEqual(await effects(dir, row), was, "preparing wrote nothing but its plan");
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0);
+  assert.deepEqual(JSON.parse(told.at(-1)), { prepared: 0, kept: 1, failed: 0, due: 1 }, "a preparation that still stands is kept, not read again");
+
+  // the World moves (a new settlement): every due event waits for a plan read from it
+  wg(new Date().toISOString(), "commit", "-q", "--allow-empty", "-m", "settlement: sweep S2");
+  said.length = 0;
+  assert.equal(await apply(), 5);
+  assert.ok(said.some((s) => /settlements or blessed provider moved since the plan was prepared/.test(s)), said.join("\n"));
+  assert.deepEqual(await effects(dir, row), was);
+
+  // a stale entry: the event's row amended after the plan was read
+  assert.equal(await pass(["--prepare", plan, "--world", world]), 0);
+  await owner.query("UPDATE posts SET body = body || ' (amended)', revised = revised + 1 WHERE id = $1", [row.id]);
+  told.length = 0;
+  assert.equal(await apply(), 5);
+  const outs = told.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  assert.deepEqual(outs.map((o) => o.error?.reason), ["stale-preparation"], `its one due event, stale: ${told.join("\n")}`);
+  assert.deepEqual(await effects(dir, row), was);
+
+  // a preparation that cannot read its inputs (here the World's refs: no clone there) throws, and leaves no plan to be applied
+  const none = join(bottle, `sparks-plan-none-${townN}.json`);
+  await assert.rejects(pass(["--prepare", none, "--world", join(bottle, "no-world-here")]));
+  assert.equal(existsSync(none), false);
+  assert.deepEqual(await effects(dir, row), was);
+});

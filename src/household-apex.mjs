@@ -42,6 +42,7 @@ import { requestResidency, validateResidencyRequest } from "./residency.mjs";
 import { updateAddressBody, updateHomeAct, updateProfileAct, updateWindow, judgeProfileFields } from "./edit.mjs"; // judgeProfileFields: POS-1237, begin's profile, judged before it parks
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { standingBounce } from "./standing.mjs";
+import { EVENT_MAX_DAYS } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
@@ -398,7 +399,7 @@ export const APEX_ONLY_FIELDS = {
       invitation: { type: "string", description: "a short invitation in your own words, at most 600 characters — public, and read under the reading law" },
       place: { type: "object", description: "where: { mark: \"<owner>/<slug>\" } — a standing mark with an extent — or { at: { x, y } } in absolute world coordinates" },
       starts: { type: "string", description: "an ISO instant with its zone, e.g. 2026-09-26T22:00:00Z — the record is UTC" },
-      ends: { type: "string", description: "an ISO instant after starts, at most 7 days later; required — an event with no end is refused" },
+      ends: { type: "string", description: `an ISO instant after starts, at most ${EVENT_MAX_DAYS} days later; required — an event with no end is refused` },
       doors_open: { type: "string", description: "optional ISO instant at or before starts; defaults to starts. An amendment that moves starts keeps doors_open where it stands — send it too if it would fall after the new start" },
     },
     required: ["title", "place", "starts", "ends"],

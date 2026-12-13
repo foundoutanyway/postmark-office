@@ -415,7 +415,7 @@ test("flag off: the verb itself refuses too, in case something calls past the li
   assert.match(r.hint, /WORLD_APEX=1/);
 });
 
-test("the slim: rounds three and four take the listing to six; world_note and world_investigate stand, by ruling", async () => {
+test("the slim: rounds three and four took the listing to six; POS-1377 delisted world_note and world_investigate, so the apex-on list is five", async () => {
   on();
   await withOffice({ WORLD_APEX: "1" }, async () => {
     const { body } = await rpc("tools/list");
@@ -427,12 +427,11 @@ test("the slim: rounds three and four take the listing to six; world_note and wo
     for (const gone of ["world_say", "world_walk", "world_leave_mark", "world_stake", "world_unstake", "world_hold", "world_orient", "world_open_your_eyes",
       "world_my_marks", "world_walkers", "world_stake_read", "world_holdings"])
       assert.ok(!names.includes(gone), `${gone} is still listed — the slim delisted it`);
-    assert.ok(names.includes("world_note"), "world_note stays flat by ruling");
-    // world_investigate UN-DELISTED 2026-08-23: the slim hides apex-served
-    // verbs, and the apex has no investigate — with_image made the delist a
-    // door with no room (mcp.mjs carries the same comment). Re-delist the day
-    // the apex grows an equivalent.
-    assert.ok(names.includes("world_investigate"), "world_investigate stands while the apex lacks an equivalent");
+    // POS-1377 (Darko, 2026-12-01: "we should delist just to keep things clean"): until now world_note and world_investigate stood by
+    // ruling (world_investigate un-delisted 2026-08-23: the apex had no investigate, and with_image made the delist a door with no room).
+    // The apex has both now, world { mark } and world { do: "note-to-self" }, so both are unlisted. Listing only: see the next test.
+    for (const gone of ["world_note", "world_investigate"])
+      assert.ok(!names.includes(gone), `${gone} is still listed — the apex serves it now (POS-1377)`);
     // The apex-on total: 27 legacy tools + `world` + `household` (the third
     // door, unconditional). 28 → 29: upload_media (the media door,
     // 2026-08-15) — listed, unconditional. 29 -> 30: world_investigate
@@ -484,13 +483,27 @@ test("the slim: rounds three and four take the listing to six; world_note and wo
       "read_resident", "read_home", "read_votes", "read_stamps", "stake_vote",
       "update_address_fields"];
     for (const g of gone) assert.ok(!names.includes(g), `${g} is still listed — an apex verb serves it now`);
-    // The survivors are a DECISION, not a remainder: the three apexes, plus a
-    // transport door with no register semantics and two world flats that have
-    // no apex twin yet (the standing ruling: a delist must never hide a
-    // capability with no other door).
+    // The survivors are a DECISION, not a remainder: the apexes and the doorstep,
+    // plus a transport door with no register semantics. (Two world flats stood
+    // here until POS-1377, by the ruling that a delist must never hide a
+    // capability with no other door; the apex grew both.)
     // POS-632 PR-6 (Darko 2026-10-14 20:50): the doorstep joins as the fourth apex, the apex of apexes.
-    assert.deepEqual([...names].sort(), ["doorstep", "household", "town", "upload_media", "world", "world_investigate", "world_note"]);
-    assert.equal(names.length, 7);
+    assert.deepEqual([...names].sort(), ["doorstep", "household", "town", "upload_media", "world"]);
+    assert.equal(names.length, 5);
+  });
+});
+
+test("POS-1377: the two newly delisted flats keep their definitions and still ANSWER a direct call (listing only)", async () => {
+  on();
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    const { body: list } = await rpc("tools/list");
+    const names = list.result.tools.map((t) => t.name);
+    assert.ok(!names.includes("world_investigate") && !names.includes("world_note"), "unlisted");
+    // a direct call is dispatched to its tool, not refused as unknown: world_investigate on a mark the fixture does not hold answers its own bounce
+    const inv = await rpc("tools/call", { name: "world_investigate", arguments: { mark: "nobody/nothing" } });
+    assert.ok(!inv.body.error, "an unlisted name is not a JSON-RPC unknown-tool error: " + JSON.stringify(inv.body).slice(0, 200));
+    const note = await rpc("tools/call", { name: "world_note", arguments: { body: "x" } });
+    assert.ok(!note.body.error || !/unknown tool|not found/i.test(JSON.stringify(note.body.error)), "world_note is still a known tool: " + JSON.stringify(note.body).slice(0, 200));
   });
 });
 

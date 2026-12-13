@@ -383,6 +383,33 @@ test("a line that does not name dev changes nothing, nor does one moved inside i
   assert.equal(devBoxStepsChanged(WIDE, WIDE.replaceAll("\n", "\r\n")).changed, false);
 });
 
+// POS-1272/POS-1275: the store's env file is /etc/postmark-world2-dev.env; a hyphen is a word boundary, so
+// `\bdev\b` alone read it as the word dev and held dev on prod's S3 backup section.
+const WORLD2 = [
+  "# Deploying", "",
+  "### The S3 route (prod backup)", "", "```sh",
+  "sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-world2-dev.env /srv/backup.sh", "```", "",
+  "### Mixed section", "", "```sh",
+  "sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-world2-dev.env /srv/backup.sh",
+  "echo run on dev first", "```", "",
+].join("\n");
+
+test("a prod section whose only 'dev' is the store's world2-dev env file does not count, and an edit to it holds nothing", () => {
+  const from = "/srv/backup.sh\n```\n\n### Mixed";
+  assert.ok(WORLD2.includes(from), "fixture anchor missing");
+  const edited = WORLD2.replace(from, () => "/srv/backup.sh --verbose\n```\n\n### Mixed");
+  const r = devBoxStepsChanged(WORLD2, edited);
+  assert.equal(r.changed, false, "an edit to a section whose only dev is /etc/postmark-world2-dev.env");
+  assert.ok(!r.sections.includes("The S3 route (prod backup)"), "the S3 section is not a dev section");
+});
+
+test("a section naming world2-dev on one line and the word dev on another still counts", () => {
+  const edited = withLine(WORLD2, "sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-world2-dev.env /srv/backup.sh\necho run on dev first", "sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-world2-dev.env /srv/backup2.sh\necho run on dev first");
+  const r = devBoxStepsChanged(WORLD2, edited);
+  assert.equal(r.changed, true, "the word dev on the other line holds");
+  assert.deepEqual(r.sections, ["Mixed section"]);
+});
+
 test("reads the live deploy/DEPLOY.md: a real 'Dev first' step under a heading that does not name dev holds the carry", () => {
   const live = readFileSync(join(ROOT, "deploy", "DEPLOY.md"), "utf8");
   const anchor = "1. Dev first, under load. On the dev office (4381) set `TOWN_INDEX_READS=store`";

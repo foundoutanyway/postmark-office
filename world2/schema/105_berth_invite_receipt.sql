@@ -1,0 +1,24 @@
+-- 105 — oauth_berths.invite_receipt: the Office's own sentence about a joiner's inviter, kept on the berth's row (POS-1433)
+--
+-- grey-donovan (Castle Solange), 2026-12-03, on the testers' thread (POS-1371): "Look it over showed "Who invited you? PUBLIC: Seven Verity".
+-- Now our house's first steps still offer `invited-by`, so we think it wasn't kept. If so, the inviter loses the credit and nobody's told."
+--
+-- The declaration already builds the sentence (src/arrival-invite.mjs § inviteReceipt, put in the declaration's answer as `invite`): "Recorded
+-- publicly: invited by …", or "Not recorded: …" for a meep, the joiner's own house, an unknown name or a name that could not be kept. The new-house
+-- co-sign runs that declaration and drops the answer, so the berth key's `/me`, which the site polls after the co-sign, could not say it. Now the
+-- co-sign keeps it, in the same `UPDATE berths SET cosigned_*` statement that already binds slug and token hash (src/oauth.mjs), and `/me` returns
+-- it as `invite` (a string, or null).
+--
+--   invite_receipt   the sentence as the declaration committed it, or NULL: no inviter was named, or the berth was co-signed before this column
+--                    existed. Old rows are NOT given an outcome they never recorded, and credit is never re-judged.
+--
+-- No grant changes: 031 gives office_api UPDATE on oauth_berths, and its row policy covers every column. The file's berths table grows the same
+-- column additively (oauth.mjs § oauthSchema), so world2/tools/paperwork-import.mjs, which copies the file's columns one for one, finds it here.
+--
+-- Additive and idempotent: an office that has not shipped the column reads the row as before (SELECT *), and a re-run changes nothing.
+--
+-- PROOF THAT IT LANDED (world2/tools/migrations-landed.mjs):
+--   SELECT EXISTS (SELECT 1 FROM information_schema.columns
+--     WHERE table_schema = 'public' AND table_name = 'oauth_berths' AND column_name = 'invite_receipt');
+
+ALTER TABLE oauth_berths ADD COLUMN IF NOT EXISTS invite_receipt text;

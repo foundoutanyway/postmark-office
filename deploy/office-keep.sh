@@ -220,14 +220,27 @@ keep_held() {
   kh_now="$(keep_now_ms)"
   case "$kh_now$2" in *[!0-9]*) echo "[office-keep] town lock held ? ms ($1)" >&2 ;; *) echo "[office-keep] town lock held $((kh_now - $2)) ms ($1)" >&2 ;; esac
 }
+# POS-1327: one journal line per pass's PART, measured the same way: `pass <sparks|hearth_joins> <prepare|apply> N ms (<locked|unlocked>,
+# <what it found>)`. The hold lines above stay the whole holds; these say what inside (or outside) them took the time. Counts and exits
+# only, never a payload.
+keep_pass() {
+  kp_now="$(keep_now_ms)"
+  case "$kp_now$3" in *[!0-9]*) echo "[office-keep] pass $1 $2 ? ms ($4)" >&2 ;; *) echo "[office-keep] pass $1 $2 $((kp_now - $3)) ms ($4)" >&2 ;; esac
+}
+# POS-1327: every read the tick makes OFF the lock to prepare is bounded: a git or a preparation that does not finish in time is killed
+# (`timeout`; KILL 10 s after the TERM) and the step refuses by name, writing nothing; the next tick asks again. A write (a commit, a
+# push, a roll-back, a signature) is never under such a deadline.
+KEEP_PREPARE_TIMEOUT="${KEEP_PREPARE_TIMEOUT:-300}"
+KEEP_GIT_READ_TIMEOUT="${KEEP_GIT_READ_TIMEOUT:-120}"
 # The shared clone's view, one line: "<head> clean|dirty unlanded|none". Dirty is anything tracked or staged that differs from
 # HEAD. Exit 1 when a read fails, which no caller ever takes for clean.
 keep_view() {
-  kv_head="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null)" || return 1
+  # bounded (POS-1327): the sparks rounds and the Hearth read this view off the lock; a read that does not answer is a failed read
+  kv_head="$(timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null)" || return 1
   # --no-optional-locks: a plain status refreshes and saves the index under .git/index.lock, and the sparks rounds read this view
   # OFF the town lock, where that would bounce a resident's `git add` with "index.lock exists" (tools/clone-state.mjs, src/write.mjs)
-  kv_dirty="$(git -C "$TOWN_CLONE" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" || return 1
-  kv_dir="$(git -C "$TOWN_CLONE" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+  kv_dirty="$(timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git -C "$TOWN_CLONE" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" || return 1
+  kv_dir="$(timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git -C "$TOWN_CLONE" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
   kv_rec=none
   [ -s "$kv_dir/$KEEP_UNLANDED_NAME" ] && kv_rec=unlanded
   if [ -z "$kv_dirty" ]; then kv_clean=clean; else kv_clean=dirty; fi
@@ -249,20 +262,41 @@ keep_view() {
 # A free event (posted before events were staked) makes its rooms' drafts only when it ends after EVENT_DRAFTS_FROM, one UTC
 # instant in the unit's env file (/etc/postmark-office.env), set once at deploy (POS-1035/e; Wright 04:58:48Z). Unset: none.
 # Run under the lock; leaves sparks_rc, and $SNAP/sparks.rc and $SNAP/sparks.progress (moved: a completion landed) for the rounds.
+# POS-1327: it completes each due event from the tick's own PREPARATION (KEEP_SPARKS_PLAN, made off the lock by keep_sparks_prepare
+# below), only while what it was read from still stands; an event with none, or a stale one, waits (exit 5) and a round prepares it
+# again off the lock. No evidence is read, and no settlement asked, under the lock.
+KEEP_SPARKS_PLAN="$SNAP/sparks-plan.json"
+keep_sparks_prepare() {
+  kp_t0="$(keep_now_ms)"
+  kp_rc=0
+  timeout -k 10 "$KEEP_PREPARE_TIMEOUT" node /srv/postmark-office/deploy/event-sparks-pass.mjs --prepare "$KEEP_SPARKS_PLAN" --world "$WORLD_CLONE" \
+      ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || kp_rc=$?
+  keep_pass sparks prepare "$kp_t0" "unlocked, rc $kp_rc"
+  [ "$kp_rc" = 0 ] || echo "[office-keep] event sparks: the preparation did not finish whole (exit $kp_rc: the lines above name why, or its deadline of ${KEEP_PREPARE_TIMEOUT} s passed) — an event it could not prepare waits; nothing was written" >&2
+  return 0
+}
 keep_sparks() {
   ks_before="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)"
+  ks_t0="$(keep_now_ms)"
   sparks_rc=0
+  : > "$SNAP/sparks.completed"
   node /srv/postmark-office/deploy/event-sparks-pass.mjs \
       --town "$TOWN_CLONE" --key /srv/postmark-office/stamp-key.pem --world "$WORLD_CLONE" --registry "$REGISTRY_FILE" \
       --verified-head "$(cat "$KEEP_VERDICT" 2>/dev/null || echo unverified)" \
+      --plan "$KEEP_SPARKS_PLAN" --progress "$SNAP/sparks.completed" \
       ${EVENT_DRAFTS_FROM:+--drafts-from "$EVENT_DRAFTS_FROM"} || sparks_rc=$?
   echo "$sparks_rc" > "$SNAP/sparks.rc"
-  if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ]; then echo moved > "$SNAP/sparks.progress"; else echo idle > "$SNAP/sparks.progress"; fi
+  ks_done="$(cat "$SNAP/sparks.completed" 2>/dev/null || true)"
+  case "$ks_done" in ''|*[!0-9]*) ks_done=0 ;; esac
+  # progress is a completion landed: a staked one moves the head; a free one (drafts and a receipt in the store) may not
+  if [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null || echo none)" != "$ks_before" ] || [ "$ks_done" -gt 0 ]; then echo moved > "$SNAP/sparks.progress"; else echo idle > "$SNAP/sparks.progress"; fi
+  [ "$ks_done" -gt 0 ] && printf '%s\n' "$ks_done" >> "$SNAP/sparks.moves"
+  keep_pass sparks apply "$ks_t0" "locked, rc $sparks_rc, completed $ks_done"
   case "$sparks_rc" in
     0) keep_step sparks ok ;;
     3) keep_step sparks skip prereq:clean_ledger ;;
     5) keep_step sparks skip prereq:verified_head
-       echo "[office-keep] event sparks WAIT — a staked completion met a head this tick has not verified (one landed before it moves the clone); the tick verifies the new head off the lock and asks again" >&2 ;;
+       echo "[office-keep] event sparks WAIT — a completion met a head this tick has not verified (one landed before it moves the clone), or a preparation that no longer stands; the tick verifies and prepares again off the lock and asks again" >&2 ;;
     4) keep_step sparks refused ledger-red
        echo "[office-keep] event sparks OFF — the ledger is red (stamp-verify above names the line), so no completion signs onto it; the next tick asks again" >&2 ;;
     *) keep_step sparks refused "exit:$sparks_rc"
@@ -270,28 +304,31 @@ keep_sparks() {
   esac
 }
 # ── a merged Hearth design joins the Hearth ballot, and its entry pay is queued (STAR-237) ──
-# Darko, 2026-11-22: "for the ballot, why doesn't it automatically appear?" / "yes pleae". Under the town lock, in the tick's last
-# hold, AFTER the mint, the sparks and every other write to the clone have landed: each merged design on the town's main (a folder of
-# PROJECTS/household-hearths with a hearth.html, its author bound to a resident) that is not yet a candidate of the Hearth ballot
-# joins it through the ballot's own amend act (the office's hand, in the act log), in one amend and one town commit, but only
-# while the ballot's join window allows: the design's merge day (New York) on or before its join-through day AND the run day on
-# or before join-through + 1 day (a day's grace for a merge late on the last day); after that nothing joins. Then the Hearth quest's pass is PLANNED, never run (POS-632: Wright reads every owed entry and
-# applies by hand; tools/quest-pay-plan.mjs refuses the tick by design): what it finds owed is raised as ONE row for the
-# operator, a file beside the receipt log with the entries, the households and the digest, and the receipt says
-# `ok owed:hearth_entry`. Exit 0 nothing owed · 4 owed, row raised (still ok) · anything else refused. Non-fatal: the next tick asks again.
-# Then the head the panes publish: after every landing above (POS-1166), never the pre-mint view. A commit does not change, so the
-# snapshot itself is cloned at it after the lock is let go.
-keep_last_hold() {
+# Darko, 2026-11-22: "for the ballot, why doesn't it automatically appear?" / "yes pleae". AFTER the mint, the sparks and every other
+# write to the clone have landed: each merged design on the town's main (a folder of PROJECTS/household-hearths with a hearth.html, its
+# author bound to a resident) that is not yet a candidate of the Hearth ballot joins it through the ballot's own amend act (the office's
+# hand, in the act log), in one amend and one town commit, but only while the ballot's join window allows: the design's merge day (New
+# York) on or before its join-through day AND the run day on or before join-through + 1 day (a day's grace for a merge late on the last
+# day); after that nothing joins. Then the Hearth quest's pass is PLANNED, never run (POS-632: Wright reads every owed entry and applies
+# by hand; tools/quest-pay-plan.mjs refuses the tick by design): what it finds owed is raised as ONE row for the operator, a file beside
+# the receipt log with the entries, the households and the digest, and the receipt says `ok owed:hearth_entry`. Non-fatal: the next tick
+# asks again. POS-1327: all of that is READ, and it grows with every design and the town's history, so it is PREPARED off the lock on a
+# snapshot of one commit (§ THE HEARTH, below) and only APPLIED here, under the lock, while the clone is still that commit: exit 0
+# nothing owed · 4 owed, row raised (still ok) · 6 stale (the tick prepares again) · anything else refused.
+keep_hearth_apply() {
+  hj_t1="$(keep_now_ms)"
   hj_rc=0
-  node /srv/postmark-office/deploy/hearth-joins.mjs --town "$TOWN_CLONE" --owed "$(dirname "$KEEP_LOG")/hearth-entry-owed.json" || hj_rc=$?
+  node /srv/postmark-office/deploy/hearth-joins.mjs --apply "$1" --town "$TOWN_CLONE" --owed "$(dirname "$KEEP_LOG")/hearth-entry-owed.json" || hj_rc=$?
+  keep_pass hearth_joins apply "$hj_t1" "locked, rc $hj_rc"
   case "$hj_rc" in
     0) keep_step hearth_joins ok ;;
     4) keep_step hearth_joins ok owed:hearth_entry
        echo "[office-keep] the Hearth entry pay is OWED — the row and its digest are in $(dirname "$KEEP_LOG")/hearth-entry-owed.json; Wright reads each entry and applies by hand (POS-632)" >&2 ;;
+    6) keep_step hearth_joins refused moved ;;
     *) keep_step hearth_joins refused "exit:$hj_rc"
        echo "[office-keep] hearth joins had refusals (non-fatal) — the lines above name each one; the next tick asks again" >&2 ;;
   esac
-  git -C "$TOWN_CLONE" rev-parse HEAD > "$SNAP/published.head" || { keep_rc=$?; keep_step snapshot refused "exit:$keep_rc"; exit "$keep_rc"; }
+  return 0
 }
 
 # ── under the lock: mutate + snapshot (seconds) ──────────────────────────────
@@ -566,6 +603,8 @@ keep_last_hold() {
   ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the plan's lines above name why; nothing reached the town clone" >&2
 # the plan's checkout is read by nothing after this (the landing takes $KEEP_CANDIDATE and $KEEP_MINT_PLAN): let it go, off the lock
 keep_release "$KEEP_WORK"
+# the due events' evidence, prepared off the lock for the landing's sparks to complete from (POS-1327)
+keep_sparks_prepare
 
 # ── THE LANDING, UNDER THE LOCK AGAIN, SHORT (POS-1166) ──────────────────────
 # Only the candidate's exact verified bytes, only onto the shared clone's unchanged arrival view; then the sparks and the Hearth
@@ -721,9 +760,8 @@ keep_release "$KEEP_WORK"
   }
   fi
   keep_sparks
-  # no staked completion waits: this is the tick's last hold, and the Hearth joins and the published head close it. One that
-  # waits is asked again in the sparks rounds below, and the last of those holds closes the tick instead.
-  if [ "$sparks_rc" != 5 ]; then keep_last_hold; fi
+  # a staked completion that waits is asked again in the sparks rounds below; the Hearth joins and the published head close the
+  # tick in their own hold after those (§ THE HEARTH)
   keep_held landing "$held_from"
 ) 9>>"$LOCK"
 
@@ -735,8 +773,8 @@ keep_release "$KEEP_WORK"
 # verdict: so every staked completion signs onto a head verified whole, and no full verify runs under the lock. The rounds end
 # when nothing waits; when the clone is not a clean commit with no unlanded record (no verdict could stand for it); when the
 # verify did not give a verdict (a pin stop, a check the office could not prepare); or after two rounds in a row in which no
-# completion landed (another writer kept moving the clone): what still waits is asked on the next tick. The last hold closes
-# the tick (the Hearth joins, the published head), as the landing's would have.
+# completion landed (another writer kept moving the clone): what still waits is asked on the next tick. The Hearth's own hold
+# closes the tick after them (§ THE HEARTH).
 ks_round=0
 ks_idle=0
 while [ "$(cat "$SNAP/sparks.rc" 2>/dev/null || echo none)" = 5 ] && [ ! -e "$SNAP/sparks.done" ]; do
@@ -748,10 +786,16 @@ while [ "$(cat "$SNAP/sparks.rc" 2>/dev/null || echo none)" = 5 ] && [ ! -e "$SN
     ks_final="the town clone is not a clean commit with no unlanded record, so no verdict could stand for it"
   elif [ "$ks_idle" -ge 2 ]; then
     ks_final="two rounds landed no completion (another writer keeps moving the clone)"
+  elif [ "$(cat "$KEEP_VERDICT" 2>/dev/null)" = "$ks_head" ]; then
+    # the head is the one this tick already verified whole (what waited was a preparation, not a verdict): no verify again,
+    # only the preparation, off the lock (POS-1327)
+    keep_sparks_prepare
   else
+    keep_sparks_prepare
     ks_dir="$SNAP/sparks-$ks_round"
     ks_rc=0
-    if git clone --local --no-checkout --quiet "$TOWN_CLONE" "$ks_dir" && git -C "$ks_dir" checkout --quiet -B main "$ks_head"; then
+    if timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git clone --local --no-checkout --quiet "$TOWN_CLONE" "$ks_dir" \
+        && timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git -C "$ks_dir" checkout --quiet -B main "$ks_head"; then
       ( cd "$ks_dir" && node /srv/postmark-office/tools/stamp-verify-owed.mjs --registry "$REGISTRY_FILE" ) || ks_rc=$?
     else
       ks_rc=prep
@@ -764,26 +808,99 @@ while [ "$(cat "$SNAP/sparks.rc" 2>/dev/null || echo none)" = 5 ] && [ ! -e "$SN
       *) ks_final="the verify of the new head gave no verdict (exit $ks_rc: a pin stop, or a check the office could not prepare)" ;;
     esac
   fi
+  if [ -n "$ks_final" ]; then
+    # nothing to ask under the lock: the waits are said, and the Hearth's hold closes the tick
+    echo "[office-keep] event sparks WAIT — $ks_final; the staked completions left wait for the next tick" >&2
+    : > "$SNAP/sparks.done"
+    break
+  fi
   (
     flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
     held_from="$(keep_now_ms)"
-    if [ -n "$ks_final" ]; then
-      echo "[office-keep] event sparks WAIT — $ks_final; the staked completions left wait for the next tick" >&2
-      keep_last_hold
+    keep_sparks
+    # the second round in a row that landed nothing is the last; so is any round in which nothing waits any more
+    if [ "$sparks_rc" != 5 ] || { [ "$(cat "$SNAP/sparks.progress")" = idle ] && [ "$ks_idle" -ge 1 ]; }; then
       : > "$SNAP/sparks.done"
-    else
-      keep_sparks
-      # the second round in a row that landed nothing is the last; so is any round in which nothing waits any more
-      if [ "$sparks_rc" != 5 ] || { [ "$(cat "$SNAP/sparks.progress")" = idle ] && [ "$ks_idle" -ge 1 ]; }; then
-        keep_last_hold
-        : > "$SNAP/sparks.done"
-      fi
     fi
     keep_held "sparks round $ks_round" "$held_from"
   ) 9>>"$LOCK"
   if [ "$(cat "$SNAP/sparks.progress" 2>/dev/null)" = moved ]; then ks_idle=0; else ks_idle=$((ks_idle + 1)); fi
   : > "$SNAP/sparks.progress"
 done
+# ── THE HEARTH: PREPARED OFF THE LOCK, APPLIED UNDER IT, AND THE PUBLISHED HEAD (POS-1327) ──
+# Darko, 2026-12-03: "Week 50 train, Rivet sizes it today". The Hearth joins pass READ every design's history, the roll and the ledger
+# under the lock, every tick, and that read grows with the town (the landing's longest hold, 33.2 s on 3 December, ended in it). Now:
+#   · its PREPARATION runs off the lock, on the tick's own snapshot of exactly the clone's current commit (taken after every mint and
+#     spark landing above), into a plan in SNAP: no key, no act, nothing written but the plan (deploy/hearth-joins.mjs § 3);
+#   · its APPLY runs under the lock, and only while the clone is still that clean commit with no unlanded record, on the same town day:
+#     the joins through the ballot's own amend act, the owed row; then the head the panes publish is recorded in the same hold. A clone
+#     that moved in between makes the plan stale: nothing is written, and the tick prepares once more from the new head; moved again,
+#     the step is refused (moved) and asks next tick. A preparation that failed or timed out writes nothing and never clears the row.
+# Its hold is labelled `hearth`. Exit 1 of the preparation, or its deadline, is prep-failed; a clone that is not a clean commit with no
+# unlanded record is prereq:clean_clone. The published head is recorded in the last hold whatever the step's outcome.
+hj_try=0
+while :; do
+  hj_try=$((hj_try + 1))
+  hj_plan="$SNAP/hearth-plan-$hj_try.json" hj_dir="$SNAP/hearth-$hj_try" hj_base="" hj_clean="" hj_rec="" hj_prep=""
+  keep_view > "$SNAP/hearth.view" 2>/dev/null || : > "$SNAP/hearth.view"
+  read -r hj_base hj_clean hj_rec < "$SNAP/hearth.view" || true
+  if [ -z "$hj_base" ] || [ "$hj_clean $hj_rec" != "clean none" ]; then
+    hj_prep=prereq:clean_clone
+    echo "[office-keep] hearth joins NOT PREPARED — the town clone is not a clean commit with no unlanded record, so no plan could stand for it; the next tick asks again" >&2
+  else
+    hj_t0="$(keep_now_ms)"
+    hj_prc=0
+    if timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git clone --local --no-checkout --quiet "$TOWN_CLONE" "$hj_dir" \
+        && timeout -k 10 "$KEEP_GIT_READ_TIMEOUT" git -C "$hj_dir" checkout --quiet -B main "$hj_base"; then
+      timeout -k 10 "$KEEP_PREPARE_TIMEOUT" node /srv/postmark-office/deploy/hearth-joins.mjs --prepare "$hj_plan" --town "$hj_dir" --live-town "$TOWN_CLONE" || hj_prc=$?
+    else
+      hj_prc=snapshot
+    fi
+    # the snapshot is read by nothing after its plan is written: let it go, off the lock
+    keep_release "$hj_dir"
+    keep_pass hearth_joins prepare "$hj_t0" "unlocked, try $hj_try, rc $hj_prc"
+    if [ "$hj_prc" != 0 ]; then
+      hj_prep=prep-failed
+      echo "[office-keep] hearth joins NOT PREPARED (exit $hj_prc: the lines above name why, or its deadline of ${KEEP_PREPARE_TIMEOUT} s passed) — nothing was written, and the owed row is as it was; the next tick asks again" >&2
+    fi
+  fi
+  (
+    flock -w 300 9 || { keep_rc=$?; keep_step lock refused "exit:$keep_rc"; exit "$keep_rc"; }
+    held_from="$(keep_now_ms)"
+    hj_last=1
+    if [ -n "$hj_prep" ]; then
+      keep_step hearth_joins refused "$hj_prep"
+    elif [ "$(keep_view)" = "$hj_base clean none" ]; then
+      keep_hearth_apply "$hj_plan"
+      [ "$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null)" != "$hj_base" ] && : > "$SNAP/hearth.amended"
+      # stale all the same (the town day turned, or the head moved inside the apply): once more, from the new head
+      if [ "$hj_rc" = 6 ] && [ "$hj_try" -lt 2 ]; then hj_last=0; fi
+    elif [ "$hj_try" -lt 2 ]; then
+      echo "[office-keep] hearth joins: the town clone moved since its plan was read — nothing applied; preparing again from the new head" >&2
+      hj_last=0
+    else
+      echo "[office-keep] hearth joins NOT APPLIED — the town clone moved under both of this tick's plans; nothing was written and the next tick asks again" >&2
+      keep_step hearth_joins refused moved
+    fi
+    if [ "$hj_last" = 1 ]; then
+      # The head the panes publish: after every landing above (POS-1166), never the pre-mint view. A commit does not change, so the
+      # snapshot itself is cloned at it after the lock is let go.
+      git -C "$TOWN_CLONE" rev-parse HEAD > "$SNAP/published.head" || { keep_rc=$?; keep_step snapshot refused "exit:$keep_rc"; exit "$keep_rc"; }
+      : > "$SNAP/hearth.done"
+    fi
+    keep_held hearth "$held_from"
+  ) 9>>"$LOCK"
+  [ -e "$SNAP/hearth.done" ] && break
+done
+# What this tick WROTE, for the day's read (POS-1327): a quiet tick is one with no mint, no spark and no join landed, which the hold
+# lines alone cannot say. From the receipt's own steps and the heads each part saw move.
+kw_mint=none
+# landed is a push the town's main took (ok, or ok landed-unacked): a commit whose push was lost was unmade, and no-change is no mint
+case "$(grep "^push	" "$KEEP_STEPS" 2>/dev/null | tail -1)" in "push	ok	"|"push	ok	landed-unacked") kw_mint=landed ;; esac
+kw_sparks=0
+if [ -s "$SNAP/sparks.moves" ]; then while read -r kw_n; do case "$kw_n" in ''|*[!0-9]*) ;; *) kw_sparks=$((kw_sparks + kw_n)) ;; esac; done < "$SNAP/sparks.moves"; fi
+kw_hearth=none; [ -e "$SNAP/hearth.amended" ] && kw_hearth=amended
+echo "[office-keep] tick writes: mint ${kw_mint} · sparks ${kw_sparks:-0} landed · hearth ${kw_hearth}" >&2
 # THE PUBLICATION SNAPSHOT, OFF THE LOCK (POS-1166): seconds of checkout that no resident's write waits on any more
 git clone --local --no-checkout --quiet "$TOWN_CLONE" "$SNAP/town" \
   && git -C "$SNAP/town" checkout --quiet -B main "$(cat "$SNAP/published.head")" \

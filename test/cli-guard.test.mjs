@@ -259,12 +259,15 @@ const ROSTER = {
   "deploy/keep-history.mjs": { args: [], code: 2, needle: "usage: keep-history.mjs write" },
   // CORE-165: UAT's migration plan; no --db or --release, so it refuses on usage before it runs sudo or psql.
   "deploy/uat/migrate-plan.mjs": { args: [], code: 2, needle: "usage: migrate-plan.mjs --db" },
+  // POS-1330: the UAT detach's backend. Off the UAT box (no marker) its host fence refuses before it reads or connects anything.
+  "tools/uat-detach-household.mjs": { args: [], env: { ...NO_PG, PGHOST: undefined, PGPORT: undefined }, code: 2, needle: "REFUSED before anything was read" },
   "deploy/welcome-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/invite-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/settle-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "tools/rekey-household.mjs": { args: [], code: 1, needle: "--from <slug> --to <slug> --name" },
   // POS-788: no --handle or --to, so it refuses on usage before it reads the store, a key or a clone.
   "tools/move-resident.mjs": { args: [], code: 2, needle: "--handle <handle> --to <household> are required" },
+  "tools/move-housemate.mjs": { args: [], code: 2, needle: "--handle <handle> --from <household> --to <household> are required" },
   // POS-1259: bare, it asks for --dry-run or --apply before it reads the store, the clone or GitHub
   "tools/bind-household-account.mjs": { args: [], code: 2, needle: "pass exactly one of --dry-run or --apply" },
   "tools/repair-dreaming-household.mjs": { args: ["--bogus"], code: 2, needle: "no arguments but --dry-run" },

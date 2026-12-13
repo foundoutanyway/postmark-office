@@ -34,7 +34,7 @@ for (const [k, v] of Object.entries(ENV)) setEnv(k, v);
 
 const { worldApex, APEX_TOOL, APEX_DESCRIPTION, fieldsFor } = await import("../src/world-apex.mjs");
 const { __setPoolForTest } = await import("../src/world2-acts.mjs");
-const { toolList } = await import("../src/mcp.mjs");
+const { toolList, TOOLS: MCP_TOOLS } = await import("../src/mcp.mjs");
 const { ONE_LINERS, namedFields, shapeRead, readShape, simplifyRing, describeAt, oneLine, paceKmH } = await import("../src/world-read-shape.mjs");
 const { TOOLS } = await import("../src/mcp.mjs");
 const { departurePace } = await import("../src/world-classes.mjs");
@@ -538,8 +538,12 @@ test("POS-745 F2: the bounce's readable_here lists the v2 blocks, and each liste
 });
 
 test("POS-745 F3: world_note names the read that gives the note back, and that read answers", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
-  const note = toolList().find((t) => t.name === "world_note");
-  assert.ok(note, "world_note is listed");
+  // POS-1377: world_note is DELISTED (the apex writes it: world { do: "note-to-self" }) but still DEFINED and callable, so its description is read
+  // from the definition, which is what a direct caller sees; membership in the roster is a different question from being listed.
+  assert.ok(!toolList().some((t) => t.name === "world_note"), "world_note is no longer listed");
+  const note = MCP_TOOLS.find((t) => t.name === "world_note");
+  assert.ok(note, "world_note is still defined");
+  assert.match(note.description, /world \{ do: "note-to-self", handle: "<own-resident>", args: \{ body: "…" \} \}/, "and names the apex write that replaces it");
   assert.doesNotMatch(note.description, /world_orient/, "no tool by that name is listed");
   const m = /world \{ read: "([a-z-]+)" \}/.exec(note.description);
   assert.ok(m, "it names a world read: " + note.description.slice(0, 300));

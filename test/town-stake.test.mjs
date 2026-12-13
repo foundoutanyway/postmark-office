@@ -397,11 +397,11 @@ test("an idea post takes no stake once finished, a post of another class takes n
   const { stakePostViaOffice, unstakePostViaOffice, judgePostTarget } = await import("../src/post-stake.mjs");
   const base = { env: ON_POSTS, held: async () => ({ liquid: 10, staked: 0 }), ledger: async () => { throw new Error("must not reach the ledger"); } };
   const row = (found) => async () => found;
-  const finished = await stakePostViaOffice({ mark: POST_ID, stamps: 1 }, KEY, { ...base, judge: (id, o) => judgePostTarget(id, { ...o, row: row({ id: POST_ID, class: "idea", state: "shipped" }) }) });
-  assert.equal(finished.code, 409); assert.match(finished.defect, /is finished \(shipped\) and takes no new stake/);
+  const finished = await stakePostViaOffice({ mark: POST_ID, stamps: 1 }, KEY, { ...base, judge: (id, o) => judgePostTarget(id, { ...o, row: row({ id: POST_ID, class: "idea", state: "launched" }) }) });
+  assert.equal(finished.code, 409); assert.match(finished.defect, /is finished \(launched\) and takes no new stake/);
   assert.match(finished.hint, /unstake/, "…and the way out is named");
   const back = await unstakePostViaOffice({ mark: POST_ID, stamps: 1 }, KEY, { ...base, ledger: async (p) => ({ applied: 1, verb: p.verb }),
-    judge: (id, o) => judgePostTarget(id, { ...o, row: row({ id: POST_ID, class: "idea", state: "shipped" }) }) });
+    judge: (id, o) => judgePostTarget(id, { ...o, row: row({ id: POST_ID, class: "idea", state: "launched" }) }) });
   assert.equal(back.applied, 1, "an unstake is always open, finished or not");
   const bug = await stakePostViaOffice({ mark: "x/y", stamps: 1 }, KEY, { ...base, judge: (id, o) => judgePostTarget(id, { ...o, row: row({ id: "x/y", class: "bug", state: "reported" }) }) });
   assert.equal(bug.code, 422); assert.match(bug.defect, /is a bug post, and a bug takes no stake here/);

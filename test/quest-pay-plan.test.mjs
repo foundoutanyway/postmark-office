@@ -627,6 +627,29 @@ test("hearth: two corrections after the merge: the second is the correcting comm
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// POS-1327: the keeping tick reads the entries' history on every tick, off the town lock (deploy/hearth-joins.mjs § 3). A git that
+// does not answer is killed when its read's time is up, and the read fails BY NAME: never an empty history, never a wait without end.
+test("hearth: a git read that does not answer in time is killed and fails by name, never read as an empty history", { skip: process.platform === "win32" && "a POSIX shell stands in for git here" }, () => {
+  const { dir } = hearthTown();
+  const fake = tempDir("quest-pay-slow-git-");
+  const was = process.env.PATH;
+  try {
+    writeFileSync(join(fake, "git"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    process.env.PATH = `${fake}:${was}`;
+    const t0 = Date.now();
+    assert.throws(() => hearthEntries(dir, HSOURCE, { timeoutMs: 300 }), /^Error: git ls-tree did not answer within 300 ms \(a read: nothing was written\)$/);
+    assert.ok(Date.now() - t0 < 4000, `killed at its deadline, not waited out (${Date.now() - t0} ms)`);
+  } finally {
+    process.env.PATH = was;
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fake, { recursive: true, force: true });
+  }
+  // and with a git that answers, the same read is whole (the deadline is the only change)
+  const again = hearthTown();
+  try { assert.ok(hearthEntries(again.dir, HSOURCE, { timeoutMs: 30_000 }).length > 0); }
+  finally { rmSync(again.dir, { recursive: true, force: true }); }
+});
+
 test("hearth: --accept-author is the Hearth quest's, one entry per flag, never with --reject on the same entry", async () => {
   const out = [];
   const opts = { log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} };

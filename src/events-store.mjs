@@ -678,7 +678,7 @@ export async function closeAtTown(fields, key, { now = Date.now(), env = process
   if (cls === BALLOT_CLASS) return (await ballotPen()).ballotAtTown("close", fields, key, { now });
   if (cls === BUG_CLASS) throw BUG_NO_CLOSE(id);
   if (cls === IDEA_CLASS) throw refuse(422, `"${id}" is an idea, and an idea is not closed`,
-    "it finishes by advance: town { do: \"advance\", args: { post, to: \"shipped\" | \"declined\" | \"duplicate\" } }, by the town's hands");
+    "it finishes by advance: town { do: \"advance\", args: { post, to: \"launched\" | \"declined\" | \"duplicate\" } }, by the town's hands");
   const handle = standpointHandle(fields, key);
   return closeOrReturn(handle, id, { now, env, door: "town" });
 }

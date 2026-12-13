@@ -43,9 +43,10 @@
 // Without --verified-head the pass asks the predicate itself, as before (a hand run).
 //
 // Exit: 0 every due event completed or held; 1 a completion was refused (non-fatal, the tick goes on); 2 usage; 3 a dirty ledger;
-// 4 a red ledger; 5 a staked completion waits for a verdict on this head (every other due row was still taken).
+// 4 a red ledger; 5 a staked completion waits for a verdict on this head, or (with --plan) a completion waits for a preparation that
+// stands (every other due row was still taken). --prepare: 0 every due event prepared or kept, 1 one could not be (it waits).
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -81,6 +82,12 @@ export async function completionEdges(world, createHearingWindow) {
 
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; }
 
+/** `--progress <file>`: how many completions this pass made (staked and free), for the tick's rounds to tell progress from idling. */
+function writeProgress(argv, n) {
+  const file = arg(argv, "--progress");
+  if (file) try { writeFileSync(file, `${n}\n`); } catch { /* the rounds read a missing count as none */ }
+}
+
 /**
  * The keep tick's verdict as completeEvent asks it, under the lock (POS-1166): "red" as handed; "verified" only while the clone's
  * HEAD is the handed commit and nothing tracked differs from it (the whole town view the verdict read); else "unverified".
@@ -97,21 +104,26 @@ export function arrivalOf(verifiedHead, { gitBin = "git" } = {}) {
   };
 }
 
-export async function main(argv = process.argv.slice(2), env = process.env) {
-  const town = arg(argv, "--town");
-  const keyPath = arg(argv, "--key");
-  const dry = argv.includes("--dry-run");
-  if (!town || (!keyPath && !dry)) {
-    console.error("usage: node deploy/event-sparks-pass.mjs --town <clone> --key <pem> [--world <clone>] [--registry <file>] [--drafts-from <UTC instant>] | --town <clone> --dry-run [--drafts-from <UTC instant>]");
-    return 2;
-  }
-  if (!existsSync(join(town, "WHITE_PAGES", "stamp-ledger.md"))) { console.error(`no stamp ledger under ${town}`); return 2; }
-  const dirty = execFileSync("git", ["-C", town, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8" }).trim();
-  if (dirty) {
-    console.error("[event-sparks] the stamp ledger holds lines nobody committed — no completion runs on a ledger it could not put back; the next tick asks again");
-    return 3;
-  }
-  // a cutoff that does not read as one UTC instant admits no free event, and the pass says so (exit 1); staked events go on
+// ── PREPARED OFF THE LOCK, APPLIED UNDER IT (POS-1327; Darko 2026-12-03, "Week 50 train, Rivet sizes it today"; Rivet 15:43Z) ──
+//
+// The keeping tick runs `--prepare <plan>` OFF the town lock: the due events, the World's settlements (all recorded, as above) and,
+// for each due event, its whole evidence and declarations (src/event-sparks.mjs § prepareCompletion), fenced in the snapshot they were
+// read in; a plan already in the file whose event row and fenced reads still stand is kept as it is, not read again. No key, no write.
+// Then, under the lock, the ordinary pass with `--plan <plan>`: the World's identity is checked once (its settlement refs, the blessed
+// provider's, by digest: src/keep-preparation.mjs § worldIdentity), and each due event is completed from its own preparation only
+// while that still stands (§ preparedStale). An event with no preparation, or one that went stale, WAITS (exit 5), nothing written,
+// and the tick prepares again off the lock; nothing is ever prepared under the lock, and no settlement is read there.
+export const PLAN_KIND = "event-sparks-plan";
+
+/** The due events at `now`: the store's rows, as every caller reads them. */
+async function dueRows(now, draftsFrom, env) {
+  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { rowOf } = await import("../src/events-store.mjs");
+  return (await officeRead((q) => q.query(DUE_EVENTS_SQL, [new Date(now).toISOString(), draftsFrom == null ? null : new Date(draftsFrom).toISOString()]), { env })).rows.map(rowOf);
+}
+
+/** The cutoff the configured --drafts-from names, saying so when it is unset or does not read: `{ draftsFrom, misconfigured }`. */
+function cutoffFrom(argv) {
   let draftsFrom = draftsCutoffOf(arg(argv, "--drafts-from"));
   let misconfigured = false;
   if (draftsFrom?.invalid !== undefined) {
@@ -121,10 +133,66 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // unset is UNCONFIGURED, not "no free event qualifies": say so every run, so a quiet log is never read as an empty cohort
   if (draftsFrom == null && !misconfigured)
     console.error("[event-sparks] free events' drafts are UNCONFIGURED (no --drafts-from / EVENT_DRAFTS_FROM): every free event is held, not found ineligible — the cutoff is set once at deploy (POS-1035/e)");
-  const { officeRead } = await import("../src/world2-pen.mjs");
-  const { rowOf } = await import("../src/events-store.mjs");
+  return { draftsFrom, misconfigured };
+}
+
+/** `--prepare <plan>`: read-only, no key. Exit 0 every due event prepared (or none due); 1 one could not be (named; it waits). */
+export async function prepareMain(argv = process.argv.slice(2), env = process.env) {
+  const file = arg(argv, "--prepare");
+  const world = arg(argv, "--world") ?? env.WORLD_CLONE ?? resolve(HERE, "..", "world-clone");
+  const prep = await import("../src/keep-preparation.mjs");
+  const { prepareCompletion, preparedStale } = await import("../src/event-sparks.mjs");
+  const { draftsFrom } = cutoffFrom(argv);
   const now = Date.now();
-  const due = (await officeRead((q) => q.query(DUE_EVENTS_SQL, [new Date(now).toISOString(), draftsFrom == null ? null : new Date(draftsFrom).toISOString()]), { env })).rows.map(rowOf);
+  const due = await dueRows(now, draftsFrom, env);
+  const worldId = prep.worldIdentity(world);
+  let was = null;
+  try { was = prep.readPlanFile(file, PLAN_KIND); } catch { /* no plan yet, or one that does not read: everything is prepared */ }
+  if (was?.world !== worldId) was = null;   // another World since: nothing it read stands
+  const entries = {};
+  const count = { due: due.length, prepared: 0, kept: 0, failed: 0 };
+  const done = () => {
+    prep.writePlanFile(file, { v: 1, kind: PLAN_KIND, at: new Date(now).toISOString(), world: worldId, entries });
+    console.log(JSON.stringify({ prepared: count.prepared, kept: count.kept, failed: count.failed, due: count.due }));
+    return count.failed ? 1 : 0;
+  };
+  if (!due.length) return done();   // a quiet tick reads no settlement
+  const { createHearingWindow } = await import("../src/hearing-window.mjs");
+  const edges = await completionEdges(world, createHearingWindow);
+  for (const row of due) {
+    const old = was?.entries?.[row.id];
+    try {
+      if (old && !(await preparedStale(row, old, { env }))) { entries[row.id] = old; count.kept += 1; continue; }
+      entries[row.id] = await prepareCompletion(row, { now, edges, env });
+      count.prepared += 1;
+    } catch (e) {
+      count.failed += 1;
+      console.error(`[event-sparks] ${row.id} could not be prepared (${String(e?.defect ?? e?.message ?? e).split("\n")[0]}): it waits, nothing written`);
+    }
+  }
+  return done();
+}
+
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  if (arg(argv, "--prepare") != null) return prepareMain(argv, env);
+  const town = arg(argv, "--town");
+  const keyPath = arg(argv, "--key");
+  const dry = argv.includes("--dry-run");
+  if (!town || (!keyPath && !dry)) {
+    console.error("usage: node deploy/event-sparks-pass.mjs --town <clone> --key <pem> [--world <clone>] [--registry <file>] [--drafts-from <UTC instant>] [--plan <plan>] [--progress <file>] | --town <clone> --dry-run [--drafts-from <UTC instant>]\n"
+      + "       node deploy/event-sparks-pass.mjs --prepare <plan> [--world <clone>] [--drafts-from <UTC instant>]   (the keeping tick, off the lock: reads, writes only the plan)");
+    return 2;
+  }
+  if (!existsSync(join(town, "WHITE_PAGES", "stamp-ledger.md"))) { console.error(`no stamp ledger under ${town}`); return 2; }
+  const dirty = execFileSync("git", ["-C", town, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8" }).trim();
+  if (dirty) {
+    console.error("[event-sparks] the stamp ledger holds lines nobody committed — no completion runs on a ledger it could not put back; the next tick asks again");
+    return 3;
+  }
+  // a cutoff that does not read as one UTC instant admits no free event, and the pass says so (exit 1); staked events go on
+  const { draftsFrom, misconfigured } = cutoffFrom(argv);
+  const now = Date.now();
+  const due = await dueRows(now, draftsFrom, env);
   if (dry) { for (const r of due) console.log(JSON.stringify({ event: r.id, due: true, ends: r.ends, ...(r.fields?.stake ? {} : { free: true }) })); return misconfigured ? 1 : 0; }
   if (!due.length) return misconfigured ? 1 : 0;
   const registry = arg(argv, "--registry");
@@ -132,29 +200,47 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const { completeEvent } = await import("../src/event-sparks.mjs");
   const { penTransaction } = await import("../src/write.mjs");
   const { townDay } = await import("../src/votes.mjs");
-  const { createHearingWindow } = await import("../src/hearing-window.mjs");
   const world = arg(argv, "--world") ?? env.WORLD_CLONE ?? resolve(HERE, "..", "world-clone");
-  const edges = await completionEdges(world, createHearingWindow);
+  // POS-1327: the keeping tick hands its plan; then no settlement is read here, and an event the plan does not stand for waits
+  const planFile = arg(argv, "--plan");
+  let plan = null;
+  if (planFile != null) {
+    const prep = await import("../src/keep-preparation.mjs");
+    try {
+      plan = prep.readPlanFile(planFile, PLAN_KIND);
+      if (plan.world !== prep.worldIdentity(world)) { console.error("[event-sparks] the World's settlements or blessed provider moved since the plan was prepared: every due event waits for a new one"); plan = null; }
+    } catch (e) { console.error(`[event-sparks] the plan does not read (${String(e?.message ?? e).split("\n")[0]}): every due event waits for a new one`); plan = null; }
+  }
+  const edges = planFile == null ? await completionEdges(world, (await import("../src/hearing-window.mjs")).createHearingWindow) : [];
   const keyPem = readFileSync(keyPath, "utf8");
   const verifiedHead = arg(argv, "--verified-head");
   const arrival = verifiedHead == null ? null : arrivalOf(verifiedHead);
   let refused = 0;
   let waited = 0;
+  let unprepared = 0;
+  let completed = 0;
   for (const row of due) {
-    const out = await penTransaction(town, () => completeEvent(row, { clone: town, keyPem, env, now, date: townDay(), edges, registry, draftsFrom, arrival }));
+    const preparation = planFile == null ? undefined : (plan?.entries?.[row.id] ?? null);
+    const out = await penTransaction(town, () => completeEvent(row, { clone: town, keyPem, env, now, date: townDay(), edges, registry, draftsFrom, arrival, preparation }));
     // a free event's drafts are its host's private ones: the tick's log names none of them
     console.log(JSON.stringify(out?.free ? { event: out.event, completed: out.completed, free: true, act_id: out.act_id } : out));
+    if (out?.completed) completed += 1;
     if (out?.error?.reason === "ledger-red") {
       console.error(`[event-sparks] the stamp ledger is red — ${due.length} due event(s) wait; no completion signs onto it`);
+      writeProgress(argv, completed);
       return 4;
     }
     // POS-1166: a staked completion that meets a head nobody verified waits, and the pass goes on: every free event, every
     // held or refused row is still taken this pass. The keep tick verifies the new head off the lock and asks again (exit 5).
     if (out?.error?.reason === "unverified-head") { waited += 1; continue; }
+    // POS-1327: an event with no preparation, or one that went stale, waits the same way, and the tick prepares it again off the lock
+    if (out?.error?.reason === "stale-preparation") { unprepared += 1; continue; }
     if (out?.error) refused += 1;
   }
-  if (waited) {
-    console.error(`[event-sparks] ${waited} staked completion(s) wait for a verified head — the town clone is no longer the commit the keep tick verified (a completion this pass landed moves it); the tick verifies the new head off the lock and asks again`);
+  writeProgress(argv, completed);
+  if (waited || unprepared) {
+    if (waited) console.error(`[event-sparks] ${waited} staked completion(s) wait for a verified head — the town clone is no longer the commit the keep tick verified (a completion this pass landed moves it); the tick verifies the new head off the lock and asks again`);
+    if (unprepared) console.error(`[event-sparks] ${unprepared} completion(s) wait for a preparation that stands — none was made, or what it was read from moved; the tick prepares again off the lock and asks again`);
     return 5;
   }
   return refused || misconfigured ? 1 : 0;

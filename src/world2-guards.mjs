@@ -424,11 +424,16 @@ export async function guardedDraftsForKey(repo, key) {
 export async function guardedAttachments({ until = null } = {}) {
   // No sqlite arm (POS-269): the hold door refuses off the hold lane before it
   // asks, and dynamic.db's attachments table is retired with the file.
-  return refusing("holder", async () =>
-    reading(async (client) => {
-      const { rows } = await port.pgAttachmentsFor(client, { until });
-      return rows;
-    }));
+  //
+  // POS-1362: THE ROWS ARE READ UNDER THE PEN'S CONNECTION AND WORKED ON AFTER IT IS HOME. This used to hydrate the whole holding
+  // record (`pgAttachmentsFor`: the era mapping, the strict refusals, the order check, a pass per holding act the town has ever
+  // recorded) inside the callback, so the pen's READ ONLY transaction sat idle between its one SELECT and its COMMIT for as long as the
+  // thread worked, or waited for its turn. `storeAttachmentRows` below was split the same way in POS-1098, for the same sentence. The
+  // refusal stays the guard's: a strict throw out of the hydration is still wrapped by `refusing`, only no longer under a held lease.
+  return refusing("holder", async () => {
+    const raw = await reading(async (client) => port.pgAttachmentRows(client, {}));
+    return port.attachmentsFromRows(raw, { until }).rows;
+  });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

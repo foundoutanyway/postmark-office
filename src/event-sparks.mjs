@@ -934,11 +934,79 @@ async function freeSparkSlugs(q, by, base, k) {
  * `planLeave` is the mark road's planner (world.mjs § planSparkLeave) and `roomsPlace` the World's one-room place (world.mjs §
  * sparkRoomsPlace, tools/spark.mjs § roomsPlace); a test hands its own of each where the World pin lacks the class.
  */
-export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null, arrival = null }) {
+// ── POS-1327 · PREPARED OFF THE TOWN LOCK, FENCED UNDER IT ───────────────────
+//
+// Darko, 2026-12-03: "Week 50 train, Rivet sizes it today"; Rivet, 15:43Z: the full preparation. A completion's EVIDENCE (its rooms,
+// the presence at its place, its declarations through the World's blessed provider) is read and composed by the keeping tick OFF the
+// town lock (`prepareCompletion`, deploy/event-sparks-pass.mjs --prepare), and the completion under the lock uses it only while every
+// input still stands (`preparedStale`: the event's own row by digest, and every store read it was made from, fingerprinted by
+// Postgres in the snapshot it was read in, and again now; the World's identity is the pass's to hold, once per apply). A preparation
+// that moved, or that never was, is never read again here, never guessed and never completed from: the completion WAITS
+// (`stale-preparation`), nothing written, and the tick prepares it again off the lock. Everything after the evidence (the ledger, the
+// ids, the mark road's own leave, the signatures, the one transaction, the freeze of its rooms) is the completion's own, under the
+// lock, exactly as before. A preparation holds no key and asks the store for nothing it could write.
+
+/** The anchor rows an evidence names, the same columns ANCHOR_MARKS_SQL reads (the fence's narrowing, above). */
+export const NAMED_ANCHORS_SQL = "SELECT slug, status, geometry, data FROM marks WHERE slug = ANY($1::text[])";
+
+/**
+ * The preparation of one due event: `{ v, kind, event, row, fence, evidence, membership, decl }`. Reads in ONE REPEATABLE READ
+ * snapshot, bounded by Postgres; composes after it; declares through the World's provider when the evidence is whole. Read-only.
+ */
+export async function prepareCompletion(row, { now = Date.now(), edges = [], env = process.env, roomsPlace = undefined } = {}) {
+  const pen = await import("./world2-pen.mjs");
+  const prep = await import("./keep-preparation.mjs");
+  let inputs = null, fence = null;
+  await pen.officeRead(async (client) => {
+    await client.query(prep.SNAPSHOT_SQL);
+    const logged = prep.loggingClient(client);
+    inputs = await eventEvidenceInputs(logged.client, row, { now, edges });
+    // THE ANCHORS, FENCED BY WHAT THE EVIDENCE NAMES: the read takes every mark (talk.ANCHOR_MARKS_SQL), and the composition asks only
+    // `centreOf(slug)` for the anchors its says and presence acts name, each centre from that mark's own row (talk.anchorCentres). So
+    // the fence holds exactly those rows: a named anchor that moves, appears or goes is a different print; a mark elsewhere is not.
+    const named = [...new Set([...(inputs?.sayRows ?? []), ...(inputs?.actRows ?? [])].map((r) => r.at_anchor).filter((a) => a && a !== talk.WORLD_ANCHOR))].sort();
+    const log = logged.log.map((q) => (q.sql === talk.ANCHOR_MARKS_SQL ? { sql: NAMED_ANCHORS_SQL, params: [named] } : q));
+    fence = await prep.printsOf(client, log);
+  }, { env, by: "prepareCompletion", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
+  const collect = {};
+  const evidence = inputs ? composeEventEvidence(inputs, { collect }) : null;
+  const whole = evidence?.complete && evidence.room_history === "complete";
+  let decl = null;
+  // A WORLD PIN STOP is not a preparation failure: no declaration is prepared, and the completion meets the same stop itself under the
+  // lock and refuses by name (503 world-pin-mismatch), exactly as it did before (a failed preparation would only wait, every tick)
+  try { decl = whole ? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) }) : null; }
+  catch (e) { if (!(await import("./world-tool.mjs")).isWorldPinStop(e)) throw e; }
+  return { v: 1, kind: "event-completion-preparation", event: row.id, row: prep.digestOf(row), fence, evidence, membership: collect.membership ?? null, decl };
+}
+
+/** Why `preparation` no longer stands for `row` (words), or null when it does: the row by digest, then every fenced read, now. */
+export async function preparedStale(row, preparation, { env = process.env } = {}) {
+  const prep = await import("./keep-preparation.mjs");
+  if (preparation?.kind !== "event-completion-preparation" || preparation?.v !== 1 || preparation.event !== row?.id) return "it is not this event's preparation";
+  if (preparation.row !== prep.digestOf(row)) return "the event's own record changed since it was prepared";
+  const pen = await import("./world2-pen.mjs");
+  return pen.officeRead(async (client) => { await client.query(prep.SNAPSHOT_SQL); return prep.fenceMoved(client, preparation.fence); },
+    { env, by: "preparedStale", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
+}
+
+const stalePreparation = (why) => ({ error: { code: 409, reason: "stale-preparation", defect: `this completion's preparation no longer stands: ${why}`,
+  hint: "nothing was written; the keeping tick prepares it again off the lock and asks again" } });
+
+/**
+ * The evidence a completion stands on when the keeping tick handed a preparation (POS-1327): the preparation's, fenced,
+ * `{ evidence, collect, decl }`, or `{ stale }`. With none handed (a hand run, the replay, a test) each completion reads it whole.
+ */
+async function preparedEvidence(row, preparation, { env }) {
+  const why = preparation ? await preparedStale(row, preparation, { env }) : "none was made for it";
+  if (why) return { stale: why };
+  return { evidence: preparation.evidence, collect: preparation.membership ? { membership: preparation.membership } : {}, decl: preparation.decl ?? null };
+}
+
+export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null, arrival = null, preparation = undefined }) {
   const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
   try {
     // a free event signs nothing: its sparks are its host's drafts, and the ledger is not its business
-    if (row?.fields && !row.fields.stake) return await completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom });
+    if (row?.fields && !row.fields.stake) return await completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom, preparation });
     if (!row?.fields?.stake || row.fields.stake.returned || row.fields.completed) return held("not a staked, open event");
     if (Date.parse(row.ends) > now) return held("not ended");
     // 0 · NEVER ONTO A RED LEDGER (Rivet 20:11Z): before anything is read for it or signed, the ledger as it stands under the lock
@@ -961,16 +1029,20 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     const { planStampedCommit, landPlannedVia } = await import("./stamp-lines.mjs");
     const { join } = await import("node:path");
 
-    // 1 · the evidence, read whole (no transaction)
-    const collect = {};
-    const evidence = await eventEvidenceReleased(pen, row, { now, edges, collect, env });   // the composition runs after the pen is released (POS-1203)
+    // 1 · the evidence: prepared off the lock and fenced here (POS-1327), or read whole (no transaction)
+    const read = {};
+    const got = preparation === undefined
+      ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }   // composed after the pen is released (POS-1203)
+      : await preparedEvidence(row, preparation, { env });
+    if (got.stale) return stalePreparation(got.stale);
+    const { evidence, collect } = got;
     if (!evidence?.complete) return held("its window is not over yet");
     if (evidence.room_history !== "complete") return held("its rooms cannot be told (the window opens before the settlements this office has read)", { note: evidence.room_note });
     // POS-1203: the event has ended and its rooms are told: fix them to its own window now, best effort and before anything is signed, so the
     // completion's own timing is what it was (a failure here is the replay's to catch up, never a held completion)
     await freezeEventRooms(row, collect, { env });
     // its sparks: one per room, each on its own frozen frame (at most EVENT_SPARKS_MAX, in start order), or confirmed silence's one
-    const decl = sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
+    const decl = got.decl ?? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
     if (decl.held) return held(decl.held);
     const k = decl.sparks.length;
 
@@ -1075,7 +1147,7 @@ async function worldRoomsPlace(given) {
   return given !== undefined ? given : (await import("./world.mjs")).sparkRoomsPlace();
 }
 
-async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom }) {
+async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom, preparation }) {
   const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
   if (row.fields.completed) return held("already complete");
   if (row.state === "cancelled") return held("cancelled: no spark is made");
@@ -1087,12 +1159,16 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   const pen = await import("./world2-pen.mjs");
   const store = await import("./events-store.mjs");
   const journal = await import("./world-journal.mjs");
-  const collect = {};
-  const evidence = await eventEvidenceReleased(pen, row, { now, edges, collect, env });   // the composition runs after the pen is released (POS-1203)
+  const read = {};   // POS-1327, as completeEvent does
+  const got = preparation === undefined
+    ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }
+    : await preparedEvidence(row, preparation, { env });
+  if (got.stale) return stalePreparation(got.stale);
+  const { evidence, collect } = got;
   if (!evidence?.complete) return held("its window is not over yet");
   if (evidence.room_history !== "complete") return held("its rooms cannot be told (the window opens before the settlements this office has read)", { note: evidence.room_note });
   await freezeEventRooms(row, collect, { env });      // POS-1203, as completeEvent does
-  const decl = sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
+  const decl = got.decl ?? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
   if (decl.held) return held(decl.held);
   const k = decl.sparks.length;
   const by = String(row.author);

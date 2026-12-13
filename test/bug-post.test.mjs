@@ -1659,8 +1659,8 @@ test("16 · the skip's own law: a reason, one stage, the next one, no credit, li
 test("16 · skip and reason are the bug's alone: an idea or an event refuses them by name", async () => {
   setup();
   const IDEAS = { ...process.env, IDEA_POSTS: "1" };   // the idea class, open
-  await refusedWith(advanceAtTown({ post: "errant/a-lantern", class: "idea", skip: "building", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL, env: IDEAS }), 422, /^skip is a bug's/);
-  await refusedWith(advanceAtTown({ post: "errant/a-lantern", class: "idea", to: "building", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL, env: IDEAS }), 422, /^reason is a bug's/);
+  await refusedWith(advanceAtTown({ post: "errant/a-lantern", class: "idea", skip: "testing", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL, env: IDEAS }), 422, /^skip is a bug's/);
+  await refusedWith(advanceAtTown({ post: "errant/a-lantern", class: "idea", to: "testing", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL, env: IDEAS }), 422, /^reason is a bug's/);
   await refusedWith(advanceAtTown({ post: "errant/a-dance", class: "event", skip: "underway", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /^skip is a bug's/);
 });
 

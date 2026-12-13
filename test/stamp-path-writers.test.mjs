@@ -656,6 +656,7 @@ const CENSUS = {
   "src/world-stake-exec.mjs": { lands: "world stakes with landStamped" },
   "tools/bug-stage-plan.mjs": { lands: "a hand-run pass with --land (landLedger, POS-1309); the tick lands its own" },
   "tools/convert-idea-marks.mjs": { lands: "stake carries with landStamped" },
+  "tools/move-housemate.mjs": { lands: "the key line with stampedCommit, the default commit (POS-1309)" },
   "tools/move-resident.mjs": { lands: "the key line with stampedCommit, the default commit (POS-1309)" },
   "tools/post-award-plan.mjs": { lands: "award mints with landStamped" },
   "tools/quest-pay-plan.mjs": { lands: "quest mints with landStamped" },

@@ -153,6 +153,25 @@ test("each room its own spark (Darko 23:10 EST): each room placed by the WORLD's
   assert.equal(S.sparkDeclarations(row, { rooms: [], room_history: "complete", window, present: [] }).sparks.length, 1, "silence needs no helper");
 });
 
+// POS-1598: a picture that came in as the mark's own `image` (the album's door) is the spark's picture when it names none itself.
+test("a spark's picture: its own `picture` first, otherwise the mark's `image`, and with neither no picture — the rest of the view as it was", () => {
+  const row = (data) => ({ slug: "ana/a-moment", owner: "ana", household: "ana-house", body: "a moment", locked_window: 7, data: { kind: "spark", recounting: "r", ...data } });
+  const SRC = "https://media.postmark.town/ana/0123abcd.jpg";
+  const OWN = { src: "/pictures/ana-own.jpg", alt: "two cups on a sill" };
+  assert.equal(S.sparkView(row({ picture: "/pictures/ana.jpg" })).picture, "/pictures/ana.jpg", "an explicit picture, as given");
+  assert.deepEqual(S.sparkView(row({ picture: OWN })).picture, OWN, "the explicit object form, its alt kept");
+  assert.equal(S.sparkView(row({ image: SRC })).picture, SRC, "the mark's image alone is the picture");
+  assert.deepEqual(S.sparkView(row({ picture: OWN, image: SRC })).picture, OWN, "both: the explicit picture wins");
+  for (const none of [{}, { image: null }, { image: "" }, { picture: null }, { picture: "", image: "" }])
+    assert.equal("picture" in S.sparkView(row(none)), false, `neither (${JSON.stringify(none)}): no picture, not an empty one`);
+  assert.equal(S.sparkView(row({ picture: "", image: SRC })).picture, SRC, "an empty picture is none, so the image stands");
+  // the image is carried only as the picture: the view gains no `image` key, and everything else is untouched
+  const a = S.sparkView(row({ image: SRC })), b = S.sparkView(row({}));
+  assert.equal("image" in a, false);
+  const { picture, ...rest } = a;
+  assert.deepEqual(rest, b, "only `picture` differs");
+});
+
 test("present: the households with a public act at the place in the window — once each, sorted; nothing without a household or a place", () => {
   const rows = [
     { at: new Date(min(5)), household: "rabbit", point: { x: 100, y: 200 } },
@@ -1214,6 +1233,28 @@ test("POS-1204 (the falsifier): an ENDED event with zero rooms still reads its s
   const lost = (await calendarAtOffice({ event: EV }, { now: NOW, env: ENV, settlements: () => [min(6000)] })).event.evidence;
   assert.equal(lost.room_history, "unavailable");
   assert.equal(lost.gallery, null, "rooms that cannot be told: the gallery is unknown, not none");
+});
+
+test("POS-1598: the event gallery carries each standing Spark's picture — its own, or the mark's image alone, the own one winning; none with neither", async () => {
+  await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (1598, now() - interval '3 days', now() - interval '2 days', 'closed') ON CONFLICT DO NOTHING");
+  const mark = (slug, data) => owner.query(
+    `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+     VALUES (gen_random_uuid(), $1, 'spark', $2, $3, $4, $5, box(point(0,0), point(1,1)), 'standing', 1598, $6)`,
+    [slug, slug.split("/")[0], `${slug.split("/")[0]}-house`, `the ${slug}`, JSON.stringify({ at: { x: 0, y: 0 }, extent: { w: 0, h: 0 } }), JSON.stringify(data)]);
+  const EV = "pica/picture-album", SRC = "https://media.postmark.town/ivy/feedc0de.jpg";
+  const base = { kind: "spark", recounting: "r", experienced_at: "2026-12-13T20:00:00.000Z", event: EV };
+  await mark("amia/own-picture", { ...base, picture: "/pictures/amia.jpg" });
+  await mark("ivy/image-alone", { ...base, image: SRC });
+  await mark("jo/both", { ...base, picture: { src: "/pictures/jo.jpg", alt: "a lamp" }, image: SRC });
+  await mark("kit/neither", { ...base });
+  const { gallery } = await S.eventGalleryOf(owner, { room_history: "complete", rooms: [] }, { event: EV });
+  const pics = Object.fromEntries(gallery.sparks.map((s) => [s.id, "picture" in s ? s.picture : "(none)"]));
+  assert.deepEqual(pics, {
+    "amia/own-picture": "/pictures/amia.jpg",
+    "ivy/image-alone": SRC,
+    "jo/both": { src: "/pictures/jo.jpg", alt: "a lamp" },
+    "kit/neither": "(none)",
+  }, "the gallery dropped the mark's image (POS-1598), or let it override an own picture, or invented one");
 });
 
 test("POS-1166 · the pass, handed the keep tick's verdict: a clone that is not the verified commit waits (exit 5), a red verdict refuses (exit 4); nothing signed", async () => {

@@ -53,7 +53,7 @@ The shadow reads' narrowing fields (`world { read: <action>, args: { … } }`; a
 | read | field | what it does |
 |---|---|---|
 | `say` | `text` | refused — a read never performs; speak with do: "say" |
-| `say` | `since` | the `latest` stamp from your previous say-read — you hear only voices newer than it, with the counts, and each list only when it changed (`unchanged` names the ones held back). Milliseconds, and NOT the top-level since_crossing: (a crossing number, which buys `happened`). |
+| `say` | `since` | the `latest` stamp from your previous say-read, in milliseconds, goes in `args.since`; use top-level `since` for the opaque `cursor` from a World read. You hear only voices newer than the cutoff, with the counts and each list only when it changed (`unchanged` names the ones held back). |
 | `say` | `before` | the `older` stamp from your previous say-read — you hear the voices before it, within earshot of where you stand now, back as far as `hearable_since` (the last settlement, or earlier for a room that carried across it). Milliseconds, like since:. |
 | `say` | `nonce` | refused — a read speaks nothing, so a retry key has nothing to guard; pass it on do: "say" with your text |
 | `say` | `rules_read` | refused — a read writes nothing; a visitor acknowledges the town's rules on do: "say" |

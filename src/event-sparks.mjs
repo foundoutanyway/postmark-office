@@ -429,7 +429,9 @@ export async function eventEvidenceReleased(pen, event, { now, edges, collect = 
 // ACCEPTANCE IS THE STORE'S, not a classifier's: a spark is accepted when it stands in `marks` (its claim locked through ordinary
 // acceptance; status 'standing'). A pending, refused or retracted claim is not, and a draft is the household's own. So the gallery
 // and a circle's children are read from standing marks only. CREDIT is the maker — the mark's own `by` (owner) and household; the
-// PICTURE is the spark's own `picture` property, as the maker gave it. Nothing is inferred: a property absent is absent.
+// PICTURE is the spark's own `picture` property, as the maker gave it; with none, the mark's own `image` (the core mark field a
+// picture arrives in through the album's door, POS-1598), carried as it stands; with neither, there is no picture. Nothing else is
+// inferred: a property absent is absent.
 // THE SPINE (WLD-173, Darko 10:46): a spark stands under every circle on its `circle_path`; `on` is the circle it ties to (the
 // path's end), `below` every deeper one. Its own `parent_spark` link is shown as itself and never moves it in the tree.
 
@@ -447,14 +449,15 @@ export const STANDING_SPARKS_SQL ="SELECT slug, owner, household, body, locked_w
 /** One accepted spark as the site reads it: its id, the maker's credit, its words, its place, its time and its own properties. */
 export function sparkView(m) {
   const d = m?.data && typeof m.data === "object" ? m.data : {};
-  const pick = (k) => (d[k] === undefined || d[k] === null || d[k] === "" ? {} : { [k]: d[k] });
+  const has = (k) => !(d[k] === undefined || d[k] === null || d[k] === "");
+  const pick = (k) => (has(k) ? { [k]: d[k] } : {});
   return {
     id: m.slug,
     credit: { by: m.owner ?? d.by ?? null, household: m.household ?? d.household ?? null },
     body: m.body ?? null,
     accepted: true,
     ...(m.locked_window != null ? { accepted_window: Number(m.locked_window) } : {}),
-    ...pick("picture"), ...pick("image_prompt"), ...pick("recounting"),
+    ...(has("picture") ? pick("picture") : has("image") ? { picture: d.image } : {}), ...pick("image_prompt"), ...pick("recounting"),
     ...pick("experienced_at"), ...pick("experienced_until"),
     ...pick(SPARK_ROOM_FIELD), ...pick("event"), ...pick("circle"), ...pick("circle_path"), ...pick("acts"), ...pick("present"),
     ...(d.parent_spark ? { own_link: d.parent_spark } : {}),

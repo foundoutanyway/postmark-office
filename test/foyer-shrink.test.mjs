@@ -331,6 +331,14 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   // And in the lead's FIX at 406c167a: add-resident's `handle` takes declare's one specification, so it gained
   // `/acts/0/fields/handle/{maxLength,minLength}` (its 2–40). Read off the assertion's own diff: those 2 leaves, nothing
   // else; applied here by hand. PSA addition: "add-resident's handle now carries its 2–40 limit in the schema, as declare's does."
+  // ⚑ REGENERATED 2026-11-30 FOR POS-1295 (WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"; Wright: "welcomed on a take or
+  // set-down shows its terms and answerWord records it only when the resident confirms"): the act `declare-stance-on` gained the optional
+  // field `accept`, a gift's confirmation. ADDITIVE and proven so: read off this assertion's own diff, the golden gained exactly
+  // `/acts/10/fields/accept/{type,description,properties/to/type,properties/act/type}` (4 leaves) and removed or retyped none; applied here
+  // by hand, not re-captured. PSA for the release notes: "welcomed on a thing of yours that another household took or set down gives it to
+  // them for good, so it now answers the gift's terms first and gives nothing (recorded: false, gift: { to, act }, terms, to_confirm); the
+  // same call with accept: { to, act } as the terms name it gives it. neutral, opposed and every word on a mark over your ground are
+  // written at once, as before."
   // ⚑ REGENERATED 2026-11-18 FOR POS-1136 (Darko 14:53 EST, "the town declaring opposed to something should remove it, even parcels"; Wright
   // 20:38Z): the act `declare-stance-on` gained the optional field `preview`, the town's no-write preview (as: "town", one mark). ADDITIVE and
   // proven so: the golden gained exactly `/acts/10/fields/preview/{type,description}` (2 leaves) and removed or retyped none, by hand, not
@@ -1366,6 +1374,29 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //
   //   full  28352 -> 28348 (-4) · slim  25913 -> 25909 (-4) · the file 54419 -> 54415 B,
   //   sha256 0f622f7b9827992514486f3619eae93d555e8ef75965c52834cc0add2f638291
+  //
+  // ⚠ AND MOVED BY ONE LEAF, 2026-11-30 (lane POS-1295; WLD-267/a, Darko: "Say it at the door, and confirm"; the golden allowed by
+  // Rivet 21:10Z), NOT RE-CAPTURED: the teaching block (stanceTeach) gained `scope`, which says the response function's quotes and
+  // `after_it_is_published` are a ground edge's law and gives a thing's three words (neutral lends it, welcomed gives it for good,
+  // opposed asks for it back). The full skin carries the teaching block and the slim skin drops it, so exactly one leaf moved:
+  // `full.stances.teach.scope`, added after `from`, in the order the producer answers. Its value was taken from the producer
+  // (doorstepBundle's own full skin), serialised as the capture tool serialises (JSON.stringify, which F7c5c holds), and only that leaf
+  // was applied; the pool tree's world-data drift (the awaiting rows, `ground`, the stakes rows) was NOT absorbed. Checked before
+  // committing: the new file is its own canonical serialisation, equals the previous golden with only that leaf inserted, and its
+  // slim skin is byte-identical. The page grows by the meaning the ruling asked for, said once:
+  //
+  //   full  28418 -> 28840 (+422) · slim  25974 (unchanged) · the file 54409 -> 54831 B,
+  //   sha256 8f2a164040381df6ab25ae755961e6b2c891413efffdbeff9635a366cad88f87
+  //
+  // ⚠ AND THAT LEAF MOVED AGAIN, 2026-12-02 (lane POS-1316; WLD-268, Darko 2026-12-01: "welcoming set-down confers no ownership"), the same
+  // way: one leaf, `full.stances.teach.scope`, whose thing's-words sentence now says a take and a set-down apart (on a take, neutral lends
+  // it, welcomed gives it for good, opposed asks for it back; on a set-down, neutral lends it and opposed asks for it back, and welcomed is
+  // not a word there). Applied by tools-free script (read the golden, assert it is its own canonical serialisation, replace that one leaf by
+  // the producer's own THING_WORDS, assert exactly one leaf moved and none was removed), NOT re-captured, so the pool tree's world-data drift
+  // was not absorbed. The slim skin is untouched:
+  //
+  //   full  28840 -> 28957 (+117) · slim  25974 (unchanged) · the file 54831 -> 54948 B,
+  //   sha256 8ab7e5bf5bd459b1dec83f86f544cfa9fe1dc68440bb3dd66484c04cdee0ad45
   //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:

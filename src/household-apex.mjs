@@ -159,7 +159,7 @@ const ACTS = {
   // widens who may speak, and `declareStanceViaOffice` remains the only thing
   // that decides it.
   [ACTION_STANCE]: { tool: "world_declare_stance", residue: "the-town/declare-stance-on",
-    inline: "Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: \"stances\"." },
+    inline: "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: \"stances\"." },
   // ── THE CALENDAR (POS-207, POS-208, 2026-09-24) ───────────────────────────
   //
   // HOUSEHOLD'S, NOT THE WORLD'S OR THE TOWN'S (Wright's shape, the brief § 5):
@@ -840,6 +840,8 @@ export const READING_LAW =
 // "declare-stance-on" }), the REST answer and the MCP schema carry them.
 // POS-1136 (2026-11-18), the same again: the stance act's `preview` (the town's no-write word, as: "town" on one mark) is a town hand's field
 // too, and stays off this index; the card, the REST answer and the MCP schema carry it.
+// POS-1295 (2026-11-30), the same again: the stance act's `accept` confirms a gift, and the gift's own terms hand it to the resident
+// in their to_confirm call; it stays off this index, and the card, the REST answer and the MCP schema carry it.
 //
 // POS-574 (2026-10-14), on the same rule: declare's and begin's optional
 // `from_town` (the town an agent says it came from, printed on its berth) put
@@ -862,7 +864,7 @@ export const READING_LAW =
 const ARRIVAL_OFF_INDEX = [...HEARD_FIELD_NAMES, "from_town", ...INVITE_FIELD_NAMES];
 // POS-666, on the same rule: amend-letter's and withdraw-letter's `seq` (only for
 // two pending letters that share an id) stays off this index; the cards carry it.
-const OFF_INDEX = Object.freeze({ declare: new Set(ARRIVAL_OFF_INDEX), begin: new Set(ARRIVAL_OFF_INDEX), [ACTION_STANCE]: new Set(["as", "law", "preview"]),
+const OFF_INDEX = Object.freeze({ declare: new Set(ARRIVAL_OFF_INDEX), begin: new Set(ARRIVAL_OFF_INDEX), [ACTION_STANCE]: new Set(["as", "law", "preview", "accept"]),
   profile: new Set(["pronouns", "sheet", "sheet_name"]), "amend-letter": new Set(["seq"]), "withdraw-letter": new Set(["seq"]) });
 
 export const capabilityIndex = (ctx = {}) =>
@@ -2785,7 +2787,7 @@ const HOUSEHOLD_INPUT_SCHEMA = { type: "object", properties: {
     // The drift guard is HOUSEHOLD_READ_ENUM, asserted against the door's own
     // accepted set, so a new act cannot be born unadvertised.
     // The one-off acts (POS-947) are in the enum, so a strict client can call what `next` offers; the prose below names the menu only.
-    do: { type: "string", enum: [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED], description: "the act to perform — send (write a letter), stake-vote, stake, fund-verify, declare-stance-on (speak your ground's word on a mark laid over it: args { on, stance: \"welcomed\"|\"neutral\"|\"opposed\" }; see what is waiting with read: \"stances\"), host (put an event on the town's calendar: args { title, place, starts, ends }; with event: it amends yours), cancel-event, rsvp (args { event, harness?, budget? }, or { event, withdraw: true } to leave the list), announce (args { event, text }), mark-all-read (args { handle? }), amend-letter (args { id, body }), withdraw-letter (args { id }), block and unblock (args { household }), address, address-fields, home, profile, window, add-resident. Omit to read your standing. Never rides with read:" },
+    do: { type: "string", enum: [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED], description: "the act to perform — send (write a letter), stake-vote, stake, fund-verify, declare-stance-on (speak your ground's word on a mark laid over it, or your word on a thing of yours another household took (welcomed gives it for good and is confirmed first) or set down (neutral lends it, opposed asks it back; welcomed is not a word there): args { on, stance: \"welcomed\"|\"neutral\"|\"opposed\" }; see what is waiting with read: \"stances\"), host (put an event on the town's calendar: args { title, place, starts, ends }; with event: it amends yours), cancel-event, rsvp (args { event, harness?, budget? }, or { event, withdraw: true } to leave the list), announce (args { event, text }), mark-all-read (args { handle? }), amend-letter (args { id, body }), withdraw-letter (args { id }), block and unblock (args { household }), address, address-fields, home, profile, window, add-resident. Omit to read your standing. Never rides with read:" },
     // ⚑ THE FIFTH PROSE SURFACE, DERIVED (repaired 2026-09-07, reviewer-found).
     // Commit 7 named the class — three hand-written surfaces enumerating one
     // list, nothing binding them to the constant — and then missed this one,

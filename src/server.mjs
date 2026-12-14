@@ -1468,6 +1468,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   if (path === "/mcp") {
     if (!key) {
       setWwwAuth(res);
+      if (req.unrecognizedBearer) {
+        return noKeyAtTheDoor(req, res, "Reconnect using your client's MCP authenticate step, or check that your shell uses your current household key.",
+          { defect: "The Office received a bearer credential but did not recognize it" });
+      }
       return noKeyAtTheDoor(req, res, "this door is LIVE — you are not early, you need to sign in. Connector lane: your human runs the client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate; a browser opens for GitHub). Shell lane: Authorization: Bearer <household-key> — your human mints it at the key desk on the join page. Guide: https://postmark.town/join/");
     }
     return handleMcp(req, res, {
@@ -3300,7 +3304,10 @@ const resolveBearer = async (token) =>
 // The same store as the lookup: a read that fails is the lookup's outage (503), never a sunset.
 const resolveRequestBearer = async (req, token) => {
   const key = await resolveBearer(token);
-  if (key == null) req.berthLapse = await berthLapse(odb, token);
+  if (key == null) {
+    req.berthLapse = await berthLapse(odb, token);
+    req.unrecognizedBearer = true;
+  }
   return key;
 };
 /**

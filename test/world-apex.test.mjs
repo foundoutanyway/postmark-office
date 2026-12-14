@@ -1941,14 +1941,24 @@ test("POS-632 · since: takes the cursor; a string that is not one is refused by
   assert.equal(ok.renamed, undefined, "the cursor is the new word: no pointer");
 });
 
-test("POS-632 W3, POS-687 · the say room's millisecond since still answers, with a renamed row and no end date; a top-level cursor carries its clock", async () => {
+test("#5398 · say keeps its numeric cutoff and accepts a World cursor without a misleading rename", async () => {
   on();
-  const old = await worldApex({ read: "say", args: { since: 1 } }, KEY_ALPHA);
-  assert.ok(!old.error, JSON.stringify(old).slice(0, 300));
-  assert.deepEqual(old.renamed?.map((r) => [r.field, r.answers_until]), [["args.since (milliseconds)", null]]);
-  const cur = await worldApex({ read: "say", since: "c1.250.1.5" }, KEY_ALPHA);
-  assert.ok(!cur.error, JSON.stringify(cur).slice(0, 300));
-  assert.equal(cur.renamed, undefined);
+  const listen = (args = {}) => worldApex({ read: "say", ...args }, KEY_ALPHA);
+  let room = await listen();
+  if (!room.heard?.voices?.length) {
+    await worldApex({ do: "say", args: { text: "a voice for the cutoff test" } }, KEY_ALPHA);
+    room = await listen();
+  }
+  assert.ok(room.heard?.voices?.length, "the fixture must hold a voice");
+  const latest = room.heard.latest;
+  assert.ok(Number.isFinite(latest));
+  const cutoff = await listen({ args: { since: latest } });
+  assert.deepEqual(cutoff.heard.voices, []);
+  assert.equal(cutoff.renamed, undefined);
+  const worldCursor = `c1.250.${latest}.5`;
+  assert.deepEqual((await listen({ since: worldCursor })).heard.voices, []);
+  const both = await listen({ since: worldCursor, args: { since: 1 } });
+  assert.ok(both.heard.voices.length, "the explicit room cutoff takes precedence");
   assert.equal((await worldApex({ read: "say", since: "nope" }, KEY_ALPHA)).code, 422);
 });
 

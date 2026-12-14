@@ -74,6 +74,8 @@ import { firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-sna
 import { TOWN_CLONES, leaseEntry, ownedRoot, pruneSoon, touchUsed } from "./cache-lifecycle.mjs"; // POS-989: the town clones prune themselves
 import { extendsFromMarks, isSited, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { groundWelcomes, consentLines, withWelcomes, welcomeInputsKey } from "./ground-welcome.mjs"; // POS-1316: when a ground welcomes a thing
+import { resolveTransfers } from "./transfer-context.mjs"; // POS-1316: a transfer's welcome, proved at its event
 
 const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
 
@@ -237,6 +239,10 @@ export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
     : await foldArgs(null);
   const inputs = {
     fold: engine.fold, args, stakesSource, householdsSource,
+    // the things some ground's own consent map welcomes: a spoken neutral can remove only these (or a transfer's welcome), so it is the only
+    // neutral a World's cache key must carry (src/ground-welcome.mjs § welcomeInputsKey)
+    authoredWelcomed: new Set((args.marks ?? []).flatMap((m) => (m?.consent && typeof m.consent === "object" && !Array.isArray(m.consent)
+      ? Object.entries(m.consent).filter(([, w]) => w === "welcomed").map(([thing]) => thing) : []))),
     // world#146: an engine that knows the town's words exports them. An older
     // one folds `townWords` as nothing, and the answer says so.
     townWordsRead: consent ? consent.TOWN_WORDS instanceof Set : false,
@@ -301,16 +307,34 @@ export function withHolderWords(marks, opposed, { parcels = [], householdOf = (h
  * its inputs: `rows` are the stance rows (world-stance.mjs § stanceRows),
  * `versions` the marks' versions (town-stance.mjs § readVersions).
  */
-export async function vetoesFrom(rows, versions) {
+export async function vetoesFrom(rows, versions, { transfers = null } = {}) {
   const { townWordsOf, TOWN_SPEAKER, AS_TOWN } = await import("./town-stance.mjs");
   const { standingStances } = await import("./world-stance.mjs");
   const townWords = townWordsOf(rows, { versions });
-  const words = standingStances(rows, { versions });
+  const words = standingStances(rows, { versions, detail: true });
   const holderOpposed = words
     .filter((w) => w.stance === "opposed" && !(w.by === TOWN_SPEAKER && w.as === AS_TOWN))
     .map((w) => ({ by: w.by, on: w.on }))
     .sort((a, b) => (a.on === b.on ? (a.by < b.by ? -1 : 1) : a.on < b.on ? -1 : 1));
-  return { townWords, holderOpposed, words };
+  // the ground's welcome reads the same words and the transfers the record proves (src/ground-welcome.mjs, src/transfer-context.mjs). The
+  // transfers are resolved ONCE, by the loader, and carried: no reader folds the hold record a second time to learn them.
+  return { townWords, holderOpposed, words, transfers, versions, welcomesApply: true };
+}
+
+/**
+ * THE RECORD'S HOLD ACTS AND OWNER WORDS as the ownership fold's events, up to `through` (an act id) when given: what a welcome by transfer
+ * is derived from (POS-1316). `acts` are the stance acts already read. A store that cannot answer throws, and the caller says so: a
+ * settlement is never built from a hold record it could not read.
+ */
+export async function ownerEventsOf(p, acts, { through = null } = {}) {
+  const upTo = (r) => through == null || Number(r.seq ?? r.id) <= Number(through);
+  // A TRANSFER NEEDS AN OWNER'S WELCOMED answering a take or set-down: with none among these acts there is no transfer to find, and the
+  // whole hold record is not read for it (POS-1316 F: keep the read honest)
+  if (!acts.filter(upTo).some((a) => a?.payload?.stance === "welcomed" && a?.payload?.answers)) return [];
+  const { pgHoldingRows } = await import("../world2/tools/guard-reads.mjs");
+  const { ownershipEvents } = await import("./ownership.mjs");
+  const holding = await pgHoldingRows(p, {});
+  return ownershipEvents(holding.filter(upTo), acts.filter(upTo));
 }
 
 // ── the settlement's own words: those standing at its seal (POS-362) ────────
@@ -335,18 +359,25 @@ const atMs = (t) => (t instanceof Date ? t.getTime() : Date.parse(String(t ?? ""
  * without its words.
  */
 export async function wordsAtSeal(p, header, { worldRepo } = {}) {
-  if (header?.stance_through == null) return { townWords: new Map(), holderOpposed: [], words: [], through: null, versions: null };
+  if (header?.stance_through == null) return { townWords: new Map(), holderOpposed: [], words: [], transfers: null, welcomesApply: false, through: null, versions: null };
   const { stanceRows } = await import("./world-stance.mjs");
   const { readVersionsAtSeal } = await import("./town-stance.mjs");
   const { rows: acts } = await p.query(STANCE_ACTS_THROUGH_SQL, [header.stance_through]);
   const sealedAt = atMs(header.taken_at);
   const rows = (await stanceRows({ acts, worldClone: worldRepo }))
     .filter((r) => r.register || !(atMs(r.written_at) > sealedAt));
-  const read = await readVersionsAtSeal(rows.map((r) => r.object), {
+  // A SEAL'S WELCOMES ARE ITS RECORDED FOLD SEMANTICS (POS-1316; Wright's settlement, part C). The seal's own stance decision says whether
+  // the World it published was folded with ground welcomes (`welcomes: true`, part of the digest). A seal sealed before that recorded
+  // none, so its World is what it published: no spoken welcome and no transfer reaches it, and it re-derives to the same bytes. The live
+  // read is not a seal and carries no such cutoff (§ vetoesNow).
+  const welcomesApply = stancesOf(header).welcomes === true;
+  // a transfer's welcome is derived from the hold acts and owner words up to the seal, resolved against the World in force at each word
+  const transfers = welcomesApply ? await resolveTransfers(p, await ownerEventsOf(p, acts, { through: header.stance_through })) : null;
+  const read = await readVersionsAtSeal([...rows.map((r) => r.object), ...(transfers ? [...transfers.proved.keys()] : [])], {
     query: async (sql, args) => ({ rows: (await p.query(sql, args)).rows }), at: header.taken_at,
   });
   if (read.unreachable) throw new Error(`the versions at snapshot ${header.id}'s seal could not be read: ${read.unreachable}`);
-  return { ...(await vetoesFrom(rows, read.versions)), through: String(header.stance_through), versions: read.versions };
+  return { ...(await vetoesFrom(rows, read.versions, { transfers })), welcomesApply, through: String(header.stance_through), versions: read.versions };
 }
 
 const opposedTownOf = (words) => [...(words?.townWords ?? new Map())].filter(([, w]) => w === "opposed").map(([id]) => id);
@@ -432,13 +463,18 @@ export function foldWithWords(inputs, words, cleared = null) {
   const v = vetoesOf(words);
   const notApplied = !limitsApply && found.length
     ? { limits_unread: found.map(({ mark, law }) => ({ mark, law })) } : {};
-  if (!v && !rules.length) return { state: base, vetoes: found.length && !limitsApply ? { town: [], holders: [], ...notApplied } : null };
+  const hh = base.households ?? {};
+  // A GROUND'S WELCOME (POS-1316): the spoken words and the transfers' seeds, read against the ground the cleared fold stands each
+  // thing on, written onto that ground's consent map (src/ground-welcome.mjs). Opposition above is the other half of the same wire.
+  // A seal sealed before it recorded welcomes folds without any (`welcomesApply: false`, § wordsAtSeal): what it published, byte for byte.
+  const welcomeLines = words?.welcomesApply === false ? new Map()
+    : consentLines(groundWelcomes({ words: words?.words ?? [], transfers: words?.transfers?.proved ?? null, houseOf: (h) => hh[h] ?? h, versions: words?.versions ?? null }), base);
+  if (!v && !rules.length && !welcomeLines.size) return { state: base, vetoes: found.length && !limitsApply ? { town: [], holders: [], ...notApplied } : null };
   const holders = v?.holders ?? [];
   const townWords = new Map(words?.townWords ?? []);
   for (const r of rules) townWords.set(r.mark, "opposed");
-  const hh = base.households ?? {};
   const state = foldOver(inputs, {
-    marks: withHolderWords(structuredClone(inputs.args.marks), holders, { parcels: base.parcels ?? [], householdOf: (h) => hh[h] ?? h }),
+    marks: withWelcomes(withHolderWords(structuredClone(inputs.args.marks), holders, { parcels: base.parcels ?? [], householdOf: (h) => hh[h] ?? h }), welcomeLines),
     ...(inputs.townWordsRead ? { townWords } : {}),
     ...(inputs.townWordsRead && rules.length ? { townLaws: new Map(rules.map((r) => [r.mark, r.law])) } : {}),
   });
@@ -451,7 +487,11 @@ export function foldWithWords(inputs, words, cleared = null) {
   }
   const town = v?.town ?? [];
   const carriedNot = [...town, ...rules.map((r) => r.mark)];
+  // a World folded with welcomes alone has no veto: its `vetoes` stays what it was, and the welcomes are said beside it
+  const welcomed = [...welcomeLines].flatMap(([ground, lines]) => Object.keys(lines).filter((thing) => lines[thing] === "welcomed").map((thing) => ({ ground, thing }))).sort((a, b) => (a.thing < b.thing ? -1 : 1));
+  if (!v && !rules.length) return { state, vetoes: found.length && !limitsApply ? { town: [], holders: [], ...notApplied } : null, welcomed };
   return {
+    ...(welcomed.length ? { welcomed } : {}),
     state,
     vetoes: {
       town, holders,
@@ -612,8 +652,10 @@ export async function stancesAtSeal(p, { env = process.env, header = { id: null 
   const { stancesCountAt } = await import("./town-stance.mjs");
   const at = number != null ? { number: Number(number), sealed: true } : await settlementNumberAt(p, header);
   const gate = stancesCountAt(at.number, env);
+  // `welcomes: true` is the seal recording what this code folds with: a ground's welcome, spoken or by a proved transfer (POS-1316). It is
+  // part of the digest (world-snapshot.mjs § stancesPart), so a seal sealed without it keeps the identity, and the World, it had.
   return { counted: gate.counts, cutover: gate.cutover == null ? null : `S${gate.cutover}`, settlement_inferred: at.number,
-    how: at.sealed ? "sealed" : at.inferred ? "inferred" : "row" };
+    how: at.sealed ? "sealed" : at.inferred ? "inferred" : "row", welcomes: true };
 }
 
 /**
@@ -641,7 +683,7 @@ export function stancesOf(header) {
   const raw = header?.stances ?? null;
   const s = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (!s) return { counts: false, recorded: null, why: `snapshot ${header?.id ?? "?"} recorded no stance decision at its seal (sealed before 072, or back-filled), so it counts as before the cutover: every mark ratified (R14)` };
-  if (s.counted === true) return { counts: true, recorded: s, why: null };
+  if (s.counted === true) return { counts: true, recorded: s, why: null, welcomes: s.welcomes === true };
   const n = s.settlement_inferred == null ? "this settlement" : `S${s.settlement_inferred}`;
   // An inferred number names the seal's own reading of itself, so it says so:
   // under a lagging ingest it is one low, and a bare "S10" beside S11 reads as a
@@ -655,7 +697,7 @@ export function stancesOf(header) {
 }
 
 /** No words: what a settlement folds with when no stance counts at it (§ stancesOf). */
-export const NO_WORDS = Object.freeze({ townWords: new Map(), holderOpposed: [], words: [], through: null, versions: null });
+export const NO_WORDS = Object.freeze({ townWords: new Map(), holderOpposed: [], words: [], transfers: null, welcomesApply: false, through: null, versions: null });
 
 /**
  * WHICH SETTLEMENT A SNAPSHOT IS, by number: `{ number, inferred }`. A header
@@ -728,9 +770,16 @@ export async function vetoesNow(p, { worldRepo } = {}) {
     const { readVersions } = await import("./town-stance.mjs");
     const { rows: acts } = await p.query(STANCE_ACTS_SQL);
     const rows = await stanceRows({ acts, worldClone: worldRepo });
-    const read = await readVersions(rows.map((r) => r.object), { query: async (sql, args) => ({ rows: (await p.query(sql, args)).rows }) });
+    // THE HOLD RECORD IS A SECOND READ, AND ITS FAILURE IS SAID, NEVER A LOST VETO (POS-1316): the opposed words this read exists for do not
+    // need it, so a hold record that cannot be read leaves the vetoes as they were, takes no welcome from a transfer, and says so in `meta`
+    // The same holds for the transfers' contexts: each is read against the World in force at its word, and a store that cannot answer says so.
+    let transfers = null, welcomeUnread = null;
+    try { transfers = await resolveTransfers(p, await ownerEventsOf(p, acts)); }
+    catch (e) { welcomeUnread = plainReason(e, "record", "the hold record and sealed Worlds a transfer's welcome is read from"); }
+    // the versions of every thing a welcome could be about: the words' marks and each thing a proved transfer is about
+    const read = await readVersions([...rows.map((r) => r.object), ...(transfers ? [...transfers.proved.keys()] : [])], { query: async (sql, args) => ({ rows: (await p.query(sql, args)).rows }) });
     if (read.unreachable) return { unread: read.unreachable };
-    return vetoesFrom(rows, read.versions);
+    return { ...(await vetoesFrom(rows, read.versions, { transfers })), ...(welcomeUnread ? { welcomeUnread } : {}) };
   } catch (e) {
     return { unread: plainReason(e, "record", "the settlement's vetoes") };
   }
@@ -741,6 +790,16 @@ export async function vetoesNow(p, { worldRepo } = {}) {
 // ONE TAXONOMY (POS-361, Darko 2026-10-06; Wright 2026-10-07): the town speaks
 // declare-stance-on's own words. It declares neutral or opposed; its welcomed
 // is adoption and reserved. There is no "ratified" word (R7/R15 superseded).
+
+/**
+ * WHOSE THING A SERVED MARK IS (POS-1316): the household its World stands it in, when that is not its maker's, else null. The fold's own
+ * `declared_household` is the OWNER's for a thing owned apart from its maker, so the label reads it and a household that gave a thing
+ * away still awaits as the holder of the ground it stands on. The town's own marks are never owned apart.
+ */
+export const servedOwnerHouse = (householdOf) => (m) => {
+  const dh = m?.declared_household;
+  return dh && m.by !== "the-town" && dh !== householdOf(m.by) ? dh : null;
+};
 
 /**
  * Every served mark with its labels. PURE. Returns a new array; the marks it is
@@ -761,9 +820,10 @@ export async function vetoesNow(p, { worldRepo } = {}) {
  * `isThing` and `elder` are the same two readers the stance inbox hands
  * `awaitingOf` (postmark#4450): a thing is not ground, and seniority is the
  * first-laid date. Handed in so this stays pure; a caller that passes neither
- * reads as before.
+ * reads as before. `ownerHouse` (POS-1316) is `servedOwnerHouse`: a thing owned apart from its maker awaits its owner's household's
+ * grounds, never its maker's.
  */
-export async function labelMarks(marks, { townWords, cutover = null, versions = null, words = [], householdOf = (h) => h, overlaps, isThing = null, elder = undefined }) {
+export async function labelMarks(marks, { townWords, cutover = null, versions = null, words = [], householdOf = (h) => h, overlaps, isThing = null, elder = undefined, ownerHouse = null }) {
   const { awaitingOf, clearedAtCutover, townSeatOf } = await import("./town-stance.mjs");
   const townSeat = townSeatOf({ cutover, versions });
   const ground = marks.filter((m) => m?.kind !== "class");
@@ -771,7 +831,7 @@ export async function labelMarks(marks, { townWords, cutover = null, versions = 
     if (!m?.id || m.kind === "class") return m;
     if (clearedAtCutover(m, { cutover, versions })) return m;
     const neutral = townWords?.get?.(m.id) === "neutral";
-    const who = awaitingOf(m, { marks: ground, overlaps, words, householdOf, townSeat, isThing, elder }).map((a) => a.who);
+    const who = awaitingOf(m, { marks: ground, overlaps, words, householdOf, townSeat, isThing, elder, ownerHouse }).map((a) => a.who);
     if (!neutral && !who.length) return m;
     return { ...m, ...(neutral ? { town_stance: "neutral" } : {}), ...(who.length ? { awaiting: who } : {}) };
   });
@@ -780,9 +840,49 @@ export async function labelMarks(marks, { townWords, cutover = null, versions = 
 // ── serving ─────────────────────────────────────────────────────────────────
 
 /** The served World's cache key beyond its digest: the words that moved it. */
-export function vetoKey(townWords, holderOpposed) {
+/**
+ * A STANDING TRANSFER IS ITS GROUND HOLDER'S STANDING WELCOME, for the awaiting reads and the labels (POS-1316, Wright's settlement part B).
+ * Each proved live transfer is read as a welcomed word by the giving household on its thing, so the label does not call the household that
+ * gave a thing away "awaiting" a word it has, and does not invite it to clear that list with neutral, which would end the welcome. The
+ * ground holder keeps its right to speak: the door's own eligibility check reads no words (world-stance.mjs), and a later neutral or
+ * opposed still removes the standing, never the gift. PURE; `[]` for a read that carries no welcomes.
+ */
+export function seedWordsOf(words) {
+  if (!words || words.welcomesApply === false) return [];
+  return [...groundWelcomes({ transfers: words.transfers?.proved ?? null, versions: words.versions ?? null }).seeds.values()]
+    .map((s) => ({ on: s.thing, by: s.from, stance: "welcomed", seed: true }));
+}
+
+/**
+ * THE NAMED LIST FOR EXPLICIT REPAIR, as the served `meta.words` says it (Wright's settlement, POS-1316): every transfer the record holds whose
+ * event-time context could not be proved, with its reason, so a reader sees what grants no welcome and why. `{}` for a read that carries no
+ * welcomes (a seal that recorded none) or has none to name. PURE.
+ */
+export function transfersUnproved(words) {
+  if (!words || words.welcomesApply === false || !words.transfers?.unprovable?.length) return {};
+  return { transfers_unproved: words.transfers.unprovable.map((a) => ({ thing: a.thing, word: a.word, live: a.live, why: a.why, detail: a.detail })) };
+}
+
+/** The standing transfers as words, from the newest words read this process holds (§ refreshed), or null before the first read. */
+export function seedWordsNow() {
+  const w = NOW.value?.words;
+  return w ? seedWordsOf(w) : null;
+}
+
+/**
+ * THE CACHE IDENTITY OF A WORDS READ'S WELCOMES for one settlement: "" when nothing welcomes (so the World keeps the key it always had).
+ * The authored-welcome set comes from the settlement's fold inputs when they are held; unknown, every spoken neutral counts.
+ */
+export function welcomeKeyOf(words, header) {
+  if (!words || words.welcomesApply === false) return "";
+  return welcomeInputsKey({ words: words.words ?? [], transfers: words.transfers?.proved ?? null, versions: words.versions ?? null,
+    authored: ARGS.get(header?.digest)?.authoredWelcomed ?? null });
+}
+
+export function vetoKey(townWords, holderOpposed, welcomeKey = "") {
   const town = [...(townWords ?? new Map())].filter(([, w]) => w === "opposed").map(([id]) => id).sort();
-  return createHash("sha256").update(JSON.stringify([town, holderOpposed ?? []])).digest("hex").slice(0, 16);
+  // a World with no welcomes keeps the key it always had; one with them is a different World, so a different key (POS-1316)
+  return createHash("sha256").update(JSON.stringify(welcomeKey ? [town, holderOpposed ?? [], welcomeKey] : [town, holderOpposed ?? []])).digest("hex").slice(0, 16);
 }
 
 const SERVED = new Map();       // `${digest}|${vetoKey | "seal"}` -> state
@@ -919,8 +1019,8 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
   // digest covers the recorded decision) and what --verify re-derives.
   const seal = gate.counts ? await sealWordsOf(p, header, { worldRepo }) : NO_WORDS;
   const applied = !gate.counts ? NO_WORDS : asked ? seal : words;
-  const sealKey = vetoKey(seal.townWords, seal.holderOpposed);
-  const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed);
+  const sealKey = vetoKey(seal.townWords, seal.holderOpposed, welcomeKeyOf(seal, header));
+  const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed, welcomeKeyOf(applied, header));
   const servedKey = `${header.digest}|${!gate.counts ? "uncounted" : asked ? "seal" : vk}`;
   let state = SERVED.get(servedKey) ?? null;
   let built = false;
@@ -1008,6 +1108,11 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
         ...(asked ? { as_of: "the seal", stance_through: seal.through } : { as_of: "now", seal_stance_through: seal.through }),
         counted: gate.counts,
         ...(gate.counts ? {} : { not_counted: `${gate.why}, so no stance is applied to this World` }),
+        // the hold record a transfer's welcome is read from could not be read: said, never read as "no transfer" (POS-1316)
+        ...(applied.welcomeUnread ? { welcomes_unread: `no welcome was read from a transfer: ${applied.welcomeUnread}` } : {}),
+        // THE NAMED LIST FOR EXPLICIT REPAIR (Wright's settlement): a transfer whose event-time context the record cannot prove grants no
+        // welcome, and is said here with its reason, never filled in from today's ground (src/transfer-context.mjs)
+        ...transfersUnproved(applied),
       },
       ...(__vetoes?.town_unread ? { opposed_unread: __vetoes.town_unread } : {}),
       ...(__vetoes?.stance_returns_whole ? { stance_returns_whole: __vetoes.stance_returns_whole } : {}),
@@ -1119,9 +1224,12 @@ async function labelsFor(p, header, world, words, { worldRepo, servedKey, seal =
     });
     const thingOpts = { classOf: markClassOf, extendsOf: extendsFromMarks(world.marks ?? []) };
     const marks = await labelMarks(world.marks ?? [], {
-      townWords: words.townWords, cutover, versions: read.versions, words: words.words,
+      townWords: words.townWords, cutover, versions: read.versions, words: [...(words.words ?? []), ...seedWordsOf(words)],
       householdOf: (h) => hh[h] ?? h, overlaps: await overlapsAt(worldRepo, header.law_sha),
       isThing: (m) => isThingMark(m, thingOpts), elder,
+      // a thing owned apart from its maker awaits its OWNER's household's grounds, not its maker's (POS-1316): the World's own
+      // `declared_household` is the owner's, so a household that gave a thing away still awaits as the ground's holder
+      ownerHouse: servedOwnerHouse((h) => hh[h] ?? h),
     });
     LABELLED.set(key, marks);
     if (LABELLED.size > 6) LABELLED.delete(LABELLED.keys().next().value);

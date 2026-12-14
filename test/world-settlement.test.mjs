@@ -538,11 +538,11 @@ test("THE SEAL'S DECISION: stancesAtSeal reads the settlement this crossing make
   await seed();
   const { stancesAtSeal } = await import("../src/world-settlement.mjs");
   const at = (cutover) => asOffice((p) => stancesAtSeal(p, { env: cutover ? { TOWN_STANCE_CUTOVER: cutover } : {} }));
-  assert.deepEqual(await at("S12"), { counted: true, cutover: "S12", settlement_inferred: 12, how: "inferred" });
-  assert.deepEqual(await at("S13"), { counted: false, cutover: "S13", settlement_inferred: 12, how: "inferred" });
-  assert.deepEqual(await at(null), { counted: false, cutover: null, settlement_inferred: 12, how: "inferred" });
+  assert.deepEqual(await at("S12"), { counted: true, cutover: "S12", settlement_inferred: 12, how: "inferred", welcomes: true });
+  assert.deepEqual(await at("S13"), { counted: false, cutover: "S13", settlement_inferred: 12, how: "inferred", welcomes: true });
+  assert.deepEqual(await at(null), { counted: false, cutover: null, settlement_inferred: 12, how: "inferred", welcomes: true });
   const named = await asOffice((p) => stancesAtSeal(p, { env: { TOWN_STANCE_CUTOVER: "S11" }, header: { id: 2 } }));
-  assert.deepEqual(named, { counted: true, cutover: "S11", settlement_inferred: 11, how: "row" }, "a snapshot a settlement already names reads its row");
+  assert.deepEqual(named, { counted: true, cutover: "S11", settlement_inferred: 11, how: "row", welcomes: true }, "a snapshot a settlement already names reads its row");
 });
 
 test("A LAGGING INGEST IS DECIDED ONCE: S11 sealed while the store's newest was S9 records S10, not counted; S10's and S11's rows arrive, and every re-fold still answers not counted", { skip }, async () => {
@@ -550,7 +550,7 @@ test("A LAGGING INGEST IS DECIDED ONCE: S11 sealed while the store's newest was 
   const { stancesAtSeal } = await import("../src/world-settlement.mjs");
   const lagging = { query: async (sql) => ({ rows: /snapshot_id/.test(sql) ? [] : [{ n: 9 }] }) };
   const decided = await stancesAtSeal(lagging, { env: { TOWN_STANCE_CUTOVER: "S11" } });
-  assert.deepEqual(decided, { counted: false, cutover: "S11", settlement_inferred: 10, how: "inferred" });
+  assert.deepEqual(decided, { counted: false, cutover: "S11", settlement_inferred: 10, how: "inferred", welcomes: true });
   // Sealed with that record; the rows for S10 and S11 are written later by the tick.
   await seed({ cutover: "S11", s11Stances: decided, sealWords: [{ actor: "ann", on: "bo/shed", stance: "opposed" }] });
   // Every re-fold runs on the box as it is now: the cutover set to S11, and S11 a settlements row.
@@ -702,6 +702,6 @@ test("AT THE SEAL THE ROW IS NOT LOOKED FOR (review of #451, F5): no snapshot id
     if (/snapshot_id/.test(sql)) throw Object.assign(new Error("current transaction is aborted"), { code: "25P02" });
     return { rows: [{ n: 41 }] };
   } };
-  assert.deepEqual(await stancesAtSeal(pen, { env: { TOWN_STANCE_CUTOVER: "S42" } }), { counted: true, cutover: "S42", settlement_inferred: 42, how: "inferred" });
+  assert.deepEqual(await stancesAtSeal(pen, { env: { TOWN_STANCE_CUTOVER: "S42" } }), { counted: true, cutover: "S42", settlement_inferred: 42, how: "inferred", welcomes: true });
   assert.equal(asked.length, 1, "only the newest settlement is read");
 });

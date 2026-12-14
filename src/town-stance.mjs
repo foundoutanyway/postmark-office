@@ -488,9 +488,13 @@ export const houseOf = (householdOf, h) => (h === TOWN || h === TOWN_SPEAKER ? T
  * Without this, a large spark beside the Think Tank's cells handed its
  * household a stance on other residents' ideas that never touched its ground.
  */
-export function awaitingOf(mark, { marks = [], overlaps, words = [], householdOf = (h) => h, townSeat = null, isThing = null, elder = before } = {}) {
+export function awaitingOf(mark, { marks = [], overlaps, words = [], householdOf = (h) => h, townSeat = null, isThing = null, elder = before, ownerHouse = null } = {}) {
   if (!mark?.id) return [];
-  const own = houseOf(householdOf, mark.by);
+  // WHOSE THING IT IS NOW (POS-1316): a household never awaits itself, and the household whose thing this is is its current OWNER's, not
+  // its maker's. `ownerHouse(mark)` answers the owner's household key for a thing owned apart from its maker, or null (the maker's).
+  // So a household that gave a thing away awaits, and may speak, as the holder of the ground the thing stands on, while authorship
+  // (the maker's amend and withdraw) stays the maker's and is not read here.
+  const own = ownerHouse?.(mark) ?? houseOf(householdOf, mark.by);
   const spoke = new Set();
   let townSpoke = false;
   for (const w of words) {

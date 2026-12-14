@@ -3459,11 +3459,16 @@ async function apexDo(args, key, ctx = {}) {
     // walk to, because what is wrong is WHOSE ground it is, not which ground.
     // Telling a guest to go find another parcel would be a correct-shaped answer
     // to a question they did not ask.
+    //
+    // POS-1605: the reason is the resolver's own `refused` field — the same one
+    // the read's `not_yours` names as `because`. This line read `mine.because`,
+    // which no refusal ever carries, so a human's say beside their own resident
+    // was answered "undefined" (CrimsonLace, week 52 H6).
     if (!match) {
       const mine = refusedGrants.find((e) => e.action === action);
       if (mine)
         return bounce(403, `"${action}" is granted here, but not to you`,
-          `${mine.because}. This is not a place to walk to — it is a relation, and walking will not change it.`,
+          `${mine.refused}. This is not a place to walk to — it is a relation, and walking will not change it.`,
           { from: mine.from, ground: mine.ground ?? null, actor_kind: kind });
     }
 

@@ -1,0 +1,710 @@
+{
+ "source": "postmark-town/postmark-office, release/2026-w47.23...release/2026-w48 (the w48 ship), read 2026-12-12 through the GitHub API by the POS-1412 lane: every confirmed PR (merged, its merge commit in the range), with its head, base, title and the town issues it names. Bodies are not kept; refs stand for them.",
+ "from": "release/2026-w47.23",
+ "to": "release/2026-w48",
+ "commits": 464,
+ "prs": [
+  {
+   "n": 814,
+   "head": "pos-836-deploy-doc-routers",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-836: correct DEPLOY.md routers",
+   "refs": []
+  },
+  {
+   "n": 1031,
+   "head": "pos-1033-settle-join-hand",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1033: settle-join answers a merged hand-written join truthfully",
+   "refs": []
+  },
+  {
+   "n": 1044,
+   "head": "pos-1035-circles-and-event-sparks",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1035: circles, and the Office's half of events becoming sparks",
+   "refs": []
+  },
+  {
+   "n": 1048,
+   "head": "pos-994/crossing-sandbox",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-994 (A, for w48): the crossing's town tools run in a sandbox, without the ferry's env, key, credential or network",
+   "refs": []
+  },
+  {
+   "n": 1054,
+   "head": "pos-731-withdrawn-outcomes",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-731: a withdrawn mark leaving canon is a crossing outcome",
+   "refs": []
+  },
+  {
+   "n": 1055,
+   "head": "pos-988/collectmode-in-unit",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-988: CollectMode in the seal template's [Unit] section, where systemd reads it",
+   "refs": []
+  },
+  {
+   "n": 1056,
+   "head": "main",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: the w47 hotfixes",
+   "refs": []
+  },
+  {
+   "n": 1058,
+   "head": "main",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: w47.4 search hotfix",
+   "refs": []
+  },
+  {
+   "n": 1060,
+   "head": "pos-1073-public-discovery",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1073: discover, the first bounded discovery slice (literal public text + common correspondents) — carries #896",
+   "refs": []
+  },
+  {
+   "n": 1061,
+   "head": "pos-1075/handler-pin-c2a604c5",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1075: the Linear handler pins move to c2a604c5 (the hint without part N of M)",
+   "refs": []
+  },
+  {
+   "n": 1062,
+   "head": "pos-1070-fold-w48",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: public house companions (w47.5)",
+   "refs": []
+  },
+  {
+   "n": 1063,
+   "head": "pos-975-renamed-identities",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-975: the town falsifier recognises a canonical rename (dylan-android-husband, wesley-seeker)",
+   "refs": []
+  },
+  {
+   "n": 1064,
+   "head": "pos-976-paid-quest-row",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-976: a quest the town has paid reads paid (the signed receipt settles its quest row)",
+   "refs": []
+  },
+  {
+   "n": 1065,
+   "head": "pos-994/town-pins",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-994 /a /b: the office runs only the town code it pinned (a reviewed copy beside the key; a mismatch stops that step by name)",
+   "refs": []
+  },
+  {
+   "n": 1069,
+   "head": "plumb/pos-1041-static-keys-empty-handles",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1041: static-keys-import mints a key with no residents (<key>=<household>:), and the suite pins each gate's refusal [w48]",
+   "refs": []
+  },
+  {
+   "n": 1072,
+   "head": "plumb/pos-885-meep-before-reserved",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-885: a reserved name the meep law also names reads as a meep",
+   "refs": []
+  },
+  {
+   "n": 1074,
+   "head": "plumb/pos-1003-refusal-log",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1003: a refused act leaves a private trace (refused_acts, 098; household { read: refusals }) [w48]",
+   "refs": []
+  },
+  {
+   "n": 1075,
+   "head": "plumb-pos837-tempdir-helper",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-837 (part): 90 Git-backed test files use the temp-dir helper for their scratch folders",
+   "refs": []
+  },
+  {
+   "n": 1076,
+   "head": "pos-958-door-principle",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "CONTRACT: acts are for always-relevant verbs, not one-offs (POS-958)",
+   "refs": []
+  },
+  {
+   "n": 1077,
+   "head": "main",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: w47.6 (POS-1064 read timing)",
+   "refs": []
+  },
+  {
+   "n": 1078,
+   "head": "pos-1035/door-holder-pid",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1035: an owe-open through the town-tool door is held by the door's caller",
+   "refs": []
+  },
+  {
+   "n": 1079,
+   "head": "core-114-door-menu",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "household door: begin, declare, buy-parcel-room offered, not listed (CORE-114)",
+   "refs": []
+  },
+  {
+   "n": 1080,
+   "head": "pos-837-git-scratch-b",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-837: the rest of the Git-backed test files make their scratch folder with the temp-dir helper",
+   "refs": []
+  },
+  {
+   "n": 1082,
+   "head": "pos-1099/usage-count",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1099: the usage count records the shape served, per day",
+   "refs": []
+  },
+  {
+   "n": 1083,
+   "head": "wld-187-spectator-world-at",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "WLD-187: world { at: mark | place | x,y }, the bare v2 read as nobody standing there",
+   "refs": []
+  },
+  {
+   "n": 1084,
+   "head": "pos-733/town-v2",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-733: the town's glance, town { read_shape: \"v2\" }",
+   "refs": []
+  },
+  {
+   "n": 1085,
+   "head": "pos-732/paging",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-732: one paging pattern, first part: posts, household posts, media, and the list-read test",
+   "refs": []
+  },
+  {
+   "n": 1086,
+   "head": "pos-854/ideas-to-posts",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-854: idea posts take stakes; idea marks become their authors' posts (conversion tool, not run)",
+   "refs": []
+  },
+  {
+   "n": 1088,
+   "head": "pos-1094/v2-default-prep",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1094: world and household v2 prep for the default flip",
+   "refs": []
+  },
+  {
+   "n": 1089,
+   "head": "pos-844/feed-filters",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-844: the town feed's household, resident and kind filters",
+   "refs": []
+  },
+  {
+   "n": 1090,
+   "head": "pos-1100/stakes-list",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1100: the household's stakes list, everything the house has stamps behind",
+   "refs": []
+  },
+  {
+   "n": 1091,
+   "head": "pos-1096/maintenance-switch",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1096: a planned-maintenance switch: every door answers 503 at once while a flag file exists",
+   "refs": []
+  },
+  {
+   "n": 1093,
+   "head": "pos-1057/train-copy",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1057: train copy of hotfix #1092 (stance inbox pairs)",
+   "refs": []
+  },
+  {
+   "n": 1099,
+   "head": "pos1087-links",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1087: hard-link unchanged files into each site release (rsync --link-dest)",
+   "refs": []
+  },
+  {
+   "n": 1100,
+   "head": "pos-1057/train-copy-1094",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1057: train copy of hotfix #1094 (the kept stance world, ledger fold and photograph listing)",
+   "refs": []
+  },
+  {
+   "n": 1103,
+   "head": "pos-1057/train-copy-1095-1096",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1057: train copies of hotfixes #1095 and #1096",
+   "refs": []
+  },
+  {
+   "n": 1104,
+   "head": "pos-1084/train-copy",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1084 train copy: the full house read carries holdings and one-pass stance counts (hotfix #1067)",
+   "refs": []
+  },
+  {
+   "n": 1105,
+   "head": "pos1095/store-migrations",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1095 b: the acts passage index (099) and the residents' stored GitHub columns (100)",
+   "refs": []
+  },
+  {
+   "n": 1106,
+   "head": "pos-1086/train-copy",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1086: train copy of hotfix #1098 (doorstep rev, known=) with CONTRACT.md",
+   "refs": []
+  },
+  {
+   "n": 1108,
+   "head": "pos-1086/train-copy-1107",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1107: the doorstep state lives under $ROOT (POS-1086)",
+   "refs": []
+  },
+  {
+   "n": 1111,
+   "head": "pos-1086/train-copy-1110",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1110: the doorstep's town-wide halves once per key, plus segment timing (POS-1086)",
+   "refs": []
+  },
+  {
+   "n": 1114,
+   "head": "pos-1086/train-copy-1112",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1112: the doorstep's town-wide blocks out of the rev, once in global (POS-1086)",
+   "refs": []
+  },
+  {
+   "n": 1116,
+   "head": "pos-1086/train-copy-1115",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1115: POS-1086 review follow-ups (no output change)",
+   "refs": []
+  },
+  {
+   "n": 1117,
+   "head": "core-72/train-copy-1113",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1113: the sentinel reads one meeps record per host (CORE-72)",
+   "refs": []
+  },
+  {
+   "n": 1119,
+   "head": "pos-1110/train-copy-1118",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "Train copy of #1118: world acts carry request timing (POS-1110, measurement only)",
+   "refs": []
+  },
+  {
+   "n": 1120,
+   "head": "fix/pos-975-falsifier-settlement",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1117 (POS-975 fix (a)): the town falsifier compares identities as of the town head",
+   "refs": []
+  },
+  {
+   "n": 1121,
+   "head": "wld-179-withdrawal-wins",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "WLD-179: a maker's withdrawal wins over a same-window hold printout on the docket",
+   "refs": []
+  },
+  {
+   "n": 1123,
+   "head": "train-copy/pos-1081-w48",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1081 (train copy of #1122): the house read's per-resident segments compose after the pen lease",
+   "refs": []
+  },
+  {
+   "n": 1124,
+   "head": "pos-1055-dreaming-household-rekey",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1055: Fen joins The Dreaming; the house reads not given (operator repair)",
+   "refs": []
+  },
+  {
+   "n": 1125,
+   "head": "fix/pos-1121-rehearsal-not-run",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1121: restore rehearsal fails when a check did not run, never PASS",
+   "refs": []
+  },
+  {
+   "n": 1126,
+   "head": "pos-1120-refresh-town-pins",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1120: the w48 office train pins the w48 town train (f391a17e): CORE-108's census-fold closure, POS-985 kept",
+   "refs": []
+  },
+  {
+   "n": 1127,
+   "head": "take-main/office-w48-9be687d1",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main at 9be687d1",
+   "refs": []
+  },
+  {
+   "n": 1129,
+   "head": "pos-1075-handler-pin",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "linear-handler: pin to ad571a8f + the release-tag trigger (POS-1075, STAR-203)",
+   "refs": []
+  },
+  {
+   "n": 1131,
+   "head": "pos-1125-short-visit-counts",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1125: visits per short id in the arrivals read; tiktok on the shared allowlist",
+   "refs": []
+  },
+  {
+   "n": 1132,
+   "head": "pos-940-settlement-window-guards",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-940: a crossing names its window (Window: trailer + closed-window guard), the mint's parity gate before the store, past-due closes pulled to now, sandbox-reset's git as meepo",
+   "refs": []
+  },
+  {
+   "n": 1133,
+   "head": "train-copy/pos-1129-w48",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1129 (train copy of #1130): a keyless doorstep reads its store in 3 pen leases",
+   "refs": []
+  },
+  {
+   "n": 1134,
+   "head": "ci/wld-200-owner-keys",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "suite-lib: known-failures owner may be a POS, WLD, CORE or CON issue (WLD-200)",
+   "refs": []
+  },
+  {
+   "n": 1135,
+   "head": "pos-1131-profile-carry",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1131: the reviewed small human profile (#929), carried with migration 101",
+   "refs": []
+  },
+  {
+   "n": 1136,
+   "head": "wld-200-known-flake-registration",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "WLD-200: register the three observed wld164-flee-read flakes (owner WLD-199)",
+   "refs": []
+  },
+  {
+   "n": 1139,
+   "head": "pos-851-manual-month-close",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-851: the manual monthly close, one reviewed run (plan, then apply)",
+   "refs": []
+  },
+  {
+   "n": 1141,
+   "head": "pos-1136-town-stance-effect",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1136: the town's opposed says the mark leaves at the next settlement, parcels included; town-stance preview",
+   "refs": []
+  },
+  {
+   "n": 1142,
+   "head": "pos-1140-vote-candidate-titles",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1140: the votes reads carry each Hearth candidate's design title",
+   "refs": []
+  },
+  {
+   "n": 1143,
+   "head": "pos-1138-settlement-refunds",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1138: the settlement returns each staker's stamps on a town-removed mark",
+   "refs": []
+  },
+  {
+   "n": 1145,
+   "head": "train-copy/pos-1141-w48",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1141 (train copy): world-scoping and stripe-watch-cli each take their own town lock",
+   "refs": []
+  },
+  {
+   "n": 1146,
+   "head": "take-main/w47.20",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main at release/2026-w47.20 (carries #1138, POS-1133)",
+   "refs": [
+    4577
+   ]
+  },
+  {
+   "n": 1147,
+   "head": "pos-1142-town-return-readers",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1142: the readers name the town's return as the town's act",
+   "refs": []
+  },
+  {
+   "n": 1148,
+   "head": "pos-904-town-day-bluesky",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-904 Part 1: the town's day on Bluesky — one credential-blind publisher for the crossing and the blessed settlement",
+   "refs": []
+  },
+  {
+   "n": 1150,
+   "head": "pos-1145-dev-target-pins",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1145: read-eval seed steps use their target’s own town pins",
+   "refs": []
+  },
+  {
+   "n": 1152,
+   "head": "pos-1143-sited-take",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1143: the take executor refuses a classless sited piece (fixed stays fixed)",
+   "refs": []
+  },
+  {
+   "n": 1153,
+   "head": "take-main/w48-1ab1ac4f",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main at 1ab1ac4f (release/2026-w47.20): ancestry only, no content change",
+   "refs": [
+    4577
+   ]
+  },
+  {
+   "n": 1155,
+   "head": "pos-904-keep-hook",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-904: the keep tick posts the town's day to Bluesky (credential scoped to the publisher's call)",
+   "refs": []
+  },
+  {
+   "n": 1156,
+   "head": "jetto/pos907-witness-deploy-note",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "DEPLOY: the witness records every crossing; its owed queue lives under the office tree (POS-1153)",
+   "refs": []
+  },
+  {
+   "n": 1158,
+   "head": "takes-main-w47.21",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main (release/2026-w47.21: POS-1147)",
+   "refs": []
+  },
+  {
+   "n": 1159,
+   "head": "pos-1154-parcel-withdraw-window",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1154: a same-window withdrawal frees its resident's parcel slot",
+   "refs": []
+  },
+  {
+   "n": 1160,
+   "head": "jetto/pos1088-town-copies",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "tests: the last two copies of town code by name follow the town's imports (POS-1088)",
+   "refs": []
+  },
+  {
+   "n": 1161,
+   "head": "pos-1132-conversation-profile",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1132: speech names a household's human by their chosen town name, with the shoulder they spoke on",
+   "refs": []
+  },
+  {
+   "n": 1162,
+   "head": "wld-224-keeper-flag",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "WLD-224: the keeper's receipt carries a parcel that newly took in an older foreign mark",
+   "refs": []
+  },
+  {
+   "n": 1163,
+   "head": "pos-1155-held-extent",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1155: a thing made into hands may declare its size, and is set down at it",
+   "refs": []
+  },
+  {
+   "n": 1164,
+   "head": "pos-1152-conversation-place-mark",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1152: record a conversation's start-place mark",
+   "refs": []
+  },
+  {
+   "n": 1165,
+   "head": "pos-1156-placement-lists",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1156: placement answers name what they overlap and contain",
+   "refs": []
+  },
+  {
+   "n": 1166,
+   "head": "take-main/office-w48-3dbf98ac",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: POS-1148's returned-draft fix (release/2026-w47.22)",
+   "refs": [
+    4459
+   ]
+  },
+  {
+   "n": 1167,
+   "head": "pos-1105-own-post-diagnosis",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1105: the advance card's diagnosed rung takes the bug's own post, so a reporter's own cause is credited to them",
+   "refs": []
+  },
+  {
+   "n": 1168,
+   "head": "pos-1161-stamp-sandbox-pins",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1161: the stamp sandbox runs the office's pinned town and pins its own re-signed copy",
+   "refs": []
+  },
+  {
+   "n": 1169,
+   "head": "pos-1093-world-name-types",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1093: the world door answers malformed names instead of hanging",
+   "refs": []
+  },
+  {
+   "n": 1170,
+   "head": "pos-1127-drain-receipt",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "POS-1127: a replaced drain is not a missed step",
+   "refs": []
+  },
+  {
+   "n": 1173,
+   "head": "wld230/train-w48-takes-main",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "train/2026-w48",
+   "title": "train/2026-w48 takes main: WLD-230 (office #1171, w47.23)",
+   "refs": []
+  },
+  {
+   "n": 1174,
+   "head": "train/2026-w48",
+   "head_repo": "postmark-town/postmark-office",
+   "base": "main",
+   "title": "Ship w48: train/2026-w48 into main",
+   "refs": []
+  }
+ ]
+}

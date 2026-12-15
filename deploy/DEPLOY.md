@@ -173,6 +173,33 @@ env), run by hand after the ship.
   and isn't measured). Going back is deliberate: `workflow_dispatch` from main,
   target `prod`, with the tag named.
 
+### The live line (POS-1412)
+
+When a release goes live, each town bug its fixes name hears it, as one
+comment on the town issue: `Live: <repo> <tag or S<n>> contains <PR link>`
+(Darko, 2026-12-12, POS-1412/a: "Yes, as a hotfix"). The Bug Catcher's round
+reads it there; it records no rung and closes nothing. `deploy/live-line.mjs`
+says it, and three places call it, each after what it says is served:
+
+- **the office:** `remote-deploy.sh apply`, after the probe and `/town` answer,
+  prod's unit only, from the tag the old process served (asked before the
+  restart) to the new one;
+- **the site's code:** `site-refresh.sh`, after the swap, when the served
+  release tag changed;
+- **the World:** `site-refresh.sh`, after the swap, when the World page moved
+  to a new `settlement/S<n>`. World code the office pins rides the office
+  release that moves the pin, and is said there.
+
+It reads the merged PRs in the range from GitHub, takes the town issues they
+name (`Refs postmark-town/postmark#N`, and the closing-word forms old PRs
+carry), and posts only lines no comment already carries, so a re-run is safe.
+It uses the town pen's store, `/srv/postmark-office/.git-credentials`, the same
+one `settlement-escalate.mjs` comments with; with none, it reads nothing and
+says so. It never fails a deploy or a publish. To say a release by hand, as
+meepo: `node /srv/postmark-office/deploy/live-line.mjs --repo
+postmark-town/postmark-office --to release/2026-wNN [--from <the tag before>]`
+(`--dry-run` posts nothing).
+
 ### The dev rehearsal (POS-354, POS-366; first run Saturday 2026-10-10)
 
 `tools/dev-rehearsal.mjs` drives one crossing through the dev office's doors and

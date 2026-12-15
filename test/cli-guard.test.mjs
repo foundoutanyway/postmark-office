@@ -239,6 +239,7 @@ const ROSTER = {
   // POS-1320: the crossing's snapshot cutter refuses with no --clone, --commit or --dest before it reads a clone or writes anything.
   "tools/ferry-snapshot.mjs": { args: [], code: 2, needle: "usage: ferry-snapshot.mjs --clone" },
   "tools/train-week-check.mjs": { args: [], code: 2, needle: "usage: node tools/train-week-check.mjs" },
+  "tools/town-closing-words.mjs": { args: [], code: 2, needle: "usage: node tools/town-closing-words.mjs" }, // POS-1412: the PR check; bare, it refuses before reading git
   "tools/usdc-watch.mjs": { args: ["--clone", NOWHERE], code: 1, needle: "no town clone with the funding seam" },
   "tools/vessel-parity.mjs": { args: ["--world", NOWHERE], env: NO_PG, code: 9, needle: "vessel-parity tripped" },
   "tools/world-gexf.mjs": { args: ["--out", NOWHERE_OUT], env: NO_PG, code: 1, needle: "no world graph" },
@@ -250,6 +251,8 @@ const ROSTER = {
   // STAR-237: the keep tick's Hearth joins and queued entry pay — no arguments, so it answers its usage and touches nothing
   "deploy/hearth-joins.mjs": { args: [], code: 2, needle: "usage: node deploy/hearth-joins.mjs" },
   "deploy/settlement-escalate.mjs": { args: ["--dry-run", "--credentials", NOWHERE], code: 0, needle: "" },
+  // POS-1412: the live line; with no --repo/--to it refuses before reading a credential or the network
+  "deploy/live-line.mjs": { args: [], code: 2, needle: "usage: node deploy/live-line.mjs" },
   // --recurring answers with an exit code and no words, by design (settlement-auto.sh reads it
   // as a POSIX `if`); exit 1 against a never-true guard's 0 is the whole proof here.
   "deploy/settlement-history.mjs": { args: ["--recurring", "3", "--history", NOWHERE], code: 1, needle: "", silent: true },

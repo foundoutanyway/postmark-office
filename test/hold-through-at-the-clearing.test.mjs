@@ -20,6 +20,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
+import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
@@ -397,4 +399,63 @@ test("WLD-138 · a FULL holder set down, its draft NOT yet published: the conten
   assert.equal(cone.geometry, null);
   assert.equal(cone.data.held_by, BAG);
   assert.equal((await read("SELECT count(*)::int AS n FROM marks WHERE slug = $1", [BAG]))[0].n, 0, "the holder waits for its own publication");
+});
+
+// ── POS-1615 · A SECOND GIFT IN PLACE, BUILT HERE, THROUGH THE REAL WRITE-THROUGH ─────────────────────────────────────────────────────
+//
+// Darko, 2026-12-14 (POS-1316/the-gifts-own-write-is-not-an-amendment): "A gift's own ownership write is not an amendment." Wright asked
+// for a second gift, because "every future gift" was read from the bottle alone. Not the bottle's rows: berthillon's cone, set down by
+// sb-ash exactly where it stands in berthillon's shop, and berthillon's (old writer's) welcomed on that set-down, which gives it in place
+// (ownership.mjs: the fold still honours one already written). The real clearing job files the gift's own record; the production version
+// reader and groundWelcomes then decide. The proved transfer is the resolver's answer, named here, on the version the reader gave before
+// the clearing: that is the seam under test, not the proof.
+const storeQuery = async (sql, args) => ({ rows: await read(sql, args) });
+const coneSeed = (version) => ({ thing: CONE, status: "proved", live: true, ground: ROOM, version, word: "103", drop: "102", act: "102",
+  from: "berthillon", to: "sb-ash", giverHouse: "hh:berthillon", takerHouse: "hh:lantern", at: "2026-10-19T02:30:00Z" });
+const coneWelcomed = async (version) => {
+  const { versions } = await readVersions([CONE], { query: storeQuery });
+  const w = groundWelcomes({ transfers: [coneSeed(version)], versions });
+  return { seeded: w.seeds.has(CONE), welcomed: w.welcomed(CONE, "hh:berthillon", ROOM), current: versions.get(CONE)?.current?.id };
+};
+const GIFT_IN_PLACE = [take(101, "2026-10-19T01:00:00Z"), drop(102, "2026-10-19T02:00:00Z", 221, 95.5), word(103, 102, "2026-10-19T02:30:00Z", "welcomed", { answers: "set-down" })];
+
+test("POS-1615 · A SECOND GIFT IN PLACE: the real clearing files the gift's own ownership write as the cone's next version, and the transfer's seed still stands on it", { skip }, async () => {
+  await seed({ from: 100, acts: GIFT_IN_PLACE });
+  await withLaw();
+  const before = await coneWelcomed(CONE_ID);
+  assert.equal(before.current, CONE_ID, "the version that stood at the gift is the cone's sealed claim");
+  assert.equal(before.seeded, true, "control: on that version the seed stands");
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /⚑ hold: berthillon\/a-cone — owned by sb-ash/, "the write-through filed an ownership print, and only that");
+  assert.doesNotMatch(r.out, /a-cone — (held by|set down)/, "no hold or set-down print: the cone already stood where it was set down");
+  const [sealed] = await read("SELECT body, geometry, data FROM claims WHERE id = $1", [CONE_ID]);
+  const [gift] = await read("SELECT id::text, body, geometry, data, status FROM claims WHERE slug = $1 AND window_id = $2", [CONE, WIN]);
+  assert.equal(gift.status, "locked");
+  assert.equal(gift.body, sealed.body, "the gift's write files the same body");
+  assert.deepEqual(gift.geometry, sealed.geometry, "and the same geometry");
+  assert.equal(gift.data.owned_by, "sb-ash", "it writes the new owner");
+  assert.ok(Number.isFinite(Number(gift.data._held_through)), "and the cutoff it was written through");
+  const after = await coneWelcomed(CONE_ID);
+  assert.equal(after.current, gift.id, "the cone's current version is now the gift's own write");
+  assert.equal(after.seeded, true, "the gift's own write is not an amendment: rule 3's seed stands");
+  assert.equal(after.welcomed, true, "and berthillon's shop welcomes the cone at zero stamps");
+});
+
+test("POS-1615 · THE SAME GIFT, THEN A REAL AMENDMENT: the maker's body change after the gift's write ends the seed", { skip }, async () => {
+  await seed({ from: 100, acts: GIFT_IN_PLACE });
+  await withLaw();
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  const [gift] = await read("SELECT id::text, data, geometry, bbox::text FROM claims WHERE slug = $1 AND window_id = $2", [CONE, WIN]);
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug, supersedes)
+       VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'locked', now() + interval '1 minute', 'a cone, amended.', $2, $3::box, 0, $4, $5, $6)`,
+      [WIN, JSON.stringify(gift.geometry), gift.bbox, JSON.stringify(gift.data), CONE, gift.id]);
+  } finally { await c.end(); }
+  const amended = await coneWelcomed(CONE_ID);
+  assert.notEqual(amended.current, gift.id, "the amendment is the current version");
+  assert.equal(amended.seeded, false, "a body change after the word reopens it, as every amendment does");
 });

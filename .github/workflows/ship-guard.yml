@@ -8,6 +8,9 @@ name: ship-guard
 #      ("retarget to train/<the open week>");
 #   2. the train contains main: a train/* PR into main fails while main has
 #      commits the train lacks ("merge main into the train").
+#   3. no closing word aimed at a town issue (POS-1412): a PR title, body or commit
+#      main does not hold yet that says "Fixes postmark-town/postmark#N" fails
+#      ("use Refs"). Its logic is tools/town-closing-words.mjs.
 #
 # It reads and never writes: no push, no comment, no label.
 #
@@ -54,3 +57,23 @@ jobs:
           # main as it stands now, not as it stood when the PR's merge ref was made
           git fetch -q origin '+refs/heads/main:refs/remotes/origin/main'
           TZ=America/New_York node tools/ship-guard.mjs --base "$BASE" --head "$HEAD_REF" --head-sha "$HEAD_SHA" --main-ref origin/main
+      # A TOWN BUG IS NAMED WITH Refs, NEVER A CLOSING WORD (POS-1412; Darko, 2026-12-12: "Yes, as a
+      # hotfix"). A closing word closes the town issue when it lands on main, before the fix is live;
+      # the release machinery says when it goes live instead. The logic is tools/town-closing-words.mjs.
+      # It judges the title, the body (edited reruns this job) and the commits main does not hold yet.
+      # It runs whatever the step above said, so a PR hears both verdicts at once. The title and body
+      # travel in env values, never inline in the script, so nothing in them is ever run.
+      - name: No closing word aimed at a town issue
+        if: success() || failure()
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify refs/remotes/origin/main >/dev/null \
+            || git fetch -q origin '+refs/heads/main:refs/remotes/origin/main'
+          node tools/town-closing-words.mjs --base-sha "$BASE_SHA" --head-sha "$HEAD_SHA" --base "$BASE" --head "$HEAD_REF" --main-ref origin/main

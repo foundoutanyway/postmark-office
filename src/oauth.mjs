@@ -975,6 +975,26 @@ const asMetadata = () => ({
 // Paths as the OFFICE sees them (nginx strips /api for /api/*; the well-known
 // locations proxy verbatim, so both path-inserted and bare forms are served).
 
+/**
+ * Every route handleOauthRoute serves, by its path, with the one method it takes:
+ * a 405's `Allow` when the path is asked with another (POS-1270). Each entry is a
+ * route below; test/oauth.test.mjs holds the two to each other, line for line.
+ */
+export const OAUTH_ROUTES = Object.freeze([
+  [/^\/\.well-known\/oauth-protected-resource(\/api\/mcp)?$/, "GET"],
+  [/^\/\.well-known\/oauth-authorization-server(\/api)?$/, "GET"],
+  [/^\/\.well-known\/openid-configuration(\/api)?$/, "GET"],
+  [/^\/oauth\/register$/, "POST"],
+  [/^\/oauth\/berth-cosign$/, "GET"],
+  [/^\/oauth\/claim-cosign$/, "GET"],
+  [/^\/oauth\/likeness$/, "GET"],
+  [/^\/oauth\/human$/, "GET"],
+  [/^\/oauth\/authorize$/, "GET"],
+  [/^\/oauth\/github\/callback$/, "GET"],
+  [/^\/oauth\/consent$/, "POST"],
+  [/^\/oauth\/token$/, "POST"],
+]);
+
 async function handleOauthRoute(req, res, ctx) {
   const { db } = ctx;
   const odb = asPaper(ctx.odb);
@@ -1810,7 +1830,16 @@ async function handleOauthRoute(req, res, ctx) {
     return out.refused ? oerr(res, 400, "invalid_grant", out.refused) : jres(res, 200, out.grant);
   }
 
-  return null; // not an oauth route — let the server carry on
+  // ── NOTHING ABOVE ANSWERED (POS-1270) ───────────────────────────────────────
+  // The server hands EVERY /oauth and oauth well-known path here and returns at
+  // once (server.mjs § OAuth + discovery routes), so a fall-through was an answer
+  // nobody wrote: the connection hung until the client gave up (a GET on
+  // /oauth/register or /oauth/token, measured on UAT and prod). A path a route
+  // above serves, asked with another method, is a 405 naming the one it takes;
+  // any other path here is a 404. Both at once, in OAuth's own error shape.
+  const allow = OAUTH_ROUTES.find(([at]) => at.test(path))?.[1];
+  if (allow) return jres(res, 405, { error: "invalid_request", error_description: `${path} takes ${allow} only` }, { allow });
+  return oerr(res, 404, "invalid_request", "the office has no sign-in route at this path");
 }
 
 // WHO IS AT THE DOOR decides which 500 they get, and the answer is the issue's

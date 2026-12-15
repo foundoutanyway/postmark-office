@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { fixtureTown } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { bootOnFreePort } from "./spawn-office.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
+import { OAUTH_ROUTES } from "../src/oauth.mjs"; // POS-1270: the routes' methods, for a 405's Allow
 
 // The town index this file's offices read: a store seeded from each fixture
 // office.db (POS-268, office-under-test.mjs). Stopped when the file is done.
@@ -182,6 +183,43 @@ test("discovery: protected-resource + AS metadata, both well-known forms", async
   const as = await (await fetch(`${BASE}/.well-known/oauth-authorization-server`)).json();
   assert.equal(as.token_endpoint, `${BASE}/oauth/token`);
   assert.deepEqual(as.code_challenge_methods_supported, ["S256"]);
+});
+
+// LAW (POS-1270, its done line): "a GET on each endpoint gets a 405 within a second on prod, and a test holds it."
+test("POS-1270: an oauth path asked with a method no route takes is answered at once, a 405 naming the one it takes; an unknown oauth path is a 404; never a hang", async () => {
+  // Every ask is bounded: before POS-1270 each of these hung until the client gave up, so a hang reds here (an AbortError).
+  const ask = (method, p) => fetch(`${BASE}${p}`, { method, redirect: "manual", signal: AbortSignal.timeout(5000) });
+  for (const [method, p, allow] of [
+    ["GET", "/oauth/register", "POST"], ["GET", "/oauth/token", "POST"], ["GET", "/oauth/consent", "POST"],
+    ["PUT", "/oauth/token", "POST"], ["POST", "/oauth/authorize", "GET"], ["POST", "/.well-known/oauth-authorization-server", "GET"],
+  ]) {
+    const r = await ask(method, p);
+    const body = await r.json();
+    assert.equal(r.status, 405, `LAW (POS-1270): "a GET on each endpoint gets a 405": ${method} ${p} answered ${r.status}`);
+    assert.equal(r.headers.get("allow"), allow, `${method} ${p} names the method it takes`);
+    assert.equal(body.error, "invalid_request");
+  }
+  const none = await ask("GET", "/oauth/no-such-route");
+  assert.equal(none.status, 404);
+  assert.equal((await none.json()).error, "invalid_request");
+  // the control: a route still answers its own method (an empty POST is the token endpoint's own 400, not the fall-through)
+  const own = await ask("POST", "/oauth/token");
+  assert.equal(own.status, 400);
+  assert.equal(own.headers.get("allow"), null);
+  await own.text();
+});
+
+// A SOURCE CENSUS (the weakest instrument, labelled so): the door test above proves the answer; this holds the
+// Allow table to the routes themselves, so a route added later is never answered 404 for its own path.
+test("POS-1270, the census: OAUTH_ROUTES is the routes handleOauthRoute serves, method and path, line for line", () => {
+  const src = readFileSync(join(ROOT, "src", "oauth.mjs"), "utf8");
+  const from = src.indexOf("async function handleOauthRoute(");
+  const to = src.indexOf("// ── NOTHING ABOVE ANSWERED (POS-1270)");
+  assert.ok(from > 0 && to > from, "the route body was found");
+  const routes = [...src.slice(from, to).matchAll(/^ {2}if \(req\.method === "([A-Z]+)" && (?:path === "([^"]+)"|\/(\^[^\n]*?\$)\/\.test\(path\))\)/gm)]
+    .map(([, method, literal, re]) => [literal ? `^${literal.replace(/[./]/g, "\\$&")}$` : re, method]);
+  assert.ok(routes.length >= 12, `the census reads the routes (${routes.length})`);
+  assert.deepEqual(OAUTH_ROUTES.map(([re, m]) => [re.source, m]), routes);
 });
 
 test("401 carries the RFC 9728 discovery header", async () => {

@@ -6904,7 +6904,9 @@ export async function occupiedNowBy(who, thresholds, deps) {
 // Everyone's stack now, the same fold (creature-sight.mjs reads it once for a creature's many residents).
 export async function occupancyNowAll(thresholds, deps) {
   const atNow = thresholds.stampAt(deps.now());
-  const acts = thresholds.parseEnterExitLedger(await deps.ledger()).acts;
+  // the grammar's parse of an unchanged ledger is kept (POS-1224; enter-exit-ledger.mjs § parsedLedger); the fold is this instant's own
+  const { parsedLedger } = await import("./enter-exit-ledger.mjs");
+  const acts = parsedLedger(thresholds.parseEnterExitLedger, await deps.ledger()).acts;
   return thresholds.occupancyAt(acts, atNow);
 }
 

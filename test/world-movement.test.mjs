@@ -602,3 +602,77 @@ test("a point on the boundary is inside it — arrival lands you on the edge", (
   assert.equal(inRect({ x: -5, y: 0 }, r), true, "the edge is inside, or walking to a mark never arrives");
   assert.equal(inRect({ x: 5.001, y: 0 }, r), false);
 });
+
+// ── POS-1224: THE MARKS ARE INDEXED ONCE PER SNAPSHOT, NOT ONCE PER OCCUPANT ──
+//
+// `vehicleWithin` rebuilt a map of every world mark for each occupant it was asked about, and `withVehicleRiders` asks it once per occupant
+// (the office's profile, 2026-12-15: about 0.9 s of main-thread self time over 48 s). The index is now kept on the marks array itself. These
+// count the index builds on an invented larger world (4,000 marks, 400 occupants) through the real callers, against the old answer.
+// THE FALSIFIER: rebuild the map inside vehicleWithin again and V1's and V2's build counts go red; every answer stays equal.
+{
+  const { vehicleWithin } = await import("../src/world-movement.mjs");
+  const { withVehicleRiders } = await import("../src/dynamic-presence.mjs");
+  const { markClassOf } = await import("../src/world-grants.mjs");
+  /** The old answer, as vehicleWithin gave it before POS-1224: the oracle every indexed answer must equal. */
+  const oldVehicleWithin = (stack = [], worldState = null) => {
+    const byId = new Map((worldState?.marks ?? []).map((m) => [m.id, m]));
+    for (const id of [...(stack ?? [])].reverse()) {
+      const m = byId.get(id);
+      if (m && markClassOf(m) === "vehicle") return id;
+    }
+    return null;
+  };
+  /** A marks array that counts how often something builds an index over it (each `map` over the whole array). */
+  const counted = (marks) => {
+    const tally = { builds: 0 };
+    const arr = [...marks];
+    const map = arr.map.bind(arr);
+    Object.defineProperty(arr, "map", { value: (...a) => { tally.builds++; return map(...a); } });
+    return { arr, tally };
+  };
+  const SHIP = "the-town/the-post-office";
+  const crowdWorld = () => {
+    const marks = [...fixtureMarks().map((m) => (m.id === SHIP ? { ...m, class: "vehicle" } : m))];
+    for (let i = 0; i < 4000; i++) marks.push({ id: `the-town/room-${i}`, kind: "sited", by: "the-town", at: { x: 900 + i, y: 900 }, extent: { w: 2, h: 2 } });
+    // a cabin that is itself a vehicle, nested inside the ship: the innermost vehicle is the answer
+    marks.push({ id: "the-town/the-launch", kind: "sited", class: "vehicle", by: "the-town", at: { x: 1, y: 1 }, extent: { w: 2, h: 2 } });
+    // a duplicate id: the LATER one wins, as new Map always let it — here it says the room is a vehicle
+    marks.push({ id: "the-town/room-7", kind: "sited", class: "vehicle", by: "the-town", at: { x: 907, y: 900 }, extent: { w: 2, h: 2 } });
+    return marks;
+  };
+  const stacks = () => Array.from({ length: 400 }, (_, i) => [`walker-${i}`, i % 5 === 0 ? [SHIP, `the-town/room-${i}`]
+    : i % 5 === 1 ? [SHIP, "the-town/the-launch"] : i % 5 === 2 ? ["the-town/room-7"] : i % 5 === 3 ? [`the-town/room-${i}`] : []]);
+
+  test("POS-1224 V1 · vehicleWithin indexes ONE marks snapshot once, and answers as it always did", () => {
+    const { arr, tally } = counted(crowdWorld());
+    const world = { marks: arr };
+    for (const [, stack] of stacks()) assert.equal(vehicleWithin(stack, world), oldVehicleWithin(stack, { marks: [...arr] }), stack.join(" > "));
+    assert.equal(tally.builds, 1, "four hundred occupants, one index");
+    assert.equal(vehicleWithin([SHIP, "the-town/the-launch"], world), "the-town/the-launch", "the innermost vehicle");
+    assert.equal(vehicleWithin(["the-town/room-7"], world), "the-town/room-7", "the later duplicate wins");
+    assert.equal(vehicleWithin([], world), null);
+    // a new snapshot is a new index: the old one is never consulted for it
+    const next = counted(crowdWorld().filter((m) => m.id !== "the-town/the-launch"));
+    assert.equal(vehicleWithin([SHIP, "the-town/the-launch"], { marks: next.arr }), SHIP, "the launch is gone from this snapshot");
+    assert.equal(next.tally.builds, 1);
+    assert.equal(tally.builds, 1, "and the first snapshot's index was not rebuilt by it");
+  });
+
+  test("POS-1224 V2 · withVehicleRiders, the say path's caller: a crowd's riders from one index, the old frames exactly", async () => {
+    const atMs = atCrossing(10.3);
+    // the hull's own read maps the marks too, once a call; what must not happen is a build per occupant: a crowd of 40 and a crowd of 320
+    // cost the same number of passes over a fresh snapshot
+    const few = counted(crowdWorld());
+    await withVehicleRiders(null, { world: { marks: few.arr }, repo: clone.dir, atMs, occupancy: new Map(stacks().filter(([, s]) => s.length).slice(0, 40)) });
+    const { arr, tally } = counted(crowdWorld());
+    const world = { marks: arr };
+    const occupancy = new Map(stacks().filter(([, s]) => s.length));
+    const riders = await withVehicleRiders(null, { world, repo: clone.dir, atMs, occupancy });
+    assert.equal(tally.builds, few.tally.builds, `${occupancy.size} occupants cost the marks no more passes than 40 did`);
+    assert.ok(tally.builds <= 3, `a handful of passes a call, not one an occupant (${tally.builds})`);
+    const aboard = [...occupancy].filter(([, s]) => oldVehicleWithin(s, { marks: [...arr] }));
+    assert.equal(riders.size, aboard.length, "every rider the old answer puts aboard, and nobody else");
+    for (const [handle, stack] of aboard) assert.equal(riders.get(handle).frame, oldVehicleWithin(stack, { marks: [...arr] }), handle);
+    assert.ok(aboard.length > 100, "and the crowd is aboard, not an empty overlay");
+  });
+}

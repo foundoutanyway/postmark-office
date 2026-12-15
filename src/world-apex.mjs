@@ -366,7 +366,9 @@ export async function occupiedMarksOf(handle) {
     const { thresholds } = await crossingLaw(WORLD_CLONE);
     const d = crossingDeps();
     const at = thresholds.stampAt(d.now());
-    const acts = thresholds.parseEnterExitLedger(await d.ledger()).acts;
+    // the grammar's parse of an unchanged ledger is kept (POS-1224; enter-exit-ledger.mjs § parsedLedger); the fold is this instant's own
+    const { parsedLedger } = await import("./enter-exit-ledger.mjs");
+    const acts = parsedLedger(thresholds.parseEnterExitLedger, await d.ledger()).acts;
     return [...(thresholds.occupancyAt(acts, at).get(who) ?? [])];
   } catch { return []; }
 }
@@ -460,7 +462,8 @@ export function rideDeps() {
       const { crossingLaw } = await import("./world-crossings.mjs");
       const { thresholds } = await crossingLaw(WORLD_CLONE);
       const at = thresholds.stampAt(crossing.now());
-      const acts = thresholds.parseEnterExitLedger(await crossing.ledger()).acts;
+      const { parsedLedger } = await import("./enter-exit-ledger.mjs"); // POS-1224: the parse of an unchanged ledger is kept, the fold is now's
+      const acts = parsedLedger(thresholds.parseEnterExitLedger, await crossing.ledger()).acts;
       return [...(thresholds.occupancyAt(acts, at).get(who) ?? [])];
     },
     acts: crossing.acts,

@@ -30,10 +30,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { foldOwners, ownershipEvents, ownershipOf, placedTransfers, transferSeeds } from "../src/ownership.mjs";
-import { consentLines, groundWelcomes, welcomeInputsKey, withWelcomes } from "../src/ground-welcome.mjs";
+import { consentLines, groundWelcomes, welcomeInputsKey, withWelcomes, OWNERSHIP_WRITE, VERSION_CONTENT } from "../src/ground-welcome.mjs";
+import { createHash } from "node:crypto";
 import { computeStanding } from "../world2/tools/standing.mjs";
 import { readStoreWelcomes, recomputeStanding } from "../world2/tools/materialize.mjs";
-import { awaitingOf } from "../src/town-stance.mjs";
+import { awaitingOf, versionsFromRows } from "../src/town-stance.mjs";
 import { foldWithWords, seedWordsOf, vetoKey, welcomeKeyOf } from "../src/world-settlement.mjs";
 
 const BOTTLE = "sol/bottle";
@@ -185,6 +186,81 @@ test("AN AMENDMENT REOPENS THE EDGE, NOT THE OWNERSHIP: on a newer version the t
   assert.equal(consentLines(welcomesOf(provedMap(), { versions: versions("v2") }), published()).size, 0, "amended since: the ground is asked again");
   assert.equal(consentLines(welcomesOf(provedMap(), { versions: versions("v2"), words: [{ on: BOTTLE, by: "sol", stance: "welcomed", seq: 30, at: "2026-12-04T00:00:00Z", ground: ["sol/tray"] }] }), published()).size, 1, "a fresh word on v2");
   assert.equal(ownershipOf(foldOwners(events, { houseOf }), BOTTLE).owner, "dom");
+});
+
+// ── POS-1615 · A GIFT'S OWN OWNERSHIP WRITE IS NOT AN AMENDMENT (Darko, 2026-12-14, POS-1316/the-gifts-own-write-is-not-an-amendment) ──
+//
+// The bottle's dry run: the transfer is proved on the version sealed at the word (`04473d53`, S202), and S203's hold write-through filed
+// the gift's own record as the next version (`a9956f33`, window 343): body and geometry identical, `owned_by` and `_held_through` added.
+// The seed was dropped against it, so the gift ended its own welcome. These rows are what VERSION_SQL answers for such claims; the store
+// is simulated by `asStored`, which hashes as Postgres does there and strips its OWN literal list of the write's keys (hold-through.mjs §
+// holdPrintout's ownership-only print, plus the standing row's recomputed tier), never the module's constant.
+const md5 = (s) => (s == null ? null : createHash("md5").update(s).digest("hex"));
+const canon = (v) => (v && typeof v === "object" && !Array.isArray(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}` : JSON.stringify(v));
+const WRITE_KEYS = ["owned_by", "_held_through", "_fileAt", "_origin", "tier"];
+const asStored = (id, { window, decided, body = "A bottle with a note in it.", geometry = { at: { x: 4, y: 7 }, extent: { w: 1, h: 1 } }, data = {}, status = "locked" }) => ({
+  slug: BOTTLE, id, status, window_id: window, submitted_at: decided, decided_at: decided,
+  ...(status === "locked" ? {
+    body_md5: md5(body), geometry_md5: geometry == null ? null : md5(canon(geometry)),
+    data_rest_md5: md5(canon(Object.fromEntries(Object.entries(data).filter(([k]) => !WRITE_KEYS.includes(k))))),
+    owned_by: data.owned_by ?? null, held_through: "_held_through" in data, file_numbers: "_fileAt" in data || "_origin" in data,
+  } : { body_md5: null, geometry_md5: null, data_rest_md5: null, owned_by: null, held_through: null, file_numbers: null }),
+});
+const SEALED_DATA = { class: "thing", tier: "market", label: "Sol's bottle", _fileAt: 12 };
+const SEALED_VERSION = asStored("04473d53", { window: 342, decided: "2026-12-01T06:00:00Z", data: SEALED_DATA });
+/** The S203-shaped write-through of `prev`'s data: the standing row's data less the file numbers, the new owner, the cutoff. */
+const giftWrite = (data, owner = "dom", through = 67383) => { const { _fileAt, _origin, owned_by, ...rest } = data; return { ...rest, ...(owner ? { owned_by: owner } : {}), _held_through: through }; };
+const GIFT_VERSION = asStored("a9956f33", { window: 343, decided: "2026-12-01T18:00:00Z", data: giftWrite(SEALED_DATA) });
+const seededWith = (...rows) => welcomesOf(provedMap({ version: "04473d53" }), { versions: versionsFromRows(rows) }).seeds.has(BOTTLE);
+
+test("POS-1615 · THE BOTTLE'S CASE: the version sealed at the gift, then S203's ownership write-through (body and geometry identical, owned_by and _held_through added): the seed stands and the tray welcomes it", () => {
+  assert.deepEqual([...OWNERSHIP_WRITE.set, ...OWNERSHIP_WRITE.dropped, ...OWNERSHIP_WRITE.carried], WRITE_KEYS, "the module names the writer's keys this oracle names, no more");
+  assert.equal(seededWith(SEALED_VERSION), true, "control: on the sealed version itself");
+  assert.equal(seededWith(SEALED_VERSION, GIFT_VERSION), true, "the gift's own write is not an amendment: the seed survives it");
+  const lines = consentLines(welcomesOf(provedMap({ version: "04473d53" }), { versions: versionsFromRows([SEALED_VERSION, GIFT_VERSION]) }), published());
+  assert.deepEqual([...lines], [["sol/tray", { [BOTTLE]: "welcomed" }]], "and the line is on the tray the transfer named");
+  // the standing recompute moved its tier between the seal and the write: the write carries the row's tier, which reopens nothing
+  const recomputed = asStored("a9956f33", { window: 343, decided: "2026-12-01T18:00:00Z", data: { ...giftWrite(SEALED_DATA), tier: "home" } });
+  assert.equal(seededWith(SEALED_VERSION, recomputed), true, "a recomputed tier rides the write and reopens nothing");
+  // ownership written twice, each the write of the one before (dom, then back to its maker, which removes owned_by)
+  const back = asStored("b1", { window: 344, decided: "2026-12-02T06:00:00Z", data: giftWrite(giftWrite(SEALED_DATA), null, 67400) });
+  assert.equal(seededWith(SEALED_VERSION, GIFT_VERSION, back), true, "a chain of ownership writes is still no amendment");
+  // a pending amendment has not published and reopens nothing (versionsFromRows' current is the newest LOCKED claim)
+  const pending = asStored("p1", { window: 344, decided: "2026-12-02T06:00:00Z", status: "pending", body: "Pending." });
+  assert.equal(seededWith(SEALED_VERSION, GIFT_VERSION, pending), true, "a pending claim after the gift's write is not the current version");
+});
+
+test("POS-1615 · A REAL AMENDMENT STILL REOPENS EVERY WORD: a body, geometry or authored-field change, a hold print, a re-lock that moves no ownership, a reversion, an amendment after the gift, or a version read without content all end the seed", () => {
+  const at = (id, window, decided, over) => asStored(id, { window, decided, ...over });
+  const S = SEALED_VERSION, G = GIFT_VERSION;
+  const later = (over) => at("c9", 343, "2026-12-01T18:00:00Z", { data: giftWrite(SEALED_DATA), ...over });
+  assert.equal(seededWith(S, later({ body: "A bottle with a different note." })), false, "a body changed beside the ownership write");
+  assert.equal(seededWith(S, later({ geometry: { at: { x: 5, y: 7 }, extent: { w: 1, h: 1 } } })), false, "a geometry changed beside it");
+  assert.equal(seededWith(S, later({ data: { ...giftWrite(SEALED_DATA), label: "dom's bottle now" } })), false, "an authored field changed beside it");
+  assert.equal(seededWith(S, later({ data: { ...giftWrite(SEALED_DATA), class: "vessel" } })), false, "the class the data declares changed beside it");
+  assert.equal(seededWith(S, later({ geometry: null, data: { ...giftWrite(SEALED_DATA), held_by: "dom", _placed: { at: { x: 4, y: 7 }, extent: { w: 1, h: 1 } } } })), false,
+    "a HOLD print (taken into hands: no geometry, held_by, _placed) is the holding path's, never exempt");
+  assert.equal(seededWith(S, later({ data: { ...giftWrite(SEALED_DATA, null), _held_through: 67383 } })), false, "a write that moves no ownership is not the gift's write");
+  assert.equal(seededWith(S, later({ data: { ...SEALED_DATA } })), false, "a content-identical re-lock with no ownership write: no generic re-lock rule");
+  assert.equal(seededWith(S, later({ data: { ...giftWrite(SEALED_DATA), _fileAt: 12 } })), false, "the write removes the file numbers: one kept is not its output");
+  // a reversion does not resurrect: amended, then a write that restores the sealed body
+  const amended = at("c8", 343, "2026-12-01T12:00:00Z", { body: "Amended.", data: SEALED_DATA });
+  const restored = at("c9", 344, "2026-12-02T06:00:00Z", { data: giftWrite(SEALED_DATA) });
+  assert.equal(seededWith(S, amended, restored), false, "an amendment on the way ends it, whatever comes after");
+  assert.equal(seededWith(S, G, at("c10", 344, "2026-12-02T06:00:00Z", { body: "Amended after the gift.", data: giftWrite(SEALED_DATA) })), false, "an amendment after the gift's write ends it");
+  // a version the transfer was not proved on, and rows read without content (an older reader), are not proved to be the write
+  assert.equal(welcomesOf(provedMap({ version: "elsewhere" }), { versions: versionsFromRows([S, G]) }).seeds.has(BOTTLE), false, "the transfer's version is not on the way");
+  const bare = ({ body_md5, geometry_md5, data_rest_md5, owned_by, held_through, file_numbers, ...r }) => r;
+  assert.equal(seededWith(bare(S), bare(G)), false, "no content: the ids decide, as before");
+});
+
+test("POS-1615 · WHAT A VERSION READ CARRIES OUT: no digest of a locked claim and nothing of an unpublished one reaches any serialised answer", () => {
+  const read = versionsFromRows([SEALED_VERSION, GIFT_VERSION, asStored("d1", { window: 344, decided: "2026-12-02T06:00:00Z", status: "draft", body: "A draft." })]);
+  const entry = read.get(BOTTLE);
+  assert.equal(entry.current.id, "a9956f33", "current is the newest locked claim, as before");
+  assert.doesNotMatch(JSON.stringify(entry), /md5|_held_through|owned_by|rest|geometry/, JSON.stringify(entry));
+  assert.equal(entry.claims.find((c) => c.id === "d1")[VERSION_CONTENT], undefined, "an unpublished claim keeps no content at all");
+  assert.deepEqual(Object.keys(entry.current).sort(), ["decided_at", "id", "status", "submitted_at", "window_id"], "the claim's public fields are unchanged");
 });
 
 test("A SPOKEN WELCOME REACHES THE VERDICT (the bridge: until now only opposition did): a ground holder's welcomed on a guest's mark, naming its ground, becomes that ground's line; naming another ground does not", () => {

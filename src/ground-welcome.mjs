@@ -27,6 +27,46 @@ import { createHash } from "node:crypto";
 const asMs = (t) => (t instanceof Date ? t.getTime() : t == null ? NaN : Date.parse(String(t)));
 
 /**
+ * THE FIELDS A GIFT'S OWN OWNERSHIP WRITE MOVES (POS-1615; Darko, 2026-12-14, POS-1316/the-gifts-own-write-is-not-an-amendment: "A
+ * gift's own ownership write is not an amendment"). Named from the writer, world2/tools/hold-through.mjs § holdPrintout's ownership-only
+ * print and § writeHoldThrough: it files the STANDING ROW's own body, geometry, parent, kind and owner again, with its data less
+ * `_fileAt` and `_origin`, `owned_by` set or removed, and `_held_through` added. `tier` rides because that row's data is the claim's plus
+ * the standing recompute's tier (world2/tools/materialize.mjs § the standing recompute, which writes `marks` and files no claim; the leave
+ * door refuses an authored tier), and a recomputed tier reopens nothing (town-stance.mjs § versionsFromRows). Nothing else: `held_by` and
+ * `_placed` (the hold and set-down prints) and every authored field still bind.
+ *
+ * WHAT IS COMPARED IS WHAT TELLS THIS WRITE FROM ANY OTHER: the body, the geometry and the data less those keys. The kind and the maker
+ * are not, because the write refiles the standing row's, and that row is the previous locked claim materialized, so they cannot differ
+ * on this road; a hold or set-down print keeps them too, and is told apart by its geometry and its `held_by`/`_placed`. The parent is not,
+ * and that opens no authored road: the row's parent differs from its claim's only where the store nulled it on the parent's retirement,
+ * which reopens nothing (§ versionsFromRows), and an author's re-parenting is its own claim, which never carries this write's marks. The
+ * classifier asks the same versions and reads no parent (transfer-context.mjs: no grant from today's World), so none is selected.
+ */
+export const OWNERSHIP_WRITE = Object.freeze({ set: Object.freeze(["owned_by", "_held_through"]), dropped: Object.freeze(["_fileAt", "_origin"]), carried: Object.freeze(["tier"]) });
+
+/**
+ * What a locked claim keeps for that test, beside its id (town-stance.mjs § versionsFromRows): symbols, so no JSON, response or digest of
+ * a version carries them. `[VERSION_CONTENT]` is a claim's digests; `[LOCKED_CHAIN]` on an entry is its locked claims as of the read,
+ * oldest first, ending at `current`.
+ */
+export const VERSION_CONTENT = Symbol("version content");
+export const LOCKED_CHAIN = Symbol("locked chain");
+
+/**
+ * Is `next` the gift's own ownership write of `prev`, and nothing more (§ OWNERSHIP_WRITE)? Both locked claims of one mark. Unknown
+ * content on either side is not proved to be one. PURE.
+ *   · the body and geometry are the same, and so is the data less the write's own keys;
+ *   · `next` carries the write's `_held_through` and neither file number the write removes;
+ *   · `next` writes a different owner than `prev` did: a re-lock that moves no ownership is not a gift's write.
+ */
+export function isOwnershipWrite(prev, next) {
+  const a = prev?.[VERSION_CONTENT], b = next?.[VERSION_CONTENT];
+  if (!a || !b) return false;
+  return a.body === b.body && a.geometry === b.geometry
+    && a.rest === b.rest && b.heldThrough && !b.fileNumbers && a.ownedBy !== b.ownedBy;
+}
+
+/**
  * Is this standing word a GROUND word: a resident's welcomed or neutral about a mark standing on their ground? The owner's answer
  * to a take or set-down (`answers`) is the owner's, never a ground's, and the town's seat is its own (`as: "town"`: its welcomed is
  * adoption, reserved).
@@ -40,11 +80,23 @@ function laterThan(word, seed) {
   return Number(word.seq ?? 0) > Number(seed.word ?? 0);
 }
 
-/** Did the transfer's version stand still? Unknown on either side cannot be proved reopened, so it stands (as town-stance.mjs § onCurrentVersion). */
+/**
+ * Did the transfer's version stand still? Unknown on either side cannot be proved reopened, so it stands (as town-stance.mjs §
+ * onCurrentVersion). A GIFT'S OWN OWNERSHIP WRITE IS NOT AN AMENDMENT (POS-1615; Darko, 2026-12-14): a newer version still stands
+ * when every locked version from the transfer's to the current one is the ownership write of the one before it (town-stance.mjs §
+ * isOwnershipWrite), so the gift does not end its own welcome. Any other version on that way (an amendment of body, geometry or any
+ * authored field, a hold or set-down print, a re-lock that moves no ownership) ends it, and a later reversion does not bring it back.
+ */
 function seedStands(seed, thing, versions) {
   if (!versions) return true;
-  const current = versions.get?.(thing)?.current?.id ?? null;
-  return current == null || seed.version == null || String(seed.version) === String(current);
+  const entry = versions.get?.(thing);
+  const current = entry?.current?.id ?? null;
+  if (current == null || seed.version == null || String(seed.version) === String(current)) return true;
+  const chain = entry?.[LOCKED_CHAIN] ?? [];
+  const from = chain.findIndex((c) => c.id === String(seed.version));
+  if (from < 0 || chain.at(-1)?.id !== String(current)) return false;
+  for (let i = from + 1; i < chain.length; i++) if (!isOwnershipWrite(chain[i - 1], chain[i])) return false;
+  return true;
 }
 
 /** The proved, live transfers out of what `resolveTransfers` gave (its `proved` Map, or any list of answers): each names its ground. */

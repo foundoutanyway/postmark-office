@@ -35,6 +35,7 @@
 import { PEN_HANDLE } from "./earpiece.mjs";
 import { handsOf, holdsHand, notThisHand } from "./named-hand.mjs";
 import { blessed, readAtRef } from "./world-branches.mjs";
+import { OWNERSHIP_WRITE, VERSION_CONTENT, LOCKED_CHAIN } from "./ground-welcome.mjs"; // POS-1615: a gift's own ownership write
 
 /** The town, as a ground and as a seat on every mark. */
 export const TOWN = "the-town";
@@ -164,12 +165,30 @@ export function lawMarksAt(repo, sha) {
 
 // ── versions ────────────────────────────────────────────────────────────────
 
-/** The claims a version is read from. Bodies are never selected. */
+const OWNERSHIP_WRITE_KEYS = [...OWNERSHIP_WRITE.set, ...OWNERSHIP_WRITE.dropped, ...OWNERSHIP_WRITE.carried];
+
+/**
+ * The claims a version is read from. Bodies are never selected. A LOCKED claim also answers digests of what a gift's own ownership write
+ * keeps (POS-1615, ground-welcome.mjs § OWNERSHIP_WRITE), and only digests: the body, the geometry and the data less that write's keys,
+ * hashed in the store, so no body and no unpublished claim's content is ever read here.
+ */
 export const VERSION_SQL = `
-  SELECT slug, id, status, window_id, submitted_at, decided_at
+  SELECT slug, id, status, window_id, submitted_at, decided_at,
+         CASE WHEN status = 'locked' THEN md5(body) END AS body_md5,
+         CASE WHEN status = 'locked' THEN md5(geometry::text) END AS geometry_md5,
+         CASE WHEN status = 'locked' THEN md5((coalesce(data, '{}'::jsonb) - ${OWNERSHIP_WRITE_KEYS.map((k) => `'${k}'`).join(" - ")})::text) END AS data_rest_md5,
+         CASE WHEN status = 'locked' THEN data->>'owned_by' END AS owned_by,
+         CASE WHEN status = 'locked' THEN coalesce(data ? '_held_through', false) END AS held_through,
+         CASE WHEN status = 'locked' THEN coalesce(data ?| array[${OWNERSHIP_WRITE.dropped.map((k) => `'${k}'`).join(", ")}], false) END AS file_numbers
     FROM claims
    WHERE slug = ANY($1) AND status = ANY($2)`;
 export const VERSION_STATUSES = Object.freeze(["draft", "pending", "locked"]);
+
+/** A locked claim's digests, as VERSION_SQL answers them (null for any other claim, or a row read without them): never in any output. */
+const contentOf = (r) => (r.status !== "locked" || r.data_rest_md5 === undefined ? null : {
+  body: r.body_md5 ?? null, geometry: r.geometry_md5 ?? null,
+  rest: r.data_rest_md5 ?? null, ownedBy: r.owned_by ?? null, heldThrough: r.held_through === true, fileNumbers: r.file_numbers === true,
+});
 
 const ms = (t) => (t == null ? NaN : t instanceof Date ? t.getTime() : Date.parse(String(t)));
 
@@ -212,8 +231,9 @@ export function versionsFromRows(rows, { window = null, at = null } = {}) {
   for (const r of rows ?? []) {
     if (!r?.slug || r.id == null) continue;
     if (!by.has(r.slug)) by.set(r.slug, []);
+    const content = contentOf(r);
     by.get(r.slug).push({ id: String(r.id), status: r.status, window_id: r.window_id == null ? null : Number(r.window_id),
-      submitted_at: r.submitted_at ?? null, decided_at: r.decided_at ?? null });
+      submitted_at: r.submitted_at ?? null, decided_at: r.decided_at ?? null, ...(content ? { [VERSION_CONTENT]: content } : {}) });
   }
   const out = new Map();
   for (const [slug, claims] of by) {
@@ -225,7 +245,7 @@ export function versionsFromRows(rows, { window = null, at = null } = {}) {
     const locked = claims.filter((c) => c.status === "locked" && lockedAtSeal(c))
       .sort((a, b) => (ms(b.decided_at) || ms(b.submitted_at) || 0) - (ms(a.decided_at) || ms(a.submitted_at) || 0));
     const current = locked[0] ?? claims[claims.length - 1] ?? null;
-    out.set(slug, { current, claims });
+    out.set(slug, { current, claims, [LOCKED_CHAIN]: [...locked].reverse() });
   }
   return out;
 }

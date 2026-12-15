@@ -1285,7 +1285,25 @@ async function registerHarness(client, { handle, household, kind, address, secre
  * posts, and the calendar is the event class's), and there the one event is
  * named `post`; either name opens it.
  */
-export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements } = {}) {
+/**
+ * THE EVENTS' CHANGE MARKER (POS-1654): `<n>:<id>`, how many event acts the record holds and the newest one's id (`0:0` before the first).
+ * Every change a reader of the calendar can see (a post, an amendment, a cancellation, an RSVP or its withdrawal, an announcement, a
+ * completion) is an act of class `event`, written by the pen in the change's own transaction (§ actRow, insertAct), and `acts` is
+ * append-only (002_grants.sql § acts_append_only), so the count rises with every committed change, whatever order two of them commit
+ * in; the id alone could stand still when a lower id commits after a higher one. Public: it says how many event acts exist and the
+ * newest one's number, both already in the public act log, and nothing about whose or what. One index read (acts_class_idx).
+ */
+export async function eventsAsOfVia(client) {
+  const { rows: [r] } = await client.query("SELECT count(*)::bigint AS n, coalesce(max(id), 0)::bigint AS id FROM acts WHERE class = $1", [EVENT_CLASS]);
+  return `${r?.n ?? 0}:${r?.id ?? 0}`;
+}
+
+/**
+ * THE CALENDAR READ. `onMarker(marker)`, when given, is called with § eventsAsOfVia inside the whole calendar's own read lease, so the
+ * marker is never newer than the events it was read beside (GET /calendar sets it as `x-postmark-events-as-of`, the site refresh's
+ * quiet-key input, deploy/site-refresh.sh § events_as_of). The one-event and past reads never call it. The answer is the same either way.
+ */
+export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null } = {}) {
   const id = String(fields?.event ?? fields?.post ?? "").trim();
   const past = fields?.past === true || fields?.past === "true";
   if (past && id) throw refuse(422, "past lists events; event opens one", 'town { read: "calendar", args: { past: true } } — or { event: "<host>/<slug>" } for one');
@@ -1329,6 +1347,7 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
   }
   return read(async (client) => {
     if (past) return pastEvents(client, fields, now);
+    if (onMarker) onMarker(await eventsAsOfVia(client));
     const since = new Date(now - ENDED_LIST_DAYS * 86_400_000).toISOString();
     const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE class = $1 AND ends > $2 ORDER BY starts, id`, [EVENT_CLASS, since]);
     const events = rows.map(rowOf);

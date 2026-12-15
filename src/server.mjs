@@ -2160,11 +2160,16 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // GET /calendar and GET /calendar/{host}/{slug} — THE TOWN'S CALENDAR
       // (POS-207), the plain twin of town { read: "calendar" }: the same
       // function (events-store.mjs § calendarAtOffice), public and keyless. It
-      // never carries an RSVP's harness, url or budget.
+      // never carries an RSVP's harness, url or budget. The whole calendar also says
+      // its events' change marker, `x-postmark-events-as-of` (POS-1654: § eventsAsOfVia,
+      // read in the same lease as the events), which the site refresh keys its quiet
+      // check on (deploy/site-refresh.sh § events_as_of); the body is unchanged.
       if (path === "/calendar" || (m = /^\/calendar\/([^/]+\/[^/]+)$/.exec(path))) {
         const event = path === "/calendar" ? undefined : decodeURIComponent(m[1]);
-        return import("./events-store.mjs").then(({ calendarAtOffice }) => calendarAtOffice({ event }))
-          .then((r) => j(res, 200, r))
+        let marker = null;
+        const onMarker = event === undefined ? (v) => { marker = v; } : null;
+        return import("./events-store.mjs").then(({ calendarAtOffice }) => calendarAtOffice({ event }, { onMarker }))
+          .then((r) => { if (marker) res.setHeader("x-postmark-events-as-of", marker); return j(res, 200, r); })
           .catch((e) => e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e)
             : bounceFault(res, "the calendar tripped", e));
       }

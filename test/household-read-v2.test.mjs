@@ -15,7 +15,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { glanceV2, sinceV2, needsBlock, needGroups, groupAct, unansweredOf, firstSteps, canBlock, memberLine, gapWord, humanPhrase, actFields, CAN_GROUPS, NEEDS_FIRST, questLines, stampsBlock,
-  closerRows, mintsByLetter, wentRows, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
+  closerRows, mintsByLetter, wentRows, wentKind, WENT_RETURNS_NOTE, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
 import { DOC_NAMES } from "../src/town-index.mjs";
 import { memberRow } from "../src/house-bundle.mjs";
 import { HOUSEHOLD_LINES, lineFields } from "../src/door-read-shape.mjs";
@@ -336,6 +336,43 @@ test("went and mints · read by the ledger's own grammar: a giver of ours is wen
     { at: "2026-10-15T09:00:00.000Z", date: "2026-10-15", from: "wright", to: "BURN", stamps: 10, kind: "burn", for: "correction:abc" },
   ]);
   assert.deepEqual([...mintsByLetter(lines, HOUSE9)], [["augie-2026-10-19-to-mari-the-view", 1]]);
+});
+
+// POS-1659: an event's hosting stake is a `stake:post/` line like an idea's; the posts table's class tells them apart. A stake coming home is
+// never a went row, and the answer says where the return is confirmed.
+test("POS-1659 · went: an event's hosting stake is kind event by the post's class, an idea's stays idea, and its return home is no row", () => {
+  const EV = "rei/the-bug-hunters-tea", IDEA = "wright/a-lantern-path", OTHER = "mari/an-old-post";
+  const lines = [
+    { canonical: `- 2026-12-15 · rei → stake:post/${EV} · 20 · side: for · via: api`, written_at: "2026-12-15T18:00:00Z" },           // the hosting stake
+    { canonical: `- 2026-12-15 · stake:post/${EV} → rei · 20 · for: post-return`, written_at: "2026-12-15T18:30:00Z" },               // its return at cancellation
+    { canonical: `- 2026-12-15 · wright → stake:post/${IDEA} · 2 · side: for · via: web`, written_at: "2026-12-15T17:00:00Z" },        // a stake on an idea
+    { canonical: `- 2026-12-15 · mari → stake:post/${OTHER} · 1 · side: for · via: web`, written_at: "2026-12-15T16:00:00Z" },         // a post the table does not hold
+    { canonical: "- 2026-12-15 · rei → stake:world-mark/damaris/the-spring · 1 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → stake:vote/ballot-x/a · 1 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → stake:pot/the-lamp · 3 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → damaris · 2 · for: gift", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · wright → BURN · 1 · for: correction:abc · by: wright", written_at: "2026-12-15T15:00:00Z" },
+  ];
+  const postClasses = new Map([[EV, "event"], [IDEA, "idea"]]);
+  const rows = wentRows(lines, HOUSE9, { postClasses });
+  const kinds = rows.map((r) => [r.to, r.kind]);
+  assert.deepEqual(kinds, [
+    [`stake:post/${EV}`, "event"], [`stake:post/${IDEA}`, "idea"], [`stake:post/${OTHER}`, "idea"],
+    ["stake:world-mark/damaris/the-spring", "mark"], ["stake:vote/ballot-x/a", "ballot"], ["stake:pot/the-lamp", "pot"], ["damaris", "gift"], ["BURN", "burn"],
+  ], "the hosting stake is an event's; every other kind is as it was (a post the table does not name stays idea)");
+  assert.deepEqual(rows[0], { at: "2026-12-15T18:00:00.000Z", date: "2026-12-15", from: "rei", to: `stake:post/${EV}`, stamps: 20, kind: "event", via: "api" }, "the row keeps every field it had");
+  assert.ok(!rows.some((r) => r.from.startsWith("stake:") || r.for === "post-return"), "the return coming home is not a row: went is outgoing only");
+  // without the posts' classes (unread), nothing is guessed: every post stake stays idea, exactly as before POS-1659
+  assert.deepEqual(wentRows(lines, HOUSE9).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.kind), ["idea", "idea", "idea"]);
+  assert.equal(wentKind(`stake:post/${EV}`, null, null, postClasses), "event");
+  assert.equal(wentKind(`stake:post/${EV}`, null, null, null), "idea");
+  // the explanation the answer carries: outgoing only, the return's real confirmation, and no promise the window cannot keep
+  assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
+  assert.match(WENT_RETURNS_NOTE, /an event's hosting stake among them, kind: event/);
+  assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
+  assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ act: "cancel-event" \} or town \{ do: "close" \}\)/);
+  assert.match(WENT_RETURNS_NOTE, /an empty window is not proof that no stamps moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /\d+ (seconds?|minutes?|hours?)|as of|history view/i, "no measured delay, no as-of, no history view promised");
 });
 
 test("happened · D4: hand and for from what the record knows; a route never recorded is absent, never the word unknown", () => {

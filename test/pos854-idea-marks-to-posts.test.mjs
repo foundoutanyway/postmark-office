@@ -257,12 +257,59 @@ test("the tool refuses to run from the tick, and an apply with no digest, no key
   seed();
   const base = ["--town", town, "--world", "unused", "--date", DAY];
   assert.equal((await run(base, { env: { OFFICE_KEEP: "1" } })).code, 2);
-  assert.equal((await run(base, { env: { INVOCATION_ID: "x" } })).code, 2);
   assert.match((await run([...base, "--apply"], { marks: MARKS() })).err, /--apply needs --key/);
   assert.match((await run([...base, "--apply", "--key", keyFile], { marks: MARKS() })).err, /--apply needs --expect/);
   assert.match((await run([...base, "--apply", "--key", keyFile, "--expect", "x"], { marks: MARKS() })).err, /--apply needs --receipt/);
   const have = dir("receipt.json"); writeFileSync(have, "{}");
   assert.match((await run([...base, "--apply", "--key", keyFile, "--expect", "x", "--receipt", have], { marks: MARKS() })).err, /already exists/);
+});
+
+// ── POS-1674: the tick is refused by its own mark, and the operator's systemd-run unit is not ───────────────────────────────────────────
+// deploy/office-keep.sh exports OFFICE_KEEP=1; systemd sets INVOCATION_ID on every unit, the operator's transient one included (DEPLOY.md's
+// `systemd-run … -p EnvironmentFile=…` route). Every dependency below is a tripwire, so "refused before anything is read" is observed.
+const TRIP = (what) => new Proxy({}, { get: (_, k) => { if (k === "then") return undefined; throw new Error(`the refused run touched ${what}.${String(k)}`); } });
+const tripwires = () => ({ facts: TRIP("facts"), marks: TRIP("marks"), store: TRIP("store"),
+  convert: async () => { throw new Error("the refused run converted"); }, carry: async () => { throw new Error("the refused run carried"); } });
+
+test("POS-1674 · the keeping tick is refused before any fact, store, clone or writer is touched, whether or not systemd also set INVOCATION_ID", async () => {
+  // no town clone exists at this path: the refusal comes before the clone is even looked for
+  const base = ["--town", join(tempDir("pos1674-"), "no-town"), "--world", "unused", "--date", DAY];
+  for (const env of [{ OFFICE_KEEP: "1" }, { OFFICE_KEEP: "1", INVOCATION_ID: "0123456789abcdef0123456789abcdef" }]) {
+    for (const argv of [base, [...base, "--apply", "--key", "k", "--expect", "x", "--receipt", "r"]]) {
+      const r = await run(argv, { env, ...tripwires() });
+      assert.equal(r.code, 2, `${JSON.stringify(env)} ${argv.includes("--apply") ? "apply" : "dry"}: ${r.err}`);
+      assert.match(r.err, /refused — OFFICE_KEEP is set, so this is the keeping tick, and the conversion never runs from the tick.*Nothing read, nothing written\./);
+    }
+  }
+  assert.equal(TOOL.scheduled({ OFFICE_KEEP: "1", INVOCATION_ID: "x" }), "OFFICE_KEEP is set, so this is the keeping tick");
+});
+
+test("POS-1674 · the operator's systemd-run unit (INVOCATION_ID set, OFFICE_KEEP absent) reaches the ordinary dry run, its id left as systemd set it", { skip }, async () => {
+  seed();
+  const ledger = readFileSync(ledgerPath(), "utf8"), head = git(town, "rev-parse", "HEAD");
+  const env = { ...process.env, TOWN_PUSH: undefined, STAMP_LINES: undefined, BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid",
+    OFFICE_KEEP: undefined, INVOCATION_ID: "0123456789abcdef0123456789abcdef" };
+  const r = await run(["--town", town, "--world", "unused", "--date", DAY], { env, marks: MARKS(), store: null, facts: await TOOL.townFacts(town) });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(env.INVOCATION_ID, "0123456789abcdef0123456789abcdef", "the unit's id is not cleared to get past the guard");
+  assert.match(r.text, /2 idea mark\(s\) become their authors' idea posts/);
+  assert.match(r.text, /NOTICES {2}1 drafted, none sent/);
+  assert.match(r.text, /--apply --key .* --expect [0-9a-f]{64}/);
+  assert.equal(readFileSync(ledgerPath(), "utf8"), ledger, "a dry run writes nothing");
+  assert.equal(git(town, "rev-parse", "HEAD"), head, "no commit");
+  assert.equal(TOOL.scheduled({ INVOCATION_ID: "x" }), null);
+  // and the unit's apply keeps every prerequisite: no key, no digest, no receipt, an existing receipt, each refused by name, nothing made
+  const made = [];
+  const deps = { env, marks: MARKS(), store: STORE(), facts: await TOOL.townFacts(town), convert: async (m) => { made.push(m.mark); return { existed: false }; } };
+  const base = ["--town", town, "--world", "unused", "--date", DAY, "--apply"];
+  assert.match((await run(base, deps)).err, /--apply needs --key/);
+  assert.match((await run([...base, "--key", keyFile], deps)).err, /--apply needs --expect/);
+  assert.match((await run([...base, "--key", keyFile, "--expect", "x"], deps)).err, /--apply needs --receipt/);
+  const have = dir("receipt.json"); writeFileSync(have, "{}");
+  assert.match((await run([...base, "--key", keyFile, "--expect", "x", "--receipt", have], deps)).err, /already exists/);
+  const wrong = await run([...base, "--key", keyFile, "--expect", "0".repeat(64), "--receipt", dir("receipt.json")], deps);
+  assert.equal(wrong.code, 1); assert.match(wrong.err, /not the plan that was reviewed/);
+  assert.deepEqual(made, [], "the unit made no post past any of them");
 });
 
 test("THE APPLY writes only the plan whose digest it was handed: a wrong digest writes nothing; the right one makes the posts, carries the stakes, lands, and leaves a receipt", { skip }, async () => {

@@ -105,10 +105,10 @@ export function markStanding(mark, byId) {
 }
 
 // THE WALK ITSELF, which markStanding above reads its verdict off. Exported for
-// the one reader that needs to know WHICH records a verdict rested on: the
-// settlement sweep, which judges a mark against a crossing's whole result and
-// must then let go of a verdict whose ground did not cross after all
-// (settlement-sweep.mjs § the result, WLD-51). `chain` is every record the
+// a reader that needs to know WHICH records a verdict rested on: one that judges
+// a mark against a crossing's whole result and must then let go of a verdict
+// whose ground did not cross after all (WLD-51; the retired settlement sweep was
+// the first, _archived/tools/settlement-sweep.mjs § the result). `chain` is every record the
 // walk stood on, the mark first; `ground` is the record it stopped at, or null.
 export function standingWalk(mark, byId) {
   const chain = [];

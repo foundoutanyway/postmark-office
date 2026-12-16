@@ -1,7 +1,7 @@
 {
   "world_repo": "postmark-town/postmark-world",
-  "world_commit": "a09e710770b9ffa32213a4bd2d4731ecb2602b3c",
-  "read_at": "2026-11-30T13:56:42.759Z",
+  "world_commit": "c7c66b7944c3d7d549d8cd48555d50ed910bc3d2",
+  "read_at": "2026-12-16T19:10:21.560Z",
   "files": {
     "tools/claim-instant.mjs": {
       "blob": "5c6ab12d54acf1ece94128279ad12fd9b6a8ec72",
@@ -36,7 +36,7 @@
       ]
     },
     "tools/mark-standing.mjs": {
-      "blob": "48158346f9de1495f414d5e9556c8fbc188577c6",
+      "blob": "de1d04c7237a6b48bdef0cbe9f23c38e46556f79",
       "closure": [
         "tools/claim-instant.mjs",
         "tools/class-properties.mjs",
@@ -46,7 +46,7 @@
       ]
     },
     "tools/marks-fold.mjs": {
-      "blob": "aeff64b8d27d1eddda10ab75f64117bfb87224f9",
+      "blob": "a0fa6bd002f7214d0ac50cd302c1b45f6f42beb5",
       "closure": [
         "tools/claim-instant.mjs",
         "tools/class-properties.mjs",

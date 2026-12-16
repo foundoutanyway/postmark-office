@@ -368,7 +368,11 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   assert.equal(wentKind(`stake:post/${EV}`, null, null, null), "idea");
   // the explanation the answer carries: outgoing only, the return's real confirmation, and no promise the window cannot keep
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
-  assert.match(WENT_RETURNS_NOTE, /an event's hosting stake among them, kind: event/);
+  // POS-1683: the rows are what the store records, which runs behind until the store path is on, so no row is promised; the receipt is the authority
+  assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);
+  assert.match(WENT_RETURNS_NOTE, /an event's hosting stake reads as kind: event when the store holds its line/);
+  assert.match(WENT_RETURNS_NOTE, /The store runs behind the town's ledger until its store path is switched on, so a stamp that left may not be here; meanwhile each act's own receipt is the authority for what it moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /among them, kind: event|(will|always|does) (appear|show)|appears? as kind|nothing (moved|went)|complete history/i, "no event row promised, no completeness, no empty-means-nothing-moved");
   assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
   assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ do: "cancel-event" \} or town \{ do: "close" \}\)/);
   assert.match(WENT_RETURNS_NOTE, /an empty window is not proof that no stamps moved/);

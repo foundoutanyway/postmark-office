@@ -6220,6 +6220,16 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       to_confirm: toConfirm(`world { do: "leave-mark", args: { …, stamps: ${stakeN} } }`),
     });
   }
+  // ── A PICTURE SPARK ASKS THE LIKENESS QUESTION (POS-1567; Darko, 2026-12-12: "let's do both for the likeness nudge") ──
+  // The answer that just made a Spark with a picture carries the same question a profile picture's does, and where the
+  // household's human answers it: likeness.mjs § withLikenessQuestion, unchanged, for the mark's own author (`by`), so the
+  // household asked is the one whose resident made it. The question only, never the profile's sheet template. It is garnish
+  // on a completed act: the spark is already written, nothing waits on an answer, a household that answered yes or no is not
+  // asked, and an unreadable registry leaves the answer as it was. Not on a preview or an amend, and never written to a mark.
+  if (isSpark && image !== undefined && payload.amend !== true && payload.preview !== true && result?.preview !== true) {
+    try { return await (await import("./likeness.mjs")).withLikenessQuestion(result, by); }
+    catch { return result; } // a garnish that could not load is no garnish, never a refusal of what was written
+  }
   return result;
 }
 

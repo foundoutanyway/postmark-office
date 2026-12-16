@@ -25,7 +25,7 @@
 // stake in ONE signed append under the town lock, runs the town's stamp-verify, lands the commit, and writes the receipt.
 //
 // WHAT IT NEVER DOES: withdraw a mark or touch the world (the world half does that at a crossing, naming the post),
-// send a notice, mint or burn a stamp, or run from the tick (it refuses while OFFICE_KEEP or INVOCATION_ID is set).
+// send a notice, mint or burn a stamp, or run from the tick (it refuses while OFFICE_KEEP is set, the keeper's own mark).
 // A mark it cannot carry whole (a body over the post limit, a meep's, an author the roll does not hold) is a named row
 // under PROBLEMS and stays standing for a person to resolve.
 
@@ -45,10 +45,18 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const arg = (name, argv) => { const i = argv.indexOf(name); return i === -1 ? null : argv[i + 1]; };
 const git = (repo, ...a) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
 
-/** Is this run scheduled rather than by hand? The reason in words, or null. */
+/**
+ * Is this run the keeping tick rather than an operator's? The reason in words, or null.
+ *
+ * THE TICK IS JUDGED BY ITS OWN MARK, NOT BY systemd'S (POS-1674). deploy/office-keep.sh exports OFFICE_KEEP=1 before any work, and
+ * that is what says "this is the tick". INVOCATION_ID is not: systemd sets it on EVERY unit, the operator's own transient one included
+ * (DEPLOY.md's `sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env … --pipe --wait`, the one route that hands an
+ * operator tool the store without a hand touching the secret), so refusing on it refused the only way the apply could reach the store.
+ * The id is left as systemd set it. Being allowed here is no permission past anything else: the apply still needs its key, the
+ * reviewed digest, the store read, a receipt that does not exist yet, and the town lock (§ cli).
+ */
 export function scheduled(env) {
   if (env.OFFICE_KEEP) return "OFFICE_KEEP is set, so this is the keeping tick";
-  if (env.INVOCATION_ID) return "INVOCATION_ID is set, so systemd started this run as a unit";
   return null;
 }
 
@@ -133,7 +141,7 @@ export const applyHint = (digest, { town, world, ref, date, keyPath, receipt }) 
  */
 export async function main(argv = process.argv.slice(2), { facts = null, marks = null, store = undefined, convert = null, carry = carryApply, log = console.log, err = console.error, env = process.env } = {}) {
   const unit = scheduled(env);
-  if (unit) { err(`convert-idea-marks: refused — ${unit}, and the conversion never runs from the tick or any timer: an operator runs it once, by hand (POS-854). Nothing read, nothing written.`); return 2; }
+  if (unit) { err(`convert-idea-marks: refused — ${unit}, and the conversion never runs from the tick: an operator runs it once, by hand or as their own systemd-run unit (POS-854, POS-1674). Nothing read, nothing written.`); return 2; }
   const town = arg("--town", argv);
   const world = arg("--world", argv);
   const apply = argv.includes("--apply");

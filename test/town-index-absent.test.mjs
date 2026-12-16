@@ -26,6 +26,9 @@ import { overlayRegistry, overlayCard, overlayHomeImages, homeImagesOf, frontMat
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 import { currentCrossing } from "../src/crossings.mjs"; // the town clock the manifest serves
+import { ESCROW_NOTE, BOOKS_SETTLING } from "../src/household-stamps.mjs"; // POS-1659: the books' words, as the substitution below spells them
+// the escrow note as the twins recorded it (before POS-1659)
+const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
 
 // WLD-27's chest and candy doors ship dark (chests-candy.mjs), so these offices run dark, and the doorstep
 // answers whose record is read with its `holds` stripped are named here (helpers/twin-golden.mjs § withoutHolds).
@@ -217,6 +220,12 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
     "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
+// AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): the escrow note names post stakes beside ballots and world marks, an event's
+// hosting stake among them, and the books carry `settling` (they are the index's copy, which an act does not update itself), just before
+// `public_read`. The words are household-stamps.mjs's own; every other byte of the answer, and its arithmetic, stands.
+CHANGED['MCP household {"read":"stamps"}'] = [
+  [JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)],
+  ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };

@@ -668,6 +668,7 @@ export function mintsByLetter(lines, mine) {
  *   mark    stake:world-mark/<id>      a stake behind a mark
  *   idea    stake:world-mark/<id>      …when `ideaIds` (the idea posts' ids) holds that id: an idea is backed through the same target
  *   idea    stake:post/<author>/<slug> a stake on an idea post (POS-854), whatever ids the posts list holds
+ *   event   stake:post/<author>/<slug> …when `postClasses` (the office's posts table: id → class) says that post is an event: its hosting stake (POS-1659)
  *   ballot  stake:vote/…               a stake on a ballot's choice
  *   pot     stake:pot/…                a stake on a funding pot
  *   gift    <handle> · for: gift       stamps given to a resident outside the house
@@ -675,11 +676,13 @@ export function mintsByLetter(lines, mine) {
  *   other   anything else the grammar admits, never guessed into one of the above
  * The row keeps every field it had (from, to, stamps, for, via): `kind` is added beside them, nothing is dropped.
  */
-export function wentKind(to, why, ideaIds = null) {
+export function wentKind(to, why, ideaIds = null, postClasses = null) {
   const target = String(to ?? "");
   if (target.startsWith("stake:world-mark/")) return ideaIds?.has?.(target.slice("stake:world-mark/".length)) ? "idea" : "mark";
-  // POS-1100: an idea is a POST now (POS-854), backed through `stake:post/<author>/<slug>`; the idea class is the only post class that takes a stake (post-stake.mjs § STAKE_POST_CLASSES)
-  if (target.startsWith("stake:post/")) return "idea";
+  // POS-1100: an idea is a POST now (POS-854), backed through `stake:post/<author>/<slug>`; the idea class is the only post class a
+  // resident stakes on (post-stake.mjs § STAKE_POST_CLASSES). POS-1659: but an event's hosting stake (POS-1035) is a `stake:post/` line
+  // too, so the post's own class says which: only the posts table's `event` makes it one; anything else (or a class unread) stays idea
+  if (target.startsWith("stake:post/")) return postClasses?.get?.(target.slice("stake:post/".length)) === "event" ? "event" : "idea";
   if (target.startsWith("stake:vote/")) return "ballot";
   if (target.startsWith("stake:pot/")) return "pot";
   if (target === "BURN") return "burn";
@@ -687,13 +690,17 @@ export function wentKind(to, why, ideaIds = null) {
   return "other";
 }
 
+// POS-1659: what `went` leaves out, said on its answer. The return is confirmed where the office already answers it: the cancellation's own
+// receipt (events-store.mjs § closeEvent: `stake: { returned, to, note }`, on household { do: "cancel-event" } and town { do: "close" } alike).
+export const WENT_RETURNS_NOTE = "went is the house's stamps that LEFT it: a stake (an event's hosting stake among them, kind: event), a gift outside the house, a burn. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. These rows are the ledger lines the office's index holds, by when each was written into it: an empty window is not proof that no stamps moved.";
+
 /**
  * The house's stamps that WENT, as dated ledger rows, newest first: every
  * line whose giver is one of `mine` (a stake, a gift, a burn, a pot stake).
  * A MINT is not one (stamps arriving), nor is an escrow coming home, nor a
  * gift between two residents of the house: it never left the house.
  */
-export function wentRows(lines, mine, { house = mine, ideaIds = null } = {}) {
+export function wentRows(lines, mine, { house = mine, ideaIds = null, postClasses = null } = {}) {
   const home = house instanceof Set ? house : new Set(house ?? []);
   const out = [];
   for (const { canonical, written_at } of lines ?? []) {
@@ -703,7 +710,7 @@ export function wentRows(lines, mine, { house = mine, ideaIds = null } = {}) {
     const via = /(?:^| · )via: (\S+)/.exec(note)?.[1] ?? null;
     const why = /(?:^| · )for: (\S+)/.exec(note)?.[1] ?? null;
     out.push({ at: written_at ? new Date(written_at).toISOString() : null, date: m[1], from: m[2], to: m[3], stamps: Number(m[4]),
-      kind: wentKind(m[3], why, ideaIds),
+      kind: wentKind(m[3], why, ideaIds, postClasses),
       ...(why ? { for: why } : {}), ...(via ? { via } : {}) });
   }
   return out;

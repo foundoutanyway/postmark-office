@@ -568,11 +568,21 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
 test("POS-1659 · after a successful hosting receipt the ordinary stamps read may show the pre-hosting books, and says it may still be settling; the stake reads as an event's, its return as no went row", async () => {
   const dir = townInABottle();
   const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  // the store road (STAMP_LINES=store, as the completion tests' env): the signed lines land in this store's stamp_lines too, the copy `went`
+  // reads; this bottle is its own town, so that copy starts empty for it, as endedEvent starts it
+  const linesEnv = { ...stakeEnv(dir), STAMP_LINES: "store" };
+  await owner.query("TRUNCATE stamp_lines");
   // the books' projection as it stood before hosting: 25 minted and liquid, nothing staked (the index folds the ledger later, not at the act)
   await owner.query("INSERT INTO town_stamps (handle, balance, mint_count, staked, digest) VALUES ('wright', 25, 25, 0, 'pos1659') ON CONFLICT (handle) DO UPDATE SET balance = 25, mint_count = 25, staked = 0");
+  // the house `went` reads: wright's, in the registry (the suites' seedRegistry), and wright ashore in the index
+  const { seedRegistry } = await import("./helpers/office-under-test.mjs");
+  const housesBefore = (await owner.query("SELECT count(*)::int AS n FROM households")).rows[0].n;
+  assert.equal(housesBefore, 0, "this suite's store holds no registry of its own, so seeding one here and emptying it after leaves it as found");
+  await seedRegistry(store, { schema_version: 1, households: { "wright-house": { name: "Wright's house", accounts: [{ login: "w", id: 7 }], residents: ["wright"], since: "2026-06-01", declared_by: "fixture" } } });
+  await owner.query("INSERT INTO town_residents (handle, json, digest) VALUES ('wright', '{}', 'pos1659') ON CONFLICT (handle) DO NOTHING");
   Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });   // the ordinary dispatch picks its index from the process's own switches
   try {
-    const posted = await postAtTown(eventArgs("Tea for twenty"), keyOf("wright"), { env: stakeEnv(dir) });
+    const posted = await postAtTown(eventArgs("Tea for twenty"), keyOf("wright"), { env: linesEnv });
     const id = posted.post.id;
     assert.deepEqual([posted.stake.n, posted.stake.by], [20, "wright"], "the receipt confirms the 20-stamp hosting stake");
     assert.equal(await liquidOf(dir, "wright"), 5, "and the ledger holds it");
@@ -589,22 +599,33 @@ test("POS-1659 · after a successful hosting receipt the ordinary stamps read ma
     assert.equal(w.escrow.note, ESCROW_NOTE);
 
     // cancelled: all 20 home in the cancellation's own receipt, the books still the copy's
-    const cancelled = await closeAtTown({ post: id }, keyOf("wright"), { env: stakeEnv(dir) });
+    const cancelled = await closeAtTown({ post: id }, keyOf("wright"), { env: linesEnv });
     assert.deepEqual([cancelled.stake.returned, cancelled.stake.to], [20, "wright"], "the return is confirmed by the cancellation's receipt");
     assert.equal((await householdApex({ read: "stamps" }, keyOf("wright"), { clone: dir })).settling, BOOKS_SETTLING);
 
-    // went over the host's own ledger lines: the posts table says the stake is an event's; the return coming home is no row
+    // THE ORDINARY went DISPATCH, as a resident asks it, over the hosting stake and its return the store holds: the posts table says the
+    // stake is an event's, the return coming home is no row, and the answer says where the return is confirmed
+    const held = (await owner.query("SELECT canonical FROM stamp_lines WHERE canonical LIKE $1 ORDER BY seq", [`%stake:post/${id} %`])).rows.map((r) => r.canonical);
+    assert.equal(held.length, 2, `the hosting stake and its return, both in the store's lines: ${JSON.stringify(held)}`);
+    assert.match(held[1], new RegExp(`stake:post/${id} → wright · 20 · for: post-return`));
+    const went = await householdApex({ read: "stamps", args: { view: "went" } }, keyOf("wright"), { clone: dir });
+    assert.deepEqual([went.read, went.view, went.household], ["stamps", "went", "wright-house"], JSON.stringify(went).slice(0, 300));
+    assert.deepEqual(went.rows.map((r) => [r.from, r.to, r.stamps, r.kind]), [["wright", `stake:post/${id}`, 20, "event"]],
+      "one row: the hosting stake that went, as an event's (the dispatch's class map); the return home is not a went row");
+    assert.ok(!went.rows.some((r) => r.for === "post-return" || r.from.startsWith("stake:")), "no incoming return");
+    const { WENT_RETURNS_NOTE } = await import("../src/household-read-v2.mjs");
+    assert.equal(went.returns_note, WENT_RETURNS_NOTE, "the answer names the return's confirmation");
+    assert.match(went.returns_note, /household \{ do: "cancel-event" \} or town \{ do: "close" \}/);
+    assert.equal(went.kind_note, undefined, "the classes were read: nothing to say about them");
+    // the lookup itself: the post's class from the posts table, a post it does not hold simply absent
     const { postClassesOf } = await import("../src/household-apex.mjs");
-    const { wentRows } = await import("../src/household-read-v2.mjs");
-    const lines = ledgerText(dir).split("\n").filter((l) => l.includes(`stake:post/${id}`)).map((canonical) => ({ canonical, written_at: new Date().toISOString() }));
-    assert.equal(lines.length, 2, "the hosting stake and its return, both in the ledger");
     const { classes, note } = await postClassesOf([id, "nobody/no-such-post"]);
     assert.equal(note, null);
-    assert.deepEqual([...classes], [[id, "event"]], "the office's posts table names the post's class; a post it does not hold is simply absent");
-    const rows = wentRows(lines, new Set(["wright"]), { postClasses: classes });
-    assert.deepEqual(rows.map((r) => [r.from, r.to, r.stamps, r.kind]), [["wright", `stake:post/${id}`, 20, "event"]], "the stake went, as an event's; the return home is not a went row");
-    assert.deepEqual(wentRows(lines, new Set(["wright"])).map((r) => r.kind), ["idea"], "control: without the posts' class it would read as an idea");
+    assert.deepEqual([...classes], [[id, "event"]]);
   } finally {
+    await owner.query("TRUNCATE stamp_lines");
+    await owner.query("DELETE FROM town_residents WHERE handle = 'wright' AND digest = 'pos1659'");
+    await seedRegistry(store, null);   // empty, as the suite's store was found
     await owner.query("DELETE FROM town_stamps WHERE handle = 'wright' AND digest = 'pos1659'");
     if (keep.on === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = keep.on;
     if (keep.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = keep.url;

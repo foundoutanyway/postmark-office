@@ -691,8 +691,8 @@ export function wentKind(to, why, ideaIds = null, postClasses = null) {
 }
 
 // POS-1659: what `went` leaves out, said on its answer. The return is confirmed where the office already answers it: the cancellation's own
-// receipt (events-store.mjs § closeEvent: `stake: { returned, to, note }`, on household { act: "cancel-event" } and town { do: "close" } alike).
-export const WENT_RETURNS_NOTE = "went is the house's stamps that LEFT it: a stake (an event's hosting stake among them, kind: event), a gift outside the house, a burn. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { act: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. These rows are the ledger lines the office's index holds, by when each was written into it: an empty window is not proof that no stamps moved.";
+// receipt (events-store.mjs § closeEvent: `stake: { returned, to, note }`, on household { do: "cancel-event" } and town { do: "close" } alike).
+export const WENT_RETURNS_NOTE = "went is the house's stamps that LEFT it: a stake (an event's hosting stake among them, kind: event), a gift outside the house, a burn. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. These rows are the ledger lines the office's index holds, by when each was written into it: an empty window is not proof that no stamps moved.";
 
 /**
  * The house's stamps that WENT, as dated ledger rows, newest first: every

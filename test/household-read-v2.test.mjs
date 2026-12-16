@@ -370,7 +370,7 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
   assert.match(WENT_RETURNS_NOTE, /an event's hosting stake among them, kind: event/);
   assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
-  assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ act: "cancel-event" \} or town \{ do: "close" \}\)/);
+  assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ do: "cancel-event" \} or town \{ do: "close" \}\)/);
   assert.match(WENT_RETURNS_NOTE, /an empty window is not proof that no stamps moved/);
   assert.doesNotMatch(WENT_RETURNS_NOTE, /\d+ (seconds?|minutes?|hours?)|as of|history view/i, "no measured delay, no as-of, no history view promised");
 });

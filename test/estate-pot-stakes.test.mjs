@@ -92,7 +92,8 @@ test("POS-1659 · elsewhere names an event's hosting stake, with the same arithm
   const pots = new Map([["elijah", new Map([["the-lamp", 5], ["gone", 0]])]]);
   assert.deepEqual(escrowDetail({ total: 25, byHandle: pots, handle: "elijah" }), { total: 25, by_pot: [{ pot: "the-lamp", staked: 5 }], elsewhere: 20, note: ESCROW_NOTE });
   assert.equal(escrowDetail({ total: 3, byHandle: pots, handle: "elijah" }).elsewhere, 0, "never below zero, as before");
-  assert.match(ESCROW_NOTE, /`elsewhere` is the rest, not split here: ballots, world marks and posts — an event's hosting stake \(until the event ends or is cancelled\) and a stake on an idea/);
+  assert.match(ESCROW_NOTE, /`elsewhere` is the rest, not split here: ballots, world marks and posts — an event's hosting stake and a stake on an idea\. /);
+  assert.doesNotMatch(ESCROW_NOTE, /until the event ends|ends or is cancelled/, "the clock's end is not when a hosting stake comes home: a completion can hold after it");
   assert.match(ESCROW_NOTE, /household \{ read: "stakes" \} lists every open stake of the house, an event's hosting stake as kind: post/);
   // the books say what they are, and claim no delay or as-of they cannot know
   const books = await estateRead({ household: "maddox", handles: new Set(["elijah"]) }, { ix: {

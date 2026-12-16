@@ -83,7 +83,16 @@
 # they would sit unpublished until the town happened to change. The key is:
 #
 #   town origin/main · site origin/main · newest release/* tag · settlement tags
-#   · the office's town-index version (POS-1034)
+#   · the office's town-index version (POS-1034) · the events' change marker (POS-1654)
+#
+# THE EVENTS' CHANGE MARKER IS A SIXTH (POS-1654). The site builds the calendar and
+# each event's page from the office's GET /calendar, and an event's amendment,
+# cancellation, RSVP or announcement lives only in the office's store: it moves none
+# of the five inputs above, so a reschedule sat unpublished for hours while every
+# tick said quiet (testers, week 52 K5). So the key carries the calendar door's
+# `x-postmark-events-as-of` (`<event acts>:<newest event act id>`, moved by every
+# such change), asked and kept by the index's own rules below: unknown keeps what
+# the key last carried, never an empty marker and never a rebuild of its own.
 #
 # THE OFFICE INDEX IS A FIFTH INPUT (POS-1034). The site builds its resident and
 # household lists from the office's API (tools/fetch-town.mjs walks GET
@@ -301,7 +310,12 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
 TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""
 # The index version the KEY last carried: what the last build's key held (state.json), kept while the version cannot be read (see survey()).
-INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$STATE" | head -1 || true )"
+# (Each token is read wherever it stands in the key, ending at the next space or the closing quote: since POS-1654 the index token is
+# no longer the key's last, and a pattern that wanted it last would lose it on every restart while the office could not be read.)
+INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* index:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
+# The events' change marker the KEY last carried (POS-1654), kept the same way while the marker cannot be read.
+EVENTS_AS_OF=""
+EVENTS_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* events:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 
@@ -428,6 +442,20 @@ index_as_of() {
   return 0
 }
 
+# ── the events' change marker, as the office's own calendar door states it (POS-1654) ──
+# An event's amendment, cancellation, RSVP or announcement lives in the office's store and moves none of the other inputs, so a
+# reschedule sat unpublished for hours (testers, week 52 K5). `x-postmark-events-as-of` rides GET /calendar, the whole calendar the
+# site's own fetch ingests (src/server.mjs; events-store.mjs § eventsAsOfVia: `<event acts>:<newest event act id>`, which every such
+# change moves). Asked exactly as index_as_of() asks: the box door, keyless, bounded; it prints the marker or NOTHING (unreachable, no
+# header, a non-2xx, a value that is not one plain token), and it cannot fail the run.
+events_as_of() {
+  local v
+  v="$(curl -fsS --max-time 10 -D - -o /dev/null "$API/calendar" 2>/dev/null \
+    | tr -d '\r' | awk '/^HTTP\// { good = ($2 ~ /^2/) } { n = index($0, ":"); if (good && n > 0 && tolower(substr($0, 1, n - 1)) == "x-postmark-events-as-of") { v = substr($0, n + 1); sub(/^[ \t]+/, "", v); print v; exit } }' || true)"
+  if printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._:+-]{1,80}$'; then printf '%s' "$v"; fi
+  return 0
+}
+
 # ── what the world looks like right now ─────────────────────────────────────
 survey() {
   git -C "$TOWN" fetch -q --prune origin
@@ -452,7 +480,11 @@ survey() {
   # empty when unknown (build_once), and a script that has never read one (an office without the header) keeps the old key byte for byte.
   INDEX_AS_OF="$(index_as_of)"
   [ -z "$INDEX_AS_OF" ] || INDEX_KEYED="$INDEX_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${INDEX_KEYED:+ index:$INDEX_KEYED}"
+  # POS-1654: the events' change marker, by the index's own rule: UNREADABLE keeps what the key last carried (EVENTS_KEYED), so a blip is
+  # neither a moved input nor a false empty marker, and a script that has never read one keeps the key without it, byte for byte
+  EVENTS_AS_OF="$(events_as_of)"
+  [ -z "$EVENTS_AS_OF" ] || EVENTS_KEYED="$EVENTS_AS_OF"
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}"
 }
 
 survey
@@ -465,7 +497,7 @@ fi
 LAST="$( [ -f "$STATE" ] && sed -n 's/.*"key": "\(.*\)".*/\1/p' "$STATE" || true )"
 if [ "$KEY" = "$LAST" ]; then
   report quiet "nothing moved since the last build (town $(echo "$TOWN_SHA" | cut -c1-8), $TAG)"
-  say "quiet: town, site main, $TAG, the settlement tags and the office index are all where the last build left them"
+  say "quiet: town, site main, $TAG, the settlement tags, the office index and the events are all where the last build left them"
   exit 0
 fi
 

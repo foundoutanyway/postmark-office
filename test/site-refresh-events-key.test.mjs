@@ -23,6 +23,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { awaitListening } from "./spawn-office.mjs";
+import { currentCrossing, nextCrossingAt } from "../src/crossings.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = readFileSync(join(ROOT, "deploy", "site-refresh.sh"), "utf8").replace(/\r\n/g, "\n");
@@ -106,17 +107,31 @@ test("THE PRODUCER: the whole calendar says its events' change marker, one plain
   assert.equal(await marker(), m, "and an unchanged record reads the same marker again");
 });
 
-test("EACH CHANGE WAKES THE REFRESH ALONE: a reschedule, an RSVP, its withdrawal and a cancellation each move the key's events token, and nothing else in the key; an unchanged record stays quiet", async () => {
+// ONE CLOCK (POS-1684). Each act below is stamped with the crossing of the `now` it is handed (events-store.mjs § actRow) and checked by
+// the pen against the open window by the process clock (world2-pen.mjs § lateCrossingGuard). Handed `NOW + 60_000` while the wall clock
+// still stood before 00:00Z, an act was "a row for crossing 376 … while the open window is 375" and was refused (CI, 17 December). So
+// the process clock (node:test's Date mock) is held at the very `now` each act is handed: the pen's open window is the act's crossing.
+const clock = (t, start) => {
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  return (ms) => { t.mock.timers.setTime(ms); return ms; };
+};
+
+/**
+ * A reschedule, an RSVP, its withdrawal and a cancellation of `event`, at `base`, `base + 1 min`, `+ 2 min` and `+ 3 min` (the clock
+ * held at each): each moves the key's events token and nothing else in it, and once built, the unchanged record is quiet again.
+ */
+async function eachChangeWakes(t, event, base) {
+  const at = clock(t, base);
   built(await survey());                                   // the last build: its key carries the record as it stands
   assert.ok(eventsToken(JSON.parse(readFileSync(STATE(), "utf8")).key), "the key carries the events' marker once the office has said one");
   assert.equal(await quiet(), true, "control: nothing moved, so the tick is quiet");
 
   const changes = [
-    ["a reschedule (the K5 instance)", () => events.hostAtOffice({ event: EVENT, starts: new Date(NOW + 4 * H).toISOString(), ends: new Date(NOW + 5 * H).toISOString(),
-      doors_open: new Date(NOW + 4 * H).toISOString() }, HOST, { now: NOW, env: ix.env })],
-    ["an RSVP", () => events.rsvpAtOffice({ event: EVENT }, GUEST, { now: NOW + 60_000, env: ix.env })],
-    ["its withdrawal", () => events.rsvpAtOffice({ event: EVENT, withdraw: true }, GUEST, { now: NOW + 120_000, env: ix.env })],
-    ["a cancellation", () => events.cancelAtOffice({ event: EVENT }, HOST, { now: NOW + 180_000, env: ix.env })],
+    ["a reschedule (the K5 instance)", () => events.hostAtOffice({ event, starts: new Date(base + 4 * H).toISOString(), ends: new Date(base + 5 * H).toISOString(),
+      doors_open: new Date(base + 4 * H).toISOString() }, HOST, { now: at(base), env: ix.env })],
+    ["an RSVP", () => events.rsvpAtOffice({ event }, GUEST, { now: at(base + 60_000), env: ix.env })],
+    ["its withdrawal", () => events.rsvpAtOffice({ event, withdraw: true }, GUEST, { now: at(base + 120_000), env: ix.env })],
+    ["a cancellation", () => events.cancelAtOffice({ event }, HOST, { now: at(base + 180_000), env: ix.env })],
   ];
   for (const [what, act] of changes) {
     const before = JSON.parse(readFileSync(STATE(), "utf8")).key;
@@ -127,9 +142,32 @@ test("EACH CHANGE WAKES THE REFRESH ALONE: a reschedule, an RSVP, its withdrawal
     built(key);
     assert.equal(await quiet(), true, `${what}: once built, the unchanged record is quiet again`);
   }
-  const cal = await (await fetch(`${base}/calendar`)).json();
-  const e = [...cal.now, ...cal.coming, ...cal.ended].find((x) => x.id === EVENT);
-  assert.deepEqual([e.starts, e.cancelled, e.rsvps.total], [new Date(NOW + 4 * H).toISOString(), true, 0], "the calendar the build reads holds every change");
+  const cal = await (await fetch(`${base_()}/calendar`)).json();
+  const e = [...cal.now, ...cal.coming, ...cal.ended].find((x) => x.id === event);
+  assert.deepEqual([e.starts, e.cancelled, e.rsvps.total], [new Date(base + 4 * H).toISOString(), true, 0], "the calendar the build reads holds every change");
+}
+const base_ = () => base;   // the office's address (`base` above), named apart from the clock's base
+
+test("EACH CHANGE WAKES THE REFRESH ALONE: a reschedule, an RSVP, its withdrawal and a cancellation each move the key's events token, and nothing else in the key; an unchanged record stays quiet", async (t) => {
+  await eachChangeWakes(t, EVENT, NOW);
+});
+
+// THE BOUNDARY, ON PURPOSE (POS-1684): the same four changes with the wall clock's next crossing boundary `B` between the RSVP and its
+// withdrawal (the reschedule at B − 90 s, the RSVP at B − 30 s, the withdrawal at B + 30 s, the cancellation at B + 90 s), as a CI run
+// straddling 00:00Z had them. Each still wakes the refresh alone, and the acts file under the crossings on either side of the line.
+test("EACH CHANGE WAKES THE REFRESH ALONE, ACROSS A CROSSING BOUNDARY: the RSVP before the line, its withdrawal and the cancellation after", async (t) => {
+  const B = Date.parse(nextCrossingAt(Date.now()));
+  const at = B - 90_000;
+  const atLine = "host/the-supper-at-the-line";
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', 'The supper at the line', '', 'host', 'host-house', NULL, 30, 40, $2, $3, 'announced', $4, 0, 1, 1)`,
+    [atLine, new Date(at + 2 * H), new Date(at + 3 * H), JSON.stringify({ doors_open: new Date(at + 2 * H).toISOString() })]);
+  await eachChangeWakes(t, atLine, at);
+  const c = currentCrossing(B - 1);
+  const { rows } = await owner.query("SELECT action, crossing FROM acts WHERE object = $1 ORDER BY id", [atLine]);
+  // the reschedule files the office's own schedule-change notice beside its amendment (POS-1393), in the same crossing
+  assert.deepEqual(rows.map((r) => [r.action, Number(r.crossing)]), [["amend", c], ["announce", c], ["rsvp", c], ["withdraw-rsvp", c + 1], ["close", c + 1]],
+    "the reschedule and the RSVP filed before the line, the withdrawal and the cancellation after it");
 });
 
 test("THE FALSIFIER: the same refresh with the events token cut from its key stays quiet through a reschedule (the K5 defect, reproduced)", async () => {

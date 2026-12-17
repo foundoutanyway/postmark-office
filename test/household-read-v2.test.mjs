@@ -378,7 +378,9 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   assert.doesNotMatch(WENT_RETURNS_NOTE, /among them, kind: event|(will|always|does) (appear|show)|appears? as kind|nothing (moved|went)|complete history/i, "no event row promised, no completeness, no empty-means-nothing-moved");
   assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
   assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ do: "cancel-event" \} or town \{ do: "close" \}\)/);
-  assert.match(WENT_RETURNS_NOTE, /an empty window is not proof that no stamps moved/);
+  // the window selects by written_at (the row's `at`), while `date` stays the signed line's ledger day: the note says which, and never that rows are dated by recording
+  assert.match(WENT_RETURNS_NOTE, /This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /(each|every)? ?rows? (is|are) dated by when the store recorded/i, "a row's date is its ledger day, not when the store recorded it");
   assert.doesNotMatch(WENT_RETURNS_NOTE, /\d+ (seconds?|minutes?|hours?)|as of|history view/i, "no measured delay, no as-of, no history view promised");
 });
 

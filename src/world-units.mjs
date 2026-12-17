@@ -212,10 +212,10 @@ const sentenceOf = {
   [UNIT_ACTION.take]: (r, p) => `${r.actor} took ${p.n} ${p.label} from ${p.from}`,
   [UNIT_ACTION.consume]: (r, p) => `${r.actor} consumed 1 ${p.label}; a held unit carries no stakes, so nothing was returned`,
   [UNIT_ACTION.refill]: (r, p) => `${r.actor} refilled ${p.to} with ${p.n} ${p.label}`,
-  [UNIT_ACTION.drop]: (r, p) => `${r.actor} set 1 ${p.label} down; it is filed as a sited mark and stands at the next crossing`,
+  [UNIT_ACTION.drop]: (r, p) => `${r.actor} set 1 ${p.label} down; it is filed as a sited mark and stands at the next settlement`,
   [UNIT_ACTION.dropUndone]: (r, p) => `the set-down's mark could not be filed, so 1 ${p.label} came back to ${p.to}`,
-  [UNIT_ACTION.takeBack]: (r, p) => `${r.actor} took the set-down ${p.label} back into a holding; the mark it was leaves at the next crossing`,
-  [UNIT_ACTION.consumeInPlace]: (r) => `${r.actor} consumed the set-down unit where it stood; the mark it was leaves at the next crossing`,
+  [UNIT_ACTION.takeBack]: (r, p) => `${r.actor} took the set-down ${p.label} back into a holding; the mark it was leaves at the next settlement`,
+  [UNIT_ACTION.consumeInPlace]: (r) => `${r.actor} consumed the set-down unit where it stood; the mark it was leaves at the next settlement`,
 };
 
 async function writeUnits(deps, key, actor, { action, object, moves, payload = {}, nonce = null }, { guard = null } = {}) {
@@ -551,7 +551,7 @@ export async function callUnits(route, args, key, actor, deps) {
         mark: `${payload.by}/${payload.slug}`, stands_at: stood, put_forward: filed.put_forward === true,
         filed: { id: filed.id ?? `${payload.by}/${payload.slug}`, put_forward: filed.put_forward ?? null, ...(filed.to_publish ? { to_publish: filed.to_publish } : {}) },
         stands_note: filed.put_forward === true
-          ? "it is a sited mark at the next crossing, staked with your one stamp; until then it is on no public map"
+          ? "it is a sited mark at the next settlement, staked with your one stamp; until then it is on no public map"
           : "it is filed as your draft (no stamp stood behind it), so it is on no public map until it is staked and crosses" };
     }
     case "take-back":

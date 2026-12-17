@@ -35,7 +35,7 @@ test("the forecast names who rides and who stays, in the future tense, and says 
   assert.deepEqual([f.dx, f.dy, f.moves, f.stays], [100, -40, 3, 1]);
   assert.deepEqual(f.riders, ["rei/the-house", "wright/the-bench", "rei/the-lamp"], "by ground (the bench in the house), and by filing (the lamp)");
   assert.deepEqual(f.stayed, [{ slug: "little-bird/the-spork", household: "hh:foundoutanyway" }]);
-  assert.equal(f.sentence, "moves rei/the-parcel and 3 marks of your household's; 1 mark of other households stays where it is (hh:foundoutanyway ×1) — at the next crossing");
+  assert.equal(f.sentence, "moves rei/the-parcel and 3 marks of your household's; 1 mark of other households stays where it is (hh:foundoutanyway ×1) — at the next settlement");
   assert.match(f.decided, /the clearing decides/);
 });
 

@@ -3,7 +3,7 @@
 // THE INSTANCE (mari, 2026-11-17, kept receipt seq 54733). `town { do: "post", args: { class: "idea" } }` stakes ✦1 by default.
 // The leave door wrote mari/the-kept-chairs and put its claim on the docket at the ✦1 asked; the inline stake then bounced on
 // the town lock ("the office pen is busy — other writes hold the town lock", "nothing was recorded"). The answer carried that
-// `stake_bounce` and the leave door's heads-up, and over both `visible` still read "the town sees it at the next crossing".
+// `stake_bounce` and the leave door's heads-up, and over both `visible` still read "the town sees it at the next settlement".
 // She did not stake again. The docket row read stake 1, held 0; the 18:00Z candle (317) refused the claim `unbacked`
 // (escrow-absent), and the idea was not among crossing 318's 92 ideas. Diagnosed 2026-11-19 (credit mari); the accepted
 // light brief: option 1 or 2 closes the acceptance hole. This is option 2, honest failure: when the in-flow stake bounces,
@@ -114,7 +114,7 @@ const { townPost, townPostVisible, TOWN_POST_VISIBLE } = await import("../src/wo
 
 // ── the pure tier ───────────────────────────────────────────────────────────
 
-const NOT_PROMISED = /the town does NOT see it at the next crossing/;
+const NOT_PROMISED = /the town does NOT see it at the next settlement/;
 
 const HEADS_UP = { heads_up: "your mark stands, but only in your household's draft so far: …", to_publish: { do: "stake", tool: "world_stake", args: { mark: "mari/the-kept-chairs", stamps: 1 } } };
 
@@ -124,17 +124,17 @@ test("mari's shape: put forward, the stake bounced on the town lock, the publish
   assert.notEqual(line, TOWN_POST_VISIBLE, "the old promise is not what a bounced stake is told");
   assert.match(line, NOT_PROMISED);
   assert.match(line, /its stake did not land \(stake_bounce says why\), so nothing stands behind it/);
-  assert.match(line, /stake it before this crossing closes: world \{ do: "stake", args: \{ mark: "mari\/the-kept-chairs", stamps: 1 \} \}/,
+  assert.match(line, /stake it before the current candle closes: world \{ do: "stake", args: \{ mark: "mari\/the-kept-chairs", stamps: 1 \} \}/,
     "the first road: the exact stake call, while the claim is still on the docket");
-  assert.match(line, /If the crossing refuses it first, a stake no longer puts it forward: post it again with the same slug and stamps, which files it anew$/,
+  assert.match(line, /If the candle refuses it first, a stake no longer puts it forward: post it again with the same slug and stamps, which files it anew$/,
     "the second road, once the candle has refused it (door tier D drives it)");
   assert.match(townPostVisible({ id: "a/b", put_forward: true, publishing: HEADS_UP, stake_bounce: { defect: "x" } }, 3),
     /stamps: 3 \}/, "the retry stakes what the poster asked");
 });
 
-test("put forward and backed, or on the poster's own ground → the promise, byte for byte as before", () => {
-  const staked = { id: "a/b", put_forward: true, staked: { applied: 1 }, publishing: { note: "✦1 stands in escrow behind it — it publishes at the next crossing." } };
-  assert.equal(townPostVisible(staked, 1), TOWN_POST_VISIBLE);
+test("#5407 · an inline-backed claim is docketed for a decision, while the own-ground answer stays", () => {
+  const staked = { id: "a/b", put_forward: true, staked: { applied: 1 }, publishing: { note: "✦1 stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement." } };
+  assert.match(townPostVisible(staked, 1), /locks or is refused by name at the next settlement/);
   // own ground: publishNoteFor is silent there, and a bounced stake was only extra weight, so the mark still publishes free
   assert.equal(townPostVisible({ id: "a/b", put_forward: true, stake_bounce: { defect: LOCK_BUSY.defect } }, 1), TOWN_POST_VISIBLE);
   assert.equal(townPostVisible({ id: "a/b", put_forward: true }, 1), TOWN_POST_VISIBLE);
@@ -189,21 +189,21 @@ test("A · mari's flow: a commons idea, ✦1, the stake bouncing on the town loc
   assert.equal(Number(claim?.stake), 1, "the row carries the ✦1 asked");
   assert.equal(await escrowOf(id), 0, "and nothing is held behind it");
   // the fix: the receipt no longer outruns the act (brief check 1)
-  assert.notEqual(r.visible, TOWN_POST_VISIBLE, "a bounced stake is never told the town sees it at the next crossing");
+  assert.notEqual(r.visible, TOWN_POST_VISIBLE, "a bounced stake is never told the town sees it at the next settlement");
   assert.match(r.visible, NOT_PROMISED);
   assert.match(r.visible, /its stake did not land \(stake_bounce says why\)/);
-  assert.ok(r.visible.includes(`stake it before this crossing closes: world { do: "stake", args: { mark: "${id}", stamps: 1 } }`), "the retry is named, with the mark and the ✦ asked");
+  assert.ok(r.visible.includes(`stake it before the current candle closes: world { do: "stake", args: { mark: "${id}", stamps: 1 } }`), "the retry is named, with the mark and the ✦ asked");
 });
 
-test("B · the same commons idea when the stake lands → the promise, byte for byte (an idea that publishes is told so as before)", { skip }, async () => {
+test("B · the same commons idea when the stake lands → both receipt fields describe the conditional settlement", { skip }, async () => {
   await seedWindow();
   stakes.length = 0;
   const r = await post("a-backed-idea", { x: COMMONS.x + 3, y: COMMONS.y }, lands);
   assert.equal(r.put_forward, true);
   assert.equal(r.stake_bounce, undefined);
   assert.equal(stakes.length, 1, "control: the stake was asked");
-  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — it publishes at the next crossing\./, "control: the leave door's own backed note");
-  assert.equal(r.visible, TOWN_POST_VISIBLE);
+  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement\./, "control: the leave door's own backed note");
+  assert.match(r.visible, /locks or is refused by name at the next settlement/);
 });
 
 test("C · an idea on the poster's own parcel whose stake bounces → still the promise: nothing needs buying there, so it publishes free", { skip }, async () => {
@@ -230,7 +230,7 @@ test("D · after the candle refuses it unbacked, the road the line names works: 
   assert.equal((await claimOf(id))?.status, "refused", "control: the candle refused it");
   const again = await post(slug, { x: COMMONS.x - 3, y: COMMONS.y }, lands);
   assert.equal(again.put_forward, true);
-  assert.equal(again.visible, TOWN_POST_VISIBLE, "posted again with its stake landed, it is promised, truly");
+  assert.match(again.visible, /locks or is refused by name at the next settlement/);
   const rows = await q("SELECT status, stake, window_id FROM claims WHERE slug = $1 ORDER BY submitted_at", [id]);
   assert.deepEqual(rows.map((r) => [r.status, Number(r.stake), Number(r.window_id)]), [["refused", 1, WINDOW], ["pending", 1, WINDOW + 1]],
     "the refused row stays as the record of what happened; a new claim stands on the open candle");

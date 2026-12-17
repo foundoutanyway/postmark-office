@@ -201,7 +201,7 @@ async function main() {
     }
     return answer({ id, withdrawn: true, was_published: wasPublished,
       effect: wasPublished
-        ? "your sketchbook lets it go now; canon lets it go at the next crossing — the settlement unpublishes it, and its whole life stays in the log"
+        ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
       branch, commit: commitW, pushed: pushedW, push_error: pushErrW });
   }
@@ -472,7 +472,7 @@ async function main() {
   answer({ id, dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), parent: parentId, ...(relations ?? {}), kind: p.kind,
            at: p.at ?? null, extent: p.extent ?? null, branch, commit, pushed, push_error,
            ...(amending ? { amended: true, moved: amendMoves, ...lossWords,
-             superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next crossing" } : {}) });
+             superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement" } : {}) });
 }
 
 main().catch((e) => { console.error(String(e?.stack ?? e)); process.exit(1); });

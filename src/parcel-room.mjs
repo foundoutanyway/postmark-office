@@ -188,7 +188,7 @@ export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, b
     const room = readable ? engine.parcelRoomOf(fact ?? undefined) : null;
     return {
       held: Number.isInteger(held) ? held : mine.length, holds: mine[0],
-      note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0], Number.isInteger(room) ? { held, room } : null)}. Your claim is written, and the next crossing applies that limit to it.`,
+      note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0], Number.isInteger(room) ? { held, room } : null)}. Your claim is written, and the next settlement applies that limit to it.`,
     };
   }
   if (fact === null) return null;                            // unread facts: the room note says nothing it cannot read
@@ -199,7 +199,7 @@ export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, b
   const cap = Number.isInteger(engine.PARCEL_CLAIM_CAP) ? engine.PARCEL_CLAIM_CAP : 3;
   return {
     held, room,
-    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next crossing opposes it unless the household has room by then.`,
+    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next settlement opposes it unless the household has room by then.`,
     ...(room < cap && by ? { buy_room: { do: BUY_ROOM_ACT, args: { from: by, preview: true } } } : {}),
   };
 }

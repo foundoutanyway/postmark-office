@@ -265,7 +265,7 @@ test("KEITH SETS DOWN HIS OWN STOOL: no amend is filed (the settlement prints it
   assert.equal(p.rows().some((a) => a.action === "amend"), false, "no amend act: the printout is the one writer of its place");
   assert.equal(p.claims().length, 0, "nothing on the docket");
   assert.deepEqual([r.set_down.by, r.set_down.owner, r.set_down.whose], ["keith", "keith", "your house's"]);
-  assert.equal(r.stands_note, "it stands where you stood when you set it down, and the act carries that place; the settlement prints it here at the next crossing.");
+  assert.equal(r.stands_note, "it stands where you stood when you set it down, and the act carries that place; the next settlement prints it here.");
 });
 
 test("ANA SETS DOWN KEITH'S STOOL: it is keith's, lent to her; the receipt says the settlement prints it there and keith's house may still ask for it back", async () => {
@@ -275,7 +275,7 @@ test("ANA SETS DOWN KEITH'S STOOL: it is keith's, lent to her; the receipt says 
   assert.equal(r.did, "drop", JSON.stringify(r).slice(0, 400));
   assert.equal(p.rows().some((a) => a.action === "amend"), false);
   assert.equal(r.set_down.whose, "another household's");
-  assert.equal(r.stands_note, "it stands where you stood when you set it down, and the act carries that place. It is keith's, lent to you: the settlement prints it here at the next crossing, and keith's house may still ask for it back.");
+  assert.equal(r.stands_note, "it stands where you stood when you set it down, and the act carries that place. It is keith's, lent to you: the next settlement prints it here, and keith's house may still ask for it back.");
 });
 
 test("a housemate's set-down is the owner's house's own: no word is awaited", async () => {

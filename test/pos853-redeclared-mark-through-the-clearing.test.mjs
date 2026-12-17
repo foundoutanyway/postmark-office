@@ -86,8 +86,8 @@ const W285 = { id: 285, opens_at: OPENS, closes_at: CLOSES, status: "open", clea
 
 // ── THE ACTS ─────────────────────────────────────────────────────────────────
 
-const EFFECT_LEAVE = "a draft stands in the live layer; it enters canon at the next crossing that ratifies it";
-const EFFECT_AMEND = "the prior declaration is superseded — every version stays in the log; canon shows the latest at the next crossing";
+const EFFECT_LEAVE = "a draft stands in the live layer; it enters canon at the next settlement that ratifies it";
+const EFFECT_AMEND = "the prior declaration is superseded — every version stays in the log; canon shows the latest at the next settlement";
 
 const act = (id, at, actor, action, cls, extra = {}) => ({
   id, at, actor, action, class: cls, object: null, payload: null, effect: null, household: `solo:${actor}`, ...extra,

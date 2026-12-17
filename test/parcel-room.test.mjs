@@ -161,7 +161,7 @@ test("5 · the door's note: only a new parcel past the room, in the engine's own
   const fact = { since: "2026-11-02", bought: 0 };
   const note = parcelRoomNoteOf({ kind: "parcel", held: 1, fact, engine, by: "ash" });
   assert.deepEqual(note, { held: 1, room: 1,
-    note: "parcel claim capped — this household holds 1 and has room for 1. Your claim is written, and the next crossing opposes it unless the household has room by then.",
+    note: "parcel claim capped — this household holds 1 and has room for 1. Your claim is written, and the next settlement opposes it unless the household has room by then.",
     buy_room: { do: "buy-parcel-room", args: { from: "ash", preview: true } } },
     "below the cap, the note hands the call that buys the room ahead (POS-762/e), as a preview first");
   assert.equal(parcelRoomNoteOf({ kind: "parcel", held: 3, fact: { since: "2026-11-02", bought: 2 }, engine, by: "ash" }).buy_room, undefined,

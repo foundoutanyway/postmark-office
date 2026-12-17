@@ -61,7 +61,7 @@ export function carryForecast({ id, prior, next, marks, filedParentOf = () => nu
     forecast: true,
     dx: move.dx, dy: move.dy,
     moves: riders.length, stays: stayed.length,
-    sentence: carrySentence(plan, { tense: "future" }) + " — at the next crossing",
+    sentence: carrySentence(plan, { tense: "future" }) + " — at the next settlement",
     riders: riders.slice(0, LIST_CAP).map((r) => r.slug),
     stayed: stayed.slice(0, LIST_CAP),
     decided: "the clearing decides the carry against the town as it stands when the candle closes; a mark of your household placed inside before then rides too, and the crossing's receipt names every one",

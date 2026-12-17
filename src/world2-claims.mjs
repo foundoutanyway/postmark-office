@@ -1071,7 +1071,7 @@ export function withdrawRetiredRefusal(id, status) {
   return {
     code: 409,
     defect: `"${id}" is already retired at candle ${status.retired_window ?? "?"}`,
-    hint: "there is nothing standing to withdraw — leave it again to bring it back: the same mark, the same id, ruled at the next crossing",
+    hint: "there is nothing standing to withdraw — leave it again to bring it back: the same mark, the same id, ruled at the next settlement",
   };
 }
 

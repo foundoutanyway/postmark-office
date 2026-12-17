@@ -263,7 +263,11 @@ test("v2: diagnostics rides v2 only; cards: full adds every card whole beside ca
   assert.equal((await v2At({ telling: true })).code, 422, "v2 tells no prose; v1 does (review-555 nit)");
 });
 
-test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes it was", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+// ONE CLOCK (POS-1684). The apex reads the process clock for the crossing it stands at (`"crossing":{"n":…}`) and this file's record
+// dates its acts from it too, so two reads compared byte for byte must stand at one instant: in CI on 17 December the v1 read and the
+// per-call v1 read were the same 10,025 bytes but for `"crossing":{"n":375}` against `376`, a run straddling 00:00Z. The comparison runs
+// with the process clock (node:test's Date mock) held at one instant.
+async function perCallShapeWins() {
   const v1 = JSON.stringify(await bareAt("v1"));
   setEnv("WORLD_READ_SHAPE", "v2");
   try {
@@ -272,6 +276,25 @@ test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes
   } finally { setEnv("WORLD_READ_SHAPE", undefined); }
   assert.equal((await v2At()).read_shape, "v2", "a REST call that asks gets v2 too (W1)");
   assert.ok(!("read_shape" in await worldApex({ handle: WHO }, KEY, {})), "a REST call that does not ask is v0, as ever");
+  return v1;
+}
+
+test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes it was", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await perCallShapeWins();
+});
+
+// THE BOUNDARY, ON PURPOSE (POS-1684): the same comparison held at the last millisecond before the wall clock's next crossing boundary
+// `B`, and at `B` itself. Each side is whole and byte-equal, and the two sides really stand at different crossings.
+test("v2: the per-call shape wins and v1 is the bytes it was, AT EITHER SIDE OF A CROSSING BOUNDARY", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  const { currentCrossing, nextCrossingAt } = await import("../src/crossings.mjs");
+  const B = Date.parse(nextCrossingAt(Date.now()));
+  t.mock.timers.enable({ apis: ["Date"], now: B - 1 });
+  const before = JSON.parse(await perCallShapeWins());
+  t.mock.timers.setTime(B);
+  const after = JSON.parse(await perCallShapeWins());
+  const n = (a) => JSON.stringify(a).match(/"crossing":\{"n":(\d+)/)?.[1];
+  assert.deepEqual([Number(n(before)), Number(n(after))], [currentCrossing(B - 1), currentCrossing(B - 1) + 1], "the two sides stand at the crossings either side of the line");
 });
 
 test("G9: read: \"view\" is the whole view, ranked as the glance ranks it, with more seats", { skip: !HAVE_CLONE && WHY_NOT }, async () => {

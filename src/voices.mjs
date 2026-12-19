@@ -1100,7 +1100,7 @@ export function createVoices({
         note: "you are not within earshot of a conversation, so there is no room here to find them talking in — walk to where they are, or read the town's conversations page" };
     if (circleAsk?.circle != null) circleSized = (measure) => readCircle(circleAsk, here, snap, measure);
     // THE SPEAKING RECEIPT NAMES THE SAY (POS-1035, call 3): its id (the act number — absent only when the record returned none,
-    // and then nothing can reply to it), the say it answers, and whether a NAME linked it rather than an explicit reply_to.
+    // and then nothing can reply to it), the say it answers, and how the explicit reply_to resolved.
     if (spokenSay) out.said = spokenSay;
     // the cursor: echo this back as `since` on your next call to receive only
     // what is new — the counts always ride, the lists when they changed
@@ -1276,13 +1276,15 @@ export function createVoices({
   // the way the send recomputes the crossing that would otherwise lie. What
   // makes it the first say's receipt is `spoken_at`, the instant the voice
   // actually landed, and `duplicate: true`.
-  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null } = {}) {
+  // `roll`: the door's trusted town roll (server.mjs § townRoll, the MCP door's storeRollHandles), carried to the pen and the
+  // listener only, for the witness stamp's presence (POS-1549); it is never logged, never heard and never written to a row.
+  async function say(handle, text, { standAs = handle, since = null, before = null, household = null, nonce = null, replyTo = null, doorExtra = null, roll = null } = {}) {
     const key = String(nonce ?? "").trim() || null;
     if (key && Buffer.byteLength(key, "utf8") > NONCE_MAX)
       return bounce(`nonce must be under ${NONCE_MAX} bytes`,
         "a nonce is a retry key, not a payload — anything you can repeat exactly will do. It is refused rather than trimmed, because two long nonces cut to the same prefix would become one key and the second voice would get the first one's receipt.");
     // NO NONCE, NO SEAM: the say a caller always got, byte for byte.
-    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra });
+    if (!key) return speak(handle, text, { standAs, since, before, household, replyTo, doorExtra, roll });
     const slot = `${handle} ${key}`;
     const running = nonceInFlight.get(slot);
     if (running) {
@@ -1293,7 +1295,7 @@ export function createVoices({
     // The in-flight entry now covers the RECORD's lookup as well as the speech:
     // the lookup is awaited, and a second call carrying the same nonce must not
     // walk past the first while it is asking.
-    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra });
+    const p = spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo, doorExtra, roll });
     nonceInFlight.set(slot, p);
     try { return await p; } finally { nonceInFlight.delete(slot); }
   }
@@ -1307,7 +1309,7 @@ export function createVoices({
   // honoured into the same conversation, not forever. A lookup that cannot be
   // answered (no store, no column yet, a store that tripped) is a miss, and the
   // say speaks: the same answer an office with no record has always given.
-  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null }) {
+  async function spendOrSpeak(handle, text, { standAs, since, before, household, key, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     let spentAt = spentNonces.get(`${handle} ${key}`);
     if (spentAt != null && t - spentAt > closeMs) spentAt = null;
@@ -1321,24 +1323,10 @@ export function createVoices({
       return { ...room, duplicate: true, nonce: key, spoken_at: new Date(spentAt).toISOString(),
         note: "this nonce was already spent, by a voice that landed at `spoken_at`. NOTHING WAS SAID A SECOND TIME — this is that voice's receipt, with the room as it stands now." };
     }
-    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra });
+    return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll });
   }
 
-  // A cheap first look before the room is clustered for a name link: does the text contain the handle of anyone with a say id
-  // who spoke in the live settlement? Most says name nobody, and they pay nothing extra. resolveReplyTo makes the real decision.
-  function mightName(body, speaker, t) {
-    const lower = body.toLowerCase();
-    const since = liveSince(boundariesAt(t));
-    const seen = new Set();
-    for (const v of hydrate()) {
-      if (v.at < since || v.id == null || v.handle === speaker || seen.has(v.handle)) continue;
-      seen.add(v.handle);
-      if (lower.includes(v.handle.toLowerCase())) return true;
-    }
-    return false;
-  }
-
-  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null }) {
+  async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     const body = String(text ?? "").trim();
     if (!body) return refused("nothing to say", "pass text: to speak, or call with no arguments to listen");
@@ -1356,7 +1344,7 @@ export function createVoices({
     const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with
     // THE PARENT, RESOLVED BEFORE THE PEN WRITES (POS-1035, calls 3, 21, 25). An explicit `reply_to` (an id, or a handle plus a
-    // time) or — with none — a name in the words resolves against the ROOM the speaker is speaking into, and nowhere else: a
+    // time) resolves only against open conversations within earshot. Words alone never choose a parent. A
     // say outside it is refused, never linked (call 21's earshot rule; the room is POS-779's, carried over a settlement by
     // CORE-97, and never decided here). The parent persists ONCE, on this say's own act (`payload.reply_to`), and the receipt
     // says how it was resolved. With no pen there is no act number to point at, so a reply is refused rather than promised.
@@ -1364,10 +1352,10 @@ export function createVoices({
     if (replyTo != null && replyTo !== "" && !beforeSpoke)
       return refused("this office is not keeping say ids, so a reply has nothing to point at",
         "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to");
-    if ((replyTo != null && replyTo !== "") || mightName(body, handle, t)) {
+    if (replyTo != null && replyTo !== "") {
       // POS-1185: a reply may answer a say in ANY open room the speaker can hear (rooms no longer fuse, so two can be in earshot),
       // and it joins that say's room (`nameRoom` below)
-      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo, speaker: handle, text: body });
+      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo });
       if (link?.refused) {
         // WHY it is refused decides what the caller can do: a say whose conversation has CLOSED cannot be reached by walking back
         // (WLD-242: such a reply is refused, and nothing reopens the room), so it gets its own words; one that is open but out of
@@ -1395,20 +1383,17 @@ export function createVoices({
       // POS-1035: a pen that writes answers `{ id }`, the act number — the say's id from here on.
       pending.add(voice); // POS-1185: a say arriving while this one is penned still hears it (never two founders for one opening)
       let penned;
-      try { penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}) }); }
+      try { penned = await beforeSpoke(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) }); }
       catch (e) { pending.delete(voice); throw e; }
       if (penned?.error) { pending.delete(voice); return penned; }
       const id = sayIdOf(penned?.id);
       if (id != null) voice.id = id;
     }
-    append(voice, { standAs, household, ...(nonce ? { nonce } : {}) });
+    append(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) });
     touch(handle, here.at, t, "spoke", here.room ?? null);
     const spokenSay = {
       id: voice.id ?? null,
       ...(link ? { reply_to: link.id, to: link.handle, linked: link.how } : {}),
-      ...(link?.how === "name"
-        ? { note: `linked by name: your words named ${link.handle}, so this say replies to their latest say in this room (${link.id}). A name links only when you pass no reply_to; pass one to answer a different say` }
-        : {}),
       ...(voice.id == null ? { id_note: "the record returned no act number for this say, so nothing can reply to it by id" } : {}),
     };
     if (!nonce) return reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra });

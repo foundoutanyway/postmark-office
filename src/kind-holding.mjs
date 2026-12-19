@@ -201,7 +201,7 @@ export const HOLDER_FIELDS = Object.freeze(["holder", "capacity", "open", "porta
  * mark-id strings and nothing else: judged as a list here, never coerced and never routed through `properties`.
  * Returns the fields the record carries, or null when none were sent.
  */
-export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) {
+export function holderWordOf({ payload = {}, klass, classProperty, extendsOf, amending = false }) {
   const sent = HOLDER_FIELDS.filter((f) => payload[f] !== undefined);
   if (!sent.length) return null;
   const line = klass == null ? [] : lineageOf(klass, extendsOf);
@@ -227,9 +227,12 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
   }
   const law = holdingOf({ mark: out, className: klass, classProperty });
   if (law.capacity_refused) throw bounce(422, law.capacity_refused, `leave capacity off for its class's ${holdingOf({ className: klass, classProperty }).capacity ?? "default"}`);
-  if ((out.capacity !== undefined || out.open !== undefined) && !law.holder)
+  // AN AMEND KEEPS ITS HOLDER WORD (postmark#5105, Carry): `capacity` sent alone on an amend of a holder is a holder's
+  // capacity, because the amend keeps `holder: true`. The kept record is judged after the carry instead
+  // (holderRecordRefusal, from world.mjs § journalLeaveMark), where the earlier version is in hand.
+  if (!amending && (out.capacity !== undefined || out.open !== undefined) && !law.holder)
     throw bounce(422, "capacity and open belong to a holder", "add holder: true, or leave them off: a thing holds nothing unless its maker says so");
-  if (out.accepts !== undefined && !law.holder)
+  if (!amending && out.accepts !== undefined && !law.holder)
     throw bounce(422, "accepts belongs to a holder", "add holder: true, or leave it off: a thing holds nothing unless its maker says so");
   return wordsOf(out);
 }
@@ -243,6 +246,23 @@ export function holderWordOf({ payload = {}, klass, classProperty, extendsOf }) 
 export const TRUTH_FIELDS = Object.freeze(["holder", "open", "portable"]);
 export const wordOfTruth = (b) => (b === true ? "true" : b === false ? "false" : b);
 const wordsOf = (fields) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, TRUTH_FIELDS.includes(k) ? wordOfTruth(v) : v]));
+
+/**
+ * The same holder rule over a WHOLE record, for an amend after its carry (postmark#5105): capacity, open or accepts (POS-1422) on a
+ * record that does not hold is refused with holderWordOf's own sentence. Answers the refusal or null.
+ */
+export function holderRecordRefusal({ record, klass, classProperty, extendsOf = null }) {
+  if (!record || (record.capacity === undefined && record.open === undefined && record.accepts === undefined)) return null;
+  // the same reach as holderWordOf: a thing's holding word. A chest holds by its class (isHolderMark), and a class
+  // outside thing never wrote these fields at the leave door, so neither is judged here.
+  if (klass == null || klass === "chest") return null;
+  if (extendsOf && !lineageOf(klass, extendsOf).includes("thing")) return null;
+  const law = holdingOf({ mark: record, className: klass, classProperty });
+  if (law.holder) return null;
+  if (record.capacity === undefined && record.open === undefined)
+    return { code: 422, defect: "accepts belongs to a holder", hint: "add holder: true, or leave it off: a thing holds nothing unless its maker says so" };
+  return { code: 422, defect: "capacity and open belong to a holder", hint: "add holder: true, or leave them off: a thing holds nothing unless its maker says so" };
+}
 
 /** Room left in a holder: its capacity less everything it holds (both maps, plus whole things). */
 export const roomIn = ({ capacity, fold, holder, things = 0, inFlight = 0 }) =>

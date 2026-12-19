@@ -181,6 +181,18 @@ test("the act's schema takes either form, and the door's validator lets both thr
   assert.equal(validateArgs(tool, { on: THREE[0], stance: "welcomed" }), null);
 });
 
+test("POS-1295 · a list of ground words is unchanged (welcomed on an edge lands, no gift terms), and an accept on a list is refused before anything is spoken", async () => {
+  const tool = STANCE_TOOLS[0];
+  assert.equal(validateArgs(tool, { on: THREE[0], stance: "welcomed", accept: { to: "beta", act: "7" } }), null, "accept is the act's own field");
+  const listed = await speak({ on: THREE, stance: "welcomed" });
+  assert.equal(listed.landed, 3, "ground welcomed is a revisable word on an edge, written at once");
+  assert.equal(listed.gifts_unconfirmed, undefined);
+  freshPen();
+  await assert.rejects(() => speak({ on: THREE, stance: "welcomed", accept: { to: "beta", act: "7" } }),
+    (e) => e.code === 422 && e.defect === "accept confirms a gift, and this call gives nothing" && /one thing at a time/.test(e.hint));
+  assert.equal(acts().length, 0, "nothing written");
+});
+
 test("by: and over: narrow the inbox to one waiting group, and its ids go straight into a list stance", async () => {
   const { stanceShadow } = await import("../src/world-stance.mjs");
   const all = await stanceShadow(repo, alpha, { dbPath });

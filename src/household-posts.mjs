@@ -57,7 +57,9 @@ import { resolve, dirname, join } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.householdPosts); // POS-1697: this module's pen borrows say whose they are
 import { ideasTank } from "./world-classes.mjs";
 import { resolveHouse } from "./household-deriver.mjs";
 import { registryFor } from "./house-bundle.mjs";

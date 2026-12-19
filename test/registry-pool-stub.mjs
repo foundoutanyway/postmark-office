@@ -235,6 +235,16 @@ export function makePool(seed) {
         row.invited_by = JSON.parse(invitedBy);
         return { rows: [{ slug: row.slug }] };
       }
+      // THE NAME ALONE (CORE-300, registry-store.mjs § amendHouseholdName): one column on the named row — or no row at all. Answered
+      // before the rename below, which would otherwise read its two parameters as a new key and a formerly list.
+      if (/^\s*UPDATE households\s+SET name = \$1\s+WHERE slug = \$2/.test(text)) {
+        state.writes.households++;
+        const [name, slug] = params;
+        const row = state.households.find((r) => r.slug === slug);
+        if (!row) return { rows: [] };
+        row.name = name;
+        return { rows: [{ slug: row.slug, ord: row.ord }] };
+      }
       if (/^\s*UPDATE households/.test(text)) {
         state.writes.households++;
         const [to, formerly, provisional, name, from] = params;

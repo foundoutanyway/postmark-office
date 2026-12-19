@@ -41,11 +41,14 @@ import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { officeRead } from "../src/world2-pen.mjs";
+import { penFor } from "../src/world2-pen.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 import {
   townEngine, ingestBallotFiles, readBallotFiles, ballotRow, voteRows, castVote,
 } from "../src/ballots-store.mjs";
 import { ballotPostId, ballotFromFile, changedTerms, stakesOf } from "../src/ballots.mjs";
+
+const { officeRead } = penFor(PEN_CALLERS.ballotsBackfill);
 
 /** The ledger's ballot stake lines, in order: `{ topic, candidate, handle, n, date, via, sig, vote_minted }`. */
 export async function ledgerStakes(clone) {

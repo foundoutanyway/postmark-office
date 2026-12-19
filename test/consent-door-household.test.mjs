@@ -416,7 +416,7 @@ test("card-by-its-own-name — household { read: \"declare-stance-on\" } answers
   // reads as THIS ACT TAKES NO ARGUMENTS.
   // `as` and `law` are the town's word (POS-361): as: "town", and the law an
   // opposition cites.
-  assert.deepEqual(Object.keys(read.card.fields).sort(), ["as", "handle", "law", "on", "preview", "stance"]); // preview (POS-1136): the town's word on one mark, written nowhere
+  assert.deepEqual(Object.keys(read.card.fields).sort(), ["accept", "as", "handle", "law", "on", "preview", "stance"]); // preview (POS-1136): the town's word on one mark, written nowhere; accept (POS-1295): a gift's confirmation
   assert.equal(read.card.fields.on.required, true);
   assert.equal(read.card.fields.stance.required, true);
   assert.deepEqual(read.card.fields.stance.enum, ["welcomed", "neutral", "opposed"]);
@@ -430,7 +430,34 @@ test("an unknown field bounces BY NAME against the act's own schema", async () =
   const bounced = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed", stanse: "typo" } });
   assert.equal(bounced.code, 422);
   assert.deepEqual(bounced.unknown_fields, ["stanse"]);
-  assert.deepEqual(bounced.allowed, ["on", "stance", "preview", "as", "law", "handle"]);
+  assert.deepEqual(bounced.allowed, ["on", "stance", "preview", "accept", "as", "law", "handle"]);
+});
+
+test("POS-1295 · accept is a field of the act at the household door (not an unknown one) and reaches the gift's guard, never dropped: on ground, malformed or in a list it refuses and writes nothing", async () => {
+  freshLog();
+  const before = stanceRows().length;
+  const gift = { to: "beta", act: "1" };
+  for (const [args, what, defect] of [
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: gift }, "ground", /accept confirms a gift, and this call gives nothing/],
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: true }, "accept: true", /accept names the gift you confirm/],
+    [{ on: "beta/on-wrights-edge", stance: "welcomed", accept: null }, "accept: null", /accept names the gift you confirm/],
+    [{ on: ["beta/on-wrights-edge"], stance: "welcomed", accept: gift }, "a list", /accept confirms a gift, and this call gives nothing/],
+  ]) {
+    const r = await door({ do: ACTION_STANCE, args });
+    assert.equal(r.code, 422, `${what}: ${JSON.stringify(r).slice(0, 300)}`);
+    assert.ok(!r.unknown_fields, `${what}: accept is a field the act's own schema declares`);
+    assert.match(String(r.defect ?? r.result?.defect ?? JSON.stringify(r)), defect, what);
+  }
+  assert.equal(stanceRows().length, before, "nothing written by any of them");
+  // the control: ground welcomed with no accept is the revisable word on an edge it always was, written at once
+  const written = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } });
+  assert.ok(!written.error && written.recorded !== false, JSON.stringify(written).slice(0, 300));
+  assert.equal(stanceRows().length, before + 1);
+  // the household's own index line says the difference at the choice, and never "revisable forever" of every word
+  const { capabilityIndex } = await import("../src/household-apex.mjs");
+  const row = capabilityIndex().find((a) => a.act === ACTION_STANCE);
+  assert.equal(row.teaches, "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: \"stances\".");
+  assert.equal("accept" in row.fields, false, "accept stays off the slim index, like preview: the gift's terms hand it over");
 });
 
 test("POS-1136 · preview is a field of the act at the household door (not an unknown one) and is judged, not dropped: a resident's preview refuses and writes nothing", async () => {

@@ -72,7 +72,9 @@ export function heldPart(held) {
  */
 export function stancesPart(s) {
   const v = typeof s === "string" ? JSON.parse(s) : s;
-  return `stances:${v?.counted === true ? "counted" : "not-counted"}:${v?.cutover ?? "-"}:${v?.settlement_inferred ?? "-"}:${v?.how ?? "-"}`;
+  // POS-1316: a seal that folded with a ground's welcomes says so in its digest (`:welcomes`), only when it did. A seal sealed before that
+  // has no fifth field and keeps the digest it always had, so its kept World is never read as one folded with welcomes.
+  return `stances:${v?.counted === true ? "counted" : "not-counted"}:${v?.cutover ?? "-"}:${v?.settlement_inferred ?? "-"}:${v?.how ?? "-"}${v?.welcomes === true ? ":welcomes" : ""}`;
 }
 
 /** A snapshot header: by window, by id, or the newest. Null when there is none. */

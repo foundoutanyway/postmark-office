@@ -9,6 +9,7 @@
 // Env: TOWN_CLONE (path), TOWN_PUSH=1 to push, BOT_NAME / BOT_EMAIL.
 
 import { freshenClone } from "./clone-fresh.mjs";
+import { gitNet } from "./git-net.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, rmdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, resolve } from "node:path";
@@ -58,6 +59,9 @@ export function nextCrossing(now = new Date()) {
 
 const git = (clone, ...args) =>
   execFileSync("git", ["-C", clone, ...args], { encoding: "utf8" }).trim();
+// A git call that waits on GitHub (a push or a fetch): bounded, so a hang fails in seconds on the same path (git-net.mjs, POS-1720).
+const gitRemote = (clone, ...args) =>
+  execFileSync(...gitNet(["-C", clone, ...args], { encoding: "utf8" })).trim();
 
 // ── WHOLE OR NOTHING (POS-296) ───────────────────────────────────────────────
 //
@@ -374,8 +378,8 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     // On a lost race, rebase onto the fresh tip and try again — every pen
     // commit is an append to town files, which is what makes the rebase safe.
     for (let attempt = 1; ; attempt++) {
-      try { git(clone, ...push); } catch { /* verified below, not here */ }
-      git(clone, "fetch", "-q", "origin", "main");
+      try { gitRemote(clone, ...push); } catch { /* verified below, not here */ }
+      gitRemote(clone, "fetch", "-q", "origin", "main");
       // Landed is THIS commit on origin/main, whatever another writer put on
       // top of it (POS-922): its own sha is the answer.
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns
@@ -544,7 +548,7 @@ function unitsOf(batch, acts) {
 
 const ATTEMPT_BUDGET = 64;
 const landedOnRemote = (dir, sha) => {
-  try { git(dir, "fetch", "-q", "origin", "main"); } catch { /* the tracking ref the push moved still answers */ }
+  try { gitRemote(dir, "fetch", "-q", "origin", "main"); } catch { /* the tracking ref the push moved still answers */ }
   try { git(dir, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"); return true; } catch { return false; }
 };
 const remoteTip = (dir) => { try { return git(dir, "rev-parse", "-q", "--verify", "refs/remotes/origin/main"); } catch { return null; } };
@@ -657,7 +661,7 @@ export function landPenBatch(batch, { acts, message }) {
       if (pushing()) {
         // a lost race, or a remote that will not answer: splitting cannot help
         let answered = true;
-        try { git(dir, "fetch", "-q", "origin", "main"); } catch { answered = false; }
+        try { gitRemote(dir, "fetch", "-q", "origin", "main"); } catch { answered = false; }
         if (!answered || remoteTip(dir) !== tip0) return holdAll(groupActs, defect, e?.code ?? 503);
       }
       if (group.length === 1) return holdAll(groupActs, defect, e?.code ?? 503);

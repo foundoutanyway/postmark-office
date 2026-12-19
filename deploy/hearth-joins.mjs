@@ -2,6 +2,8 @@
 //
 //   node deploy/hearth-joins.mjs --town <clone> --owed <file> [--topic hearth-default]
 //   node deploy/hearth-joins.mjs --town <clone> --dry [--topic hearth-default]       what it would amend and raise; writes nothing
+//   node deploy/hearth-joins.mjs --prepare <plan> --town <snapshot> --live-town <clone>   the keeping tick, OFF the town lock (§ 3)
+//   node deploy/hearth-joins.mjs --apply <plan> --town <clone> --owed <file>              the keeping tick, under the town lock (§ 3)
 //   --today YYYY-MM-DD   the run day (New York) in place of the clock: for tests and a dated re-run; the box's tick passes none
 //
 // ── WHY IT EXISTS (Darko, 2026-11-22) ────────────────────────────────────────
@@ -45,9 +47,12 @@
 // its household, the stamps, the plan's digest and the command that applies exactly that plan. The receipt says `ok owed:hearth_entry`
 // (deploy/keep-history.mjs). With nothing owed the file is rewritten empty, so a stale row never reads as a live one.
 //
-// Exit: 0 nothing owed · 4 owed, the row raised (the tick's step is still ok) · 1 something was refused (named above it) · 2 usage.
+// Exit: 0 nothing owed · 4 owed, the row raised (the tick's step is still ok) · 1 something was refused (named above it) · 2 usage ·
+// 6 (--apply) the plan is stale: the town clone is not the commit it was read from, or the town day turned; nothing was written.
+// --prepare exits 0 when its plan read the town (the plan may still carry refusals, which its apply answers 1), 1 when it could not.
 
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -57,6 +62,7 @@ import {
 } from "../tools/quest-pay-plan.mjs";
 import { townDate } from "../tools/bug-stage-plan.mjs";
 import { ballotFileName, ballotFromFile, ballotPostId, judgeActChoices, MACHINE_HANDS, STATE_SUBMISSIONS, STATE_STAKING, TOPIC_RE } from "../src/ballots.mjs";
+import { readPlanFile, writePlanFile } from "../src/keep-preparation.mjs";
 
 export const QUEST = "hearth-entry";
 export const TOPIC = "hearth-default";
@@ -173,51 +179,63 @@ function writeOwed(file, row, { quest, date, now }) {
   return row ? "raised" : "cleared";
 }
 
-/** One run. `act(choices)` and the facts are injectable; the defaults are the real thing. Returns the exit code. */
-export async function run({ town, owedFile = null, dry = false, topic = TOPIC, now = Date.now(), today = townDate(now), env = process.env, log = console.log, err = console.error, facts = null, act = null } = {}) {
+// ── 3 · PREPARED OFF THE TOWN LOCK, APPLIED UNDER IT (POS-1327) ────────────────
+//
+// Darko, 2026-12-03: "Week 50 train, Rivet sizes it today". Everything above READS: the engine, every entry's history, the roll, the
+// ballot file, the join plan, the pay plan. Read under the tick's lock, it held every resident's write as long as the history grew
+// (it grows with each design and the town's history). So the tick now PREPARES it off the lock, on its own snapshot of exactly one
+// commit of the town clone (office-keep.sh § the Hearth), into a plan held in the tick's scratch, and APPLIES that plan under the
+// lock: the plan stands ONLY for the commit it was read from, on the town day it was read on. The live clone at another head, or a new
+// town day, makes it STALE (exit 6): nothing is amended and the owed file is left as it was, and the tick prepares again. A plan
+// carries no key and no authority: it is the step's own read, written for the step's own apply (the ballot's act still judges the
+// hand and the choices, and the pay stays queued for a hand). The owed row's command names the LIVE town, never the snapshot.
+export const PLAN_KIND = "hearth-joins-plan";
+export const STALE = 6;
+
+/** The commit a clone's HEAD is, bounded like every read the step makes off the lock (a hung git is a refusal, never a wait). */
+function headOf(town) {
+  return execFileSync("git", ["-C", town, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).trim();
+}
+
+/**
+ * THE PREPARATION: everything the step decides, read from `town` (one commit's view) and written nowhere. Logs what it found (the
+ * journal's lines, as before) and answers the plan: `{ v, kind, base, topic, quest, today, read, joins, joinsRc, pay }`. A read that
+ * fails answers `read.ok: false` (named), and its apply writes nothing.
+ */
+export async function prepare({ town, liveTown = town, topic = TOPIC, now = Date.now(), today = townDate(now), log = console.log, err = console.error, facts = null, base = null } = {}) {
   const tag = "[hearth-joins]";
   const source = QUEST_SOURCES[QUEST];
-  let rc = 0;
+  const plan = { v: 1, kind: PLAN_KIND, base: null, topic, quest: QUEST, today, read: { ok: true }, joins: [], joinsRc: 0, pay: { ok: true, owed: null } };
   let engine, entries, households;
   try {
+    plan.base = base ?? headOf(town);
     engine = await townEngine(town, QUEST);
     entries = facts?.entries ?? hearthEntries(town, source);
     households = facts?.households ?? townHouseholds(town);
-  } catch (e) { err(`${tag} cannot read the town's Hearth entries: ${String(e?.message ?? e).split("\n")[0]}`); return 1; }
+  } catch (e) {
+    const why = String(e?.message ?? e).split("\n")[0];
+    err(`${tag} cannot read the town's Hearth entries: ${why}`);
+    plan.read = { ok: false, error: why };
+    return plan;
+  }
   const houseOf = housesFromRoll(households, { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date: today });
 
-  // ── 1 · the joins
+  // ── 1 · the joins, planned
   const file = join(town, "WHITE_PAGES", ballotFileName(topic));
   let ballot = null;
   try { ballot = existsSync(file) ? ballotFromFile(JSON.parse(readFileSync(file, "utf8")), topic) : null; }
-  catch (e) { err(`${tag} the ballot file does not read: ${e.defect ?? e.message}`); rc = 1; }
-  if (ballot || rc === 0) {
-    const plan = planJoins({ ballot, entries, houseOf, today });
-    if (plan.why) (plan.unreadable ? err : log)(`${tag} ${plan.why}`);
-    if (plan.unreadable) rc = 1;
-    for (const s of plan.skipped) log(`${tag} not joining ${s.name}: ${s.why}`);
-    for (const r of plan.refused) { err(`${tag} CANNOT join ${r.name}: ${r.why}`); rc = 1; }
-    if (plan.open && !plan.joins.length && !plan.refused.length) log(`${tag} the ballot "${topic}" has every merged design (window ${plan.through ? `open through ${plan.through}` : "carries no date"})`);
-    if (plan.joins.length) {
-      const names = plan.joins.map((j) => j.name).join(", ");
-      const choices = plan.joins.map(({ name, credit, link, note }) => ({ name, credit, link, ...(note ? { note } : {}) }));
-      if (dry) {
-        log(`${tag} DRY: would amend ${ballotPostId(topic)} as ${HAND}'s hand, adding ${plan.joins.length} choice(s) at the end: ${names}`);
-        for (const c of choices) log(`${tag}   ${c.name} · credit ${c.credit} · ${c.link}\n${tag}     "${c.note ?? ""}"`);
-      } else {
-        try {
-          const answer = await (act ?? defaultAct)({ town, topic, choices, today, now, env });
-          log(`${tag} ${answer.receipt ?? `amended ${ballotPostId(topic)}`}: ${names}${answer.act_ids ? ` (act ${answer.act_ids.join(", ")})` : ""}${answer.commit ? ` · town commit ${String(answer.commit.sha ?? answer.commit).slice(0, 9)}` : ""}`);
-        } catch (e) {
-          err(`${tag} the amend was refused: ${e.defect ?? e.message}${e.hint ? ` — ${e.hint}` : ""}; nothing was written, the next tick asks again`);
-          rc = 1;
-        }
-      }
-    }
+  catch (e) { err(`${tag} the ballot file does not read: ${e.defect ?? e.message}`); plan.joinsRc = 1; }
+  if (ballot || plan.joinsRc === 0) {
+    const joins = planJoins({ ballot, entries, houseOf, today });
+    if (joins.why) (joins.unreadable ? err : log)(`${tag} ${joins.why}`);
+    if (joins.unreadable) plan.joinsRc = 1;
+    for (const s of joins.skipped) log(`${tag} not joining ${s.name}: ${s.why}`);
+    for (const r of joins.refused) { err(`${tag} CANNOT join ${r.name}: ${r.why}`); plan.joinsRc = 1; }
+    if (joins.open && !joins.joins.length && !joins.refused.length) log(`${tag} the ballot "${topic}" has every merged design (window ${joins.through ? `open through ${joins.through}` : "carries no date"})`);
+    plan.joins = joins.joins.map(({ name, credit, link, note }) => ({ name, credit, link, ...(note ? { note } : {}) }));
   }
 
-  // ── 2 · the pay, planned and queued, never run
-  let owed = null;
+  // ── 2 · the pay, planned (queued by the apply, never run)
   try {
     if (!questOpen(engine.terms, today)) log(`${tag} ${QUEST} is not open on ${today} (the town's QUEST_PAY): no pay is planned`);
     else {
@@ -225,21 +243,78 @@ export async function run({ town, owedFile = null, dry = false, topic = TOPIC, n
       const rows = planQuestPays({ items, quest: QUEST, terms: engine.terms, houseOf,
         isMeep: engine.isMeep, paid: engine.paid, sameHouse: engine.sameHouse, lineOf: engine.lineOf, date: today, rejected: new Set() }); // POS-1398
       const digest = planDigest(rows);
-      owed = owedRowOf({ rows, digest, date: today, town, raised: new Date(now).toISOString() });
+      plan.pay.owed = owedRowOf({ rows, digest, date: today, town: liveTown, raised: new Date(now).toISOString() });
       log(`${tag} the ${QUEST} plan for ${today}: ${rows.filter((r) => r.owed).length} owed, digest ${digest}`);
-      if (owed) {
-        for (const e of owed.entries) log(`${tag}   OWED ${e.ref} · ${e.handle} · ${e.household} · ${e.n} · by ${e.author}, merged ${e.merged}`);
-        log(`${tag}   to pay, by hand after reading each entry: ${owed.apply}`);
+      if (plan.pay.owed) {
+        for (const e of plan.pay.owed.entries) log(`${tag}   OWED ${e.ref} · ${e.handle} · ${e.household} · ${e.n} · by ${e.author}, merged ${e.merged}`);
+        log(`${tag}   to pay, by hand after reading each entry: ${plan.pay.owed.apply}`);
       }
     }
+  } catch (e) {
+    const why = String(e?.message ?? e).split("\n")[0];
+    err(`${tag} the ${QUEST} plan could not be read: ${why}`);
+    plan.pay = { ok: false, owed: null, error: why };
+  }
+  return plan;
+}
+
+/**
+ * THE APPLY: the plan's joins through the ballot's own amend act, and its owed row, ONLY while `town` is the commit the plan was read
+ * from and the town day is the plan's (`fresh: true` is the same-process run, which read this very clone a moment ago). Stale answers
+ * STALE and writes nothing. Exit as the step's: 0 nothing owed · 4 owed · 1 refused · STALE.
+ */
+export async function apply(plan, { town, owedFile = null, dry = false, now = Date.now(), today = townDate(now), env = process.env, log = console.log, err = console.error, act = null, fresh = false } = {}) {
+  const tag = "[hearth-joins]";
+  if (plan?.kind !== PLAN_KIND || plan?.v !== 1) { err(`${tag} not a Hearth joins plan this step can apply: nothing was written`); return 1; }
+  if (!plan.read?.ok) return 1;   // the preparation named why; nothing is written for a read that failed
+  if (!fresh && !dry) {
+    let head = null;
+    try { head = headOf(town); } catch (e) { err(`${tag} the town clone's head does not read (${String(e?.message ?? e).split("\n")[0]}): the plan is not applied, nothing was written`); return STALE; }
+    if (head !== plan.base || today !== plan.today) {
+      err(`${tag} STALE: the plan was read at ${String(plan.base).slice(0, 9)} on ${plan.today}, and the town clone is at ${String(head).slice(0, 9)} on ${today}; nothing was amended or written, and the tick prepares again`);
+      return STALE;
+    }
+  }
+  let rc = plan.joinsRc ? 1 : 0;
+  const topic = plan.topic;
+  // ── 1 · the joins
+  if (plan.joins.length) {
+    const names = plan.joins.map((j) => j.name).join(", ");
+    if (dry) {
+      log(`${tag} DRY: would amend ${ballotPostId(topic)} as ${HAND}'s hand, adding ${plan.joins.length} choice(s) at the end: ${names}`);
+      for (const c of plan.joins) log(`${tag}   ${c.name} · credit ${c.credit} · ${c.link}\n${tag}     "${c.note ?? ""}"`);
+    } else {
+      try {
+        const answer = await (act ?? defaultAct)({ town, topic, choices: plan.joins, today: plan.today, now, env });
+        log(`${tag} ${answer.receipt ?? `amended ${ballotPostId(topic)}`}: ${names}${answer.act_ids ? ` (act ${answer.act_ids.join(", ")})` : ""}${answer.commit ? ` · town commit ${String(answer.commit.sha ?? answer.commit).slice(0, 9)}` : ""}`);
+      } catch (e) {
+        err(`${tag} the amend was refused: ${e.defect ?? e.message}${e.hint ? ` — ${e.hint}` : ""}; nothing was written, the next tick asks again`);
+        rc = 1;
+      }
+    }
+  }
+  // ── 2 · the pay's row: only from a plan that read (a failed read never raises, replaces or clears the row)
+  const owed = plan.pay.owed;
+  if (!plan.pay.ok) return 1;
+  try {
     if (!dry && owedFile) {
-      const did = writeOwed(owedFile, owed, { quest: QUEST, date: today, now });
+      const did = writeOwed(owedFile, owed, { quest: plan.quest, date: plan.today, now });
       if (did !== "none" && did !== "same") log(`${tag} the owed row is ${did} in ${owedFile}`);
     } else if (dry && owed) log(`${tag} DRY: would raise one owed row${owedFile ? ` in ${owedFile}` : ""}`);
-  } catch (e) { err(`${tag} the ${QUEST} plan could not be read or its row written: ${String(e?.message ?? e).split("\n")[0]}`); rc = 1; }
+  } catch (e) { err(`${tag} the ${plan.quest} row could not be written: ${String(e?.message ?? e).split("\n")[0]}`); rc = 1; }
   if (rc) return rc;
   return owed ? 4 : 0;
 }
+
+/** One run in one process, as a hand runs it: the preparation, then its apply over the same clone. Returns the exit code. */
+export async function run({ town, owedFile = null, dry = false, topic = TOPIC, now = Date.now(), today = townDate(now), env = process.env, log = console.log, err = console.error, facts = null, act = null } = {}) {
+  const plan = await prepare({ town, topic, now, today, log, err, facts, base: "same-process" });
+  return apply(plan, { town, owedFile, dry, now, today, env, log, err, act, fresh: true });
+}
+
+/** The plan, written whole and read back only as this step's own kind (src/keep-preparation.mjs, the sparks' plans' too). */
+export const writePlan = (file, plan) => writePlanFile(file, plan);
+export const readPlan = (file) => readPlanFile(file, PLAN_KIND);
 
 /** The town door's own amend act, in this process, as the office's hand (the tick holds the town lock; the clone is freshly pulled). */
 async function defaultAct({ town, topic, choices, today, now, env }) {
@@ -260,13 +335,27 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const topic = arg(argv, "--topic") ?? TOPIC;
   const dry = argv.includes("--dry");
   const owedFile = arg(argv, "--owed");
-  if (!town || !TOPIC_RE.test(topic) || (!dry && !owedFile)) {
-    console.error("usage: node deploy/hearth-joins.mjs --town <clone> --owed <file> [--topic hearth-default] | --town <clone> --dry [--topic hearth-default]");
-    return 2;
-  }
+  const prepareTo = arg(argv, "--prepare");
+  const applyFrom = arg(argv, "--apply");
+  const usage = "usage: node deploy/hearth-joins.mjs --town <clone> --owed <file> [--topic hearth-default] | --town <clone> --dry [--topic hearth-default]\n"
+    + "       node deploy/hearth-joins.mjs --prepare <plan> --town <snapshot> --live-town <clone> [--topic hearth-default]   (the tick, off the lock: reads, writes only the plan)\n"
+    + "       node deploy/hearth-joins.mjs --apply <plan> --town <clone> --owed <file>                                       (the tick, under the lock; exit 6 when the plan is stale)";
+  if (!town || !TOPIC_RE.test(topic) || (prepareTo && applyFrom) || (!prepareTo && !dry && !owedFile)) { console.error(usage); return 2; }
   const today = arg(argv, "--today");
   if (argv.includes("--today") && !isRealDay(today)) { console.error(`[hearth-joins] --today "${today ?? ""}" is not a real YYYY-MM-DD day`); return 2; }
   if (!existsSync(join(town, "tools", "stamp-mint.mjs"))) { console.error(`[hearth-joins] no tools/stamp-mint.mjs in ${town}: --town names the town clone`); return 2; }
+  if (prepareTo) {
+    const liveTown = arg(argv, "--live-town");
+    if (!liveTown) { console.error(usage); return 2; }
+    const plan = await prepare({ town: resolve(town), liveTown: resolve(liveTown), topic });
+    writePlan(resolve(prepareTo), plan);
+    return plan.read.ok ? 0 : 1;
+  }
+  if (applyFrom) {
+    let plan;
+    try { plan = readPlan(resolve(applyFrom)); } catch (e) { console.error(`[hearth-joins] the plan does not read (${String(e?.message ?? e).split("\n")[0]}): nothing was written`); return 1; }
+    return apply(plan, { town: resolve(town), owedFile: resolve(owedFile), env });
+  }
   return run({ town: resolve(town), owedFile: owedFile ? resolve(owedFile) : null, dry, topic, env, ...(today ? { today } : {}) });
 }
 

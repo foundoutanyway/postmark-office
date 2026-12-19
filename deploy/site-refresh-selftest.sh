@@ -203,6 +203,7 @@ run() { # extra env... -> stdout+stderr, exit code in $RC
   OUT="$(env SITE_REFRESH_ROOT="$ROOT" SITE_WEBROOT="$WEBROOT" \
       SITE_REMOTE="$SITE_SRC" TOWN_REMOTE="$TOWN_SRC" WORLD_REMOTE="$WORLD_SRC" \
       SITE_REFRESH_REPORT="$REPORT" POSTMARK_API="http://127.0.0.1:9/api" \
+      SITE_REFRESH_LIVE_LINE=0 \
       "$@" bash "$SCRIPT" 2>&1)"
   RC=$?
   set -e

@@ -206,10 +206,18 @@ export const STANCE_RETURNS_ALONE = true;
 export const SENIORITY_PER_CELL = true;
 /** The ground and the grantor a town return names. */
 export const TOWN = "the-town";
+/**
+ * THE SETTLEMENT'S GROUND WELCOMES, as one fold reads them (POS-1628; tools/ground-welcomes.mjs § overlayGroundWelcomes): a ground's
+ * consent map as the settlement's effective welcome relation for its printed frame leaves it: its authored words, with the welcomes the
+ * relation lists added and the frame's authored welcomes it does not list resolved away (an authored `opposed` is never touched). A
+ * symbol, non-enumerable, present only while a fold holds the view, so no record, JSON or clone carries it and the lint never sees it.
+ */
+export const EFFECTIVE_CONSENT = Symbol.for("postmark.effective-consent");
 // The consent map as authored, or null. Shared with the lint so both read a
-// resident's word the same way.
+// resident's word the same way. Inside a fold that carries the settlement's
+// ground welcomes, the ground's effective map (above) answers instead.
 export function consentMap(mk) {
-  const raw = mk?.[CONSENT_FIELD];
+  const raw = mk?.[EFFECTIVE_CONSENT] ?? mk?.[CONSENT_FIELD];
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
   return raw;
 }

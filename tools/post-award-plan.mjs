@@ -98,6 +98,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 
 import { IDEA_CLASS, ACT_AWARD, AWARD_HANDS, AWARD_MAX } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -268,7 +269,7 @@ export async function townEngine(town) {
 
 /** The idea class's award acts, from the office's store, oldest first. */
 export async function storeFacts({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.postAwardPlan);
   return officeRead(async (client) => {
     const { rows } = await client.query(
       "SELECT id, actor, action, object, payload, at FROM acts WHERE class = $1 AND action = $2 ORDER BY id", [IDEA_CLASS, ACT_AWARD]);

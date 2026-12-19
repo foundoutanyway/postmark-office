@@ -34,7 +34,7 @@ for (const [k, v] of Object.entries(ENV)) setEnv(k, v);
 
 const { worldApex, APEX_TOOL, APEX_DESCRIPTION, fieldsFor } = await import("../src/world-apex.mjs");
 const { __setPoolForTest } = await import("../src/world2-acts.mjs");
-const { toolList } = await import("../src/mcp.mjs");
+const { toolList, TOOLS: MCP_TOOLS } = await import("../src/mcp.mjs");
 const { ONE_LINERS, namedFields, shapeRead, readShape, simplifyRing, describeAt, oneLine, paceKmH } = await import("../src/world-read-shape.mjs");
 const { TOOLS } = await import("../src/mcp.mjs");
 const { departurePace } = await import("../src/world-classes.mjs");
@@ -278,7 +278,10 @@ test("G9: read: \"view\" is the whole view, ranked as the glance ranks it, with 
   const glance = await v2At();
   const whole = await worldApex({ handle: WHO, read: "view", args: { limit: 30 } }, KEY, {});
   assert.equal(whole.read, "view");
-  const ids = (v) => Object.entries(v).filter(([k]) => k !== "how").flatMap(([, rows]) => rows.map((r) => r.id));
+  // a place is in a view as a row of its own, or as the parcel a row carries (POS-933: a parcel rides under its house when the house is in
+  // view, and a wider view can bring the house in). POS-1401: until the pin moved to World S214 this counted rows only, and at S214 the
+  // glance's kogane/the-well-house-parcel is a row there and rides under a kogane house in the whole view's 30.
+  const ids = (v) => Object.entries(v).filter(([k]) => k !== "how").flatMap(([, rows]) => rows.flatMap((r) => [r.id, ...(r.parcel?.id ? [r.parcel.id] : [])]));
   assert.ok(ids(whole.view).length >= ids(glance.view).length, "at least the glance's places");
   for (const id of ids(glance.view)) assert.ok(ids(whole.view).includes(id), `${id} is in the whole view too`);
   assert.doesNotMatch(JSON.stringify(whole), URL_RE);
@@ -538,8 +541,12 @@ test("POS-745 F2: the bounce's readable_here lists the v2 blocks, and each liste
 });
 
 test("POS-745 F3: world_note names the read that gives the note back, and that read answers", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
-  const note = toolList().find((t) => t.name === "world_note");
-  assert.ok(note, "world_note is listed");
+  // POS-1377: world_note is DELISTED (the apex writes it: world { do: "note-to-self" }) but still DEFINED and callable, so its description is read
+  // from the definition, which is what a direct caller sees; membership in the roster is a different question from being listed.
+  assert.ok(!toolList().some((t) => t.name === "world_note"), "world_note is no longer listed");
+  const note = MCP_TOOLS.find((t) => t.name === "world_note");
+  assert.ok(note, "world_note is still defined");
+  assert.match(note.description, /world \{ do: "note-to-self", handle: "<own-resident>", args: \{ body: "…" \} \}/, "and names the apex write that replaces it");
   assert.doesNotMatch(note.description, /world_orient/, "no tool by that name is listed");
   const m = /world \{ read: "([a-z-]+)" \}/.exec(note.description);
   assert.ok(m, "it names a world read: " + note.description.slice(0, 300));

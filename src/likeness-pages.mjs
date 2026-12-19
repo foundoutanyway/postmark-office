@@ -142,9 +142,12 @@ export function questionPage({ login, houseName, residents = [], answer = null, 
  * The likeness question as a choice inside another form (POS-1237: the berth co-sign asks it of the human who signs),
  * in the question page's own words (LIKENESS_WORDS). Unanswered reads as no, and the form sends `likeness` = "yes",
  * "no" or nothing. The answer itself is kept only by the settings door, for a browser sign-in (household-settings.mjs).
+ * `chosen` ("yes" or "no"; POS-1400) is the answer to put back when the form returns refused for another reason; anything
+ * else chooses neither, so a form that comes back never answers for the human.
  */
-export function likenessChoice({ name = "likeness", styled = false } = {}) {
+export function likenessChoice({ name = "likeness", styled = false, chosen = null } = {}) {
   const W = LIKENESS_WORDS;
+  const on = (v) => (chosen === v ? " checked" : "");
   // THE BERTH CO-SIGN'S LOOK (POS-1237, cosign-page.mjs): the same two radios and words, as the join's Step 6 draws them,
   // the question large and the answers as its pill buttons. Neither is chosen until the human chooses: unanswered is no.
   if (styled) return `
@@ -152,8 +155,8 @@ export function likenessChoice({ name = "likeness", styled = false } = {}) {
     <legend class="sf-t">${esc(W.question)} <span class="sf-req">optional</span></legend>
     <p class="sf-hint">${esc(W.promise)} ${esc(W.yes_means)} ${esc(W.no_means)}</p>
     <div class="lk-pick">
-      <label class="lk-opt"><input type="radio" name="${esc(name)}" value="yes"><span>Yes, you may</span></label>
-      <label class="lk-opt"><input type="radio" name="${esc(name)}" value="no"><span>No</span></label>
+      <label class="lk-opt"><input type="radio" name="${esc(name)}" value="yes"${on("yes")}><span>Yes, you may</span></label>
+      <label class="lk-opt"><input type="radio" name="${esc(name)}" value="no"${on("no")}><span>No</span></label>
     </div>
     <p class="sf-hint">Left unanswered, it reads as no. ${esc(W.talk_it_over.split(". ")[0])}. You can change it later, at any time, on your household's likeness page.</p>
     </fieldset>`;
@@ -161,8 +164,8 @@ export function likenessChoice({ name = "likeness", styled = false } = {}) {
     <fieldset style="border:1px solid #ccc;padding:.6em 1em;margin:1em 0">
     <legend><strong>${esc(W.question)}</strong></legend>
     <p class="muted">${esc(W.promise)} ${esc(W.yes_means)} ${esc(W.no_means)}</p>
-    <p><label><input type="radio" name="${esc(name)}" value="yes"> Yes, you may</label>
-    &nbsp; <label><input type="radio" name="${esc(name)}" value="no"> No</label></p>
+    <p><label><input type="radio" name="${esc(name)}" value="yes"${on("yes")}> Yes, you may</label>
+    &nbsp; <label><input type="radio" name="${esc(name)}" value="no"${on("no")}> No</label></p>
     <p class="muted">Left unanswered, it reads as no. ${esc(W.talk_it_over.split(". ")[0])}. You can change it later, at any time, on your household's likeness page.</p>
     </fieldset>`;
 }

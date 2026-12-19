@@ -1024,7 +1024,7 @@ test("GET /posts takes a class: none → 422 naming it; an idea is a post class 
   const idea = await get("/posts?class=idea", null);
   assert.equal(idea.status, 200, "class idea is judged a post class, and its read answers");
   const ideas = await idea.json();
-  assert.deepEqual([ideas.class, ideas.finished, ideas.total, ideas.posts], ["idea", ["shipped", "declined", "duplicate"], 0, []],
+  assert.deepEqual([ideas.class, ideas.finished, ideas.total, ideas.posts], ["idea", ["launched", "declined", "duplicate"], 0, []],
     "this office holds no idea post, and says so rather than refusing the class");
   // POS-732: the plain REST list keeps its whole answer when it names no page (the site's snapshot readers make one request and follow nothing)
   assert.equal(["shown", "limit", "offset", "complete"].some((k) => k in ideas), false, `GET /posts with no page is the unpaged answer: ${Object.keys(ideas)}`);

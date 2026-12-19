@@ -90,7 +90,7 @@ test("HOME · a forecast, said as one: by the crossing's walk its ground reads a
   assert.equal(a.ground, "home");
   assert.equal(a.warning, undefined);
   assert.match(a.effect, /by the crossing's own walk, its ground reads as home to it \(your household's ground, or ground that has welcomed it\) as things stand now/);
-  assert.match(a.effect, /locks, or is refused by name, at the next crossing/, "the door cannot see steps 1–5.4, the carry, or later claims");
+  assert.match(a.effect, /locks, or is refused by name, at the next settlement/, "the door cannot see steps 1–5.4, the carry, or later claims");
   assert.doesNotMatch(a.effect, /the crossing's own walk reads its ground/, "#756 review: the old sentence asserted the crossing's verdict");
 });
 
@@ -184,11 +184,11 @@ test("✦0 · THE CANDLE IS DARK (the docket is off: window null) · the same se
   assert.doesNotMatch(`${out.defect} ${out.hint}`, NOT_A_DRAFT);
 });
 
-test("✦0 · TOO LATE FOR THIS CROSSING · nothing filed; staked again it goes to the next crossing's docket", async () => {
+test("✦0 · TOO LATE FOR THIS CROSSING · nothing filed; staked again it goes to the next candle's docket", async () => {
   const out = await unfiled(async () => { throw new LateCrossingError(300, 262); });
   assert.equal(out.code, 409);
-  assert.match(out.defect, /too late for this crossing's docket/);
-  assert.match(out.hint, /Stake it again at ✦0 and it goes to the next crossing's docket/);
+  assert.match(out.defect, /too late for the current candle's docket/);
+  assert.match(out.hint, /Stake it again at ✦0 and it goes to the next candle's docket/);
   assert.doesNotMatch(`${out.defect} ${out.hint}`, NOT_A_DRAFT);
 });
 

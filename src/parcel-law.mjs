@@ -4,9 +4,12 @@
 // world: two law marks in the Keeping Works (the-town/claim-cap, value 3, and
 // the-town/one-per-resident), and the fold that enforces them
 // (tools/marks-fold.mjs, whose ONE_PER_RESIDENT_REFUSAL is the sentence). The
-// office's doors refuse the same thing one step earlier — before anything is
-// written — so a resident reads the law's own sentence at the door instead of a
-// quarantine at the next settlement.
+// office's doors do NOT refuse it (R11, Darko 2026-10-04: the door accepts every
+// physically legal act and the settlement applies the limit; an early refusal
+// here was dropped, POS-364). They SAY it: parcel-room.mjs § parcelRoomNoteOf
+// answers a claimant who already holds a parcel with these sentences, first, and
+// the claim is written (POS-1355), so a resident reads the law's own sentence at
+// the door instead of a quarantine at the next settlement.
 //
 // THE SENTENCE IS THE WORLD'S. `onePerResidentDefect(fold)` hands back the
 // fold's own constant when the clone carries it, and this file's copy only when
@@ -30,11 +33,23 @@ export function onePerResidentDefect(fold = null) {
   return typeof s === "string" && s ? s : ONE_PER_RESIDENT_SENTENCE;
 }
 
-/** The hint beside it: which parcel they hold, and the two honest ways on. */
-export function onePerResidentHint(heldId) {
+/**
+ * The hint beside it: which parcel they hold, and the two honest ways on.
+ *
+ * The housemate clause is conditional on the household's ROOM, which is not always three (POS-1355; POS-762: a
+ * household declared after 2026-10-31 holds one and buys more, up to three). `room` is what the door read of it,
+ * `{ held, room }` from the engine's own `parcelRoomOf` and the household's count, or null when it could not be
+ * read: then the clause says it could not be, and never guesses a number of places.
+ */
+export function onePerResidentHint(heldId, room = null) {
+  const known = Number.isInteger(room?.held) && Number.isInteger(room?.room);
+  const now = !known ? "whether it has room now could not be read here"
+    : room.held < room.room
+      ? `it has room now (it holds ${room.held} and has room for ${room.room})`
+      : `it has no room now (it holds ${room.held} and has room for ${room.room})`;
   return `you hold ${heldId} — to move your ground, amend that parcel (amend: true, same slug); `
     + "a second parcel for one resident is the founder's word, not the door's. "
-    + "A housemate may claim their own, within the household's three";
+    + `A housemate may claim their own when the household has room: ${now}`;
 }
 
 /** The cap's hint, naming both laws. Keeps "capped at N per household", which the door's falsifiers read. */

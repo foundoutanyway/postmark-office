@@ -161,6 +161,10 @@ function worldStore({ registry = REGISTRY, pins = PINS, marks = fixtureMarks() }
     if (/FROM marks WHERE status = 'standing'$/.test(t))
       return { rows: S.marks.filter((m) => m.status === "standing").map((m) => structuredClone(m)) };
     if (/FROM pg_indexes/.test(t)) return { rows: [] };
+    // POS-1316: the recompute reads the record's stance and holding acts (when a ground welcomes a thing, § readStoreWelcomes); this store
+    // holds household acts only, so both answer none, and no mark's version is asked
+    if (/FROM acts WHERE class = 'stance'/.test(t)) return { rows: S.acts.filter((a) => a.class === "stance") };
+    if (/FROM acts WHERE class = \$1/.test(t) && params[0] === "holding") return { rows: S.acts.filter((a) => a.class === "holding") };
     // the recompute's class layer (standing.mjs § classLayerVia): no heads, so the place answers
     if (/AS marks,/.test(t) && /AS door/.test(t)) return { rows: [{ marks: null, law: null, door: null }] };
     if (/^UPDATE marks SET data = jsonb_set/.test(t)) {

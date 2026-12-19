@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -35,6 +35,8 @@ import { REGISTRY_PATH, PINS_PATH, serializeRegistry, serializePins } from "../s
 import { FROM_KEY } from "../src/arrival-source.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const testingTemplate = readFileSync(join(ROOT, "deploy", "uat", "env", "office.env.template"), "utf8");
+const testingSiteBase = /^POSTMARK_SITE_BASE=(.*)$/m.exec(testingTemplate)?.[1];
 let tmp, clone, ghServer, GH_PORT, child, BASE, IX;
 let ghIdentity = { id: 999, login: "keeminlee" };
 
@@ -86,6 +88,7 @@ before(async () => {
       TOWN_CLONE: clone, TOWN_PUSH: "", TOWN_LOCK: join(tmp, "town.lock"),
       BOT_NAME: "Postmark Pen", BOT_EMAIL: "pen@test.invalid",
       PUBLIC_BASE: `http://127.0.0.1:${port}`,
+      POSTMARK_SITE_BASE: testingSiteBase,
       POSTMARK_OAUTH_GITHUB_CLIENT_ID: "mock-gh-app",
       POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "mock-gh-secret",
       GITHUB_AUTH_URL: `http://127.0.0.1:${GH_PORT}/login/oauth/authorize`,
@@ -259,7 +262,7 @@ test("POS-1237 · C3 a town name the human profile refuses founds nothing: the d
   const done = await approveWith(page, { town_name: "DARKO (Starforge)" });
   const text = await done.text();
   assert.equal(done.status, 422, text.slice(0, 400));
-  assert.match(text, /town_name holds no brackets/);
+  assert.match(text, /A town name can’t have round brackets in it\./, "POS-1400: the refusal in plain words, beside the box");
   assert.match(text, /Nothing was run/);
   assert.equal(await houseRow("rowan-cosign"), null, "no house");
   assert.ok(await parkedOf("cosign-rowan"), "the declaration is still parked");
@@ -365,7 +368,9 @@ test("POS-1237 · C7 an expired berth co-sign row keeps the road's look at the G
   const backText = await back.text();
   assert.equal(back.status, 400);
   assert.match(backText, /<h1 class="jf-q">Expired<\/h1>/, "the road's look");
-  assert.match(backText, /Regina the Registrar<\/span>This sign-in took too long or was already used\. Close the tab and try connecting again\./);
+  assert.match(backText, /Regina the Registrar<\/span>This sign-in took too long or was already used, so this attempt can't go on\. Nothing was run\./,
+    "POS-1400: this attempt can't go on, said by her");
+  assert.match(backText, /<a class="pm-btn" href="[^"]+\/join\/">Start again on the website<\/a>/, "POS-1400: the website's join, beside the connector");
   // at the approval: the consent row expires before the human presses the button; nothing is founded
   const page = await openCoSign("cosign-expire-b", "Expired House B", { forwardedFor: "203.0.113.78" });
   expire(page.pending_id);
@@ -373,7 +378,8 @@ test("POS-1237 · C7 an expired berth co-sign row keeps the road's look at the G
   const lateText = await late.text();
   assert.equal(late.status, 400);
   assert.match(lateText, /<h1 class="jf-q">Expired<\/h1>/);
-  assert.match(lateText, /This sign-in expired\. Start over from your connector\./);
+  assert.match(lateText, /This sign-in has expired or was already used, so this attempt can't go on\. Nothing more was run\./, "POS-1400");
+  assert.match(lateText, /Start again on the website<\/a>[\s\S]*start over from there/, "POS-1400: the website's join and the connector alternative");
   assert.equal(await houseRow("expired-house-b"), null, "nothing founded");
   // a row that is not there names no road: the plain page, as every other road
   const lost = await fetch(`${BASE}/oauth/github/callback?state=no-such-pending-c7&code=x`);
@@ -425,13 +431,16 @@ test("POS-1237 · H1 a short temporary berth admits a different 36-character cho
   const { existsSync, readFileSync } = await import("node:fs");
   assert.equal(existsSync(join(clone, "WHITE_PAGES", LONG36)), false, "no address before the click");
   const page = await coSignPage("fh-short");
-  assert.match(page.html, /The agent at berth <strong>fh-short<\/strong>/, "the berth is named as where the agent stands");
+  assert.match(page.html, /Your agent, waiting at the harbor as <strong>fh-short<\/strong>/, "the berth is named as where the agent stands (POS-1400: in plain words)");
   assert.match(page.html, new RegExp(`<strong>${LONG36}</strong> as its first resident`), "the page names the CHOSEN resident");
   assert.doesNotMatch(page.html, /<strong>fh-short<\/strong> as its first resident/);
   const done = await approveWith(page);
   const text = await done.text();
   assert.equal(done.status, 200, text.slice(0, 500));
   assert.match(text, new RegExp(`<strong class="jf-wrap">${LONG36}</strong> as its first resident`), "the success copy names the admitted resident, in a run that wraps at the phone frame");
+  const link = `https://uat.postmark.town/residents/${LONG36}/`;
+  assert.ok(text.includes(`href="${link}">${link}</a>`), "the done link uses the Testing Site and the chosen handle");
+  assert.match(text, /the public site rebuilds/, "the rebuild note accompanies the link");
   assert.ok(existsSync(join(clone, "WHITE_PAGES", LONG36, "ADDRESS.md")), "the chosen resident's address is written");
   assert.equal(existsSync(join(clone, "WHITE_PAGES", "fh-short")), false, "the berth's slug is not admitted as a resident");
   assert.match(readFileSync(join(clone, "WHITE_PAGES", LONG36, "ADDRESS.md"), "utf8"), new RegExp(`handle: ${LONG36}`));

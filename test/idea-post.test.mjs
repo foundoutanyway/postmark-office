@@ -189,7 +189,7 @@ test("1 · OFF: town_post sends an idea where it went before, and every idea-pos
   // a post that exists from a time the switch was on is refused, not hidden
   await post();
   const n = pen.rows().length;
-  await refusedWith(advanceAtTown({ post: ID, to: "building" }, WRIGHT, { now: NOW, env: OFF, roll: ROLL }), 409, /ideas are not posts on this office yet/);
+  await refusedWith(advanceAtTown({ post: ID, to: "testing" }, WRIGHT, { now: NOW, env: OFF, roll: ROLL }), 409, /ideas are not posts on this office yet/);
   await refusedWith(amendAtTown({ post: ID, title: "x" }, ERRANT, { now: NOW, env: OFF }), 409, /not posts on this office yet/);
   await refusedWith(signUpAtTown({ post: ID, piece: "the lantern" }, FINN, { now: NOW, env: OFF }), 409, /not posts/);
   await refusedWith(answerSignUpAtTown({ post: ID, resident: "finn", answer: "accepted" }, WRIGHT, { now: NOW, env: OFF, roll: ROLL }), 409, /not posts/);
@@ -234,18 +234,18 @@ test("2 · ON: an idea posts as a post, never a mark; the old card's slug and bo
 test("3 · the hands move an idea to any named stage, in any order, with credit, link and note; the read's history has a row for each", async () => {
   setup();
   await post();
-  await advance({ post: ID, to: "building", credit: "finn", note: "Finn has the lamp." });
-  await advance({ post: ID, to: "in-conversation", link: LINK }, KEEMIN);
-  await advance({ post: ID, to: "ruled-in" }, ARCHITECT);
+  await advance({ post: ID, to: "testing", credit: "finn", note: "Finn has the lamp." });
+  await advance({ post: ID, to: "shaping", link: LINK }, KEEMIN);
+  await advance({ post: ID, to: "implementing" }, ARCHITECT);
   const one = await read();
-  assert.equal(one.state, "ruled-in");
+  assert.equal(one.state, "implementing");
   assert.deepEqual(one.history.map(({ at, ...h }) => h), [
     { stage: "posted", state: "posted", hand: null, credit: "errant", link: null, note: null },
-    { stage: "building", state: "building", hand: "wright", credit: "finn", link: null, note: "Finn has the lamp." },
-    { stage: "in-conversation", state: "in-conversation", hand: "keemin", credit: null, link: LINK, note: null },
-    { stage: "ruled-in", state: "ruled-in", hand: "architect", credit: null, link: null, note: null },
+    { stage: "testing", state: "testing", hand: "wright", credit: "finn", link: null, note: "Finn has the lamp." },
+    { stage: "shaping", state: "shaping", hand: "keemin", credit: null, link: LINK, note: null },
+    { stage: "implementing", state: "implementing", hand: "architect", credit: null, link: null, note: null },
   ]);
-  assert.deepEqual(one.fields.links, { "in-conversation": LINK });
+  assert.deepEqual(one.fields.links, { "shaping": LINK });
   assert.equal(one.body, IDEA.body);
   assert.deepEqual(one.backing, { for: 0, against: 0, net: 0, stakers: 0 });
   // duplicate names what it repeats: an idea post or a Think Tank mark
@@ -261,17 +261,17 @@ test("4 · a non-hand cannot move an idea, a finished idea moves no further, an 
   const { pen } = setup();
   await post();
   const n = pen.rows().length;
-  await refusedWith(advance({ post: ID, to: "building" }, ERRANT), 403, /only the town's hands move an idea/);
-  await refusedWith(advance({ post: ID, to: "built" }, FINN), 403, /only the town's hands/);
+  await refusedWith(advance({ post: ID, to: "testing" }, ERRANT), 403, /only the town's hands move an idea/);
+  await refusedWith(advance({ post: ID, to: "implementing" }, FINN), 403, /only the town's hands/);
   await refusedWith(advance({ post: ID, to: "posted" }), 409, /already stands posted/);
   await refusedWith(advance({ post: ID, to: "approved" }), 422, /not a stage an idea stands in/);
   assert.equal(pen.rows().length, n);
-  await advance({ post: ID, to: "shipped" });
-  for (const to of ["building", "declined", "posted"])
-    await refusedWith(advance({ post: ID, to }), 409, /is finished \(shipped\)/);
+  await advance({ post: ID, to: "launched" });
+  for (const to of ["testing", "declined", "posted"])
+    await refusedWith(advance({ post: ID, to }), 409, /is finished \(launched\)/);
   await refusedWith(closeAtTown({ post: ID }, WRIGHT, { now: NOW, env: ON }), 422, /an idea is not closed/);
   await refusedWith(awardAtTown({ post: ID, to: "finn", stamps: 5, label: "design" }, ARCHITECT, { now: NOW, env: ON, roll: ROLL, isMeep }), 403, /only wright and keemin award stamps/);
-  assert.deepEqual([...IDEA_FINISHED], ["shipped", "declined", "duplicate"]);
+  assert.deepEqual([...IDEA_FINISHED], ["launched", "declined", "duplicate"]);
 });
 
 // ── 5 · sign-ups ────────────────────────────────────────────────────────────
@@ -448,7 +448,7 @@ test("8 · the rebuild folds the idea acts (post, amend, advance, sign-ups, answ
   const { pen } = setup();
   await post();
   await amendAtTown({ post: ID, body: "A lantern, and a hook to hang it on." }, ERRANT, { now: NOW, env: ON });
-  await advance({ post: ID, to: "building", credit: "finn", link: LINK });
+  await advance({ post: ID, to: "testing", credit: "finn", link: LINK });
   await signUpAtTown({ post: ID, piece: "the hook" }, FINN, { now: NOW, env: ON });
   await signUpAtTown({ post: ID, piece: "the wick" }, ADA, { now: NOW, env: ON });
   await signUpAtTown({ post: ID, withdraw: true }, ADA, { now: NOW, env: ON });
@@ -547,12 +547,12 @@ test("the flat tools: town_sign_up, town_answer_sign_up and town_award answer th
 test("POS-778 · an idea's advance answer carries state and stage, and names stage an alias; the list keeps ?state= on the idea class", async () => {
   setup();
   await post();
-  const a = await advance({ post: ID, to: "building" });
-  assert.deepEqual([a.state, a.stage], ["building", "building"]);
+  const a = await advance({ post: ID, to: "testing" });
+  assert.deepEqual([a.state, a.stage], ["testing", "testing"]);
   assert.match(a.note, /stage is an alias of state/);
-  const hit = await postsAtOffice({ class: "idea", state: "building" }, { now: NOW, env: ON });
-  assert.deepEqual([hit.total, hit.counts_by_state.building, hit.counts_by_state.posted], [1, 1, 0]);
-  const none = await postsAtOffice({ class: "idea", state: "built" }, { now: NOW, env: ON });
+  const hit = await postsAtOffice({ class: "idea", state: "testing" }, { now: NOW, env: ON });
+  assert.deepEqual([hit.total, hit.counts_by_state.testing, hit.counts_by_state.posted], [1, 1, 0]);
+  const none = await postsAtOffice({ class: "idea", state: "integrating" }, { now: NOW, env: ON });
   assert.equal(none.total, 0);
 });
 
@@ -563,9 +563,66 @@ test("POS-777 · an idea post's answers end `read` with the ABSOLUTE https://pos
   const want = `— or GET https://postmark.town/api/posts/${ID}?class=idea`;
   const r = await post();
   assert.ok(r.read.endsWith(want), r.read);
-  const a = await advance({ post: ID, to: "building" });
+  const a = await advance({ post: ID, to: "testing" });
   assert.ok(a.read.endsWith(want), a.read);
   const m = await amendAtTown({ post: ID, body: "A lantern would let late residents find the boat, and the ferry find them." }, ERRANT, { now: NOW, env: ON });
   assert.ok(m.read.endsWith(want), m.read);
   assert.doesNotMatch(a.read, /GET \/posts/);
+});
+
+// ── POS-1337 · an idea is posted, then stands in its project's six stages, or takes one of the two exits ────────────────
+
+test("POS-1337 · an idea stands in posted, shaping, implementing, integrating, testing, preparing-launch, launched, or the exits declined and duplicate; the removed production words and the superseded candidate words are refused, naming the nine, on every surface", async () => {
+  const { IDEA_STAGES, IDEA_POST_LAW } = await import("../src/ideas.mjs");
+  const { execFileSync } = await import("node:child_process");
+  // POS-1404: Integrating before Testing (Darko's ruling of 5 December 2026, POS-1368); a presentation order only, the hands still move an idea to any stage
+  const NINE = ["posted", "shaping", "implementing", "integrating", "testing", "preparing-launch", "launched", "declined", "duplicate"];
+  const NINE_LINE = "posted, shaping, implementing, integrating, testing, preparing-launch, launched, declined, duplicate";
+  // the old production words, and the candidate words (the reached-stage set) that were ruled and superseded within a day
+  const NOT_STAGES = ["in-conversation", "ruled-in", "building", "built", "shipped", "shaped", "tested", "integrated"];
+  assert.deepEqual([...IDEA_STAGES], NINE, "posted, the project's six stages in order, then the two exits");
+  assert.deepEqual([...IDEA_FINISHED], ["launched", "declined", "duplicate"], "launched, declined and duplicate are finished");
+  assert.ok(IDEA_STAGES.every((w) => !/\s/.test(w)), "no wire value carries a space: preparing-launch is the one spelling");
+
+  setup();
+  await post();
+  // the class read names the nine and the three finished, and no word that is not a stage
+  const list = await postsAtOffice({ class: "idea" }, { now: NOW, env: ON });
+  assert.deepEqual(list.finished, ["launched", "declined", "duplicate"]);
+  assert.deepEqual(Object.keys(list.counts_by_state), NINE);
+  for (const w of NOT_STAGES) assert.ok(!(w in list.counts_by_state) && !list.finished.includes(w), `the read no longer answers ${w}`);
+  // every stage is a real move, in any order, and the post reads it back
+  for (const to of ["integrating", "testing", "preparing-launch", "shaping", "implementing"]) assert.equal((await advance({ post: ID, to })).state, to);
+  assert.equal((await read()).state, "implementing");
+  assert.equal((await postsAtOffice({ class: "idea", state: "preparing-launch,shaping" }, { now: NOW, env: ON })).total, 0, "the compound stage filters by its one spelling");
+
+  // each word that is not a stage is refused with the nine named, on the advance and as a state filter, and writes nothing
+  const { pen } = setup();
+  await post();
+  const n = pen.rows().length;
+  for (const old of NOT_STAGES) {
+    await refusedWith(advance({ post: ID, to: old }), 422, new RegExp(`"${old}" is not a stage an idea stands in .*to: one of ${NINE_LINE}`));
+    const filter = await postsAtOffice({ class: "idea", state: old }, { now: NOW, env: ON }).then(() => null, (e) => e);
+    assert.equal(filter?.code, 422, `a state filter of ${old} is refused`);
+    assert.match(`${filter.defect} ${filter.hint}`, new RegExp(NINE_LINE), "…naming the nine");
+  }
+  for (const spelling of ["preparing launch", "preparing_launch", "PreparingLaunch"])
+    await refusedWith(advance({ post: ID, to: spelling }), 422, /is not a stage an idea stands in/); // no second spelling of the compound stage
+  assert.equal(pen.rows().length, n, "a refused word wrote nothing");
+  assert.equal((await read()).state, "posted");
+
+  // the close refusal names the finish, and the idea law and the advance card are built from the same nine words
+  await refusedWith(closeAtTown({ post: ID }, WRIGHT, { now: NOW, env: ON }), 422, /to: "launched" \| "declined" \| "duplicate"/);
+  const law = IDEA_POST_LAW();
+  for (const w of NINE) assert.ok(law.includes(w), `the law names ${w}`);
+  for (const w of NOT_STAGES) assert.ok(!law.includes(w), `the law does not name ${w}`);
+  // the advance card only carries the idea clause when IDEA_POSTS is on at load, so it is read in a process that has it on
+  const advanceCard = execFileSync(process.execPath, ["--input-type=module", "-e",
+    'const { TOWN_POST_TOOLS } = await import("./src/town-post.mjs"); process.stdout.write(TOWN_POST_TOOLS.find((t) => t.name === "town_advance").description);'],
+  { env: { ...process.env, IDEA_POSTS: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  assert.ok(advanceCard.includes(`any named stage, in any order: ${NINE_LINE}`), "the advance card names the nine");
+  assert.ok(!/in-conversation|ruled-in/.test(advanceCard), "and neither removed idea word");
+  // a finished idea (launched) moves no further, exactly as shipped did
+  await advance({ post: ID, to: "launched" });
+  await refusedWith(advance({ post: ID, to: "testing" }), 409, /is finished \(launched\)/);
 });

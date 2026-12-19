@@ -120,3 +120,15 @@ test("#2766 a failure at /oauth/token or /oauth/register rejects to the JSON bou
     }
   }
 });
+
+// THE PAIR CHECK IS A PAGE'S FETCH (POS-1466): it is called and parsed as JSON, never walked by a browser, so an unexpected failure at
+// /oauth/client-check reaches the JSON bounce too, whatever the Accept header says, and never the human's HTML page.
+test("POS-1466 an unexpected failure at /oauth/client-check rejects to the JSON bounce, never the browser's HTML page", async () => {
+  for (const accept of ["application/json", "text/html,*/*"]) {
+    const res = responseRecorder();
+    const req = { method: "GET", url: "/oauth/client-check?client_id=x&redirect_uri=y", headers: { accept }, socket: { remoteAddress: "127.0.0.1" } };
+    const rejected = await handleOauth(req, res, failingCtx()).then(() => null, (error) => error);
+    assert.notEqual(rejected, null, `(Accept: ${accept}) the pair check is a page's fetch: it must reach server.mjs's JSON bounce`);
+    assert.equal(res.headersSent, false, "and must not have been answered here with an HTML page");
+  }
+});

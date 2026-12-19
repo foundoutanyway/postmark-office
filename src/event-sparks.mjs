@@ -19,6 +19,7 @@
 // conversation": it is unavailable, and nothing falls back to the radius on its account.
 
 import { spawnSync } from "node:child_process";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { fileURLToPath } from "node:url";
 import { frozenEventRooms, writeEventMembership, frameFlagOf, durableLanded, archivedRoomRows, archivedRoomView, composeProbe } from "./durable-rooms.mjs"; // POS-1203: an ended event's rooms, fixed to its own window
 import { faultLogged } from "./fault-words.mjs"; // the log's own reader of an error (POS-1203: a failed freeze is logged and never throws)
@@ -27,6 +28,7 @@ import { PUBLIC_ACTS } from "./world-read-v2.mjs";
 import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
+import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -114,8 +116,7 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
       return no(`class ${klass} has no property "${k}"`, names.size ? `its own properties: ${[...names].sort().join(", ")}` : `class ${klass} declares no properties of its own in the law`);
     if (v === undefined || v === null || v === "") continue; // nothing to write: the record writes no empty line (mark-record § markRecord)
     const lost = recordLoss(v);
-    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`,
-      "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out");
+    if (lost) return no(`properties.${k} would not read back whole from the town's record: ${lost}`, recordLossHint(k, lost, v));
     fields[k] = v;
   }
   return { fields };
@@ -123,20 +124,30 @@ export function carriedProperties(klass, properties, own, { spark = klass === SP
 
 /**
  * WHAT ONE RECORD LINE CANNOT CARRY (the WLD-173 Q2 round trip, measured against the World's own reader, marks-fold.mjs §
- * parseRecord, which this office's writer feeds through mark-record.mjs § fmtVal). A string is written bare, so the reader would:
- * cut it at a `#` (its comment), end the field at a newline, read a number-shaped string as a number, and try a `{`/`[`-led string
- * as JSON. A list or object is written as strict JSON and reads back whole — unless a `#` inside it is cut the same way. Returns
- * the reason, or null when the value round-trips. Refused at the door, never written to be lost silently (WLD-41's rule).
+ * parseRecord, which this office's writer feeds through mark-record.mjs § fmtVal). A text the pinned reader's `needsQuoting` names
+ * (a line break, a `#`, edge spaces, or a text that is itself a quoted value the reader decodes) is written as one JSON string and
+ * read back whole (WLD-281, POS-1710), so it is carried, whatever else it looks like. Any other string is written bare, so the
+ * reader would read a number-shaped string as a number and try a `{`/`[`-led string as JSON. A list or object is written as strict
+ * JSON and reads back whole — unless a `#` inside it is cut as a comment. Returns the reason, or null when the value round-trips.
+ * Refused at the door, never written to be lost silently (WLD-41's rule). Until 2026-12-18 a text with a line break, a `#` or edge
+ * spaces was refused here too (LOSS_LINE_BREAK, LOSS_HASH, LOSS_SPACES), because the World's reader could not give it back.
  */
+export const LOSS_LINE_BREAK = "a line break ends the field";
+export const LOSS_HASH = "a # is read as the start of a comment, and everything after it is lost";
+export const LOSS_SPACES = "leading or trailing spaces are trimmed";
+
 export function recordLoss(v) {
   // a number survives only in the spelling the reader turns back into one (no exponent, no NaN/Infinity); the reader never
   // makes a boolean, so true/false would come back as text
   if (typeof v === "number") return /^-?\d+(\.\d+)?$/.test(String(v)) ? null : `${String(v)} is not read back as the same number`;
   if (typeof v === "boolean") return "a true/false is read back as text";
   if (typeof v === "string") {
-    if (/[\r\n]/.test(v)) return "a line break ends the field";
-    if (v.includes("#")) return "a # is read as the start of a comment, and everything after it is lost";
-    if (v !== v.trim()) return "leading or trailing spaces are trimmed";
+    if (needsQuoting(v)) return null; // written as one JSON string and read back whole (WLD-281; mark-record.mjs § fmtVal)
+    // a text written bare: its losses. The first three cannot fire under WLD-281's reader (needsQuoting names each), and stay as
+    // the bare spelling's own losses, so the guard keeps meeting the reader it is pinned to
+    if (/[\r\n]/.test(v)) return LOSS_LINE_BREAK;
+    if (v.includes("#")) return LOSS_HASH;
+    if (v !== v.trim()) return LOSS_SPACES;
     if (/^-?\d+(\.\d+)?$/.test(v)) return "a number-shaped text is read back as a number";
     if (v.startsWith("{")) return "a text that starts with { is read back as a structure";
     // a `[`-led text is kept as text unless it parses as a list, or ends with `]` (then the World's lint calls the line lossy)
@@ -148,6 +159,37 @@ export function recordLoss(v) {
   if (json === undefined) return "it is not a value the record can write";
   if (json.includes("#")) return "a # inside it is read as the start of a comment, and the rest of the line is lost";
   return null;
+}
+
+/**
+ * WHAT TO DO ABOUT IT, IN A RESIDENT'S WORDS (POS-1583 part 3). Under the reader this office pins since POS-1710 (WLD-281), a
+ * text's line breaks, its `#` and its outer spaces are written as one JSON string and read back whole, so recordLoss names none of
+ * these three any more and the door never reaches the specific hints below; they stay for the bare spelling's losses, should a
+ * pinned reader ever read them bare again. Until 2026-12-18 the World's reader (marks-fold.mjs § parseRecord) cut a line at its
+ * first `#`, ended a field at a line break and trimmed the value, and this hint told a resident plainly what to send instead.
+ * The law puts no cap on a recounting ("No length, age or span cap is ruled beyond the headline's", World LOGOS/classes.md §
+ * The spark); this is the store's limit, said as one. `lost` is recordLoss's own reason; any other reason keeps the general hint.
+ *
+ * EVERY CAUSE, IN ONE HINT. recordLoss names only the first reason (the defect keeps it, unchanged); the hint reads the text `v` for
+ * all three, so a resident fixes them in one send. A `#` inside a web address is its fragment: the address works without the `#`
+ * and what follows it, while deleting the `#` alone would glue the fragment on and point the link somewhere else.
+ */
+export const RECOUNTING_ONE_LINE = "a recounting is kept as one line for now: join your paragraphs with a space or a ¶";
+const ADDRESS_FRAGMENT = /(https?:\/\/[^\s#]*)#\S*/g;
+export function recordLossHint(field, lost, v) {
+  if (![LOSS_LINE_BREAK, LOSS_HASH, LOSS_SPACES].includes(lost) || typeof v !== "string") {
+    return "the record is one line per field (the World's marks-fold.mjs § parseRecord); send the value in a form that line keeps, or leave it out";
+  }
+  const parts = [];
+  if (/[\r\n]/.test(v)) parts.push(field === "recounting" ? RECOUNTING_ONE_LINE : `${field} is kept as one line for now: join its lines with a space`);
+  if (v.includes("#")) {
+    const inAddress = new RegExp(ADDRESS_FRAGMENT.source).test(v);
+    const elsewhere = v.replace(ADDRESS_FRAGMENT, "$1").includes("#");
+    const address = "in an address, leave off the # and everything after it in that address";
+    parts.push(`${field} can't keep a # for now: ${inAddress && elsewhere ? `${address}, and leave out any other #` : inAddress ? address : "leave out the #"}`);
+  }
+  if (v !== v.trim()) parts.push(`take the spaces off the start and end of ${field}`);
+  return parts.join("; ");
 }
 
 /** The ruled no-conversation extent (WLD-173 Q1, Darko 09:37 EST: "an extent locked at 60 radius (base earshot)"). */
@@ -179,7 +221,7 @@ export async function freezeEventRooms(row, collect, { env = process.env, source
   const m = collect?.membership;
   if (!m) return { froze: false, why: "nothing to fix (not ended, already fixed, or its rooms cannot be told)" };
   try {
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const rooms = m.rooms.map(({ frame, frame_flag, ...header }) => ({ id: header.id, header, frame, frame_flag, says: m.members.find((x) => x.id === header.id)?.says ?? [] }));
     const out = await pen.officeWrite((client) => writeEventMembership(client, {
       eventId: row.id, window: m.window, unplaced: m.unplaced, source, rooms,
@@ -396,7 +438,10 @@ export async function eventEvidenceReleased(pen, event, { now, edges, collect = 
 // ACCEPTANCE IS THE STORE'S, not a classifier's: a spark is accepted when it stands in `marks` (its claim locked through ordinary
 // acceptance; status 'standing'). A pending, refused or retracted claim is not, and a draft is the household's own. So the gallery
 // and a circle's children are read from standing marks only. CREDIT is the maker — the mark's own `by` (owner) and household; the
-// PICTURE is the spark's own `picture` property, as the maker gave it. Nothing is inferred: a property absent is absent.
+// PICTURE is the spark's own `picture` property, as the maker gave it; with none, the mark's own `image` (the core mark field a
+// picture arrives in through the album's door, POS-1598, and every door writes a new picture to since POS-1630), carried as it
+// stands; with neither, there is no picture. A legacy `picture` already written is read as it is, never rewritten. Nothing else is
+// inferred: a property absent is absent.
 // THE SPINE (WLD-173, Darko 10:46): a spark stands under every circle on its `circle_path`; `on` is the circle it ties to (the
 // path's end), `below` every deeper one. Its own `parent_spark` link is shown as itself and never moves it in the tree.
 
@@ -414,14 +459,15 @@ export const STANDING_SPARKS_SQL ="SELECT slug, owner, household, body, locked_w
 /** One accepted spark as the site reads it: its id, the maker's credit, its words, its place, its time and its own properties. */
 export function sparkView(m) {
   const d = m?.data && typeof m.data === "object" ? m.data : {};
-  const pick = (k) => (d[k] === undefined || d[k] === null || d[k] === "" ? {} : { [k]: d[k] });
+  const has = (k) => !(d[k] === undefined || d[k] === null || d[k] === "");
+  const pick = (k) => (has(k) ? { [k]: d[k] } : {});
   return {
     id: m.slug,
     credit: { by: m.owner ?? d.by ?? null, household: m.household ?? d.household ?? null },
     body: m.body ?? null,
     accepted: true,
     ...(m.locked_window != null ? { accepted_window: Number(m.locked_window) } : {}),
-    ...pick("picture"), ...pick("image_prompt"), ...pick("recounting"),
+    ...(has("picture") ? pick("picture") : has("image") ? { picture: d.image } : {}), ...pick("image_prompt"), ...pick("recounting"),
     ...pick("experienced_at"), ...pick("experienced_until"),
     ...pick(SPARK_ROOM_FIELD), ...pick("event"), ...pick("circle"), ...pick("circle_path"), ...pick("acts"), ...pick("present"),
     ...(d.parent_spark ? { own_link: d.parent_spark } : {}),
@@ -672,8 +718,10 @@ const listed = (ids) => ids.join(", ");
 
 // ── THE DRAFT AS IT STANDS (the host's half of "send it back whole") ─────────
 //
-// An amendment REPLACES the whole mark (amendment-loss.mjs § POS-1284), and the slug is already the host's, so the leave that
-// answers this invitation must be an `amend: true` carrying every field the draft holds, the recounting rewritten. The door's
+// An amendment KEEPS every field it does not send (Carry, amend-carry.mjs: the journal and draft paths both compose the earlier
+// version before the replacement is written) and removes one only when `clear` names it; it once replaced the whole mark
+// (amendment-loss.mjs § POS-1284). The slug is already the host's, so the leave that answers this invitation is an `amend: true`,
+// the recounting rewritten, and handing every field the draft holds back whole still makes it exact. The door's
 // own reads never hand a draft's frame or properties back (a draft's focus is its receipt; the marks list carries its body and
 // at), so the host was asked to resend fields they could not see — an event spark's frozen frame, its `rooms`, its `present`.
 // The invitation already reads the drafts under the household's own keys (007), and it is that household's private needs-you
@@ -712,14 +760,40 @@ export function draftAsItStands(row, { own = null } = {}) {
   };
 }
 
+// ── AN EMPTY ROOM (Grey Donovan and Erin, Castle Solange, Discussion #100, 17 Dec 2026) ──────────────────────────────────────
+//
+// The ask hands the host their invitation's words back and says "write what actually happened". When nobody came, hosts
+// included, those words still describe a gathering, and a host recounting in good faith can write up a party that never was.
+// The sparks say who was there: `present` (sparkDeclarations § own) names every household with a public act at the place
+// inside the window, and is left off when there was none. So when EVERY spark the ask names was read back as it stands and
+// NONE names anyone present, the ask says so, gently. Unknown is never empty: a spark that could not be read back (no
+// as_it_stands row for it) says nothing, so the line is not added; a spark that names anyone keeps the ask as it was.
+//
+// What the line claims is only what the copy says NOW (Rivet's lead read of office #1530, 18 Dec 2026). `present` is an
+// editable property: the host may clear it (the ask itself says so) and leave the recounting as it was. A copy without it
+// therefore cannot establish that nobody acted there, or that the host was absent. So the line says what the spark records as
+// it stands, and keeps the "if": it never states, from an omitted field, who was or wasn't there.
+
+const namesSomeone = (stand) => Array.isArray(stand?.properties?.present) && stand.properties.present.length > 0;
+
+/**
+ * The line added to the ask when its sparks name no one present (§ AN EMPTY ROOM), or "" when that is not known to be so:
+ * `ids` the sparks (or drafts) the ask names, `stands` the ones read back as they stand, `what` what they are called.
+ */
+export function emptyRoomLine(ids, stands, what = "spark") {
+  const n = (ids ?? []).length;
+  if (!n || !Array.isArray(stands) || stands.length !== n || stands.some(namesSomeone)) return "";
+  return `. ${n === 1 ? `The ${what}, as it stands, names` : `The ${what}s, as they stand, name`} no one present, not even you: if nobody came, that is what happened, and a true recounting says so`;
+}
+
 /** One invitation, in the needs-you list's own shape: what it is, why it waits on you, and the act that answers it. */
 export function recountingInvitation(r) {
   if (Array.isArray(r.drafts)) {
     const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
     return {
       event: r.id, title: r.title ?? null, drafts: r.drafts, host: r.host, completed_at: r.completed_at,
-      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark`,
-      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment replaces the whole draft, so a field left out is deleted; stamps: 1 publishes it`,
+      cause: `your event "${r.title ?? r.id}" ended; it was posted before events were staked, so its rooms' sparks start as your drafts. Your spark drafts that name it and still carry its invitation's words (or its title): ${listed(r.drafts)} — write what actually happened. A draft is not the town's canon and lives only in your own reading of the world until you publish it with 1 stamp, like any mark${emptyRoomLine(r.drafts, stands, "spark draft")}`,
+      act: `world_leave_mark { slug: "${leaf(r.drafts[0])}", amend: true, … } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]); stamps: 1 publishes it`,
       ...(stands.length ? { as_it_stands: stands } : {}),
     };
   }
@@ -727,8 +801,8 @@ export function recountingInvitation(r) {
   const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
   return {
     event: r.id, title: r.title ?? null, sparks, host: r.host, completed_at: r.completed_at,
-    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened`,
-    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment replaces the whole mark, so a field left out is deleted" : ""}`,
+    cause: `your event "${r.title ?? r.id}" ended and became ${sparks.length === 1 ? `the spark ${sparks[0]}` : `${sparks.length} sparks, one per room: ${listed(sparks)}`}; ${sparks.length === 1 ? "its recounting is" : "each is recounted from"} your invitation's words (or its title) — write what actually happened${emptyRoomLine(sparks, stands)}`,
+    act: `world_leave_mark { slug: "${leaf(sparks[0])}", amend: true, … } — ${sparks.length === 1 ? "the spark" : "each spark"} as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}, with properties: { recounting: "<what happened>" }${stands.length ? "; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: [\"properties.present\"])" : ""}`,
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
 }
@@ -802,7 +876,7 @@ export async function draftRecountingsVia(events, draftsOf, { own = null } = {})
  * RECOUNTINGS_AWAITING_MAX events.
  */
 export async function recountingsAwaitingAtOffice(handles, { env = process.env } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return [];
   // the spark class's own property names, so a spark handed back carries only what the door takes; unreadable law: the
@@ -934,11 +1008,79 @@ async function freeSparkSlugs(q, by, base, k) {
  * `planLeave` is the mark road's planner (world.mjs § planSparkLeave) and `roomsPlace` the World's one-room place (world.mjs §
  * sparkRoomsPlace, tools/spark.mjs § roomsPlace); a test hands its own of each where the World pin lacks the class.
  */
-export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null, arrival = null }) {
+// ── POS-1327 · PREPARED OFF THE TOWN LOCK, FENCED UNDER IT ───────────────────
+//
+// Darko, 2026-12-03: "Week 50 train, Rivet sizes it today"; Rivet, 15:43Z: the full preparation. A completion's EVIDENCE (its rooms,
+// the presence at its place, its declarations through the World's blessed provider) is read and composed by the keeping tick OFF the
+// town lock (`prepareCompletion`, deploy/event-sparks-pass.mjs --prepare), and the completion under the lock uses it only while every
+// input still stands (`preparedStale`: the event's own row by digest, and every store read it was made from, fingerprinted by
+// Postgres in the snapshot it was read in, and again now; the World's identity is the pass's to hold, once per apply). A preparation
+// that moved, or that never was, is never read again here, never guessed and never completed from: the completion WAITS
+// (`stale-preparation`), nothing written, and the tick prepares it again off the lock. Everything after the evidence (the ledger, the
+// ids, the mark road's own leave, the signatures, the one transaction, the freeze of its rooms) is the completion's own, under the
+// lock, exactly as before. A preparation holds no key and asks the store for nothing it could write.
+
+/** The anchor rows an evidence names, the same columns ANCHOR_MARKS_SQL reads (the fence's narrowing, above). */
+export const NAMED_ANCHORS_SQL = "SELECT slug, status, geometry, data FROM marks WHERE slug = ANY($1::text[])";
+
+/**
+ * The preparation of one due event: `{ v, kind, event, row, fence, evidence, membership, decl }`. Reads in ONE REPEATABLE READ
+ * snapshot, bounded by Postgres; composes after it; declares through the World's provider when the evidence is whole. Read-only.
+ */
+export async function prepareCompletion(row, { now = Date.now(), edges = [], env = process.env, roomsPlace = undefined } = {}) {
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
+  const prep = await import("./keep-preparation.mjs");
+  let inputs = null, fence = null;
+  await pen.officeRead(async (client) => {
+    await client.query(prep.SNAPSHOT_SQL);
+    const logged = prep.loggingClient(client);
+    inputs = await eventEvidenceInputs(logged.client, row, { now, edges });
+    // THE ANCHORS, FENCED BY WHAT THE EVIDENCE NAMES: the read takes every mark (talk.ANCHOR_MARKS_SQL), and the composition asks only
+    // `centreOf(slug)` for the anchors its says and presence acts name, each centre from that mark's own row (talk.anchorCentres). So
+    // the fence holds exactly those rows: a named anchor that moves, appears or goes is a different print; a mark elsewhere is not.
+    const named = [...new Set([...(inputs?.sayRows ?? []), ...(inputs?.actRows ?? [])].map((r) => r.at_anchor).filter((a) => a && a !== talk.WORLD_ANCHOR))].sort();
+    const log = logged.log.map((q) => (q.sql === talk.ANCHOR_MARKS_SQL ? { sql: NAMED_ANCHORS_SQL, params: [named] } : q));
+    fence = await prep.printsOf(client, log);
+  }, { env, by: "prepareCompletion", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
+  const collect = {};
+  const evidence = inputs ? composeEventEvidence(inputs, { collect }) : null;
+  const whole = evidence?.complete && evidence.room_history === "complete";
+  let decl = null;
+  // A WORLD PIN STOP is not a preparation failure: no declaration is prepared, and the completion meets the same stop itself under the
+  // lock and refuses by name (503 world-pin-mismatch), exactly as it did before (a failed preparation would only wait, every tick)
+  try { decl = whole ? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) }) : null; }
+  catch (e) { if (!(await import("./world-tool.mjs")).isWorldPinStop(e)) throw e; }
+  return { v: 1, kind: "event-completion-preparation", event: row.id, row: prep.digestOf(row), fence, evidence, membership: collect.membership ?? null, decl };
+}
+
+/** Why `preparation` no longer stands for `row` (words), or null when it does: the row by digest, then every fenced read, now. */
+export async function preparedStale(row, preparation, { env = process.env } = {}) {
+  const prep = await import("./keep-preparation.mjs");
+  if (preparation?.kind !== "event-completion-preparation" || preparation?.v !== 1 || preparation.event !== row?.id) return "it is not this event's preparation";
+  if (preparation.row !== prep.digestOf(row)) return "the event's own record changed since it was prepared";
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
+  return pen.officeRead(async (client) => { await client.query(prep.SNAPSHOT_SQL); return prep.fenceMoved(client, preparation.fence); },
+    { env, by: "preparedStale", statementTimeoutMs: prep.PREP_STATEMENT_TIMEOUT_MS });
+}
+
+const stalePreparation = (why) => ({ error: { code: 409, reason: "stale-preparation", defect: `this completion's preparation no longer stands: ${why}`,
+  hint: "nothing was written; the keeping tick prepares it again off the lock and asks again" } });
+
+/**
+ * The evidence a completion stands on when the keeping tick handed a preparation (POS-1327): the preparation's, fenced,
+ * `{ evidence, collect, decl }`, or `{ stale }`. With none handed (a hand run, the replay, a test) each completion reads it whole.
+ */
+async function preparedEvidence(row, preparation, { env }) {
+  const why = preparation ? await preparedStale(row, preparation, { env }) : "none was made for it";
+  if (why) return { stale: why };
+  return { evidence: preparation.evidence, collect: preparation.membership ? { membership: preparation.membership } : {}, decl: preparation.decl ?? null };
+}
+
+export async function completeEvent(row, { clone, keyPem, env = process.env, now = Date.now(), date, edges = [], via = "api", planLeave = null, roomsPlace = undefined, registry = null, draftsFrom = null, arrival = null, preparation = undefined }) {
   const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
   try {
     // a free event signs nothing: its sparks are its host's drafts, and the ledger is not its business
-    if (row?.fields && !row.fields.stake) return await completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom });
+    if (row?.fields && !row.fields.stake) return await completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom, preparation });
     if (!row?.fields?.stake || row.fields.stake.returned || row.fields.completed) return held("not a staked, open event");
     if (Date.parse(row.ends) > now) return held("not ended");
     // 0 · NEVER ONTO A RED LEDGER (Rivet 20:11Z): before anything is read for it or signed, the ledger as it stands under the lock
@@ -954,23 +1096,27 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     if (told === "red" || (told !== "verified" && ledgerArrivalRed(clone, { registry })))
       return { error: { code: 409, reason: "ledger-red", defect: "the stamp ledger is red (the town's verifier names the line in the journal), so no completion signs onto it",
         hint: "nothing was written; the mint refuses it too — the next tick asks again once the ledger is green" } };
-    const pen = await import("./world2-pen.mjs");
+    const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
     const store = await import("./events-store.mjs");
     const journal = await import("./world-journal.mjs");
     const { stakeGuard } = await import("./mark-stake-lock.mjs");
     const { planStampedCommit, landPlannedVia } = await import("./stamp-lines.mjs");
     const { join } = await import("node:path");
 
-    // 1 · the evidence, read whole (no transaction)
-    const collect = {};
-    const evidence = await eventEvidenceReleased(pen, row, { now, edges, collect, env });   // the composition runs after the pen is released (POS-1203)
+    // 1 · the evidence: prepared off the lock and fenced here (POS-1327), or read whole (no transaction)
+    const read = {};
+    const got = preparation === undefined
+      ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }   // composed after the pen is released (POS-1203)
+      : await preparedEvidence(row, preparation, { env });
+    if (got.stale) return stalePreparation(got.stale);
+    const { evidence, collect } = got;
     if (!evidence?.complete) return held("its window is not over yet");
     if (evidence.room_history !== "complete") return held("its rooms cannot be told (the window opens before the settlements this office has read)", { note: evidence.room_note });
     // POS-1203: the event has ended and its rooms are told: fix them to its own window now, best effort and before anything is signed, so the
     // completion's own timing is what it was (a failure here is the replay's to catch up, never a held completion)
     await freezeEventRooms(row, collect, { env });
     // its sparks: one per room, each on its own frozen frame (at most EVENT_SPARKS_MAX, in start order), or confirmed silence's one
-    const decl = sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
+    const decl = got.decl ?? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
     if (decl.held) return held(decl.held);
     const k = decl.sparks.length;
 
@@ -1075,7 +1221,7 @@ async function worldRoomsPlace(given) {
   return given !== undefined ? given : (await import("./world.mjs")).sparkRoomsPlace();
 }
 
-async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom }) {
+async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, draftsFrom, preparation }) {
   const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
   if (row.fields.completed) return held("already complete");
   if (row.state === "cancelled") return held("cancelled: no spark is made");
@@ -1084,15 +1230,19 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   // the event's instant, never this tick's clock; none configured, none made. Here, at the boundary every caller passes.
   if (!Number.isFinite(draftsFrom)) return held("free events' drafts are unconfigured (no cutoff is set): held, not found ineligible");
   if (!(Date.parse(row.ends) > draftsFrom)) return held(`it ended at or before the free events' cutoff (${new Date(draftsFrom).toISOString()}): no drafts are made for it`);
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const store = await import("./events-store.mjs");
   const journal = await import("./world-journal.mjs");
-  const collect = {};
-  const evidence = await eventEvidenceReleased(pen, row, { now, edges, collect, env });   // the composition runs after the pen is released (POS-1203)
+  const read = {};   // POS-1327, as completeEvent does
+  const got = preparation === undefined
+    ? { evidence: await eventEvidenceReleased(pen, row, { now, edges, collect: read, env }), collect: read }
+    : await preparedEvidence(row, preparation, { env });
+  if (got.stale) return stalePreparation(got.stale);
+  const { evidence, collect } = got;
   if (!evidence?.complete) return held("its window is not over yet");
   if (evidence.room_history !== "complete") return held("its rooms cannot be told (the window opens before the settlements this office has read)", { note: evidence.room_note });
   await freezeEventRooms(row, collect, { env });      // POS-1203, as completeEvent does
-  const decl = sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
+  const decl = got.decl ?? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
   if (decl.held) return held(decl.held);
   const k = decl.sparks.length;
   const by = String(row.author);

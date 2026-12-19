@@ -24,7 +24,7 @@
 #   photograph the window's acts (STATE/log), as before
 #   PRINT the sealed snapshot onto main   world2/tools/settlement-printout.mjs print
 #   the harm gate, REPORTED               an alarm on the receipt, never a hold
-#   push main (fast-forward, with the disjoint-path salvage)
+#   push main (fast-forward only; a rejected push is the same-seal re-run)
 #   TAG settlement/S<n> at the pushed printout, and push the tag (never moved)
 #   RECORD the printout in the store      record_printout: the world-marks head
 #   the grammar suite, REPORTED           a warning, as since 2026-09-16
@@ -541,12 +541,18 @@ fi
 
 # ── PUBLISHING MAIN, IN ONE PLACE ────────────────────────────────────────────
 #
-# THE CHEAP SALVAGE (founder, 2026-08-22): on a rejected push, fetch, and if
-# every raced-in change touches only paths DISJOINT from this crossing's own
-# writes, rebase the finished commits onto the moved main and push once more.
-# The printout's bytes do not change, only its parent. Any overlap, any
-# conflict, any second rejection is the whole re-run (exit 2), and the re-run
-# prints the same sealed settlement under the same number.
+# A REJECTED PUSH IS THE WHOLE RE-RUN (exit 2), every time: the re-run folds
+# the same sealed settlement on the moved main and prints it under the same
+# number. Nothing is ever rebased.
+#
+# THE CHEAP SALVAGE IS GONE (Darko, POS-1628/a, 2026-12-15: "1"). It rebased
+# the finished printout onto a main raced by disjoint paths and pushed it with
+# its bytes unchanged. But the printout's commit P is the frame its fold read:
+# the World binds the welcome relation (WORLD/ground-welcomes.json, POS-1628)
+# to the records and households beside it, and every committed read finds P by
+# its subject and reads all three at P. A rebased P carries raced-in records
+# the fold and the relation never saw, so P must be its fold's own frame, and
+# only a fold on the moved main can make one.
 publish_main() {
   if [ "$DRY" = "1" ]; then
     withheld "world main's push: $(git -C "$CLONE" rev-parse main) over origin/main $WORLD_FROM"
@@ -554,22 +560,11 @@ publish_main() {
   fi
   [ "$(git -C "$CLONE" rev-parse main)" = "$WORLD_FROM" ] && return 0
   git -C "$CLONE" push -q origin main:main || {
-    git -C "$CLONE" fetch -q origin main
-    MB="$(git -C "$CLONE" merge-base main origin/main)"
-    git -C "$CLONE" diff --name-only "$MB" main | sort > "$WORK/printed-paths"
-    git -C "$CLONE" diff --name-only "$MB" origin/main | sort > "$WORK/raced-paths"
-    if [ -s "$WORK/raced-paths" ] && [ -z "$(comm -12 "$WORK/printed-paths" "$WORK/raced-paths")" ] \
-       && git -C "$CLONE" rebase -q origin/main >/dev/null 2>&1 \
-       && git -C "$CLONE" push -q origin main:main; then
-      echo "[settlement-auto] main raced by disjoint paths ($(tr '\n' ' ' < "$WORK/raced-paths")) — rebased and pushed" >&2
-    else
-      git -C "$CLONE" rebase --abort >/dev/null 2>&1 || true
-      report race "world main moved underneath the printout — rerun"
-      # the seal step has paid and sealed by now: the rerun never asks those decisions again and overwrites this receipt, so their
-      # preflight warnings are filed here or nowhere (POS-1292 review)
-      preflight_escalate
-      echo "[settlement-auto] RACE on main — rerun" >&2; exit 2
-    fi
+    report race "world main moved underneath the printout — rerun"
+    # the seal step has paid and sealed by now: the rerun never asks those decisions again and overwrites this receipt, so their
+    # preflight warnings are filed here or nowhere (POS-1292 review)
+    preflight_escalate
+    echo "[settlement-auto] RACE on main — rerun" >&2; exit 2
   }
 }
 

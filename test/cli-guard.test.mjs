@@ -239,6 +239,7 @@ const ROSTER = {
   // POS-1320: the crossing's snapshot cutter refuses with no --clone, --commit or --dest before it reads a clone or writes anything.
   "tools/ferry-snapshot.mjs": { args: [], code: 2, needle: "usage: ferry-snapshot.mjs --clone" },
   "tools/train-week-check.mjs": { args: [], code: 2, needle: "usage: node tools/train-week-check.mjs" },
+  "tools/town-closing-words.mjs": { args: [], code: 2, needle: "usage: node tools/town-closing-words.mjs" }, // POS-1412: the PR check; bare, it refuses before reading git
   "tools/usdc-watch.mjs": { args: ["--clone", NOWHERE], code: 1, needle: "no town clone with the funding seam" },
   "tools/vessel-parity.mjs": { args: ["--world", NOWHERE], env: NO_PG, code: 9, needle: "vessel-parity tripped" },
   "tools/world-gexf.mjs": { args: ["--out", NOWHERE_OUT], env: NO_PG, code: 1, needle: "no world graph" },
@@ -250,6 +251,8 @@ const ROSTER = {
   // STAR-237: the keep tick's Hearth joins and queued entry pay — no arguments, so it answers its usage and touches nothing
   "deploy/hearth-joins.mjs": { args: [], code: 2, needle: "usage: node deploy/hearth-joins.mjs" },
   "deploy/settlement-escalate.mjs": { args: ["--dry-run", "--credentials", NOWHERE], code: 0, needle: "" },
+  // POS-1412: the live line; with no --repo/--to it refuses before reading a credential or the network
+  "deploy/live-line.mjs": { args: [], code: 2, needle: "usage: node deploy/live-line.mjs" },
   // --recurring answers with an exit code and no words, by design (settlement-auto.sh reads it
   // as a POSIX `if`); exit 1 against a never-true guard's 0 is the whole proof here.
   "deploy/settlement-history.mjs": { args: ["--recurring", "3", "--history", NOWHERE], code: 1, needle: "", silent: true },
@@ -259,12 +262,15 @@ const ROSTER = {
   "deploy/keep-history.mjs": { args: [], code: 2, needle: "usage: keep-history.mjs write" },
   // CORE-165: UAT's migration plan; no --db or --release, so it refuses on usage before it runs sudo or psql.
   "deploy/uat/migrate-plan.mjs": { args: [], code: 2, needle: "usage: migrate-plan.mjs --db" },
+  // POS-1330: the UAT detach's backend. Off the UAT box (no marker) its host fence refuses before it reads or connects anything.
+  "tools/uat-detach-household.mjs": { args: [], env: { ...NO_PG, PGHOST: undefined, PGPORT: undefined }, code: 2, needle: "REFUSED before anything was read" },
   "deploy/welcome-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/invite-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "deploy/settle-pass.mjs": { args: [], code: 1, needle: "--town <town-clone> is required" },
   "tools/rekey-household.mjs": { args: [], code: 1, needle: "--from <slug> --to <slug> --name" },
   // POS-788: no --handle or --to, so it refuses on usage before it reads the store, a key or a clone.
   "tools/move-resident.mjs": { args: [], code: 2, needle: "--handle <handle> --to <household> are required" },
+  "tools/move-housemate.mjs": { args: [], code: 2, needle: "--handle <handle> --from <household> --to <household> are required" },
   // POS-1259: bare, it asks for --dry-run or --apply before it reads the store, the clone or GitHub
   "tools/bind-household-account.mjs": { args: [], code: 2, needle: "pass exactly one of --dry-run or --apply" },
   "tools/repair-dreaming-household.mjs": { args: ["--bogus"], code: 2, needle: "no arguments but --dry-run" },

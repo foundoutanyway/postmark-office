@@ -88,6 +88,11 @@ export function applyGate(preview) {
 async function main(argv) {
   const DRY = argv.includes("--dry-run"), APPLY = argv.includes("--apply");
   if (DRY === APPLY) { console.error("town-signpost-amend: pass exactly one of --dry-run or --apply"); return 2; }
+  // POS-1561: the amend's row carries the-witnessed-line, whose witnesses read the town roll this process holds (world.mjs §
+  // witnessStampAt). A tool is its own process and inherits no office's load, so it loads the roll first, before any read or
+  // write, through the office's own producer. A store that refuses leaves it unloaded, and the stamp then says its witnesses
+  // are unread, with the reason: never an invented empty town.
+  await (await import("../src/town-index-store.mjs")).refreshStoreRoll().catch(() => {});
   const { canonForGuards, journalLeaveMark } = await import("../src/world.mjs");
   const { guardedLiveMarks } = await import("../src/world2-guards.mjs");
   const canonMark = canonForGuards().byId.get(MARK) ?? null;

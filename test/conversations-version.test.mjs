@@ -258,6 +258,30 @@ test("the pace: the token moves at once after ten still seconds, and at most onc
   }
 });
 
+test("the office's own provider: a voice reaching world.mjs's voices store moves the token, which reads that store's stamp and no copy of it", () => {
+  // The layers above drive a voices store of their own and the pinned board; this is the token over the store the office actually speaks into
+  // (world.mjs § voices). Its log is handed a voice the way a cold office meets one, by reading the log (voices.mjs § hydrate, which the stamp
+  // asks when the log is not the one it holds), so the token must move once its pace allows. Later than every ask above, inside one minute.
+  const now = Math.floor(Date.now() / CONVERSATIONS_VERSION_FLOOR_MS) * CONVERSATIONS_VERSION_FLOOR_MS + 2 * H + 1000;
+  const PACE = CONVERSATIONS_VERSION_PACE_MS;
+  const was = process.env.VOICES_LOG;
+  const quiet = join(tmp, "provider-quiet.jsonl"), spoken = join(tmp, "provider-spoken.jsonl");
+  writeFileSync(quiet, "");
+  writeFileSync(spoken, JSON.stringify({ at: new Date(now + 500).toISOString(), handle: "invented-ada", text: "hello, square", x: 10, y: 20, place: "the square", aboard: false }) + "\n");
+  try {
+    process.env.VOICES_LOG = quiet;
+    worldConversationsVersion(now);
+    const still = worldConversationsVersion(now + PACE).v;
+    assert.equal(worldConversationsVersion(now + 2 * PACE).v, still, "the office's store is quiet: the token stands");
+    process.env.VOICES_LOG = spoken;
+    const after = worldConversationsVersion(now + 3 * PACE).v;
+    assert.notEqual(after, still, "a voice in the office's own store moves the token");
+    assert.equal(worldConversationsVersion(now + 4 * PACE).v, after, "and it stands again once that voice is held");
+  } finally {
+    if (was === undefined) delete process.env.VOICES_LOG; else process.env.VOICES_LOG = was;
+  }
+});
+
 // ── the door ─────────────────────────────────────────────────────────────────
 
 test("the dispatch rule keeps the version on the main thread, where the voices land", () => {

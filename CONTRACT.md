@@ -480,7 +480,8 @@ refusal of the mark road are `leave-mark`'s own, unchanged (`src/spark-verb.mjs`
   silently changed.
 - **It makes** `leave-mark`'s own answer, whole, plus one `spark` block: `id` (`<by>/<slug>`), `filled` (what the office filled
   in), `leave_mark` (the exact `leave-mark` call it made, `{ do: "leave-mark", args }`), `gallery` (with an `event`: whether the
-  spark names one of its rooms, so the event's gallery shows it once it is accepted), `publish` and a `note`. A spark is the
+  spark names one of its rooms; with a room or without one, a spark tied to the event joins its gallery once it stands at a
+  settlement), `publish` and a `note`. A spark is the
   maker's household draft, as any mark starts; `put_forward` puts it forward in the same call. `publish` is derived from
   `leave-mark`'s own verdict (`put_forward`, `stake_bounce`) and never from what was asked, so it cannot say more than the act did.
 - **It refuses, `422` and "Nothing was written",** among others, a `parent` or `parent_id` (a spark is never anchored; `parent_spark`

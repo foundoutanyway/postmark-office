@@ -55,11 +55,15 @@ test('EVENT, ONE ROOM — LAW: "An event\'s spark takes its doors-open to its en
     at: f.at, extent: f.extent, properties: { recounting: "Pica opened the counter; the lemon one ran out first.", event: "pica/sorbet-opening",
       experienced_at: DOORS, experienced_until: ENDS, rooms: [ROOM_A.id] } }, "LAW: the event's window and its one room's frozen frame");
   assert.deepEqual(out.spark.filled.rooms, [ROOM_A.id]);
-  assert.equal(out.spark.gallery.joins, true, "naming the event's room is what puts it in the gallery");
+  // until 19 December 2026 this message said naming the room "is what puts it in the gallery"; CONTRACT § POS-1204 says a spark
+  // naming the event joins it with or without a room, so the words changed and the assertion did not (`joins` is whether it names a room)
+  assert.equal(out.spark.gallery.joins, true, "it names one of the event's rooms");
   assert.deepEqual(out.spark.leave_mark, { do: "leave-mark", args: r.calls[0].call }, "the answer names the exact call it made");
 });
 
-test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and NOT in the gallery", async () => {
+// until 19 December 2026 this title ended "and NOT in the gallery"; CONTRACT § POS-1204 puts a spark naming the event in its gallery
+// once it stands, room or none, so the title changed and the assertions did not (`joins` is false: it names none of the rooms)
+test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, and no room", async () => {
   const r = readers({ event: eventView([]) });
   const out = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening" }, r);
   const call = r.calls[0].call;

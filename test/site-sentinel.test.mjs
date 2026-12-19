@@ -613,9 +613,24 @@ const S_CLIENT = (pem) => `CONNECTED(00000003)\n---\nCertificate chain\n---\nSer
 // newest by number is S50, peeled to `settleSha` — the fixture receipt's world.
 // And the box's three readers for §14–§19 (above): `journal` is journalctl's json lines, `failed` is systemctl's
 // failed-units text, and `cert(host)` is the PEM openssl prints for a host, or an Error it dies with.
+// journalctl answers as journald does (POS-1167 review): `--since @<s>` keeps only lines at or after that second, and
+// `-n <k>` the newest k, in time order. Until then it handed back every line whatever it was asked, so no test could
+// tell how far back the sentinel's read reached.
+const journalAtMs = (l) => { try { return Number(JSON.parse(l).__REALTIME_TIMESTAMP) / 1000; } catch { return NaN; } };
+const stubJournalctl =(journal, args) => {
+  let lines = [...journal].sort((a, b) => journalAtMs(a) - journalAtMs(b));
+  const since = args.indexOf("--since");
+  if (since > -1) {
+    const fromMs = Number(String(args[since + 1]).replace(/^@/, "")) * 1000;
+    lines = lines.filter((l) => !(journalAtMs(l) < fromMs));
+  }
+  const n = args.indexOf("-n");
+  if (n > -1) lines = lines.slice(-Number(args[n + 1]));
+  return lines.map((l) => `${l}\n`).join("");
+};
 const stubExec = ({ siteTip = "sitetip0000", townTip = "towntip0000", relSha = "relsha00000", settleSha = "worldtip0000", journal = GREEN_JOURNAL, failed = "", cert = () => FIXTURE_CERT } = {}) =>
   (_bin, args) => {
-    if (_bin === "journalctl") return journal.map((l) => `${l}\n`).join("");
+    if (_bin === "journalctl") return stubJournalctl(journal, args);
     if (_bin === "systemctl") return failed;
     if (_bin === "openssl") {
       const c = cert(args[args.indexOf("-servername") + 1]);
@@ -1311,26 +1326,57 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
 
 const GIB = 2 ** 30;
 
-test("§9 THE LINE: 84% is OK, 85% is DOWN, 90% is DOWN — disk-watch's own threshold, carried over", () => {
-  const at = (usedPct) => classifyDisk({ usedPct, freeBytes: 5.2 * GIB, limitPct: CONFIG.disk.limitPct });
-  assert.equal(CONFIG.disk.limitPct, 85);
-  assert.equal(at(84).verdict, "OK");
-  assert.equal(at(85).verdict, "DOWN");
-  assert.equal(at(90).verdict, "DOWN");
-  assert.match(at(84).reason, /84% used, 5\.2G free: under 85%/);
+// THE SECOND INSTANCE (2026-12-19, POS-1715). The disk sits at 81–85% at rest,
+// and every settlement's 2–3G work folder took it past 85%, so disk_root read
+// DOWN twice a day with 12G free. DOWN is BAD, so the site's header put up its
+// red mark on the front page ("The server is running low on space."), and a
+// host's human saw it during a live gathering and reported "the server is out
+// of space". So 85% is a WARN now: on the board, and said once. DOWN is kept for
+// a disk that is really nearly full: 95% used, or under 4G free, whichever
+// comes first. Until 2026-12-19 these tests asserted 85% was DOWN.
+
+test("§9 THE INSTANCE (2026-12-19): 86% used with 12G free is a WARN, not DOWN, and a WARN is not BAD", () => {
+  const r = classifyDisk({ usedPct: 86, freeBytes: 12 * GIB });
+  assert.equal(r.verdict, "WARN", `86% used with 12G free read ${r.verdict}: ${r.reason}`);
+  assert.equal(BAD.has(r.verdict), false, "a WARN raises no site mark and no alarm: BAD (and the site's SENTINEL_BAD) is DOWN and STALE only");
+  assert.equal(r.reason, "at 86% used (12G free); warns at 85%, down at 95% or under 4G free");
 });
 
-test("§9 the DOWN reason names the percent, the free space and where to look first — disk-watch's words", () => {
-  const { reason, detail } = classifyDisk({ usedPct: 91, freeBytes: 3.4 * GIB, limitPct: 85 });
-  assert.match(reason, /91% used/);
-  assert.match(reason, /3\.4G free; alarm at 85%/);
-  assert.match(reason, /Look at \/tmp, \/srv\/postmark-site-refresh and \/srv\/world2-lab first/);
-  assert.deepEqual(detail, { used_pct: 91, free_bytes: 3.4 * GIB, limit_pct: 85 });
+test("§9 the controls: 96% used is DOWN, and 90% used with 3G free is DOWN: each arm of the down line alone", () => {
+  const full = classifyDisk({ usedPct: 96, freeBytes: 12 * GIB });
+  assert.equal(full.verdict, "DOWN", `96% with 12G free (the percent arm alone) read ${full.verdict}`);
+  const short = classifyDisk({ usedPct: 90, freeBytes: 3 * GIB });
+  assert.equal(short.verdict, "DOWN", `90% with 3G free (the free-space arm alone) read ${short.verdict}`);
+});
+
+test("§9 THE LINES: under 85% OK; 85% and over WARN; 95% and over, or under 4G free, DOWN, whichever comes first", () => {
+  assert.deepEqual(
+    { warnPct: CONFIG.disk.warnPct, downPct: CONFIG.disk.downPct, downFreeGiB: CONFIG.disk.downFreeGiB },
+    { warnPct: 85, downPct: 95, downFreeGiB: 4 },
+  );
+  const at = (usedPct, freeGiB) => classifyDisk({ usedPct, freeBytes: freeGiB * GIB, ...CONFIG.disk }).verdict;
+  assert.equal(at(84, 12), "OK");
+  assert.equal(at(85, 12), "WARN");
+  assert.equal(at(94, 12), "WARN");
+  assert.equal(at(95, 12), "DOWN", "95% is down however much is free");
+  assert.equal(at(90, 4), "WARN", "exactly 4G free is not under 4G");
+  assert.equal(at(90, 3.9), "DOWN");
+  assert.equal(at(84, 3.9), "DOWN", "under 4G free is down even below the warn line: whichever comes first");
+  assert.equal(classifyDisk({ usedPct: 90, freeBytes: null }).verdict, "WARN", "an unread free size never makes DOWN by itself");
+  assert.match(classifyDisk({ usedPct: 84, freeBytes: 5.2 * GIB }).reason, /^84% used, 5\.2G free: under 85%$/);
+});
+
+test("§9 the DOWN reason names the percent, the free space, the lines and where to look first", () => {
+  const { reason, detail } = classifyDisk({ usedPct: 91, freeBytes: 3.4 * GIB });
+  assert.equal(reason, "at 91% used (3.4G free); warns at 85%, down at 95% or under 4G free. On 10-09 a full disk took Postgres and sign-in down. Look at /tmp, /srv/postmark-site-refresh and /srv/world2-lab first");
+  assert.deepEqual(detail, { used_pct: 91, free_bytes: 3.4 * GIB, warn_pct: 85, down_pct: 95, down_free_gib: 4 });
+  const warn = classifyDisk({ usedPct: 88, freeBytes: 9 * GIB });
+  assert.doesNotMatch(warn.reason, /full disk|Look at/, "a WARN says where the lines are, not that the disk is full");
 });
 
 test("§9 the percent is df's: used over used-plus-available, root's reserve in neither, rounded UP", () => {
-  // 84.01% by the arithmetic is 85% on df, and so DOWN here, exactly where
-  // disk-watch's `df --output=pcent` put it.
+  // 84.01% by the arithmetic is 85% on df, and so a WARN here, exactly where
+  // disk-watch's `df --output=pcent` put its line.
   const u = diskUsage({ bsize: 4096, blocks: 10_500, bfree: 2_099, bavail: 1_599 });
   assert.equal(u.usedPct, 85);
   assert.equal(u.freeBytes, 1_599 * 4096);
@@ -1341,19 +1387,20 @@ test("§9 the percent is df's: used over used-plus-available, root's reserve in 
 test("§9 an unreadable disk is UNKNOWN and never alerts — and a real read answers a percent", () => {
   const r = readDiskState("/no/such/mount", { statfs: () => { throw new Error("ENOENT"); } });
   assert.equal(r.error, "ENOENT");
-  assert.equal(classifyDisk({ ...r, limitPct: 85 }).verdict, "UNKNOWN");
+  assert.equal(classifyDisk({ ...r, ...CONFIG.disk }).verdict, "UNKNOWN");
   assert.equal(classifyDisk({ usedPct: null }).verdict, "UNKNOWN");
   const live = readDiskState(".");
   assert.ok(Number.isInteger(live.usedPct) && live.usedPct >= 0 && live.usedPct <= 100, `statfs on this machine answered ${JSON.stringify(live)}`);
 });
 
 test("§9 a full disk reaches the board as disk_root and the sentinel's own Discord message carries it — onset, then recovery", async () => {
-  const full = () => ({ path: "/", usedPct: 87, freeBytes: 4.9 * GIB });
+  // Until 2026-12-19 this fixture was 87% with 4.9G free, DOWN on the old 85% line; that is a WARN now (the test below).
+  const full = () => ({ path: "/", usedPct: 96, freeBytes: 3.1 * GIB });
   const first = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: full });
   const probe = first.probes.find((p) => p.key === "disk_root");
   assert.equal(probe.verdict, "DOWN");
   assert.equal(probe.kind, "disk");
-  assert.equal(probe.detail.used_pct, 87);
+  assert.equal(probe.detail.used_pct, 96);
   assert.deepEqual(first.alerts.map((a) => a.key), ["disk_root"], "a full disk on an otherwise green town alerts, and nothing else does");
 
   // /fleet's sentinelBark reads status, probes[].verdict, probes[].key and generated_at
@@ -1362,7 +1409,7 @@ test("§9 a full disk reaches the board as disk_root and the sentinel's own Disc
   assert.equal(board.generated_at, first.nowIso);
   assert.ok(board.probes.some((p) => p.key === "disk_root" && p.verdict === "DOWN"));
   const msg = composeMessage({ alerts: first.alerts, board, nowIso: first.nowIso });
-  assert.match(msg, /DOWN — the box's root disk: at 87% used \(4\.9G free; alarm at 85%\)/);
+  assert.match(msg, /DOWN — the box's root disk: at 96% used \(3\.1G free\); warns at 85%, down at 95% or under 4G free\. On 10-09/);
 
   // the same full disk ten minutes on says nothing: the edge, not the tick
   const held = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: first.nextState, nowMs: T0 + 10 * MINUTE, config: FIXTURE_CONFIG, readDisk: full });
@@ -1370,6 +1417,30 @@ test("§9 a full disk reaches the board as disk_root and the sentinel's own Disc
 
   const back = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: held.nextState, nowMs: T0 + 20 * MINUTE, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
   assert.deepEqual(back.alerts.map((a) => `${a.key}:${a.alert.kind}`), ["disk_root:recovered"]);
+});
+
+test("§9 a settlement's bump reaches the board as a WARN through tick: said once as a warning, never an onset, and nothing BAD", async () => {
+  const bump = () => ({ path: "/", usedPct: 86, freeBytes: 12 * GIB });
+  const first = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: bump });
+  const probe = first.probes.find((p) => p.key === "disk_root");
+  assert.equal(probe.verdict, "WARN", `the bump read ${probe.verdict}: ${probe.reason}`);
+  assert.deepEqual(first.alerts.map((a) => `${a.key}:${a.alert.kind}`), ["disk_root:warn"], "one warning notice, not an onset");
+  const board = composeBoard({ probes: first.probes, nowIso: first.nowIso, alerting: {} });
+  assert.deepEqual(board.probes.filter((p) => BAD.has(p.verdict)).map((p) => p.key), [], "nothing DOWN or STALE, so the site's header mark stays down");
+  assert.equal(board.status, "DEGRADED");
+  const msg = composeMessage({ alerts: first.alerts, board, nowIso: first.nowIso });
+  assert.match(msg, /the box's root disk: warning: at 86% used \(12G free\); warns at 85%, down at 95% or under 4G free\./);
+  assert.doesNotMatch(msg, /DOWN — the box's root disk/);
+
+  // control: the same green town with the disk at rest is OK, so the DEGRADED above is the disk's WARN
+  const rest = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
+  assert.equal(composeBoard({ probes: rest.probes, nowIso: rest.nowIso, alerting: {} }).status, "OK");
+
+  // the bump held ten minutes on says nothing; its clearing says nothing either (a notice clears quietly)
+  const held = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: first.nextState, nowMs: T0 + 10 * MINUTE, config: FIXTURE_CONFIG, readDisk: bump });
+  assert.deepEqual(held.alerts, []);
+  const back = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: held.nextState, nowMs: T0 + 20 * MINUTE, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
+  assert.deepEqual(back.alerts, []);
 });
 
 // THE RULING, HELD: no other file the box runs posts to Discord. A new alarm is
@@ -2787,7 +2858,13 @@ test("§14/§19 a journal this user cannot see is STALE on both, and so is one j
     assert.match(probeOf(blind, key).reason, /journalctl shows no line of postmark-office\.service at all, so this user cannot see its journal/);
   }
   const quiet = readOfficeJournal("postmark-office.service", nowMs - 25 * MINUTE, { exec: stubExec() });
-  assert.deepEqual([quiet.entries.length, quiet.seen], [1, true], "an old line proves sight: a quiet window is calm");
+  // Until the fake honoured --since (POS-1167 review) this read 1 entry: the August line came back for a November window.
+  assert.deepEqual([quiet.entries.length, quiet.seen], [0, true], "an old line proves sight: a quiet window is calm");
+  // The fake answers as journald does: the window, then the newest line of any age.
+  const old = JOURNAL_LINE(nowMs - 40 * MINUTE, "[office] forty minutes ago"), fresh = JOURNAL_LINE(nowMs - 5 * MINUTE, "[office] five minutes ago");
+  const inWindow = parseJournalJson(stubJournalctl([fresh, old], ["-q", "--since", `@${Math.floor((nowMs - 25 * MINUTE) / 1000)}`]));
+  assert.deepEqual(inWindow.map((e) => e.message), ["[office] five minutes ago"]);
+  assert.deepEqual(parseJournalJson(stubJournalctl([fresh, old], ["-n", "1"])).map((e) => e.message), ["[office] five minutes ago"]);
   const dead = readOfficeJournal("postmark-office.service", nowMs, { exec: () => { throw Object.assign(new Error("spawnSync journalctl ENOENT"), { code: "ENOENT" }); } });
   assert.deepEqual([dead.entries, dead.error], [null, "spawnSync journalctl ENOENT"]);
   assert.deepEqual(parseJournalJson(`${JSON.stringify({ __REALTIME_TIMESTAMP: "1794183242495395", MESSAGE: [104, 105] })}\nnot json\n`), [{ atMs: 1794183242495.395, message: "hi" }], "a MESSAGE of bytes is read as text");
@@ -2965,6 +3042,174 @@ test("§19 five on one door inside ten minutes is DOWN; five over two doors is a
   assert.equal(tripDoor("[office] mcp household: the office tripped: error: x"), "mcp household");
   assert.equal(tripDoor("[office] answered 500 (the office tripped): Client has encountered a connection error"), "a REST door (answered 500)");
   assert.equal(tripDoor("[office] something new about the office tripped"), "a door the line does not name");
+});
+
+// ── §23 the writes the town lock turned away (POS-1167) ──
+//
+// Why it was filed (Darko, 2026-11-21 16:12 EST, after Rei's walks bounced twice): "also why the sentinel stil hasn't
+// barked about it". The ruling (Darko, 2026-12-10, POS-1536/b): "Yes, the hourly count: Jetto adds a read-only count to
+// the sentinel (amber at 2 in an hour, red at 5, or his thresholds)". The issue's own words for the colours: "Show it
+// STALE (amber) at 2 or more, and DOWN at 5 or more". Its falsifier: "replaying 2026-11-21 20:00 to 21:15Z, the check
+// names the 20:08, 20:23 and 21:08Z bounces." The minutes are the issue's; the seconds and the exec are invented (a walk
+// runs crossing-exec.mjs), since the box's journal for that day is not a test's to read.
+//
+// New names are read off the module's namespace, so on a sentinel without §23 each test below fails by its own name
+// instead of the whole file failing to load.
+import * as S23 from "../tools/site-sentinel.mjs";
+import { lockArgv, execUnderTownLock } from "../src/town-lock.mjs";
+
+const LOCK_LINE = (atMs, exec, totalMs, exit = null) => JOURNAL_LINE(atMs, `[town-lock] ${exec} total=${totalMs}ms${exit == null ? "" : ` exit=${exit}`}`);
+const at21 = (hms) => Date.parse(`2026-11-21T${hms}Z`);
+const NOV21 = [
+  LOCK_LINE(at21("19:52:30"), "crossing-exec.mjs", 1840),
+  LOCK_LINE(at21("20:08:41"), "crossing-exec.mjs", 30014, 1),
+  LOCK_LINE(at21("20:23:17"), "crossing-exec.mjs", 30009, 1),
+  LOCK_LINE(at21("20:40:02"), "crossing-exec.mjs", 2210),
+  LOCK_LINE(at21("20:50:44"), "stake-exec.mjs", 412, 1), // an exec that crashed: exit 1, but no 30-second wait
+  LOCK_LINE(at21("21:08:05"), "crossing-exec.mjs", 30021, 1),
+];
+
+test("§23 the bounce is the line execUnderTownLock prints: exit 1 after flock's whole wait; a crash's quick exit 1 is not one", async () => {
+  assert.equal(typeof S23.townLockBounce, "function", "the sentinel reads the [town-lock] line");
+  // The wait is the writer's own: every flock the office's writes take waits the same 30 s.
+  for (const opts of [{}, { shared: true, alsoLock: "/srv/postmark-office/draft-locks/h.lock" }]) {
+    const [, args] = lockArgv("x-exec.mjs", "{}", opts, true);
+    const waits = args.flatMap((a, i) => (a === "-w" ? [Number(args[i + 1]) * 1000] : []));
+    assert.ok(waits.length >= 1);
+    for (const w of waits) assert.equal(w, S23.BOUNCE_WAIT_MS, "the sentinel's wait is the one lockArgv gives flock");
+  }
+  // The real writer, on an exec that exits 1 at once: its line is read, and it is not a bounce.
+  const dir = tempDir("sentinel-bounce-");
+  const exec = join(dir, "exit-one-exec.mjs");
+  _wf(exec, "process.exit(1);\n");
+  const said = [];
+  const was = { err: console.error, lock: process.env.TOWN_LOCK };
+  process.env.TOWN_LOCK = join(dir, "town.lock");
+  console.error = (...a) => said.push(a.join(" "));
+  try { await assert.rejects(execUnderTownLock(exec, "{}", process.env)); }
+  finally {
+    console.error = was.err;
+    if (was.lock === undefined) delete process.env.TOWN_LOCK; else process.env.TOWN_LOCK = was.lock;
+  }
+  const line = said.find((l) => l.startsWith("[town-lock] "));
+  assert.match(line, /^\[town-lock\] exit-one-exec\.mjs total=\d+ms exit=1$/);
+  assert.equal(S23.townLockBounce(line), null, "a crash under the lock is §19's to count, not a bounce");
+  // The same line, had it waited the full 30 s, is one; a write that landed is not; nor is any other exit.
+  const waited = line.replace(/total=\d+ms/, "total=30014ms");
+  assert.deepEqual(S23.townLockBounce(waited), { exec: "exit-one-exec.mjs", totalMs: 30014 });
+  assert.deepEqual(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30002ms lease=4ms slot=wt-2 exit=1"), { exec: "crossing-exec.mjs", totalMs: 30002 }, "a pooled lane's note sits between");
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30014ms"), null, "it landed");
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=30014ms exit=12"), null);
+  assert.equal(S23.townLockBounce("[town-lock] crossing-exec.mjs total=29999ms exit=1"), null);
+  assert.equal(S23.townLockBounce("[office] something about [town-lock] x total=30014ms exit=1"), null);
+});
+
+test("§23 the hourly count: 2 in an hour is STALE (amber), 5 DOWN (red); one is named and not alarmed; unread is STALE", () => {
+  assert.equal(typeof S23.classifyWriteBounces, "function", "the sentinel counts bounced writes");
+  assert.deepEqual([CONFIG.writeBounces?.lookbackMs, CONFIG.writeBounces?.staleAt, CONFIG.writeBounces?.downAt], [HOUR, 2, 5],
+    'LAW (POS-1536/b): "amber at 2 in an hour, red at 5"');
+  const nowMs = at21("21:15:00");
+  const c = (mins, exec = "crossing-exec.mjs") => S23.classifyWriteBounces({
+    bounces: mins.map((m) => ({ atMs: nowMs - m * MINUTE, exec })), nowMs, sinceMs: nowMs - HOUR, staleAt: 2, downAt: 5,
+  });
+  const none = c([]);
+  assert.deepEqual([none.verdict, none.reason], ["OK", "no write was turned away by a busy town lock in the last 1h"]);
+  const one = c([7]);
+  assert.equal(one.verdict, "OK");
+  assert.equal(one.reason, "1 write was turned away by a busy town lock in the last 1h, under the line of 2: crossing-exec.mjs ×1 (21:08:00Z)");
+  const two = c([52, 7]);
+  assert.equal(two.verdict, "STALE", 'LAW: "Show it STALE (amber) at 2 or more"');
+  assert.equal(two.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:23:00Z; 21:08:00Z)");
+  assert.equal(c([1, 2, 3, 4]).verdict, "STALE", "four is still amber");
+  const five = c([1, 2, 3, 4, 59]);
+  assert.equal(five.verdict, "DOWN", 'LAW: "and DOWN at 5 or more"');
+  assert.match(five.reason, /^5 writes were turned away by a busy town lock in the last 1h: crossing-exec\.mjs ×5 \(/);
+  assert.equal(five.finding, "down crossing-exec.mjs");
+  // Two execs are named apart, the busier first.
+  const mixed = S23.classifyWriteBounces({
+    bounces: [{ atMs: nowMs - 9 * MINUTE, exec: "stake-exec.mjs" }, { atMs: nowMs - 8 * MINUTE, exec: "crossing-exec.mjs" }, { atMs: nowMs - 3 * MINUTE, exec: "crossing-exec.mjs" }],
+    nowMs, sinceMs: nowMs - HOUR, staleAt: 2, downAt: 5,
+  });
+  assert.equal(mixed.reason, "3 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (21:07:00Z; 21:12:00Z); stake-exec.mjs ×1 (21:06:00Z)");
+  assert.equal(mixed.finding, "stale crossing-exec.mjs, stake-exec.mjs");
+  const unread = S23.classifyWriteBounces({ bounces: null, journalWhy: "spawnSync journalctl ENOENT", nowMs, sinceMs: nowMs - HOUR });
+  assert.deepEqual([unread.verdict, unread.reason], ["STALE", "the office's journal could not be read for writes a busy town lock turned away (spawnSync journalctl ENOENT)"]);
+});
+
+test("§23 THE TICK replays 2026-11-21 20:00–21:15Z: it names the 20:08, 20:23 and 21:08Z bounces, and barks once", async () => {
+  const config = boxAt(at21("20:00:00"), at21("21:15:00"));
+  let state = {};
+  const said = [];
+  const named = new Set();
+  for (const hm of ["20:10", "20:20", "20:30", "20:40", "20:50", "21:00", "21:10", "21:15"]) {
+    const t = await boxTick(config, at21(`${hm}:00`), { state, journal: [...GREEN_JOURNAL, ...NOV21] });
+    const p = probeOf(t, "write_bounces");
+    assert.ok(p, `the ${hm}Z tick carries a write_bounces probe`);
+    for (const m of p.reason.matchAll(/(\d\d:\d\d):\d\dZ/g)) named.add(m[1]);
+    said.push(`${hm} ${p.verdict} ${t.alerts.filter((a) => a.key === "write_bounces").map((a) => a.alert.kind).join(",")}`.trim());
+    state = t.nextState;
+    if (hm === "20:30") assert.equal(p.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:08:41Z; 20:23:17Z)");
+    if (hm === "21:10") assert.equal(p.reason, "2 writes were turned away by a busy town lock in the last 1h: crossing-exec.mjs ×2 (20:23:17Z; 21:08:05Z)");
+  }
+  assert.deepEqual([...named].sort(), ["20:08", "20:23", "21:08"], "the issue's falsifier: the three bounces are named, and the crash at 20:50 is not");
+  assert.deepEqual(said, ["20:10 OK", "20:20 OK", "20:30 STALE onset", "20:40 STALE", "20:50 STALE", "21:00 STALE", "21:10 STALE", "21:15 STALE"],
+    "amber once the hour holds two, said once, silent while it holds");
+});
+
+test("§23 a new red on a board already red barks as new: the 11-21 shape, with another probe DOWN first", async () => {
+  // POS-1167: "A new DOWN reason on a board that is already red should still reach the alarm as new: say how it does
+  // today". How: every probe has its own edge (transition), so a probe going bad fires its own onset whatever else is red.
+  const fromMs = at21("20:00:00");
+  const config = boxAt(fromMs, at21("21:15:00"), { backup: BACKUP({ at: "2026-11-21T08:00:00Z", status: "failed", stage: "ship" }) });
+  const first = await boxTick(config, at21("20:20:00"), { journal: [...GREEN_JOURNAL, ...NOV21] });
+  assert.equal(probeOf(first, "backup_outcome").verdict, "DOWN");
+  assert.equal(composeBoard({ probes: first.probes, nowIso: first.nowIso, alerting: {} }).status, "DOWN", "the board is red before the bounces climb");
+  const five = [1, 2, 3, 4, 5].map((m) => LOCK_LINE(at21("20:20:00") + m * MINUTE, "crossing-exec.mjs", 30010, 1));
+  const t = await boxTick(config, at21("20:30:00"), { state: first.nextState, journal: [...GREEN_JOURNAL, ...NOV21, ...five] });
+  assert.equal(probeOf(t, "write_bounces")?.verdict, "DOWN");
+  assert.deepEqual(t.alerts.map((a) => `${a.key}:${a.alert.kind}`).filter((k) => /^(write_bounces|backup_outcome)/.test(k)), ["write_bounces:onset"],
+    "the bounces bark as new; the standing backup red stays silent");
+  const msg = composeMessage({ alerts: t.alerts, board: composeBoard({ probes: t.probes, nowIso: t.nowIso, alerting: {} }), nowIso: t.nowIso });
+  assert.match(msg, /DOWN — the office's bounced writes: 7 writes were turned away by a busy town lock in the last 1h: crossing-exec\.mjs ×7/);
+});
+
+test("§23 a journal this user cannot see is STALE, as for §14 and §19", async () => {
+  const nowMs = at21("21:15:00");
+  const blind = await boxTick(boxAt(at21("20:00:00"), nowMs), nowMs, { journal: [] });
+  assert.equal(probeOf(blind, "write_bounces")?.verdict, "STALE");
+  assert.match(probeOf(blind, "write_bounces").reason, /journalctl shows no line of postmark-office\.service at all, so this user cannot see its journal/);
+});
+
+// THE ONE READ, BOTH HALVES (POS-1167 review, finding 1). The tick asks journalctl once, back to the longer lookback,
+// and splits it: §23 counts the hour, §14 and §19 keep their 25 minutes. With journalctl honouring --since, a bounce,
+// a kill and a trip 40 minutes old tell the halves apart: §23 counts its line, and §14 and §19 do not see theirs. The
+// control moves the same three lines to 10 minutes old, where §14 and §19 do see them, so the fixture can express both.
+const FORTY = (nowMs, agoMin) => [
+  ...GREEN_JOURNAL,
+  LOCK_LINE(nowMs - agoMin * MINUTE, "crossing-exec.mjs", 30011, 1),
+  JOURNAL_LINE(nowMs - agoMin * MINUTE + 1000, KILL_MSG),
+  JOURNAL_LINE(nowMs - agoMin * MINUTE + 2000, "[office] mcp household: the office tripped: error: a fixture's trip"),
+];
+
+test("§23 the read reaches back the hour: a bounce 40 minutes old is counted, as the reason's \"1h\" says", async () => {
+  const nowMs = at21("21:15:00");
+  const t = await boxTick(boxAt(at21("20:00:00"), nowMs), nowMs, { journal: FORTY(nowMs, 40) });
+  assert.equal(probeOf(t, "write_bounces")?.reason, "1 write was turned away by a busy town lock in the last 1h, under the line of 2: crossing-exec.mjs ×1 (20:35:00Z)",
+    "a read that reached back only 25 minutes would say none, and still say \"in the last 1h\"");
+});
+
+test("§14/§19 keep their 25 minutes when the read reaches an hour: a kill and a trip 40 minutes old are not counted", async () => {
+  const nowMs = at21("21:15:00");
+  const config = boxAt(at21("20:00:00"), nowMs);
+  const t = await boxTick(config, nowMs, { journal: FORTY(nowMs, 40) });
+  assert.equal(probeOf(t, "store_health").verdict, "OK", "the kill at 20:35:01Z is outside §14's 25 minutes");
+  assert.match(probeOf(t, "store_health").reason, /no kill in the last 25m/);
+  assert.equal(probeOf(t, "office_tripped").verdict, "OK", "the trip at 20:35:02Z is outside §19's 25 minutes");
+  assert.equal(probeOf(t, "office_tripped").reason, "no door tripped in the last 25m");
+  // the control: the same lines 10 minutes old are seen by both
+  const near = await boxTick(config, nowMs, { journal: FORTY(nowMs, 10) });
+  assert.equal(probeOf(near, "store_health").verdict, "WARN");
+  assert.equal(probeOf(near, "office_tripped").verdict, "WARN");
 });
 
 // ── §21 the acknowledgement ──

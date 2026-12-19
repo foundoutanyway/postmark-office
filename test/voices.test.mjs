@@ -404,6 +404,9 @@ test("world_say's description carries the window, the linger, the disclosure, an
   assert.match(tool.description, /500 characters, one voice every 15 seconds/);
   assert.match(tool.inputSchema.properties.text.description, /omit to listen without speaking/);
   assert.match(tool.description, /pass it back as since: on your next call/, "the linger economy is taught");
+  for (const text of [tool.description, tool.inputSchema.properties.reply_to.description]) {
+    assert.match(text, /Without reply_to you speak to the room, even if you mention a name or @handle/);
+  }
   // POS-1035 adds the circle fields: reply_to on a say; circle (paged by after) and with on a listen
   assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["after", "before", "circle", "handle", "nonce", "reply_to", "rules_read", "since", "text", "wait", "with"]);
 });

@@ -117,7 +117,9 @@ import {
 import { LEDGER_NAMES } from "./enter-exit-ledger.mjs";
 // The declared-parent law (postmark#3020) — the ancestor walk, minted once so
 // the guard and this framer cannot disagree about what an ancestor IS.
-import { declaredParentIdOf, idOfMarkFileFrom } from "./mark-declared-parent.mjs";
+import { declaredParentIdOf } from "./mark-declared-parent.mjs";
+// POS-1196: the ancestor identities the framer walks, one reader with the amend door's guard.
+import { markFilingSource } from "./mark-filing-source.mjs";
 
 /** The cursor slice 1 reserved on the health surface and left unwritten. This is what writes it. */
 export const DRAIN_CURSOR = "journal_drained_through";
@@ -775,37 +777,21 @@ export async function fileFramer(repo) {
   const moved = new Map();
   const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
 
-  // DIRECTORY → the mark that owns it, inverted out of the fossil manifest. The
-  // manifest is keyed id → directory and is never regenerated, so this is exact
-  // for every mark alive on the freeze date and costs one read. A mark born
-  // AFTER the freeze is filed at `WORLD/marks/<household>/<slug>/`, is not
-  // nested, and needs no entry here — which is why an absent one is not a gap.
+  // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
+  // id → directory and never regenerated, so it is exact for every mark alive on
+  // the freeze date and costs one read.
+  // ...AND THE ACTUAL ANCESTOR FILE WHEN IT IS NOT A FOSSIL (POS-446, 2026-10-08).
+  // Since the household un-nesting (world 857dc401) 189 marks are filed under an
+  // id-keyed parent, and 64 of those parents are in no manifest row: born at
+  // their ids, given children later. Such an ancestor's id is its own `by:` and
+  // its directory, read at main — the way the sweep's `enclosingMarkId` reads it,
+  // so the two still agree about what an ancestor IS. Fossil paths stay the
+  // manifest's alone, as before. Both halves live in `mark-filing-source.mjs`
+  // (POS-1196), the reader the amend door's declared-parent guard uses too, so
+  // the door and this framer name the same parent for the same path.
   let mainSha = null;
   try { mainSha = git(repo, ["rev-parse", mainRef(repo)]).trim(); } catch { /* named absent below */ }
-  const fromManifest = mainSha ? idOfMarkFileFrom(frozenFilingAt(repo, mainSha)) : new Map();
-  // ...EXCEPT WHEN IT HAS CHILDREN (POS-446, 2026-10-08). Since the household
-  // un-nesting (world 857dc401) 189 marks are filed under an id-keyed parent,
-  // and 64 of those parents are in no manifest row: born at their ids, given
-  // children later. Such an ancestor's id is its own `by:` and its directory,
-  // read at main — the way the sweep's `enclosingMarkId` reads it, so the two
-  // still agree about what an ancestor IS. Fossil paths stay the manifest's
-  // alone, as before.
-  const readIds = new Map();
-  const idOfMarkFile = {
-    get: (file) => {
-      const known = fromManifest.get(file);
-      if (known || !mainSha || file.startsWith(`${ROOT_PREFIX}/`)) return known;
-      if (!readIds.has(file)) {
-        let id = null;
-        try {
-          const by = readAtRef(repo, mainSha, file).match(/^by:\s*(\S+)\s*$/m)?.[1];
-          if (by) id = `${by}/${file.split("/").at(-2)}`;
-        } catch { /* no such file at main: no ancestor here */ }
-        readIds.set(file, id);
-      }
-      return readIds.get(file) ?? undefined;
-    },
-  };
+  const idOfMarkFile = mainSha ? markFilingSource(repo, mainSha).idOfMarkFile : { get: () => undefined };
 
   /**
    * The composed centre the FILE at `path` is framed on — the nearest enclosing

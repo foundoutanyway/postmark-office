@@ -39,14 +39,17 @@
 // A mark never authors a `parent` — `leave-exec.mjs § main` says it outright, in the
 // comment that begins "build the record": "a
 // sited/parcel mark never authors a parent (geometry decides)". What an EXISTING
-// mark has instead is a FROZEN FILING PATH, and the path is where containment is
-// declared: `WORLD/filing-freeze.json` is the manifest, minted once on
-// 2026-08-25 and never regenerated, and the fold composes a nested file against
-// the mark that owns its parent directory. So:
+// mark has instead is a FILING PATH, and the path is where containment is
+// declared: the fold composes a nested file against the nearest enclosing mark
+// file above it. Both doors read that path, and the marks above it, from ONE
+// reader at one World commit (`mark-filing-source.mjs`, POS-1196): where main
+// actually keeps the mark, and the freeze manifest's identity for a fossil
+// ancestor (`WORLD/filing-freeze.json`, minted once on 2026-08-25 and never
+// regenerated) or the ancestor file's own `by:` for one born after it. So:
 //
-//   · a mark WITH a frozen path under another mark DECLARES that mark as its
-//     parent, and an `at` outside it is refused;
-//   · a mark with NO frozen path is a create — Gate B files it root-framed at
+//   · a mark FILED under another mark DECLARES that mark as its parent, and an
+//     `at` outside it is refused;
+//   · a mark main keeps nowhere is a create — Gate B files it root-framed at
 //     `WORLD/marks/<by>/<slug>/` and geometry places it, untouched by this;
 //   · a mark whose path-parent is the WORLD ROOT declares nothing but the world,
 //     and is likewise untouched. The root is the frame, not a parent.
@@ -108,10 +111,11 @@ export function idOfMarkFileFrom(frozen) {
 
 /**
  * The parent a FILING PATH declares: the nearest enclosing mark, walking the
- * path's own directory ancestors against the inverted freeze manifest.
+ * path's own directory ancestors. A directory holding no `mark.md` is skipped.
  *
- * `idOfMarkFile` is directory-file → id (`WORLD/…/<slug>/mark.md` → `<by>/<slug>`),
- * exactly what `frozenFilingAt` gives once inverted.
+ * `idOfMarkFile` is directory-file → id (`WORLD/…/<slug>/mark.md` → `<by>/<slug>`):
+ * the inverted freeze manifest, or `mark-filing-source.mjs`'s `idOfMarkFile`,
+ * which answers the manifest first and the actual ancestor file after it.
  *
  * THE FLOOR IS THE DRAIN'S FLOOR, deliberately. `world-drain.mjs § originForPath`
  * walks `depth > 3` and `settlement-sweep.mjs § enclosingMarkId` walks to the
@@ -130,7 +134,7 @@ export function idOfMarkFileFrom(frozen) {
  * enforced when nothing is enforcing it.
  *
  * Returns null when the path is root-level, when no ancestor directory is a
- * mark the manifest names, or when there is no path at all (a create).
+ * mark the lookup names, or when there is no path at all (a create).
  */
 export function declaredParentIdOf(markFile, idOfMarkFile) {
   const parts = norm(markFile).split("/");

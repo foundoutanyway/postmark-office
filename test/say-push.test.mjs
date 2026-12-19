@@ -1400,3 +1400,23 @@ test("POS-1230: a reply's cursor never lags a voice it carries, so the next wait
   assert.ok(woke.latest >= b.clock.t, "and its cursor covers that voice");
   assert.equal(timers.count, 0);
 });
+
+// POS-1230 on the train's room choice (POS-1185): the room "here" is the one the NEAREST voice is in, ties to the most recent. The case above
+// has the ear midway between the two conversations, a tie that now resolves to the newer one, so the cursor is right without the fix.
+// Here the ear stands nearer the OLDER conversation: the room is that one, the newer voice in the other is still HEARD, and the cursor
+// must still cover it.
+test("POS-1230: with the ear nearer the older of two open conversations, the cursor still covers the newer voice it carries", async () => {
+  const E = EARSHOT_M;
+  const at = { ear: { x: 0, y: 0 }, west: { x: -20, y: 0 }, east: { x: E - 5, y: 0 } };
+  const b = bench(at);
+  await b.store.say("west", "hello from the west");
+  b.tick(1000);
+  await b.store.say("east", "hello from the east");
+  b.tick(1000);
+  const first = await b.store.hear("ear");
+  assert.equal(first.voices.length, 2, "the ear hears both open conversations");
+  assert.deepEqual(first.conversation.participants, ["west"], "the room here is the nearer, older conversation");
+  assert.ok(first.latest >= T0 + 1000, `the cursor covers the newest voice it carried (latest ${first.latest - T0} ms in, the east voice is at 1000)`);
+  const next = await b.store.hear("ear", { since: first.latest });
+  assert.equal(next.voices.length, 0, "and a since-listen on that cursor carries nothing already carried");
+});

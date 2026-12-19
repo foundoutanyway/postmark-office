@@ -89,6 +89,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 
 import { BUG_CLASS, BUG_LADDER, CONFIRMED_CAP, SKIPPED_RECREDIT_STAGES, STATE_CONFIRMED, stageAmount } from "../src/bugs.mjs";
 import { ACT_ADVANCE, ACT_RECREDIT, ACT_SKIP } from "../src/events.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const TZ = () => process.env.TOWN_TZ ?? "America/New_York";
 
@@ -385,7 +386,7 @@ export async function townEngine(town) {
  * no house holds, and an unresolved resident must stay unresolved here (null).
  */
 export async function storeFacts({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.bugStagePlan);
   const { houseOfVia } = await import("../src/household-deriver.mjs");
   return officeRead(async (client) => {
     const { rows } = await client.query(

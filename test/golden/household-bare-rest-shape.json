@@ -308,6 +308,20 @@
    "blurb": "string",
    "dispatches_to": "string",
    "fields": {
+    "accept": {
+     "description": "string",
+     "properties": {
+      "act": {
+       "type": [
+        "string"
+       ]
+      },
+      "to": {
+       "type": "string"
+      }
+     },
+     "type": "string"
+    },
     "as": {
      "description": "string",
      "enum": [

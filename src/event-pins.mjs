@@ -32,6 +32,7 @@
 // pins nothing; it does not dial (world2-pen.mjs § pool).
 
 import { markName } from "./events.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { placeOf, atPlace, OFFICE_VOICE } from "./earpiece.mjs";
 import { EARSHOT_M } from "./voices.mjs";
 
@@ -128,7 +129,7 @@ let inflight = null;
  * shapes, once. Injected pieces are for tests; the office passes none.
  */
 export async function readPins({ now = Date.now(), env = process.env, officeRead = null, announcementsOf = null, withinFn = undefined } = {}) {
-  const pen = officeRead ?? (await import("./world2-pen.mjs")).officeRead;
+  const pen = officeRead ?? (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventPins).officeRead;
   const ann = announcementsOf ?? (await import("./events-store.mjs")).announcementsOf;
   const events = await pen(async (client) => {
     const { rows } = await client.query(

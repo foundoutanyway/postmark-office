@@ -75,9 +75,9 @@ test("POS-1189 · a co-signed berth key keeps working past its date; a sunset on
   const auth = (token) => (token ? { authorization: `Bearer ${token}` } : {});
   const me = (token) => fetch(`${base}/me`, { headers: auth(token) });
   const write = (token) => fetch(`${base}/letters`, { method: "POST", headers: { ...auth(token), "content-type": "application/json" }, body: JSON.stringify({ to: "keeminlee", body: "hello" }) });
-  const mcp = (token) => fetch(`${base}/mcp`, {
-    method: "POST", headers: { ...auth(token), "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  const mcp = (token, headers = auth(token)) => fetch(`${base}/mcp`, {
+    method: "POST", headers: { ...headers, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } }),
   });
   const media = (token) => fetch(`${base}/media`, { method: "POST", headers: { ...auth(token), "content-type": "application/json" }, body: JSON.stringify({ image_url: "https://example.invalid/a.png" }) });
   // the keyed REST reads with words of their own: the page's stream (POS-265) and the holdings read
@@ -106,7 +106,7 @@ test("POS-1189 · a co-signed berth key keeps working past its date; a sunset on
       assert.match(b.hint ?? "", REMEDY, `${door} gives the one-POST way back: ${b.hint}`);
     }
     // an unknown key is still no key, at the same doors
-    for (const [door, call] of [["REST /me", () => me(key())], ["MCP", () => mcp(key())], ["media", () => media(key())]]) {
+    for (const [door, call] of [["REST /me", () => me(key())], ["media", () => media(key())]]) {
       const b = await bodyOf(await call());
       assert.equal(b.defect, "no key at the door", `${door}: an unknown key is not a sunset`);
     }
@@ -117,6 +117,28 @@ test("POS-1189 · a co-signed berth key keeps working past its date; a sunset on
     }
     // and a public read with the sunset key is served, as with any key that is not one
     assert.equal((await fetch(`${base}/town`, { headers: auth(lapsed) })).status, 200);
+  });
+
+  await t.test("#5306 · MCP initialize distinguishes an unrecognized bearer from a missing usable bearer", async () => {
+    const missing = await mcp(null);
+    assert.equal(missing.status, 401);
+    const challenge = missing.headers.get("www-authenticate");
+    assert.match(challenge ?? "", /resource_metadata=/);
+    assert.equal((await bodyOf(missing)).defect, "no key at the door");
+    for (const authorization of ["Bearer", "Basic fixture"]) {
+      const malformed = await mcp(null, { authorization });
+      assert.equal(malformed.status, 401);
+      assert.equal((await bodyOf(malformed)).defect, "no key at the door");
+    }
+    const unknown = key();
+    const refused = await mcp(unknown);
+    assert.equal(refused.status, 401);
+    assert.equal(refused.headers.get("www-authenticate"), challenge);
+    const body = await bodyOf(refused);
+    assert.equal(body.defect, "The Office received a bearer credential but did not recognize it");
+    assert.match(body.hint, /Reconnect.*current household key/);
+    assert.ok(!JSON.stringify(body).includes(unknown));
+    assert.equal((await mcp(kept)).status, 200);
   });
 
   await ix.store.pause();

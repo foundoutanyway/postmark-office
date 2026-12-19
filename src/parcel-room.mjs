@@ -34,8 +34,10 @@
 // stamp_lines, the same record, now.
 
 import { existsSync, readFileSync } from "node:fs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { join, dirname } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { onePerResidentDefect, onePerResidentHint } from "./parcel-law.mjs"; // POS-1355: the sentences the office already has, said at the door as advice
 import { importTownTool, importTownToolAtHead, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the live clone's engine is the office's pinned copy
 
 /**
@@ -166,9 +168,31 @@ export async function houseFactsNow({ env = process.env, townClone = null } = {}
  * `held` is how many parcels the household already holds or has claimed, this
  * one aside. `engine` is the world's fold module; an engine without the room
  * (before the world's law lands) says nothing. → `{ held, room, note }` or null.
+ *
+ * ONE PER RESIDENT COMES FIRST (POS-1355; Darko, POS-1349/d, 2026-12-04: "Fix the
+ * door's words"). `own` is the parcels THIS claimant already holds or has claimed,
+ * this one aside. A resident who holds one is told so in the office's own sentences
+ * (parcel-law.mjs: the defect, then the hint naming the held parcel and the amend
+ * route), whether or not the household has room, and is never pointed at buying
+ * room: room bought is for a housemate, and would not let this claim stand. The
+ * claim is still written (R11); this changes the words, not what the door accepts.
+ * → `{ held, holds, note }`. A housemate with no parcel of their own falls through
+ * to the room note below, whose `buy_room` is a true offer for them.
  */
-export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, by = null }) {
+export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, by = null, own = [] }) {
   if (kind !== "parcel" || amending) return null;            // an amend moves a parcel, it adds none
+  const mine = (Array.isArray(own) ? own : []).filter((s) => typeof s === "string" && s);
+  if (mine.length) {
+    // The room the housemate clause speaks of: the engine's own law over the facts, only when they were READ
+    // (`fact` null is unread, never "three"; an undefined fact is a read house with no row, as the room note below treats it).
+    const readable = fact !== null && Number.isInteger(held) && typeof engine?.parcelRoomOf === "function";
+    const room = readable ? engine.parcelRoomOf(fact ?? undefined) : null;
+    return {
+      held: Number.isInteger(held) ? held : mine.length, holds: mine[0],
+      note: `${onePerResidentDefect(engine)}: ${onePerResidentHint(mine[0], Number.isInteger(room) ? { held, room } : null)}. Your claim is written, and the next settlement applies that limit to it.`,
+    };
+  }
+  if (fact === null) return null;                            // unread facts: the room note says nothing it cannot read
   if (typeof engine?.parcelRoomOf !== "function" || typeof engine?.parcelCapRefusal !== "function") return null;
   const room = engine.parcelRoomOf(fact ?? undefined);
   if (!Number.isInteger(held) || held < room) return null;   // it fits
@@ -176,9 +200,24 @@ export function parcelRoomNoteOf({ kind, amending = false, held, fact, engine, b
   const cap = Number.isInteger(engine.PARCEL_CLAIM_CAP) ? engine.PARCEL_CLAIM_CAP : 3;
   return {
     held, room,
-    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next crossing opposes it unless the household has room by then.`,
+    note: `${engine.parcelCapRefusal(held, room)}. Your claim is written, and the next settlement opposes it unless the household has room by then.`,
     ...(room < cap && by ? { buy_room: { do: BUY_ROOM_ACT, args: { from: by, preview: true } } } : {}),
   };
+}
+
+/**
+ * What the door counts from `rows` (`{ slug, who }`: a standing parcel's owner or an open claim's claimant, the
+ * household's residents' only): the household's distinct parcels, this one aside, and the ones `by` holds themselves.
+ * Identity is read from the row, never guessed from the count. PURE.
+ */
+export function parcelsHeldFrom(rows, by, currentId = null) {
+  const slugs = new Set(), own = new Set();
+  for (const r of rows ?? []) {
+    if (!r?.slug || r.slug === currentId) continue;
+    slugs.add(r.slug);
+    if (by != null && r.who === by) own.add(r.slug);
+  }
+  return { held: slugs.size, own: [...own] };
 }
 
 // ── BUYING ROOM AHEAD (Darko, 2026-10-23 09:51 EDT; POS-762/e and /f) ────────
@@ -471,7 +510,7 @@ const ROOM_KEY_SQL = "SELECT household, handle, nth FROM parcel_room_nonces "
 
 /** The purchase a kept key names, among a house's spellings, or null. Throws when the store cannot be asked. */
 export async function roomKeyKept(spellings, kept) {
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.parcelRoom);
   return officeRead(async (c) => (await c.query(ROOM_KEY_SQL, [spellings, kept])).rows[0] ?? null, { by: "roomKeyKept" });
 }
 
@@ -481,7 +520,7 @@ export async function roomKeyKept(spellings, kept) {
  * one). Committed before it returns. Throws when the key cannot be kept.
  */
 export async function keepRoomKey({ household, spellings = [household], kept, handle, nth }) {
-  const { officeWrite } = await import("./world2-pen.mjs");
+  const { officeWrite } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.parcelRoom);
   return officeWrite(async (c) => {
     await c.query("INSERT INTO parcel_room_nonces (household, nonce, handle, nth) VALUES ($1, $2, $3, $4) ON CONFLICT (household, nonce) DO NOTHING",
       [household, kept, handle, nth]);

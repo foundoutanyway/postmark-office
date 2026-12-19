@@ -217,7 +217,9 @@ export async function withVehicleRiders(frames, { world, repo, atMs, occupancy =
     if (!law?.thresholds) return frames;
     const deps = crossingDeps();
     const at = law.thresholds.stampAt(deps.now());
-    const acts = law.thresholds.parseEnterExitLedger(await deps.ledger()).acts;
+    // the grammar's parse of an unchanged ledger is kept (POS-1224; enter-exit-ledger.mjs § parsedLedger); the fold is this instant's own
+    const { parsedLedger } = await import("./enter-exit-ledger.mjs");
+    const acts = parsedLedger(law.thresholds.parseEnterExitLedger, await deps.ledger()).acts;
     occupancy = law.thresholds.occupancyAt(acts, at);
   }
   let hull = null;

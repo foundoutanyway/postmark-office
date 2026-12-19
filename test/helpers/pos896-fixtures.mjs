@@ -175,6 +175,64 @@ export function overlayCard(expectedText, { handle, fields }) {
 }
 
 /**
+ * A card file's body as the town's own reader gives it (vendor/tools/lib/town.mjs § parseFrontmatter): what follows the front matter's closing fence, trimmed, in LF.
+ * POS-1401: a town past the recorded one can carry a card whose prose has moved (wright's ADDRESS.md at town 3cce44ba); the record cannot know it.
+ */
+export function cardBodyOf(text) {
+  const m = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  assert.ok(m, "pos896-fixtures: no front matter");
+  return text.slice(m[0].length).replace(/\r\n/g, "\n").trim();
+}
+
+/** Put `body` (the pristine card's prose) on every `address.body` of an object whose `handle` is `handle`, wherever the answer nests it, and only where the record already carries one. */
+export function overlayCardBody(expectedText, { handle, body }) {
+  let root;
+  try { root = JSON.parse(expectedText); } catch { return expectedText; }
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isObj(node)) return node;
+    const out = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+    if (out.handle === handle && isObj(out.address) && typeof out.address.body === "string") out.address = { ...out.address, body };
+    return out;
+  };
+  return JSON.stringify(walk(root));
+}
+
+/**
+ * Every top-level scalar of a markdown file's front matter, in file order, each as frontMatterScalar reads it (a one-line plain, single- or double-quoted value).
+ * POS-1401: the profile bubble is the whole front matter of WHITE_PAGES/<handle>/PROFILE.md, and the pinned town's file has moved from the recorded one
+ * (`avatar: avatar.jpg` became `avatar_url: https://…`).
+ */
+export function frontMatterScalars(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  assert.ok(m, "pos896-fixtures: no front matter");
+  const out = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^([A-Za-z0-9_-]+):(.*)$/.exec(line);
+    if (!kv) continue;
+    out[kv[1]] = frontMatterScalar(text, kv[1]);
+  }
+  return out;
+}
+
+/**
+ * Put each resident's pristine profile on every `profile` of an object whose `handle` it is, wherever the answer nests it, and only where the record already
+ * carries one. `profileOf(handle)` is that resident's PROFILE.md scalars (frontMatterScalars), or null where the pinned town holds no such file (the record stands).
+ */
+export function overlayProfile(expectedText, { profileOf }) {
+  let root;
+  try { root = JSON.parse(expectedText); } catch { return expectedText; }
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!isObj(node)) return node;
+    const out = Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+    if (typeof out.handle === "string" && isObj(out.profile)) { const p = profileOf(out.handle); if (p) out.profile = { ...p }; }
+    return out;
+  };
+  return JSON.stringify(walk(root));
+}
+
+/**
  * The card's `homeImages`, spelled from the PRISTINE town's own files (never from what the store or `read_resident` answers): the image files directly under
  * WHITE_PAGES/<handle>/HOME/ (png, jpg, jpeg, webp, gif, any case; a subfolder's files are not the card's), as repo-relative paths, sorted bytewise. A town past the
  * recorded one can hold more of them (wright-at-la-cave.jpg arrived after the S158 seed), and the recorded answer cannot know it. `names` is the directory's listing.

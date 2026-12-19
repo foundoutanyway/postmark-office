@@ -59,6 +59,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 
 import { openDynamic } from "../src/dynamic-store.mjs";
 import { CLASS_FRAME, CLASS_MOVE, readJournal } from "../src/world-journal.mjs";
@@ -829,4 +830,184 @@ test("S2 · the port takes NO FLAG — one right answer, and no switch to it", a
   for (const flag of ["WORLD_SINGLE_LOG", "W2_GUARDS", "W2_PEN"])
     assert.ok(!body.includes(flag),
       `${flag} decides this read — a switch here is the office keeping two answers to one question`);
+});
+
+// ── POS-1224: THE SAME INPUTS ARE DERIVED AND PARSED ONCE ────────────────────
+//
+// A busy say path paid the derivation and the engine's parse whole, every time (the office's own profile, 2026-12-15: about 3.2 s of
+// main-thread self time over 48 s). Both now keep their last answer for exactly the inputs it came from. These drive an INVENTED larger
+// fixture (2,000 frozen lines, 3,000 passages by 300 walkers) through the real door and the real occupancy fold, and hold:
+//   C1  unchanged inputs derive and parse ONCE, and every answer is the old path's, byte for byte and stack for stack
+//   C2  a passage landing — a LOWER id committed late too — derives afresh, in the record's own order
+//   C3  a rewritten frozen era, another clone (another header) and another parser each derive or parse afresh
+//   C4  an unread record is never kept and never answered from the kept one; recovery answers the record as it stands
+//   C5  a future entry becomes current at its instant with no new passage, no new derivation and no new parse
+// THE FALSIFIER: take the kept answers out (servedEnterExitLedger deriving on every call, parsedLedger parsing on every call) and C1's cost
+// assertions go red while every answer stays equal.
+
+const ENGINE = [WORLD_CLONE_FOR_TEST, join(process.cwd(), "world-clone")].map((d) => join(d, "tools", "enter-exit.mjs")).find((p) => existsSync(p));
+const NO_ENGINE = ENGINE ? false : "no world clone with tools/enter-exit.mjs: the grammar is the clone's own";
+const { __ledgerWork, parsedLedger, __forgetPassages } = await import("../src/enter-exit-ledger.mjs");
+
+/** The record, as the store answers it: the passage read AND its high-water mark (count and max id), so the kept passage rows are in play. */
+const markedPool = (state) => {
+  const plain = makePool(state);
+  return {
+    reads: 0,
+    async query(text, params = []) {
+      if (/max\(id\) AS hw, count\(\*\) AS n/.test(text)) {
+        const want = new Set(params[0] ?? []);
+        const live = state.acts.filter((r) => want.has(r.action) && r.payload?._ledger == null);
+        return { rows: [{ hw: live.length ? String(Math.max(...live.map((r) => Number(r.id)))) : null, n: String(live.length) }] };
+      }
+      this.reads++;
+      return plain.query(text, params);
+    },
+  };
+};
+const bigFrozen = () => Array.from({ length: 2000 }, (_, i) => `- 2026-08-24T19:39:13.114Z · old-${i % 200} · enters past/m-${i} · at ${(140 + i / 1000).toFixed(4)} · word neutral`);
+const bigPassages = () => {
+  for (let i = 0; i < 3000; i++) {
+    const who = `walker-${i % 300}`;
+    const exits = i % 3 === 2;
+    passageRow({ handle: who, act: exits ? "exit" : "enter", seq: 1,
+      lines: [`- 2026-12-01T00:00:00.000Z · ${who} · ${exits ? "exits" : "enters"} hall/r-${Math.floor(i / 3) % 40} · ferry ${(150 + i / 1000).toFixed(4)}${exits ? "" : " · word neutral"}`] });
+  }
+};
+/** The old path, run whole: the derivation from scratch and the grammar's own parse and fold — the answer every kept one must equal. */
+const oldPath = async (engine, at) => {
+  const { rows: fresh } = await livePassageRows({ env: RECORD_ON });
+  const text = await enterExitLedgerText(repo, fresh);
+  return { text, occupancy: engine.occupancyAt(engine.parseEnterExitLedger(text).acts, at) };
+};
+
+async function bigFixture() {
+  writeFileSync(join(repo, LEDGER_FROZEN), `${FROZEN_HEADER}${bigFrozen().join("\n")}\n`);
+  bigPassages();
+  const pool = markedPool(store);
+  __setPoolForTest(pool);
+  __forgetPassages();
+  const engine = await import(pathToFileURL(ENGINE).href);
+  const { occupancyNowAll } = await import("../src/world.mjs");
+  let now = 152.5;
+  const deps = { now: () => now, ledger: async () => (await servedEnterExitLedger(repo, { env: RECORD_ON })).ledger };
+  return { pool, engine, deps, occupancy: () => occupancyNowAll(engine, deps), setNow: (v) => { now = v; } };
+}
+
+test("POS-1224 C1 · UNCHANGED INPUTS ARE DERIVED AND PARSED ONCE, and every answer is the old path's", { skip: NO_ENGINE }, async () => {
+  const f = await bigFixture();
+  const first = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  const before = __ledgerWork();
+  const answers = [];
+  for (let i = 0; i < 25; i++) answers.push(await servedEnterExitLedger(repo, { env: RECORD_ON }));
+  assert.equal(__ledgerWork().derived - before.derived, 0, "twenty-five reads of unchanged inputs derive nothing again");
+  for (const a of answers) assert.deepEqual(a, first, "the same answer every time");
+  const old = await oldPath(f.engine, f.engine.stampAt(152.5));
+  assert.equal(first.ledger, old.text, "and it is the old path's text, byte for byte");
+  assert.equal(first.acts, 2000 + 3000);
+  assert.equal(first.derived.journal_acts, 3000);
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first.derived), "the kept answer cannot be changed by the caller it is handed to");
+  // through the say path's own fold (world.mjs § occupancyNowAll): one parse for every read, the occupancy the old parse-and-fold gives
+  const parsedBefore = __ledgerWork().parsed;
+  const occ = await f.occupancy();
+  for (let i = 0; i < 25; i++) assert.deepEqual(await f.occupancy(), occ);
+  assert.equal(__ledgerWork().parsed - parsedBefore, 1, "twenty-six folds of one unchanged ledger parse it once");
+  assert.deepEqual([...occ].sort(), [...old.occupancy].sort(), "stack for stack, the old answer");
+  assert.ok(occ.size > 100, "and the fixture is a crowd, not an empty fold");
+});
+
+test("POS-1224 C2 · A PASSAGE LANDING derives afresh — a lower id committed late too — in the record's own order", { skip: NO_ENGINE }, async () => {
+  const f = await bigFixture();
+  await servedEnterExitLedger(repo, { env: RECORD_ON });
+  // a later passage takes a HIGHER id first; the max id moves
+  const hi = passageRow({ handle: "late-b", seq: 1, lines: ["- 2026-12-02T00:00:00.000Z · late-b · enters hall/r-1 · ferry 153.0000 · word neutral"] });
+  hi.id = 9000;
+  let d = __ledgerWork().derived;
+  const a = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  assert.equal(__ledgerWork().derived, d + 1);
+  assert.ok(a.ledger.endsWith(`${hi.payload.lines[0]}\n`));
+  // then one whose id was drawn EARLIER commits: the max id is unchanged, the count is not
+  const lo = passageRow({ handle: "late-a", seq: 1, lines: ["- 2026-12-02T00:00:00.000Z · late-a · enters hall/r-2 · ferry 152.9000 · word neutral"] });
+  lo.id = 8000;
+  d = __ledgerWork().derived;
+  const b = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  assert.equal(__ledgerWork().derived, d + 1, "the count moved, so the kept answer is not handed back");
+  const lines = acts(b.ledger);
+  assert.equal(lines.at(-2), lo.payload.lines[0], "the late-committed lower id stands in its own place, before the higher one");
+  assert.equal(lines.at(-1), hi.payload.lines[0]);
+  assert.equal(b.ledger, (await oldPath(f.engine, 153)).text);
+  f.setNow(153.5);
+  assert.deepEqual((await f.occupancy()).get("late-a"), ["hall/r-2"], "and the fold reads it, once its instant has come");
+});
+
+test("POS-1224 C3 · A REWRITTEN FROZEN ERA, ANOTHER CLONE AND ANOTHER PARSER each derive or parse afresh", { skip: NO_ENGINE }, async () => {
+  const f = await bigFixture();
+  const a = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  const extra = "- 2026-08-24T19:39:13.114Z · old-x · enters past/the-rewrite · at 141.0000 · word neutral";
+  writeFileSync(join(repo, LEDGER_FROZEN), `${FROZEN_HEADER}${extra}\n${bigFrozen().join("\n")}\n`);
+  let d = __ledgerWork().derived;
+  const b = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  assert.equal(__ledgerWork().derived, d + 1, "the frozen file is read fresh and compared whole");
+  assert.ok(b.ledger.includes(extra) && !a.ledger.includes(extra));
+  // a rewrite to the same length: compared by content, not by size
+  const swapped = extra.replace("the-rewrite", "the-rewritx");
+  writeFileSync(join(repo, LEDGER_FROZEN), `${FROZEN_HEADER}${swapped}\n${bigFrozen().join("\n")}\n`);
+  d = __ledgerWork().derived;
+  assert.ok((await servedEnterExitLedger(repo, { env: RECORD_ON })).ledger.includes(swapped));
+  assert.equal(__ledgerWork().derived, d + 1);
+  // another clone, with its own header module: its own derivation, never the first clone's kept answer
+  const other = join(scratch, `other-${n}`);
+  mkdirSync(join(other, "WORLD"), { recursive: true });
+  mkdirSync(join(other, "tools"), { recursive: true });
+  writeFileSync(join(other, "tools", "enter-exit.mjs"), 'export const LEDGER_HEADER = "# another clone\'s header";\n');
+  writeFileSync(join(other, LEDGER_FROZEN), `${FROZEN_HEADER}${swapped}\n${bigFrozen().join("\n")}\n`);
+  const o = await servedEnterExitLedger(other, { env: RECORD_ON });
+  assert.ok(o.ledger.startsWith("# another clone's header\n"), "the header is that clone's");
+  // another grammar is another key: the same text, a different parser, parsed by it
+  const text = (await servedEnterExitLedger(repo, { env: RECORD_ON })).ledger;
+  const p = __ledgerWork().parsed;
+  const theirs = (t) => f.engine.parseEnterExitLedger(t);
+  const viaOld = parsedLedger(f.engine.parseEnterExitLedger, text);
+  const viaNew = parsedLedger(theirs, text);
+  assert.equal(__ledgerWork().parsed, p + 2, "one parse per grammar");
+  assert.deepEqual(viaNew, viaOld);
+  assert.equal(parsedLedger(theirs, text), viaNew, "and each is kept for its own");
+  assert.ok(Object.isFrozen(viaOld.acts) && Object.isFrozen(viaOld.acts[0]), "the kept parse cannot be changed under the next caller");
+});
+
+test("POS-1224 C4 · AN UNREAD RECORD IS NEVER KEPT, and never answered from the kept one; recovery answers the record as it stands", { skip: NO_ENGINE }, async () => {
+  const f = await bigFixture();
+  const good = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  __setPoolForTest({ async query() { throw new Error("connection refused"); } });
+  const d = __ledgerWork().derived;
+  const broken1 = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  const broken2 = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  assert.equal(__ledgerWork().derived, d + 2, "each unread read is derived, and named, afresh");
+  for (const b of [broken1, broken2]) {
+    assert.equal(b.derived.incomplete, true);
+    assert.match(b.derived.journal_unread, /FROZEN ERA ONLY/);
+    assert.notEqual(b.ledger, good.ledger, "never the kept successful answer");
+  }
+  const off = await servedEnterExitLedger(repo, { env: RECORD_OFF });
+  assert.equal(off.derived.incomplete, true, "an office pointed at no record is unread too, never the kept answer");
+  // the record answers again, holding one passage more: the answer is the record as it stands now
+  passageRow({ handle: "back", seq: 1, lines: ["- 2026-12-03T00:00:00.000Z · back · enters hall/r-3 · ferry 153.5000 · word neutral"] });
+  __setPoolForTest(f.pool);
+  const back = await servedEnterExitLedger(repo, { env: RECORD_ON });
+  assert.equal(back.derived.incomplete, undefined);
+  assert.equal(back.ledger, (await oldPath(f.engine, 154)).text);
+  assert.ok(back.ledger.includes("· back · enters hall/r-3"));
+});
+
+test("POS-1224 C5 · A FUTURE ENTRY BECOMES CURRENT at its instant, with no new passage, derivation or parse", { skip: NO_ENGINE }, async () => {
+  const f = await bigFixture();
+  // an enter_on_arrival row: written now, stamped at an arrival still ahead
+  passageRow({ handle: "arriving", seq: 1, lines: ["- 2026-12-01T00:00:00.000Z · arriving · enters hall/the-far-room · ferry 160.0000 · word neutral"] });
+  f.setNow(155);
+  assert.equal((await f.occupancy()).get("arriving"), undefined, "not yet: the arrival is ahead of the clock");
+  const work = __ledgerWork(), reads = f.pool.reads;
+  f.setNow(160.5);
+  assert.deepEqual((await f.occupancy()).get("arriving"), ["hall/the-far-room"], "at the clock's instant, inside — folded now, not kept from before");
+  assert.deepEqual(__ledgerWork(), work, "no derivation and no parse: only the fold moved, with the clock");
+  assert.equal(f.pool.reads, reads, "and no new passage was read");
 });

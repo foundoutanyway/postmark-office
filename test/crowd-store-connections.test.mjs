@@ -117,10 +117,16 @@ function watch(pool) {
 
 test("the instrument counts an acquire timeout in BOTH of pg-pool's styles (the control for the zero it is asked for below)", async () => {
   const { default: pg } = await import("pg");
-  const tiny = new pg.Pool({ connectionString: store.url("office_api"), max: 1, connectionTimeoutMillis: 150 });
+  // THE BUDGET TIMES THE WAIT, NOT THE DIAL (POS-1423 CI, run 47938226953 attempt 2). pg-pool applies connectionTimeoutMillis
+  // both to a wait in its line and to a NEW connection's dial (pg-pool § newClient: "Connection terminated due to connection
+  // timeout"), so a 150 ms budget from the start failed the control's own first connection on a busy runner, before any
+  // acquire was asked. The one connection is dialled under a generous budget; the 150 ms then bounds only the two waits
+  // below (the pool reads its options at each acquire, and both waits are in the line: the pool is full, so neither dials).
+  const tiny = new pg.Pool({ connectionString: store.url("office_api"), max: 1, connectionTimeoutMillis: 10_000 });
   tiny.on("error", () => {});
   const seen = watch(tiny);
   const held = await tiny.connect();                                   // the pool's one connection is out
+  tiny.options.connectionTimeoutMillis = 150;
   await assert.rejects(tiny.query("SELECT 1"), /timeout exceeded when trying to connect/); // Pool.query: the callback style
   await assert.rejects(tiny.connect(), /timeout exceeded when trying to connect/);         // the promise style
   assert.equal(seen.errors, 2, "one callback-style and one promise-style acquire failure, both seen");

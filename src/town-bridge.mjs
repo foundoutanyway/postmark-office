@@ -135,6 +135,7 @@
 import { existsSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { gitNet } from "./git-net.mjs";
 
 import {
   enqueueLetter, NOT_LANDED, openPenBatch, closePenBatch, landPenBatch,
@@ -263,7 +264,7 @@ const drainWorktreePath = (clone) =>
 function prepareDrainWorktree(clone, log = console.error) {
   const wt = drainWorktreePath(clone);
   const pushingNow = process.env.TOWN_PUSH === "1";
-  if (pushingNow) git(clone, "fetch", "-q", "origin", "main");
+  if (pushingNow) execFileSync(...gitNet(["-C", clone, "fetch", "-q", "origin", "main"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); // bounded (git-net.mjs, POS-1720)
   const base = git(clone, "rev-parse", pushingNow ? "refs/remotes/origin/main" : "HEAD");
   const make = () => {
     git(clone, "worktree", "prune");

@@ -16,6 +16,8 @@ import { tempClone, fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { bootOnFreePort } from "./spawn-office.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
+import { ballotPostId } from "../src/ballots.mjs";
+import { ballotMailAdvisory } from "../src/ballots-store.mjs";
 
 // The town index this file's offices read: a store seeded from each fixture
 // office.db (POS-268, office-under-test.mjs). Stopped when the file is done.
@@ -85,6 +87,7 @@ const trio = { stake_topic: "the-name", stake_candidate: "Waystation", stake_sta
 test("REST: valid stake trio → 202 and lands in the letter frontmatter", async () => {
   const res = await postLetter({ ...base, title: "rest ballot", ...trio });
   assert.equal(res.status, 202);
+  assert.equal((await res.json()).ballot_advisory, undefined, "only mail to postmaster is judged at the crossing");
   const text = outboxText();
   assert.match(text, /stake_topic: the-name\nstake_candidate: Waystation\nstake_stamps: 3\n/);
 });
@@ -98,6 +101,7 @@ test("REST: partial trio → 422 incomplete stake (named-field bounce)", async (
 test("REST: a no-stake letter carries no stake_ lines", async () => {
   const res = await postLetter({ ...base, title: "rest plain" });
   assert.equal(res.status, 202);
+  assert.equal((await res.json()).ballot_advisory, undefined);
   const outbox = join(clone, "WHITE_PAGES", "wright", "outbox");
   const plain = readFileSync(join(outbox, readdirSync(outbox).find((f) => f.includes("rest-plain"))), "utf8");
   assert.doesNotMatch(plain, /stake_/);
@@ -128,4 +132,48 @@ test("MCP: tools/list advertises the stake trio on send_letter", async () => {
   const tools = (await res.json()).result.tools;
   const props = tools.find((t) => t.name === "send_letter").inputSchema.properties;
   for (const k of ["stake_topic", "stake_candidate", "stake_stamps"]) assert.ok(props[k], `missing ${k}`);
+});
+
+test("accepted vote-by-mail sends show current ballot warnings at all three doors", async () => {
+  const client = await STORES[0].store.connect("world2_owner");
+  const topic = "advisory-fixture";
+  try {
+    await client.query(
+      `INSERT INTO posts (id, class, title, author, state, fields, posted_act, last_act)
+       VALUES ($1, 'ballot', 'A fixture ballot', 'the-town', 'closed', $2, 1, 1)`,
+      [ballotPostId(topic), JSON.stringify({ candidates: ["Waystation"] })],
+    );
+    const vote = { ...base, ...trio, to: "postmaster", stake_topic: topic };
+    const ledgerBefore = await client.query("SELECT count(*) FROM acts WHERE class = 'ballot'");
+    const rest = await postLetter({ ...vote, title: "advisory closed" });
+    assert.equal(rest.status, 202);
+    const closed = await rest.json();
+    assert.ok(closed.letter_id);
+    assert.equal(closed.ballot_advisory?.reason, "not_staking");
+    assert.match(closed.ballot_advisory.message, /closed.*judged when the letter arrives/);
+
+    await client.query("UPDATE posts SET state = 'staking' WHERE id = $1", [ballotPostId(topic)]);
+    const flat = await rpc("send_letter", { ...vote, title: "advisory candidate", stake_candidate: "Absent" });
+    assert.ok(flat.letter_id);
+    assert.equal(flat.ballot_advisory?.reason, "missing_candidate");
+
+    const apex = await rpc("household", { do: "send", args: { ...vote, title: "advisory topic", stake_topic: "missing-fixture" } });
+    assert.ok(apex.result?.letter_id, JSON.stringify(apex));
+    assert.equal(apex.result.ballot_advisory?.reason, "missing_topic");
+    assert.equal(apex.warning, apex.result.ballot_advisory.message);
+
+    const eligible = await postLetter({ ...vote, title: "advisory eligible", stake_candidate: " Waystation ", stake_stamps: 99999 });
+    assert.equal(eligible.status, 202);
+    assert.equal((await eligible.json()).ballot_advisory, undefined);
+    assert.deepEqual(await client.query("SELECT count(*) FROM acts WHERE class = 'ballot'").then((r) => r.rows), ledgerBefore.rows);
+  } finally {
+    await client.end();
+  }
+});
+
+test("an unavailable advisory read does not claim the ballot is missing", async () => {
+  const pool = { async connect() { throw new Error("fixture read unavailable"); } };
+  const advisory = await ballotMailAdvisory("the-name", "Waystation", { pool });
+  assert.equal(advisory.reason, "unavailable");
+  assert.match(advisory.message, /could not be checked.*judged when the letter arrives/);
 });

@@ -35,7 +35,7 @@ test("the forecast names who rides and who stays, in the future tense, and says 
   assert.deepEqual([f.dx, f.dy, f.moves, f.stays], [100, -40, 3, 1]);
   assert.deepEqual(f.riders, ["rei/the-house", "wright/the-bench", "rei/the-lamp"], "by ground (the bench in the house), and by filing (the lamp)");
   assert.deepEqual(f.stayed, [{ slug: "little-bird/the-spork", household: "hh:foundoutanyway" }]);
-  assert.equal(f.sentence, "moves rei/the-parcel and 3 marks of your household's; 1 mark of other households stays where it is (hh:foundoutanyway ×1) — at the next crossing");
+  assert.equal(f.sentence, "moves rei/the-parcel and 3 marks of your household's; 1 mark of other households stays where it is (hh:foundoutanyway ×1) — at the next settlement");
   assert.match(f.decided, /the clearing decides/);
 });
 
@@ -48,7 +48,12 @@ test("nothing to forecast for words, and none for a mark nothing stands in — a
 test("THE DOOR: the move guard is gone from the amend branch, and the answer carries the forecast", () => {
   const src = readFileSync(join(ROOT, "src", "world.mjs"), "utf8");
   assert.doesNotMatch(src, /moveGuard\(|world-move-guard/, "the blanket refusal is retired (POS-441)");
-  const arm = src.slice(src.indexOf("async function journalLeaveMark"), src.indexOf("async function journalLeaveMark") + 30000);
+  // A text pin, scoped to the function itself (from its own line to the next top-level one, journalWithdraw), not a fixed
+  // character count: a 30000-character window stopped short of the write's answer once Carry (postmark#5105) grew the function.
+  const from = src.indexOf("async function journalLeaveMark");
+  const to = src.indexOf("\nexport async function journalWithdraw", from);
+  assert.ok(from !== -1 && to > from, "journalLeaveMark and the function after it (journalWithdraw) are both found");
+  const arm = src.slice(from, to);
   assert.match(arm, /carries = carryForecast\(/, "the amend branch forecasts the carry");
   assert.equal((arm.match(/\.\.\.\(carries \? \{ carries \} : \{\}\)/g) ?? []).length, 2, "both answers — the preview and the write — say it");
 });

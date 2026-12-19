@@ -26,13 +26,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool } from "../../src/town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies, checked against the clone
 
 import { keyBaseVia, takesKeyBase } from "../../src/mint-inputs.mjs";
+import { PEN_CALLERS } from "../../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 /** The snapshot's bytes from the store's base, and whether they moved: `{ path, next, changed }`. Writes nothing. `today` is the town's day unless a test names one. */
 export async function snapshotFromStore(clone, { env = process.env, today = null } = {}) {
   const engine = await importTownTool(clone, "stamp-mint.mjs");
   if (!takesKeyBase(engine, clone)) throw new Error("this town checkout's engine takes no key base (town #3540): nothing written");
   const quests = await importTownTool(clone, "quest-progress.mjs");
-  const { officeRead } = await import("../../src/world2-pen.mjs");
+  const { officeRead } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.questSnapshotRun);
   const base = await officeRead((q) => keyBaseVia(q, engine), { env });
   const path = join(clone, "TOWN_BULLETIN", "quests.md");
   const next = quests.renderSnapshot(clone, today ? { base, today } : { base });

@@ -119,7 +119,7 @@ test("U4 · THE DROP RECEIPT names the claim's fate: moved and judged here, or l
   assert.equal(setDownNote({ whose: "your house's", claim: { filed: false, why: "the amend door answered: no" } }),
     `${lead}. Your claim on it was put forward where it stood before and could not be re-filed here (the amend door answered: no), so the next settlement judges it there.`);
   // a published thing's drop is unchanged
-  assert.equal(setDownNote({ whose: "your house's" }), `${lead}; the settlement prints it here at the next crossing.`);
+  assert.equal(setDownNote({ whose: "your house's" }), `${lead}; the next settlement prints it here.`);
 });
 
 // ── THE END-TO-END HALF: the real doors, the real store, the real clearing ──
@@ -348,7 +348,7 @@ test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), 
   const settled = await callHoldTool("world_hold", { thing: STOOL }, { household: "sbx-cy", handles: new Set(["sbx-cy"]) }, { verb: "drop" });
   assert.equal(settled.did, "drop", JSON.stringify(settled));
   assert.equal(settled.set_down.claim, undefined, "a published thing has no claim to move");
-  assert.equal(settled.stands_note, "it stands where you stood when you set it down, and the act carries that place; the settlement prints it here at the next crossing.");
+  assert.equal(settled.stands_note, "it stands where you stood when you set it down, and the act carries that place; the next settlement prints it here.");
   assert.deepEqual((await claimsOf(STOOL)).map((c) => c.status), ["locked"], "nothing filed at the door");
   const r = clear();
   assert.equal(r.code, 0, r.out);

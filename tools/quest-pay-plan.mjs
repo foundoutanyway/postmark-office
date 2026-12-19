@@ -124,6 +124,7 @@ import { houseKeysOf } from "../src/household-deriver.mjs"; // POS-1398: the one
 
 import { townDate } from "./bug-stage-plan.mjs";
 import { verifyArgv, lockedArgv, scheduled, ON_THE_BOX } from "./post-award-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const MAIL_LEDGER_REL = join("WHITE_PAGES", "mail-ledger.md");
@@ -502,7 +503,7 @@ export function readHearthMeta(raw) {
  * says when it merged. Only a tree is a folder.
  */
 const ENTRY_FILES = Object.freeze(["hearth.html", "hearth.css", "hearth.md"]);
-export function hearthEntries(town, source, { run = (...a) => git(town, ...a) } = {}) {
+export function hearthEntries(town, source, { timeoutMs = GIT_READ_TIMEOUT_MS, run = (...a) => gitRead(town, a, timeoutMs) } = {}) {
   const list = (rev, path) => new Map(run("ls-tree", "-z", rev, "--", `${path}/`).split("\0").filter(Boolean).map((l) => {
     const m = /^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]*)$/.exec(l);
     return m && [m[4].slice(m[4].lastIndexOf("/") + 1), { mode: m[1], type: m[2], sha: m[3] }];
@@ -570,7 +571,7 @@ export function townHouseholds(town) {
 
 /** The residents' GitHub bindings, from the store: gh_id / gh_login → handles, oldest resident first. */
 export async function storeBindings({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.questPayPlan);
   return officeRead(async (client) => (await client.query(
     "SELECT handle, household, gh_login, gh_id::text AS gh_id, since FROM identities WHERE status <> 'retired' ORDER BY since NULLS LAST, handle")).rows, { env });
 }
@@ -626,6 +627,20 @@ export const questMintArgv = (town, r, { quest, date, keyPath }) => townToolArgv
 
 const run = (town, argv) => spawnSync(process.execPath, argv, { cwd: town, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
+// POS-1327: the Hearth entries' history is READ on every keeping tick (deploy/hearth-joins.mjs), and it grows with the designs and the
+// town's history, so each read is bounded: a git that does not answer in time is killed and the read fails BY NAME (nothing was
+// written; the step refuses and the next tick asks again), never an empty history and never a wait without end. GIT_OPTIONAL_LOCKS=0:
+// a read never refreshes an index. Only reads take this: the hand's apply pull above keeps `git`, with no deadline on a write.
+export const GIT_READ_TIMEOUT_MS = 60_000;
+function gitRead(repo, args, timeoutMs = GIT_READ_TIMEOUT_MS) {
+  try {
+    return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }).trim();
+  } catch (e) {
+    if (e?.code === "ETIMEDOUT" || e?.signal) throw new Error(`git ${args[0]} did not answer within ${timeoutMs} ms (a read: nothing was written)`);
+    throw e;
+  }
+}
 const arg = (name, argv) => { const i = argv.indexOf(name); return i === -1 ? null : argv[i + 1]; };
 const firstLine = (out) => (String(out.stderr ?? "").trim() || String(out.stdout ?? "").trim()).split(/\r?\n/)[0] || `exit ${out.status}`;
 

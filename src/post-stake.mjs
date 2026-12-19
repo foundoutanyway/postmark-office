@@ -23,7 +23,9 @@ import { statSync } from "node:fs";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.postStake); // POS-1697: this module's pen borrows say whose they are
 import { importTownTool } from "./town-tool.mjs";
 import { runLockedExec } from "./town-lock.mjs";
 import { actingAs, heldAtOffice } from "./world-stake.mjs";

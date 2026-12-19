@@ -186,7 +186,103 @@ test("a re-run after a push that did not land RESUMES: the store row already mov
   assert.match(readFileSync(join(clone, "WHITE_PAGES/stamp-ledger.md"), "utf8"), /registry: emmett-songbound = hh:the-held-place-at-fern-hollow · sig: test\n$/);
 });
 
+// ── the name alone (CORE-300): --to the same as --from ─────────────────────
+//
+// Wright: "The display name is a registry field, amended at the house's word; the slug is the key." The house here carries a
+// `formerly` and `provisional: true` (in the files and so in the store), so a statement that wrote more than the name (the re-key's
+// own, which also sets `formerly` and `provisional`) shows in the row and in the printed registry. Its key is the paragraph's, which
+// predates the slug rule: the name alone judges no key.
+
+const AMENDED = "The Tower";
+const MARKED = () => { const h = HOUSEHOLDS(); Object.assign(h.households[LONG], { formerly: ["an-older-key"], provisional: true }); return h; };
+const amend = (clone, opts = {}) => rekey(clone, { ...opts, args: { from: LONG, to: LONG, name: AMENDED, ...(opts.args ?? {}) } });
+
+test("CORE-300 · the name alone: only the row's name changes, in the store and the printed registry; key, formerly, provisional, residents, accounts, pins and the ledger stand", async () => {
+  const clone = town({ households: MARKED() });
+  const head = git(clone, "rev-parse", "HEAD");
+  const { out, err, pool, rows } = await amend(clone);
+  assert.equal(err, undefined, err?.detail ?? err?.message);
+
+  // the store: the same row, every column as it was but the name; the other house untouched; one write, no pin
+  const was = rows.households.find((h) => h.slug === LONG);
+  assert.deepEqual(pool.state.households.find((h) => h.slug === LONG), { ...was, name: AMENDED }, "the name, and nothing else, on the same row");
+  assert.deepEqual(pool.state.households.find((h) => h.slug === "starforge"), rows.households.find((h) => h.slug === "starforge"));
+  assert.equal(pool.state.households.length, rows.households.length);
+  assert.deepEqual([pool.state.writes.households, pool.state.writes.pins], [1, 0], "one households statement, no pin");
+
+  // the printed registry follows the store: the one house's name; everything else byte-identical
+  const printed = JSON.parse(readFileSync(join(clone, REGISTRY_PATH), "utf8")).households;
+  assert.deepEqual(printed[LONG], { ...MARKED().households[LONG], name: AMENDED }, "formerly and provisional still printed as they were");
+  assert.deepEqual(printed.starforge, HOUSEHOLDS().households.starforge);
+  assert.equal(readFileSync(join(clone, PINS_PATH), "utf8"), serializePins(PINS()), "the pins file is unchanged");
+
+  // the card said the old name, so it follows; the ledger gets no line: no key moved, nothing is paid
+  assert.match(readFileSync(join(clone, "WHITE_PAGES/emmett-songbound/ADDRESS.md"), "utf8"), /^household: The Tower$/m);
+  assert.equal(readFileSync(join(clone, "WHITE_PAGES/stamp-ledger.md"), "utf8"), LEDGER, "the ledger is byte-identical");
+  assert.deepEqual(out.ledger, []);
+  assert.deepEqual(out.plan.store, { table: "households", slug: [LONG, LONG], name: [PARAGRAPH, AMENDED] });
+  assert.equal(out.plan.nameOnly, true);
+
+  // ONE commit, holding exactly the printed registry and the card
+  assert.equal(git(clone, "rev-list", "--count", `${head}..HEAD`), "1");
+  assert.equal(out.commit, git(clone, "rev-parse", "HEAD"));
+  assert.deepEqual(git(clone, "show", "--name-only", "--format=", "HEAD").split("\n").sort(), [REGISTRY_PATH, "WHITE_PAGES/emmett-songbound/ADDRESS.md"].sort());
+  assert.match(git(clone, "log", "-1", "--format=%s"), /a household's name amended, its key, residents and pins unchanged/);
+  assert.equal(git(clone, "status", "--porcelain"), "");
+});
+
+test("CORE-300 · a card that names the house by its key keeps that line: the key did not move", async () => {
+  const clone = town({ cardHouse: LONG });
+  const { err } = await amend(clone);
+  assert.equal(err, undefined, err?.detail);
+  assert.equal(readFileSync(join(clone, "WHITE_PAGES/emmett-songbound/ADDRESS.md"), "utf8"), card(LONG));
+  assert.deepEqual(git(clone, "show", "--name-only", "--format=", "HEAD").split("\n"), [REGISTRY_PATH]);
+});
+
+test("CORE-300 · the name alone, --dry-run: nothing written, and the plan says the name only", async () => {
+  const clone = town({ households: MARKED() });
+  const head = git(clone, "rev-parse", "HEAD");
+  const before = snapshot(clone);
+  const { out, err, pool, rows } = await amend(clone, { args: { dryRun: true } });
+  assert.equal(err, undefined, err?.detail);
+  assert.equal(out.dryRun, true);
+  assert.deepEqual([out.plan.nameOnly, out.plan.resuming, out.plan.was, out.plan.ledger], [true, false, PARAGRAPH, []]);
+  assert.deepEqual(out.plan.store, { table: "households", slug: [LONG, LONG], name: [PARAGRAPH, AMENDED] }, "no formerly, no provisional: the name only");
+  assert.deepEqual(out.plan.formerly, ["an-older-key"], "formerly as it stands");
+  assert.deepEqual(out.plan.cards.map((c) => c.path), ["WHITE_PAGES/emmett-songbound/ADDRESS.md"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(pool.state)), rows, "the store is untouched");
+  assert.deepEqual(snapshot(clone), before, "every file is byte-identical");
+  assert.equal(git(clone, "rev-parse", "HEAD"), head);
+});
+
+test("CORE-300 · the name alone, re-run after a push that did not land: the store already holds the name, so it is not written again; the files land", async () => {
+  const clone = town({ households: MARKED() });
+  const { out, err, pool } = await amend(clone, { before: (pool) => { pool.state.households.find((h) => h.slug === LONG).name = AMENDED; } });
+  assert.equal(err, undefined, err?.detail);
+  assert.deepEqual([out.plan.resuming, out.plan.store, out.plan.was], [true, null, PARAGRAPH], "the old name read from the files the push did not land");
+  assert.equal(pool.state.writes.households, 0, "the store is not written twice");
+  assert.equal(JSON.parse(readFileSync(join(clone, REGISTRY_PATH), "utf8")).households[LONG].name, AMENDED);
+  assert.match(readFileSync(join(clone, "WHITE_PAGES/emmett-songbound/ADDRESS.md"), "utf8"), /^household: The Tower$/m);
+  assert.equal(readFileSync(join(clone, "WHITE_PAGES/stamp-ledger.md"), "utf8"), LEDGER);
+});
+
 // ── the refusals, each by name, each writing nothing ────────────────────────
+
+test("CORE-300 · refused, the name alone: a source that does not stand (even as some house's former key), and a name that is prose", async () => {
+  await refused(town(), { from: "no-such-house", to: "no-such-house", name: AMENDED }, REKEY_REFUSALS.NO_SOURCE);
+  await refused(town({ households: MARKED() }), { from: "an-older-key", to: "an-older-key", name: AMENDED }, REKEY_REFUSALS.NO_SOURCE);
+  await refused(town(), { from: LONG, to: LONG, name: PARAGRAPH }, REKEY_REFUSALS.NOT_A_NAME);
+});
+
+test("CORE-300 · refused, the name alone: a key no row holds but a plain object inherits (constructor, toString), dry run and write alike, nothing changed", async () => {
+  // #1517 review: the source was looked up on a plain object, where these answer an inherited value though no house stands under them
+  for (const key of ["constructor", "toString"]) {
+    for (const dryRun of [true, false]) {
+      const err = await refused(town({ households: MARKED() }), { from: key, to: key, name: AMENDED, dryRun }, REKEY_REFUSALS.NO_SOURCE);
+      assert.equal(err.detail, key, `${key}${dryRun ? " (dry run)" : ""}: refused by name`);
+    }
+  }
+});
 
 async function refused(clone, args, want) {
   const before = snapshot(clone);

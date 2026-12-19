@@ -66,11 +66,33 @@ export async function ashoreOf(handles, env = process.env) {
     const rows = await actsQuery(
       `SELECT a.handle FROM ashore a
         WHERE a.handle = ANY($1)
-          AND NOT EXISTS (SELECT 1 FROM household_pins p
-                           WHERE p.handle = a.handle AND (p.retired IS NOT NULL OR p.renamed_to IS NOT NULL))`,
+          AND ${STANDS_SQL}`,
       [list], env);
     return rows === null ? null : new Set(rows.map((r) => r.handle));
   } catch { return null; }
+}
+
+/** The one predicate for "this row still stands": no pin retired the handle or renamed it away. */
+const STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
+                           WHERE p.handle = a.handle AND (p.retired IS NOT NULL OR p.renamed_to IS NOT NULL))`;
+
+/**
+ * THE RESIDENT READ'S PROOF OF ADMISSION (POS-1409). `GET /api/residents/<handle>` answers from the town index, a copy that trails the
+ * record by minutes, so a resident admitted a moment ago read as unknown ("The town doesn't know a resident or household by this address").
+ * The record that they came ashore is written in the act that lands their address (recordAshore above), so it is what says "admission is
+ * complete": a berth, a parked request or a household's registry row has no such row and is not admitted.
+ *
+ * Answers `{ at, road }` (`at` is ISO, or null for a backfilled row whose commit the copy did not hold), `false` when the store was asked
+ * and holds no standing row for the handle, and `null` when the office is not pointed at a store (nothing was asked; callers read it as "not admitted", and on the public resident route such an
+ * office is already refused 503 at the town-index guard, before this runs, so null is no 404 choice there). Unlike `ashoreOf`,
+ * a store that cannot be read THROWS: the door must answer 5xx there, never "never admitted".
+ */
+export async function admittedRecord(handle, env = process.env) {
+  if (typeof handle !== "string" || !handle) return false;
+  const rows = await actsQuery(`SELECT a.at, a.road FROM ashore a WHERE a.handle = $1 AND ${STANDS_SQL}`, [handle], env);
+  if (rows === null) return null;
+  if (!rows.length) return false;
+  return { at: rows[0].at ? new Date(rows[0].at).toISOString() : null, road: rows[0].road };
 }
 
 // ── THE RECIPIENT CHECK'S PROBE, FOR THE DOOR AND THE DRAIN ALIKE ────────────

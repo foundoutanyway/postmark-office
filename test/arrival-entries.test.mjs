@@ -295,16 +295,21 @@ const HAVE = !!CLONE && existsSync(join(CLONE, "tools", "portals.mjs"));
 const SKIP = !HAVE && (CLONE ? `the world clone at ${CLONE} predates WLD-5 (no tools/portals.mjs)` : NO_WORLD);
 const grammarOf = async () => import(pathToFileURL(join(CLONE, "tools", "enter-exit.mjs")).href);
 
+// LAW (World tools/door-law.mjs § DOOR_LAW, WLD-253, ruled 2026-11-25): "into, lands_at and requires are door's alone, and door answers
+// makers: false for making and for amending: a door is the town's, or one of the 44 the town re-kinded". So the Gilded Doors' two faces are
+// doors, the town's, writing their door fields flat; `entry` keeps only its word. POS-1401: until the suite's World pin crossed WLD-253
+// (S214), the two faces were the spire's sited marks carrying into and lands_at inside entry, which that World refuses by name.
+const TOWN = "the-town";
 const SPIRE = "spire/the-spire";
 const marks = () => [
   { id: "spire/grounds", kind: "sited", by: "spire", at: { x: 1000, y: 1000 }, extent: { w: 500, h: 400 }, body: "The open Grounds." },
   { id: "spire/forecourt", kind: "sited", by: "spire", at: { x: 800, y: 1000 }, extent: { w: 80, h: 120 }, body: "The Forecourt." },
   { id: SPIRE, kind: "sited", by: "spire", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The Spire." },
   { id: "spire/vestibule", kind: "sited", by: "spire", at: { x: 880, y: 1000 }, extent: { w: 50, h: 50 }, body: "The vestibule." },
-  { id: "spire/doors-outside", kind: "sited", by: "spire", at: { x: 838, y: 1000 }, extent: { w: 2, h: 2 }, body: "The Gilded Doors.",
-    entry: { word: "welcomed", into: "spire/vestibule", lands_at: "spire/doors-inside" } },
-  { id: "spire/doors-inside", kind: "sited", by: "spire", at: { x: 860, y: 1000 }, extent: { w: 2, h: 2 }, body: "From inside.",
-    entry: { word: "neutral", into: "spire/forecourt", lands_at: "spire/doors-outside" } },
+  { id: "spire/doors-outside", kind: "door", by: TOWN, at: { x: 838, y: 1000 }, extent: { w: 2, h: 2 }, body: "The Gilded Doors.",
+    entry: { word: "welcomed" }, into: "spire/vestibule", lands_at: "spire/doors-inside" },
+  { id: "spire/doors-inside", kind: "door", by: TOWN, at: { x: 860, y: 1000 }, extent: { w: 2, h: 2 }, body: "From inside.",
+    entry: { word: "neutral" }, into: "spire/forecourt", lands_at: "spire/doors-outside" },
 ];
 const OUTSIDE_FACE = { x: 838, y: 1000 };
 const INSIDE_FACE = { x: 860, y: 1000 };

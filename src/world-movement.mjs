@@ -227,9 +227,22 @@ export const worldHasVehicle = (worldState) => {
   return has;
 };
 
+// THE MARKS BY ID, built once per MARKS ARRAY (POS-1224), on the key `_hasVehicle` above keeps and for its reason: the fold hands out the same
+// array until it rebuilds, so the index is exactly as fresh as the snapshot it indexes and needs no clock. `vehicleWithin` rebuilt this map for
+// every occupant it was asked about, and a crowd aboard asked it once each (the office's profile, 2026-12-15: about 0.9 s of main-thread self
+// time over 48 s). The index holds the marks themselves, a later duplicate id winning as `new Map` always let it, and a mark's class is read
+// when it is asked.
+const _marksById = new WeakMap();
+function marksByIdOf(marks) {
+  if (!Array.isArray(marks)) return new Map((marks ?? []).map((m) => [m.id, m]));
+  let byId = _marksById.get(marks);
+  if (!byId) { byId = new Map(marks.map((m) => [m.id, m])); _marksById.set(marks, byId); }
+  return byId;
+}
+
 /** The vehicle a stack of occupancy puts this entity inside, or null. Pure. */
 export function vehicleWithin(stack = [], worldState = null) {
-  const byId = new Map((worldState?.marks ?? []).map((m) => [m.id, m]));
+  const byId = marksByIdOf(worldState?.marks);
   for (const id of [...(stack ?? [])].reverse()) {
     const m = byId.get(id);
     if (m && markClassOf(m) === VEHICLE_CLASS) return id;

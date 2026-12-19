@@ -52,9 +52,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { gitNet } from "./git-net.mjs";
 
 import { engineOf, stampLinesOn, stampHeadVia, verifyStampLinesVia, planStampedCommit, landPlannedVia } from "./stamp-lines.mjs";
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.monthClose); // POS-1697: this module's pen borrows say whose they are
 import { penTransaction } from "./write.mjs";
 import { withTownLockHeld, LOCK_HELD_TOO_LONG } from "./town-lock.mjs";
 import { cloneDirt, freshenClone } from "./clone-fresh.mjs";
@@ -425,7 +428,7 @@ export function renderPlan({ ok, refusals, plan, fingerprint }) {
 // ── THE APPLY ───────────────────────────────────────────────────────────────
 
 const git = (clone, ...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const remoteTip = (clone) => { try { return git(clone, "ls-remote", "origin", "refs/heads/main").split(/\s+/)[0] || null; } catch { return null; } };
+const remoteTip = (clone) => { try { return execFileSync(...gitNet(["-C", clone, "ls-remote", "origin", "refs/heads/main"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).trim().split(/\s+/)[0] || null; } catch { return null; } }; // bounded (git-net.mjs, POS-1720)
 const onRemote = (clone, sha) => {
   if (git(clone, "cat-file", "-t", sha) !== "commit") return false;
   const r = spawnSync("git", ["-C", clone, "merge-base", "--is-ancestor", sha, "origin/main"], { encoding: "utf8" });

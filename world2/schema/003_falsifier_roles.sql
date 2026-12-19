@@ -158,6 +158,9 @@ lawful AS (
     ('office_api',   'durable_event_memberships', 'INSERT'),
     ('office_api',   'durable_event_rooms',       'INSERT'),
     ('office_api',   'durable_event_room_says',   'INSERT'),
+    -- 104_uat_live_attachments.sql (POS-1330): UAT's live-attachment overlay, written by the UAT detach as the office's own role.
+    -- INSERT only (a detach is never edited; undoing one is the owner's hand), and granted on no store named world2_dev.
+    ('office_api',   'uat_live_attachments',      'INSERT'),
     -- 026_events.sql, the earpiece's log (POS-209). One row per attempted
     -- wake, narrowed by its row policy to the resident's own household; INSERT
     -- only, because a log line is never edited or removed.

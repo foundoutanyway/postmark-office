@@ -55,17 +55,25 @@ test('EVENT, ONE ROOM — LAW: "An event\'s spark takes its doors-open to its en
     at: f.at, extent: f.extent, properties: { recounting: "Pica opened the counter; the lemon one ran out first.", event: "pica/sorbet-opening",
       experienced_at: DOORS, experienced_until: ENDS, rooms: [ROOM_A.id] } }, "LAW: the event's window and its one room's frozen frame");
   assert.deepEqual(out.spark.filled.rooms, [ROOM_A.id]);
-  assert.equal(out.spark.gallery.joins, true, "naming the event's room is what puts it in the gallery");
+  // until 19 December 2026 this message said naming the room "is what puts it in the gallery"; CONTRACT § POS-1204 says a spark
+  // naming the event joins it with or without a room, so `joins` is true for every event-tied spark (Platform, on #1544)
+  assert.equal(out.spark.gallery.joins, true, "it is tied to the event, so it joins its gallery once it stands");
   assert.deepEqual(out.spark.leave_mark, { do: "leave-mark", args: r.calls[0].call }, "the answer names the exact call it made");
 });
 
-test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and NOT in the gallery", async () => {
+// until 19 December 2026 this title ended "and NOT in the gallery"; CONTRACT § POS-1204 puts a spark naming the event in its gallery
+// once it stands, room or none
+test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and still in the gallery once it stands", async () => {
   const r = readers({ event: eventView([]) });
   const out = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening" }, r);
   const call = r.calls[0].call;
   assert.deepEqual([call.at, call.extent], [placeFrame({ x: 100, y: 200 }).at, { w: 120, h: 120 }], "LAW: \"an extent locked at 60 radius\"");
   assert.equal("rooms" in call.properties, false, "no room is written");
-  assert.equal(out.spark.gallery.joins, false);
+  // until 19 December 2026 this asserted joins:false for a room-less event spark; CONTRACT § POS-1204: "a named Spark joins after it
+  // stands at a settlement, and it appears with zero rooms", and this spark names the event, so the answer says it joins (Platform, on #1544)
+  assert.equal(call.properties.event, "pica/sorbet-opening", "it names the event");
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: \"a named Spark joins after it stands at a settlement, and it appears with zero rooms\"");
+  assert.equal("rooms" in out.spark.filled, false, "and the answer still says no room was taken");
 });
 
 test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark binds one room at most\"); named, that room's frame; an unknown room refused", async () => {
@@ -87,6 +95,44 @@ test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle,
   assert.equal(call.properties.experienced_at, DOORS, "the doors-open: a tied spark's time is the law's");
   assert.equal(call.properties.experienced_until, ENDS);
   assert.equal(out.spark.filled.experienced_at, DOORS);
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: standing at its own point, in no room, it still names the event and joins its gallery once it stands");
+});
+
+// The independent review on #1544 (finding 1): two events show no gallery, so a spark that names them joins none. A CANCELLED event keeps no
+// evidence and so no gallery (events-store.mjs § calendarAtOffice computes evidence only when the row is not cancelled), and CONTRACT § POS-1204:
+// "A gallery whose rooms genuinely cannot be told is still `null` (unknown, not none), named Sparks included". At c790a814 these answered joins:true.
+const CANCELLED = () => eventView([], { evidence: null, cancelled: true });
+const UNTELLABLE = (rooms = []) => eventView([], { evidence: { window: { from: DOORS, to: ENDS }, rooms: rooms.map(withFrame), room_history: "unavailable", room_note: "the window opens before the oldest settlement" } });
+const NOT_YET_OPEN = () => eventView([], { evidence: null, cancelled: false });
+
+test("EVENT WITH NO GALLERY — cancelled, or rooms that can't be told: the spark is written, and `joins` is false; an event not yet open still joins", async () => {
+  for (const [what, view, fields] of [
+    ["cancelled, at:", CANCELLED(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, at:", UNTELLABLE(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, a named room", UNTELLABLE([ROOM_A]), { room: ROOM_A.id }],
+  ]) {
+    const r = readers({ event: view });
+    const out = await spark({ recounting: "After all.", event: "pica/sorbet-opening", ...fields }, r);
+    assert.equal(r.calls.length, 1, `${what}: the spark is still written (leave-mark was called)`);
+    assert.equal(r.calls[0].call.properties.event, "pica/sorbet-opening", `${what}: and it names the event`);
+    assert.equal(out.spark.gallery.joins, false, `${what}: CONTRACT POS-1204 and calendarAtOffice: this event shows no gallery, so joins is false`);
+  }
+  // the control: no evidence because the doors have not opened (not cancelled) — its gallery comes when they do
+  const open = await spark({ recounting: "Before the doors.", event: "pica/sorbet-opening", at: { x: 1, y: 1 } }, readers({ event: NOT_YET_OPEN() }));
+  assert.equal(open.spark.gallery.joins, true, "not yet open is not cancelled: it joins once it stands");
+});
+
+test("THE GALLERY'S WORDS — each case says its own thing (room; no room; cancelled; rooms can't be told), so no two texts can swap", async () => {
+  const saysOf = async (view, fields) => (await spark({ recounting: "Words.", event: "pica/sorbet-opening", ...fields }, readers({ event: view }))).spark.gallery.says;
+  const cases = [
+    ["a room", await saysOf(eventView([ROOM_A]), {}), /^it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement/],
+    ["no room", await saysOf(eventView([]), {}), /^it names the event but none of its rooms, so the event's gallery still shows it once it stands at a settlement/],
+    ["cancelled", await saysOf(CANCELLED(), { at: { x: 2, y: 2 } }), /^it names the event, but a cancelled event keeps no rooms and shows no gallery, so no gallery will show it$/],
+    ["rooms can't be told", await saysOf(UNTELLABLE(), { at: { x: 2, y: 2 } }), /^it names the event, but the event's rooms can't be told, so its gallery is unknown \(null\), this spark included$/],
+  ];
+  for (const [what, says, re] of cases) assert.match(says, re, `${what}: its own words`);
+  assert.equal(new Set(cases.map((c) => c[1])).size, cases.length, "four cases, four different texts");
+  for (const [what, says] of cases.slice(2)) assert.doesNotMatch(says, /shows it once it stands/, `${what}: no promise of a gallery`);
 });
 
 // POS-1474: LOGOS § The spark: "An event's spark takes its doors-open to its end, or a circle's its first say to its last". The retained build let a
@@ -250,6 +296,25 @@ test('A PARENT IS REFUSED — LAW: "a spark is never anchored: it writes no pare
   // the apex's near miss names the link: world { do: "spark", args: { parent } } bounces with parent_spark offered
   const { didYouMean } = await import("../src/world-apex.mjs");
   assert.deepEqual(didYouMean("spark", ["parent"], Object.keys(V.SPARK_TOOL_DEF.inputSchema.properties)).parent.fields, ["parent_spark"]);
+});
+
+// ── the picture: image is the main field, picture its older name (POS-1630) ──────────────────────────────────────────────────
+
+test("POS-1630 · IMAGE rides as leave-mark's own image; PICTURE, its older name, rides in properties for the door to write as the image", async () => {
+  const URL_A = "https://media.postmark.town/media/pica-house/" + "a".repeat(64) + ".jpg";
+  const URL_B = "https://media.postmark.town/media/pica-house/" + "b".repeat(64) + ".jpg";
+  const r = readers();
+  await spark({ recounting: "x", experienced_at: "2026-11-20", image: URL_A, image_prompt: "p" }, r);
+  assert.equal(r.calls[0].call.image, URL_A, "the main field is the mark's own image");
+  assert.equal("image" in r.calls[0].call.properties, false, "never a property");
+  assert.equal(r.calls[0].call.properties.image_prompt, "p", "the prompt rides as before");
+  await spark({ recounting: "y", experienced_at: "2026-11-20", picture: URL_B }, r);
+  assert.equal(r.calls[1].call.properties.picture, URL_B, "the older name is passed as it was given");
+  assert.equal("image" in r.calls[1].call, false);
+  await spark({ recounting: "z", experienced_at: "2026-11-20", picture: URL_B, image: URL_A }, r);
+  assert.equal(r.calls[2].call.image, URL_A, "both are passed, so the door judges the image and lets the picture override it");
+  assert.equal(r.calls[2].call.properties.picture, URL_B);
+  for (const k of ["image", "picture"]) assert.equal(V.SPARK_TOOL_DEF.inputSchema.properties[k].type, "string", `${k} is in the closed schema`);
 });
 
 // ── preview and put_forward reach leave-mark as its own fields ────────────────────────────────────────────────────────────────

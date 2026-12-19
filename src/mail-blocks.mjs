@@ -38,7 +38,9 @@
 // Postmaster, the Registrar, the Architect and Iris the Illuminator live in
 // the founders' house; the Bug Catcher and the office's pen live in the town's.
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.mailBlocks); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor, keyHouseholdOf } from "./world2-claims.mjs";
 import { houseOfVia, sessionKeysVia } from "./household-deriver.mjs";
 import { refuse } from "./events.mjs";

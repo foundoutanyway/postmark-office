@@ -9,12 +9,25 @@
 //
 // ── A PERMISSIVE LAW ────────────────────────────────────────────────────────
 //
-//   posted · in-conversation · ruled-in · building · built · shipped
-//   · declined · duplicate
+//   posted · shaping · implementing · integrating · testing · preparing-launch
+//   · launched · declined · duplicate
+//
+// POSTED, THEN THE PROJECT'S SIX STAGES (Darko, 2026-12-03, POS-1337/a: "Posted,
+// then the six stages"; the stages are CORE-207's, one vocabulary on Linear and
+// in the town). An idea starts at "posted" while it waits in the Think Tank, then
+// shows its project's stage as it moves: shaping, implementing, integrating,
+// testing, preparing-launch, launched. "declined" and "duplicate" are the two
+// exits. The stage that reads "preparing launch" to a resident is spelled
+// `preparing-launch` on the wire, as every multi-word state here is hyphenated
+// (not-a-bug, the old in-conversation): one value, no space and no second spelling.
+// The old production words (in-conversation, ruled-in, building, built, shipped) and
+// the candidate words that were ruled and superseded within a day (shaped, tested,
+// integrated) are NOT stages and have no alias: a move to one is refused, naming the
+// words above. No stored idea post existed, so nothing was mapped or converted.
 //
 // The town's hands (IDEA_HANDS) move an idea to ANY named stage, in any order,
 // each move carrying an optional credit, link and note. Nothing gates a stage
-// and nothing mints by itself. The one rule is that a finished idea (shipped,
+// and nothing mints by itself. The one rule is that a finished idea (launched,
 // declined, duplicate) moves no further (Wright, 2026-10-09: finishing is what
 // returns the stakes, so it is final).
 //
@@ -50,15 +63,14 @@ export const IDEA_CLASS = "idea";
 export const ideasPage = (tank, asked = {}) => pageInStep(tank, ["ideas", "posts"], asked, { noun: "idea" });
 
 export const STATE_POSTED = "posted";
-export const STATE_SHIPPED = "shipped";
+export const STATE_LAUNCHED = "launched";
 export const STATE_DECLINED = "declined";
 export const STATE_DUPLICATE = "duplicate";
 
-/** Every stage an idea may stand in. The hands move it to any of them, in any order. */
-export const IDEA_STAGES = Object.freeze([STATE_POSTED, "in-conversation", "ruled-in", "building", "built",
-  STATE_SHIPPED, STATE_DECLINED, STATE_DUPLICATE]);
-/** The stages an idea is finished in (the Posts project: "every class declares its finished states"). */
-export const IDEA_FINISHED = Object.freeze([STATE_SHIPPED, STATE_DECLINED, STATE_DUPLICATE]);
+/** Every stage an idea may stand in: posted (waiting in the Think Tank), the project's six stages, then the two exits. The hands move it to any of them, in any order. `preparing-launch` is the one wire spelling of "preparing launch". */
+export const IDEA_STAGES = Object.freeze([STATE_POSTED, "shaping", "implementing", "integrating", "testing", "preparing-launch", STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
+/** The stages an idea is finished in (the Posts project: "every class declares its finished states"): the project's last stage and the two exits. */
+export const IDEA_FINISHED = Object.freeze([STATE_LAUNCHED, STATE_DECLINED, STATE_DUPLICATE]);
 
 /** Who moves an idea and answers its sign-ups (Wright, 2026-10-09). */
 export const IDEA_HANDS = Object.freeze(["wright", "keemin", "architect"]);

@@ -62,7 +62,7 @@ export const isOpenTrain = (branch, names) => newestTrain(names) === branch;
 // "The dev rehearsal", "The dev seed advance"), or whose body says a release "reaches dev"
 // (§ The dev office's own pins: "when the release carrying this reaches dev"; § Static keys:
 // "before the train that carries this reaches dev"). A heading is a heading only outside a code
-// fence: the file's shell blocks carry `# comment` lines. `world2_dev` is not the word dev, and
+// fence: the file's shell blocks carry `# comment` lines. `world2_dev` and `world2-dev` are not the word dev, and
 // a body that only mentions dev (`--omit=dev`, "the DEV office runs the train") is not a section
 // of box steps. Wording that is only whitespace or line ends changes nothing.
 const collapse = (s) => String(s).replace(/\s+/g, " ").trim();
@@ -111,9 +111,10 @@ function devSectionMap(md) {
 // line in it, in a code fence or out, names dev as a word, `postmark-office-dev`, `/srv/postmark-office-dev`,
 // or says "dev first"; and ANY edit in such a section holds the carry, even to a line that names nothing
 // (the w44 ship edited a prod step inside "Switch 2's guard", whose step 1 is "Dev first, under load").
-// `--omit=dev` is the word dev too: a false hold, accepted. `world2_dev` is not the word dev.
+// `--omit=dev` is the word dev too: a false hold, accepted. `world2_dev` and `world2-dev` (the store's env file,
+// `/etc/postmark-world2-dev.env`) are not the word dev.
 // (The last three alternatives are inside the first; they are spelled out so the list reads as ruled.)
-const DEV_LINE = /\bdev\b|postmark-office-dev|\/srv\/postmark-office-dev|dev first/i;
+const DEV_LINE = /(?<!world2-)\bdev\b|postmark-office-dev|\/srv\/postmark-office-dev|dev first/i;
 
 /**
  * Whether the dev box steps differ between two copies of deploy/DEPLOY.md (null for a copy that does not

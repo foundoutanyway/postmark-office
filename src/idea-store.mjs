@@ -22,7 +22,9 @@
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { officeWrite, officeRead, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { penFor, insertAct, PenUnreachableError } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.ideas); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { rungWords } from "./post-words.mjs";
 import { apiUrl } from "./public-base.mjs";

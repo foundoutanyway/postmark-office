@@ -38,6 +38,8 @@ for u in $pg $office; do
 done
 sleep 5
 for u in $pg $office; do systemctl is-active --quiet "$u" || { say "FAILED: $u is not active after the restart"; exit 1; }; done
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 http://127.0.0.1/api/ || echo 000)
+# Through nginx on this box over https, the road visitors take: plain http://127.0.0.1/ is answered with a 301 to https,
+# which read as a failure on the first real restart (2026-12-03, STAR-253/d).
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --resolve postmark.town:443:127.0.0.1 https://postmark.town/api/ || echo 000)
 [ "$code" = 200 ] || { say "FAILED: /api/ answered $code after the restart"; exit 1; }
 say "done: ${pg:+$pg }${office:+$office} restarted; /api/ answers 200"

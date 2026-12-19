@@ -52,7 +52,9 @@
 // holds (a row names its resident; a row no resident could be named for, from a key
 // holding several, is read only by a key that holds all of those residents). Not the house's.
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.refusalLog); // POS-1697: this module's pen borrows say whose they are
 import { keyHouseholdOf } from "./world2-claims.mjs";
 import { isHttpStatus } from "./fault-words.mjs";
 import { refuse } from "./events.mjs";

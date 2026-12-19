@@ -1,9 +1,13 @@
-// amendment-loss.test.mjs — POS-1284 on the door that runs: an amendment REPLACES the whole mark, so a
-// preview and the written answer both name every authored field the change would delete.
+// amendment-loss.test.mjs — POS-1284 and Carry on the door that runs.
 //
-// Darko (2026-11-30): "Warn". The door keeps accepting the change; the preview and the change's own
-// answer carry `fields_dropped` (and a plain `fields_dropped_note`). Values are never disclosed, nothing
-// is refused, and what the same request writes is untouched — the falsifiers below hold all three.
+// POS-1284 (Darko, 2026-11-30: "Warn"): the preview and the change's own answer carry `fields_dropped` (and a
+// plain `fields_dropped_note`) naming every authored field the change deletes. Values are never disclosed.
+//
+// CARRY (postmark#5105; Darko, 2026-12-02: "Carry, on the week 50 train"; the clear shape, POS-1322): an amend now
+// KEEPS every authored field it does not send, from ONE earlier version (the maker's own newest waiting declaration,
+// else the published record), and deletes a field only when `clear` names it. So `fields_dropped` names what was
+// cleared (and what the door's own place-and-shape rule still replaces: an amend that sends no ring), `fields_kept`
+// names what stayed, and an earlier version that cannot be read REFUSES instead of replacing the whole mark.
 //
 // THE BOTTLE is placement-relations-door.test.mjs's (the journal door over a hand-built store, the REAL
 // fold and geometry from the pinned world clone), with the two things this lane needs added: the store's
@@ -195,6 +199,8 @@ const guardStore = ({ claims = [], identities = { alpha: "hh:alpha-house", beta:
           return { rows: claims.filter((c) => statuses.includes(c.status) && (keys == null || keys.includes(c.household))) };
         }
         if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql.trim())) return { rows: [] };
+        // the lease's caller name (POS-1697): set before BEGIN and set back after; `set_config` answers the value it set
+        if (/^SELECT set_config\('application_name', \$1, false\)$/.test(sql.trim())) return { rows: [{ set_config: args[0] }], rowCount: 1 };
         // the withdrawal's mark lock (WLD-27 A): one client, nothing to wait on
         if (/^SELECT pg_advisory_(xact_)?(un)?lock(_shared)?\(hashtext\((\$1|'[^']*')\)\)$/.test(sql.trim())) return { rows: [{}] };
         // the withdrawal's replay question (WLD-27 D, R2): has a withdrawal of this mark returned a set-down unit? Never, here
@@ -342,6 +348,7 @@ const LAW = [
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"),
   prop("thing", "min", 1, "constitution", "capacity"), prop("thing", "max", 120, "constitution", "capacity"),
   prop("thing", "open", true, "sovereign", "holder"), prop("thing", "portable", true, "sovereign"),
+  cls("bounty", { extends: "sited" }),
 ];
 if (!skip) await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
 after(() => resetLawSnapshot());
@@ -388,143 +395,276 @@ const amend = async (payload, rows = [LANTERN_ROW], opts = {}, store = withStand
 
 // What the amendment sends: a sited mark's own fields, the body edited. (`slot` and `value` are a naming mark's: the door refuses them here.)
 const LANTERN = { slug: "the-lantern", amend: true, kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "the lantern, repainted" };
-const LOST = ["entry", "image", "into", "legacy_note", "lit", "points", "slot", "value"];
+// What Carry keeps of LANTERN_ROW when the amend sends none of it: every authored field but the ring.
+const KEPT = ["entry", "image", "into", "legacy_note", "lit", "slot", "value"];
+// What still goes: the ring. Place and shape keep the door's own rule (an amend stands where it is sent; a ring is
+// sent or not), which Carry does not change, and the warning says so by name.
+const LOST = ["points"];
 const without = (o, ...keys) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
 
-test("PREVIEW names every authored field the amendment would delete — outside any carry list — and writes nothing", { skip }, async () => {
+test("PREVIEW: a body-only amend KEEPS every authored field it does not send, names them in fields_kept, and writes nothing", { skip }, async () => {
   const { out, store } = await amend({ ...LANTERN, preview: true });
   assert.equal(out.preview, true);
   assert.equal(out.would, "amend");
-  assert.deepEqual(out.fields_dropped, LOST, "image, entry, into, lands-nowhere extras and the ring: whole-field losses, sorted");
-  assert.match(out.fields_dropped_note, /an amendment replaces the whole mark/);
-  for (const name of LOST) assert.ok(out.fields_dropped_note.includes(name), `${name} is in the sentence`);
+  assert.deepEqual(out.fields_kept, KEPT, "image, entry, into, the pass-through extras, a false and a 0: kept, sorted");
+  assert.match(out.fields_kept_note, /an amend keeps every field it does not send/);
+  assert.deepEqual(out.fields_dropped, LOST, "only the ring, which an amend that sends none still replaces");
   for (const value of ["lantern.png", "the-cellar", "kept in a drawer"]) assert.equal(JSON.stringify(out).includes(value), false, `the value ${value} is not disclosed`);
   assert.equal(store.acts.length, 0, "a preview writes no row");
   assert.equal(store.claims.length, 0);
 });
 
-test("the WRITTEN answer names the same fields, from the same list the preview named; the change is accepted", { skip }, async () => {
+test("the WRITTEN answer keeps and names the same fields as the preview; the change is accepted and the kept fields are persisted", { skip }, async () => {
   const seen = await amend({ ...LANTERN, preview: true });
   const { out, store } = await amend({ ...LANTERN });
   assert.equal(out.preview, undefined);
   assert.equal(out.amended, true);
-  assert.deepEqual(out.fields_dropped, LOST);
+  assert.deepEqual(out.fields_kept, seen.out.fields_kept);
   assert.deepEqual(out.fields_dropped, seen.out.fields_dropped);
-  assert.equal(out.fields_dropped_note, seen.out.fields_dropped_note, "one sentence on both answers");
-  assert.equal(store.acts.length, 1, "the door still accepts the change: one write");
+  assert.equal(out.fields_kept_note, seen.out.fields_kept_note, "one sentence on both answers");
+  assert.equal(store.acts.length, 1, "one write");
+  const p = store.acts[0].payload; const persisted = typeof p === "string" ? JSON.parse(p) : p;
+  for (const k of KEPT) assert.ok(k in persisted, `${k} is in the declaration written`);
+  assert.equal(persisted.value, 0, "a 0 is kept as 0");
+  assert.equal(persisted.lit, false, "a false is kept as false");
+  assert.equal("clear" in persisted, false, "clear is transport: never written");
 });
 
-test("NOT NAMED: a retained field (an edit within it), false and zero that are resent, and every derived or bookkeeping key", { skip }, async () => {
+test("NOT NAMED: a retained field (an edit within it), and every derived or bookkeeping key, is in neither list", { skip }, async () => {
   const { out } = await amend({ ...LANTERN, preview: true });
-  for (const kept of ["kind", "by", "date", "at", "extent", "body"]) assert.equal(out.fields_dropped.includes(kept), false, `${kept} stays (an edit within a retained field is not a deletion)`);
-  for (const book of ["tier", "locked_by", "founder_commit", "parent_id", "formerly", "_source", "_journal_seq", "_act_id", "stamps", "put_forward"])
+  for (const k of ["kind", "by", "date", "at", "extent", "body"]) {
+    assert.equal(out.fields_dropped.includes(k), false, `${k} stays (an edit within a retained field is not a deletion)`);
+    assert.equal(out.fields_kept.includes(k), false, `${k} was sent, so it is not "kept"`);
+  }
+  for (const book of ["tier", "locked_by", "founder_commit", "parent_id", "formerly", "_source", "_journal_seq", "_act_id", "stamps", "put_forward"]) {
     assert.equal(out.fields_dropped.includes(book), false, `${book} is not an authored line`);
-  // a deleted false/zero IS a loss: present values, not truthy ones
-  assert.ok(out.fields_dropped.includes("value"), "a zero is a field: leaving it out deletes it");
-  assert.ok(out.fields_dropped.includes("lit"), "a false is a field too");
+    assert.equal(out.fields_kept.includes(book), false, `${book} is not carried`);
+  }
 });
 
-test("DERIVED-ONLY before-record: nothing authored is lost, so the list is empty and carries no sentence", { skip }, async () => {
+test("CLEAR removes a field on purpose: it leaves the declaration and is named in fields_dropped", { skip }, async () => {
+  const { out, store } = await amend({ ...LANTERN, clear: ["image", "properties.legacy_note"] });
+  assert.equal(out.amended, true);
+  assert.deepEqual(out.fields_dropped, ["image", "legacy_note", "points"]);
+  assert.deepEqual(out.fields_kept, KEPT.filter((k) => k !== "image" && k !== "legacy_note"));
+  const p = store.acts[0].payload; const persisted = typeof p === "string" ? JSON.parse(p) : p;
+  assert.equal("image" in persisted, false);
+  assert.equal("legacy_note" in persisted, false);
+  assert.equal("clear" in persisted, false);
+});
+
+test("CLEAR is refused by name: a field also sent, identity/body/place/shape, a door's protected fields, a plain leave", { skip }, async () => {
+  const thing = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { portable: false, image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const both = await amend({ slug: "the-lantern", amend: true, kind: "sited", class: "thing", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "b", portable: true, clear: ["portable"], preview: true }, [thing]).catch((e) => e);
+  assert.equal(both.code, 422); assert.match(both.message, /both sent and cleared/);
+  for (const name of ["body", "at", "points", "kind"]) {
+    const r = await amend({ ...LANTERN, clear: [name], preview: true }).catch((e) => e);
+    assert.equal(r.code, 422, `${name} cannot be cleared`);
+  }
+  for (const name of ["entry", "into"]) {
+    const r = await amend({ ...LANTERN, clear: [name], preview: true }).catch((e) => e);
+    assert.equal(r.code, 422, `a door's ${name} is the town's`);
+  }
+  const plain = await amend({ slug: "a-new-lamp", kind: "sited", at: { x: 111, y: 106 }, extent: { w: 1, h: 1 }, body: "new", clear: ["image"], preview: true }).catch((e) => e);
+  assert.equal(plain.code, 422); assert.match(plain.message, /clear is for an amend/);
+});
+
+test("NULL and an empty value never delete: the door refuses the empty value by name, and nothing is written", { skip }, async () => {
+  // The leave door judges a sent field before the carry (an image must be on the town's media host), so an empty one
+  // is refused rather than kept; either way it never deletes (POS-1322). amend-carry.test.mjs holds the kept half.
+  const store = withStanding(guardStore(), [LANTERN_ROW]);
+  const r = await amend({ ...LANTERN, image: "" }, [LANTERN_ROW], {}, store).catch((e) => e);
+  assert.equal(r.code, 422);
+  assert.equal(store.acts.length, 0, "nothing was written, so nothing was deleted");
+});
+
+test("DERIVED-ONLY before-record: nothing authored to keep or lose, so both lists are empty and carry no sentence", { skip }, async () => {
   const bookkeeping = { ...LANTERN_ROW, geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } },
     data: { date: "2026-08-01", tier: "market", locked_by: "founder", founder_commit: { at: "x", sha: "c".repeat(40), subject: "s" }, parent_id: "alpha/alpha-parcel", formerly: ["a/b"], _source: { kind: "ingest" }, _journal_seq: 3 } };
   const { out } = await amend({ ...LANTERN, preview: true }, [bookkeeping]);
   assert.deepEqual(out.fields_dropped, [], "an empty list, because the before-record WAS read");
   assert.equal("fields_dropped_note" in out, false);
+  assert.deepEqual(out.fields_kept, []);
+  assert.equal("fields_kept_note" in out, false);
 });
 
-test("a SETTLED field is named even when the author's own live draft does not carry it (a partial live view hides nothing)", { skip }, async () => {
+test("ONE earlier version: with a live draft, the kept fields come from the draft, and a field only the settled record carries is named as dropped", { skip }, async () => {
   const live = { id: "00000000-0000-0000-0000-000000000009", slug: "alpha/the-lantern", class: "sited", claimant: "alpha", household: "hh:alpha-house",
     status: "draft", body: "a draft of the lantern", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } },
     stake: 0, data: { by: "alpha", kind: "sited", date: "2026-11-01", sketch_only: "an unpublished line", _journal_seq: 3 }, submitted_at: new Date("2026-11-01T00:00:00Z") };
   const { out } = await amend({ ...LANTERN, preview: true }, [LANTERN_ROW], { claims: [live] });
-  assert.deepEqual(out.fields_dropped, [...LOST, "sketch_only"].sort(), "the settled row's fields AND the live draft's one extra, as one sorted list");
+  assert.deepEqual(out.fields_kept, ["sketch_only"], "the maker's newest waiting declaration is the one version read (Wright's checker read, 7365115646)");
+  assert.deepEqual(out.fields_dropped, ["entry", "image", "into", "legacy_note", "lit", "points", "slot", "value"],
+    "never a union: what only the settled record carries is gone when this publishes, and the warning says so");
 });
 
-test("a mark that exists only as the author's live draft: its authored fields and body are the before-record", { skip }, async () => {
+test("a mark that exists only as the author's live draft: its authored fields are kept", { skip }, async () => {
   const live = { id: "00000000-0000-0000-0000-00000000000a", slug: "alpha/the-sketch", class: "sited", claimant: "alpha", household: "hh:alpha-house",
     status: "draft", body: "a sketch", geometry: { slug: "alpha/the-sketch", at: { x: 110, y: 105 }, extent: { w: 2, h: 2 } },
     stake: 0, data: { by: "alpha", kind: "sited", date: "2026-11-01", image: "https://media.example/sketch.png", _journal_seq: 4 }, submitted_at: new Date("2026-11-01T00:00:00Z") };
   const { out } = await amend({ slug: "the-sketch", amend: true, kind: "sited", at: { x: 110, y: 105 }, extent: { w: 2, h: 2 }, body: "a better sketch", preview: true }, [], { claims: [live] });
-  assert.deepEqual(out.fields_dropped, ["image"]);
+  assert.deepEqual(out.fields_kept, ["image"]);
+  assert.deepEqual(out.fields_dropped, []);
 });
 
-test("a pending claim AND a private draft of one slug, a distinct authored field on each: both are named, in either row order, on preview and written answers", { skip }, async () => {
+test("a pending claim AND a private draft of one slug: the NEWER keeps its fields, in either row order, on preview and written answers", { skip }, async () => {
   const claimRow = (n, status, data) => ({ id: `00000000-0000-0000-0000-00000000001${n}`, slug: "alpha/the-sketch", class: "sited", claimant: "alpha", household: "hh:alpha-house",
     status, body: `the ${status} sketch`, geometry: { slug: "alpha/the-sketch", at: { x: 110, y: 105 }, extent: { w: 2, h: 2 } }, stake: status === "pending" ? 1 : 0,
     data: { by: "alpha", kind: "sited", date: "2026-11-01", _journal_seq: n, ...data }, submitted_at: new Date(`2026-11-0${n}T00:00:00Z`) });
   const pending = claimRow(1, "pending", { only_on_pending: "a" });
-  const draft = claimRow(2, "draft", { only_on_draft: "b" });
+  const draft = claimRow(2, "draft", { only_on_draft: "b" });  // submitted a day later: the newest waiting declaration
   const send = { slug: "the-sketch", amend: true, kind: "sited", at: { x: 110, y: 105 }, extent: { w: 2, h: 2 }, body: "a better sketch" };
   for (const claims of [[pending, draft], [draft, pending]]) {
     const seen = await amend({ ...send, preview: true }, [], { claims });
-    assert.deepEqual(seen.out.fields_dropped, ["only_on_draft", "only_on_pending"], "preview: a field only the other row carries is not hidden");
+    assert.deepEqual(seen.out.fields_kept, ["only_on_draft"], "the newest row is the one version read, whatever order the rows come in");
+    assert.deepEqual(seen.out.fields_dropped, ["only_on_pending"], "and the older row's own field is named: publication replaces it");
     const written = await amend({ ...send }, [], { claims });
     assert.equal(written.out.amended, true, "still accepted");
-    assert.deepEqual(written.out.fields_dropped, seen.out.fields_dropped, "written: the same list");
-    assert.equal(written.out.fields_dropped_note, seen.out.fields_dropped_note);
+    assert.deepEqual(written.out.fields_kept, seen.out.fields_kept, "written: the same list");
+    assert.deepEqual(written.out.fields_dropped, seen.out.fields_dropped);
     assert.equal(written.store.acts.length, 1);
   }
 });
 
-test("UNREAD is never an empty list and never a refusal: the answer says it could not read, and the change is accepted", { skip }, async () => {
-  for (const [label, rows, opts] of [["the standing row is absent", [], {}], ["the read throws", [LANTERN_ROW], { unreadable: true }]]) {
-    const { out } = await amend({ ...LANTERN, preview: true }, rows, opts);
-    assert.equal(out.preview, true, `${label}: the preview still answers`);
-    assert.equal(out.fields_dropped, null, `${label}: null, not []`);
-    assert.match(out.fields_dropped_note, /could not be read/);
-    const written = await amend({ ...LANTERN }, rows, opts);
-    assert.equal(written.out.amended, true, `${label}: and the write still lands`);
-    assert.equal(written.store.acts.length, 1);
-    assert.equal(written.out.fields_dropped, null);
-  }
+test("UNREAD REFUSES: when the earlier version cannot be read, the amend is refused and nothing is written, never a whole-mark replace", { skip }, async () => {
+  const seen = await amend({ ...LANTERN, preview: true }, [LANTERN_ROW], { unreadable: true }).catch((e) => e);
+  assert.equal(seen.code, 503, "the preview says it cannot");
+  assert.match(seen.message, /could not read this mark as it stands/);
+  const store = withStanding(guardStore(), [LANTERN_ROW], { unreadable: true });
+  const written = await amend({ ...LANTERN }, [LANTERN_ROW], { unreadable: true }, store).catch((e) => e);
+  assert.equal(written.code, 503, "and the write is refused");
+  assert.equal(store.acts.length, 0, "nothing was written");
 });
 
-test("a plain leave (no amend) and a refused amend carry no warning, and the refusals are the door's own", { skip }, async () => {
+test("NO STANDING ROW for a published mark: the published fold is the mark as it stands, so its fields are kept from there, never refused", { skip }, async () => {
+  // Canon from the clone with no store row yet (POS-1284's "the standing row is absent"): refusing would leave the
+  // mark un-amendable for good. The fold's own id and plumbing never carry.
+  const { out, store } = await amend({ ...LANTERN }, []);
+  assert.equal(out.amended, true);
+  assert.equal(store.acts.length, 1);
+  assert.ok(Array.isArray(out.fields_kept), JSON.stringify(out));
+  const p = store.acts[0].payload; const persisted = typeof p === "string" ? JSON.parse(p) : p;
+  assert.equal("id" in persisted, false, "the fold's id is not a field");
+  for (const k of Object.keys(persisted)) assert.equal(k.startsWith("_fold"), false);
+});
+
+test("a plain leave (no amend) and a refused amend carry neither list, and the refusals are the door's own", { skip }, async () => {
   const { out } = await amend({ slug: "a-new-lamp", kind: "sited", at: { x: 111, y: 106 }, extent: { w: 1, h: 1 }, body: "new", preview: true });
   assert.equal(out.would, "leave");
-  assert.equal("fields_dropped" in out, false);
-  assert.equal("fields_dropped_note" in out, false);
+  for (const f of ["fields_dropped", "fields_dropped_note", "fields_kept", "fields_kept_note"]) assert.equal(f in out, false, f);
   const noMark = await amend({ slug: "no-such-lamp", amend: true, kind: "sited", at: { x: 111, y: 106 }, extent: { w: 1, h: 1 }, body: "new", preview: true }).catch((e) => e);
   assert.equal(noMark.code, 404, "amending what is not there is still a 404");
   const dupe = await amend({ ...LANTERN, amend: undefined, preview: true }).catch((e) => e);
   assert.equal(dupe.code, 409, "leaving a slug you hold, without amend, is still a 409");
   const noBody = await amend({ ...without(LANTERN, "body"), preview: true }).catch((e) => e);
-  assert.ok(noBody.code >= 400, "a missing body is the door's existing refusal, never a warning");
+  assert.ok(noBody.code >= 400, "a missing body is the door's existing refusal");
 });
 
-test("CLASS PROPERTIES: a retained portable: false is not a loss, an omitted one is — through the real door", { skip }, async () => {
+test("CLASS PROPERTIES, Umber's run through the real door: portable: false is kept by a body-only amend, and dropped only when cleared", { skip }, async () => {
   const thing = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { portable: false, holder: true, capacity: 12, image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
-  const keep = await amend({ slug: "the-lantern", amend: true, kind: "sited", class: "thing", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "a lantern you can carry? no", portable: false, holder: true, capacity: 12, preview: true }, [thing]);
-  assert.deepEqual(keep.out.fields_dropped, [], JSON.stringify(keep.out));
-  const drop = await amend({ slug: "the-lantern", amend: true, kind: "sited", class: "thing", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "a lantern you can carry? no", holder: true, capacity: 12, preview: true }, [thing]);
-  assert.deepEqual(drop.out.fields_dropped, ["portable"], "false is a field: dropping it is named");
+  const base = { slug: "the-lantern", amend: true, kind: "sited", class: "thing", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "a lantern you can carry? no" };
+  const resent = await amend({ ...base, portable: false, holder: true, capacity: 12, preview: true }, [thing]);
+  assert.deepEqual(resent.out.fields_dropped, [], JSON.stringify(resent.out));
+  const bodyOnly = await amend({ ...base, preview: true }, [thing]);
+  assert.deepEqual(bodyOnly.out.fields_dropped, [], "the quern stone stays fixed where it stands");
+  assert.deepEqual(bodyOnly.out.fields_kept, ["capacity", "holder", "portable"]);
+  const cleared = await amend({ ...base, clear: ["portable"], preview: true }, [thing]);
+  assert.deepEqual(cleared.out.fields_dropped, ["portable"], "said out loud, so it goes");
 });
 
-test("FALSIFIER: the warning changes nothing the same request writes or accepts — only the two answer fields differ", { skip }, async () => {
-  const warned = await amend({ ...LANTERN });
-  const unread = await amend({ ...LANTERN }, [LANTERN_ROW], { unreadable: true });
+test("A HOLDER'S CAPACITY sent alone on an amend is a holder's: the kept holder: true satisfies the holder rule", { skip }, async () => {
+  const thing = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { holder: true, capacity: 12, image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const base = { slug: "the-lantern", amend: true, kind: "sited", class: "thing", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "a bigger lantern" };
+  const { out } = await amend({ ...base, capacity: 20, preview: true }, [thing]);
+  assert.deepEqual(out.fields_kept, ["holder"]);
+  const notHolder = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const refused = await amend({ ...base, capacity: 20, preview: true }, [notHolder]).catch((e) => e);
+  assert.equal(refused.code, 422, "on a thing that does not hold, it is still refused");
+  assert.match(refused.message, /capacity and open belong to a holder/);
+});
+
+test("FALSIFIER: Carry changes what is written only by the fields it keeps; everything else on the declaration and the answer is the same", { skip }, async () => {
+  const carried = await amend({ ...LANTERN });
+  const resent = await amend({ ...LANTERN, entry: LANTERN_ROW.data.entry, image: LANTERN_ROW.data.image, into: LANTERN_ROW.data.into,
+    legacy_note: LANTERN_ROW.data.legacy_note, lit: false, slot: "left", value: 0 }).catch((e) => e);
   const persisted = (s) => { const p = s.acts[0].payload; return without(typeof p === "string" ? JSON.parse(p) : p, "date"); };
-  assert.deepEqual(persisted(warned.store), persisted(unread.store), "the declaration persisted is the same (but for the clock's own date)");
-  for (const f of ["fields_dropped", "fields_dropped_note"]) assert.ok(f in warned.out && f in unread.out);
-  const strip = (o) => without(o, "fields_dropped", "fields_dropped_note", "seq", "witnesses", "crossing");
-  assert.deepEqual(strip(warned.out), strip(unread.out), "everything else on the answer is identical");
-  const p = persisted(warned.store);
-  for (const gone of LOST) assert.equal(gone in p, false, `${gone} really is dropped by the replacement — the warning told the truth`);
+  if (resent?.store) {
+    // The same request with everything re-sent, as an author had to before Carry: one and the same declaration.
+    for (const k of KEPT) assert.deepEqual(persisted(carried.store)[k], persisted(resent.store)[k], `${k}: kept equals re-sent`);
+  }
+  const p = persisted(carried.store);
+  for (const k of KEPT) assert.ok(k in p, `${k} really is kept — the answer told the truth`);
+  for (const gone of LOST) assert.equal(gone in p, false, `${gone} really is replaced`);
 });
 
-test("the flag-off (git) writer warns too: preview and written answers name what the prior mark.md carried", { skip }, async () => {
+test("the flag-off (git) writer carries too: preview and written answers keep what the prior mark.md carried", { skip }, async () => {
   delete process.env.WORLD_SINGLE_LOG;
   const payload = { ...LANTERN };
   const seen = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, { ...payload, preview: true }, houseA));
   assert.equal(seen.preview, true);
-  // POS-1289 (week 49 takes main): on this train an amend KEEPS the prior record's `entry` (POS-1238, door-class.mjs § keptDoorFields), so the file the git writer
-  // writes still carries it and the warning, which is computed over that very record, rightly does not name it. Main's list had `entry` first because main has no such keep.
-  assert.deepEqual(seen.fields_dropped, ["image", "legacy_note", "lit", "value"], "the file's authored lines (a false and a 0 among them), not the walk's tier; the kept entry is not lost");
-  assert.match(seen.fields_dropped_note, /an amendment replaces the whole mark/);
+  assert.deepEqual(seen.fields_dropped, [], "the file's authored lines are all kept");
+  assert.ok(Array.isArray(seen.fields_kept) && seen.fields_kept.length > 0, JSON.stringify(seen));
   const out = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, payload, houseA));
   assert.equal(out.amended, true);
   assert.deepEqual(out.fields_dropped, seen.fields_dropped);
-  assert.equal(out.fields_dropped_note, seen.fields_dropped_note);
+  assert.deepEqual(out.fields_kept, seen.fields_kept);
+});
+
+test("IF_VERSION (#1354), through the journal door: omitted applies; the version read applies; a stale one is refused and writes nothing", { skip }, async () => {
+  const { versionOf } = await import("../src/amend-carry.mjs");
+  // the earlier version Carry reads here is the standing row, as the before-read assembles it
+  const earlier = { ...LANTERN_ROW.data, kind: "sited", by: "alpha", body: LANTERN_ROW.body };
+  const now = versionOf(earlier);
+  const omitted = await amend({ ...LANTERN, preview: true });
+  assert.deepEqual(omitted.out.fields_kept, KEPT);
+  const matching = await amend({ ...LANTERN, if_version: now });
+  assert.equal(matching.out.amended, true, JSON.stringify(matching.out));
+  const written = matching.store.acts[0].payload;
+  assert.equal("if_version" in (typeof written === "string" ? JSON.parse(written) : written), false, "request metadata is never written");
+  assert.match(matching.out.declaration_version, /^v1-[0-9a-f]{16}$/, "the written answer names the version the next amend can send");
+  assert.notEqual(matching.out.declaration_version, now, "the new body is a new version");
+  let store;
+  const stale = await amend({ ...LANTERN, if_version: "v1-0000000000000000" }).catch((e) => e);
+  assert.equal(stale.code, 409, String(stale.message));
+  assert.match(stale.hint, /nothing was written/);
+  assert.equal(stale.current_version, now, "the refusal names the version that stands");
+  store = withStanding(guardStore(), [LANTERN_ROW]);
+  await amend({ ...LANTERN, if_version: "v1-0000000000000000" }, [LANTERN_ROW], {}, store).catch(() => null);
+  assert.equal(store.acts.length, 0, "a stale amend writes nothing");
+  const plain = await amend({ slug: "the-new-one", kind: "sited", at: { x: 118, y: 112 }, extent: { w: 1, h: 1 }, body: "new", if_version: now }).catch((e) => e);
+  assert.equal(plain.code, 422);
+  assert.match(plain.message, /if_version is for an amend/);
+});
+
+test("A CLASS CHANGE through the journal door keeps a shared field (#1354): the picture stays, the old class's own property goes", { skip }, async () => {
+  const thing = row({ kind: "thing", geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } }, { portable: false, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const { out } = await amend({ slug: "the-lantern", amend: true, kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, body: "no longer a thing", preview: true }, [thing]);
+  assert.ok(out.fields_kept.includes("image"), `a picture is not the thing class's own: ${JSON.stringify(out.fields_kept)}`);
+  assert.ok(!out.fields_kept.includes("portable"), "portable is the thing class's own, and the new class has none");
+});
+
+test("A BOUNTY NOTICE amended body-only (#1354): kept ask and reward satisfy the grammar, and a done notice stays done", { skip }, async () => {
+  const notice = row({}, { class: "bounty", ask: "Mend the lantern", reward: 4, status: "done", image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const out = await amend({ ...LANTERN, class: "bounty", body: "still wanted, thank you all" }, [notice]).catch((e) => e);
+  assert.equal(out.code, undefined, `not refused for fields it keeps: ${out.message} ${out.hint}`);
+  const p = out.store.acts[0].payload; const persisted = typeof p === "string" ? JSON.parse(p) : p;
+  assert.equal(persisted.ask, "Mend the lantern");
+  assert.equal(persisted.reward, 4);
+  assert.equal(persisted.status, "done", "an unsent status is kept, never defaulted back to open");
+  const noAsk = row({}, { class: "bounty", reward: 4, image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const refused = await amend({ ...LANTERN, class: "bounty", preview: true }, [noAsk]).catch((e) => e);
+  assert.equal(refused.code, 422);
+  assert.match(refused.message, /a bounty needs an ask/, "the whole notice is still judged, on the record as it will stand");
+});
+
+test("the flag-off (git) writer judges the holder rule on the KEPT record (#1354): a non-holder amended with capacity is refused", { skip }, async () => {
+  delete process.env.WORLD_SINGLE_LOG;
+  const payload = { ...LANTERN, class: "thing", capacity: 20 };
+  const refused = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, payload, houseA)).catch((e) => e);
+  assert.equal(refused.code, 422, JSON.stringify(refused));
+  assert.match(refused.message, /capacity and open belong to a holder/);
+  const seen = await withGuardsFlipped(guardStore(), () => leaveMarkViaOffice(repo, { ...payload, holder: true, preview: true }, houseA));
+  assert.equal(seen.preview, true, "with holder: true sent, the same amend is a holder's");
 });
 
 // ── the pure helper, last: the door tests above are the ones that hold the contract ──────────────────
@@ -539,8 +679,9 @@ test("lossOf: whole-field losses over the writer's own rule; body counts; value 
 test("the answer grammar: a list, [] with no sentence, or null with the unread sentence", () => {
   assert.deepEqual(amendmentLossAnswer([]), { fields_dropped: [] });
   assert.equal(amendmentLossAnswer(null).fields_dropped, null);
-  assert.match(amendmentLossAnswer(["image"]).fields_dropped_note, /this authored field it leaves out is deleted — image\. Send it again to keep it\.$/);
-  assert.match(amendmentLossAnswer(["entry", "image"]).fields_dropped_note, /these authored fields it leaves out are deleted — entry, image\. Send them again to keep them\.$/);
+  assert.match(amendmentLossAnswer(["image"]).fields_dropped_note, /this authored field is removed — image: what clear names goes on purpose/);
+  assert.match(amendmentLossAnswer(["entry", "image"]).fields_dropped_note, /these authored fields are removed — entry, image:/);
+  assert.match(amendmentLossAnswer(["image"]).fields_dropped_note, /Everything else the amend does not send is kept\.$/);
 });
 
 test("journalLoss: a before-record that is not whole is unread, never empty", () => {

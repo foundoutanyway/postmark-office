@@ -777,8 +777,11 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
   // The same WHERE `pgLiveMarks` asks (statuses, then the household's spellings) with the identity added; the
   // identity is also checked in JS, the way `pgLiveChildrenOf` keeps its predicate in one language.
   const liveRows = keys.length === 0 ? [] : (await client.query(
-    `SELECT slug, class, body, geometry, data FROM claims WHERE status = ANY($1) AND household = ANY($2) AND slug = $3`,
-    [statuses, keys, id])).rows.filter((r) => r.slug === id);
+    `SELECT slug, class, body, geometry, data, submitted_at FROM claims WHERE status = ANY($1) AND household = ANY($2) AND slug = $3 ORDER BY submitted_at DESC`,
+    [statuses, keys, id])).rows.filter((r) => r.slug === id)
+    // NEWEST FIRST, in JS too (postmark#5105, Carry): an amend keeps its fields from the maker's own NEWEST waiting
+    // declaration (amend-carry.mjs § earlierVersion), so the order is part of the answer, not the database's courtesy.
+    .sort((a, b) => (Date.parse(b.submitted_at ?? 0) || 0) - (Date.parse(a.submitted_at ?? 0) || 0));
   const s = settledRows[0] ?? null;
   // EVERY live row of the id, not the first: a pending claim and a private draft of one slug can coexist (an
   // unstaked amendment stays private while an earlier pending claim stands, world2-claims § the supersession), and

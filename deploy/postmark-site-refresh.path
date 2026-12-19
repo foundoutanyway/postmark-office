@@ -54,6 +54,33 @@ Description=Postmark site refresh, started when something on the box says "surve
 # watching, and the roll-call sees a failed unit. The service is startable again ten
 # seconds later, and the timer goes on as the floor: its starts never fail this way.
 # The remedy is then a hand's: remove the file or fix the drop-in, and restart this unit.
+#
+# ONLY WHERE SYSTEMD NAMES THE TRIGGER (systemd 252 or later). The script knows a start
+# was this unit's only from TRIGGER_UNIT, which systemd sets from 252. An older systemd
+# sets INVOCATION_ID alone, for this unit's start and the timer's alike, so there every
+# start is taken for the timer's: the stop above never runs, and a file left in the
+# directory would start quiet surveys back to back, for as long as nothing moved. So
+# installing this unit on an older systemd is refused at step 0 below. The production
+# box runs 255.
+#
+# INSTALL (by hand, never by a deploy; after an Office release carrying the pokes is
+# deployed and the Office restarted on it). Step 0 must print "ok: systemd N sets TRIGGER_UNIT";
+# on anything else, stop there and install nothing.
+#
+#   # 0. the precondition: systemd 252 or later
+#   systemctl --version | awk 'NR == 1 { v = $2 + 0 } END { if (v >= 252) print "ok: systemd " v " sets TRIGGER_UNIT"; else { print "STOP: systemd " (v ? v : "unknown") " does not set TRIGGER_UNIT, which needs 252 or later: do not install the path unit"; exit 1 } }'
+#   # 1. the directory, the units and the emitters' setting
+#   sudo install -d -o meepo -g meepo -m 0755 /srv/postmark-office/refresh-poke
+#   sudo install -m 0644 /srv/postmark-office/deploy/postmark-site-refresh.path /etc/systemd/system/postmark-site-refresh.path
+#   sudo install -D -m 0644 /srv/postmark-office/deploy/postmark-site-refresh.service-dropin-trigger.conf /etc/systemd/system/postmark-site-refresh.service.d/trigger.conf
+#   sudo install -D -m 0644 /srv/postmark-office/deploy/postmark-town-index.service-dropin-trigger.conf /etc/systemd/system/postmark-town-index.service.d/trigger.conf
+#   echo 'SITE_REFRESH_POKE_DIR=/srv/postmark-office/refresh-poke' | sudo tee -a /etc/postmark-office.env >/dev/null
+#   # 2. reload, restart the Office (it reads its env only at start), and start watching
+#   sudo systemctl daemon-reload
+#   sudo systemctl restart postmark-office
+#   sudo systemctl enable --now postmark-site-refresh.path
+#
+# The quickest off is `sudo systemctl stop postmark-site-refresh.path`; the timer goes on.
 
 [Path]
 DirectoryNotEmpty=/srv/postmark-office/refresh-poke

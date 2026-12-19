@@ -169,9 +169,12 @@
 #    act after a tick that built nothing, so the runs that build in a day never
 #    outnumber the ticks; lowering it is the founder's.
 #  * A TIMED START IS NEVER HELD, and a run by hand is not either: the gap is the
-#    trigger's alone. Which is which comes from systemd ($TRIGGER_UNIT, since
-#    252); where it does not say, a start under systemd with a poke present is
-#    taken for the trigger's.
+#    trigger's alone. Which is which comes from systemd's $TRIGGER_UNIT alone
+#    (since 252): a start that names no path unit is the timer's or a hand's.
+#    An older systemd names no trigger, so there the path unit's start could not
+#    be told from the timer's, and a stray file would start quiet surveys back
+#    to back. So systemd 252 or later is a precondition of installing the path
+#    unit, checked in its INSTALL step 0 (deploy/postmark-site-refresh.path).
 #  * A START THAT STANDS DOWN BEHIND THE LOCK REMOVES THE POKES TOO, or the path
 #    unit would start it again at once, for as long as the other run lasted.
 #
@@ -518,16 +521,13 @@ take_pokes() {
   done
   return 0
 }
-# Was this start the path unit's? systemd says so since 252 (TRIGGER_UNIT). Where it does not, a start under systemd (INVOCATION_ID)
-# with a poke present is taken for one; a run by hand never is.
+# Was this start the path unit's? systemd's TRIGGER_UNIT (since 252) alone says so. A start that names no .path trigger is the timer's
+# or a hand's, whatever else its environment holds: INVOCATION_ID alone is never taken for the path unit's, because under an older
+# systemd the timer's start looks exactly the same. So the path unit is installed only where systemd sets TRIGGER_UNIT (the path unit's
+# INSTALL step 0 checks it), and the stop below (§ A PATH START THAT COULD NEVER REST FAILS) then covers every start it makes.
 by_trigger() {
   [ -n "$POKE_DIR" ] || return 1
-  case "${TRIGGER_UNIT:-}" in *.path) return 0;; *.timer) return 1;; esac
-  [ -n "${INVOCATION_ID:-}" ] || return 1
-  local f
-  for f in "$POKE_DIR"/*; do
-    if [ -e "$f" ] || [ -L "$f" ]; then return 0; fi
-  done
+  case "${TRIGGER_UNIT:-}" in *.path) return 0;; esac
   return 1
 }
 
@@ -575,8 +575,8 @@ trap on_term TERM
 # work this tick declined to do is not lost, only deferred to the pass that can
 # actually see the newer state.
 # ── A PATH START THAT COULD NEVER REST FAILS (POS-1522, slice 1e, the review's M2) ─────────────────────────────────────
-# A start the path unit made (systemd's TRIGGER_UNIT ends in .path; that alone, never the INVOCATION_ID fallback, so a timer
-# start can never be taken for one) exits 1 before the lock and before any fetch when it could only loop: no poke directory
+# A start the path unit made (systemd's TRIGGER_UNIT ends in .path; that alone, so a timer start can never be taken for one,
+# and the path unit is installed only where systemd sets it) exits 1 before the lock and before any fetch when it could only loop: no poke directory
 # here (the drop-in missing, or naming nothing that exists), or pokes still there once taken (one that cannot be removed, or a
 # refused directory). A survey takes seconds, so quiet starts never reach a start limit; quick failing ones do, and the path
 # unit then fails where the roll-call sees it. The timer's start never comes here, so a stuck file never stops the floor.

@@ -69,7 +69,9 @@
 //   the stamp ledger, letters, the town index        already in the key: they are the town's git and the index version.
 
 import { createHash } from "node:crypto";
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.bakedStoreAsOf); // POS-1697: this module's pen borrows say whose they are
 
 /** The act classes whose acts are everything the site bakes about them. Sorted, because the token is made in this order. */
 export const BAKED_ACT_CLASSES = Object.freeze(["event", "idea", "quest", "stance"]);

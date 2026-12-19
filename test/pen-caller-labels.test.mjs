@@ -469,7 +469,7 @@ test("3 · the catalog: short lowercase ASCII tokens, `unnamed` for anything els
 
 // Each borrower, by its path from the repository root, and the one name it borrows as.
 const BOUND = {
-  "src/act-nonce.mjs": "actNonce", "src/ballots-store.mjs": "ballots", "src/creature-tick.mjs": "creatureTick", "src/creatures.mjs": "creatures",
+  "src/act-nonce.mjs": "actNonce", "src/baked-store-as-of.mjs": "bakedStoreAsOf", "src/ballots-store.mjs": "ballots", "src/creature-tick.mjs": "creatureTick", "src/creatures.mjs": "creatures",
   "src/durable-keep.mjs": "durableKeep", "src/earpiece-store.mjs": "earpiece", "src/encounter-verbs.mjs": "encounter", "src/event-pins.mjs": "eventPins",
   "src/event-sparks.mjs": "eventSparks", "src/events-store.mjs": "events", "src/fund-holder.mjs": "fundHolder", "src/household-activity.mjs": "householdActivity",
   "src/household-posts.mjs": "householdPosts", "src/household-stakes.mjs": "householdStakes", "src/idea-store.mjs": "ideas", "src/invite-hold-store.mjs": "inviteHold",

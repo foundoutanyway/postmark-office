@@ -2,6 +2,7 @@
 # world2-refresh-clone.sh — put a repo checkout at origin's tip, cheaply.
 #
 #   world2-refresh-clone.sh world|town|world-blessed
+#   world2-refresh-clone.sh world-blessed --sha-only   (the blessed commit; no checkout touched)
 #
 # `world-blessed` (POS-270, 2026-09-27) puts the world checkout at the NEWEST
 # BLESSING instead of main: the highest-numbered `settlement/S<n>` tag on
@@ -29,7 +30,8 @@
 # with 11 GB free. The poll would have filled the box inside a week if the
 # discard ever missed once.
 #
-# So the checkout PERSISTS and is re-derived from origin on every run:
+# So the checkout PERSISTS and is re-derived from origin on every run that
+# reads it (a `--sha-only` call, below, reads nothing and leaves it alone):
 # fetch --depth 1 (world-blessed: whole history, POS-635 below), hard reset to
 # FETCH_HEAD, clean -fdx. What the stateless
 # contract is protecting — that no run can inherit state from the last one, and
@@ -84,13 +86,32 @@ case "${1:-}" in
     # leaves one number per tag. No tag at all is a refusal, not a fall back to
     # main — a blessed read that is secretly main is the thing this mode exists
     # to prevent.
-    N="$(git ls-remote --tags "$URL" 'refs/tags/settlement/S*' 2>/dev/null \
+    TAGS="$(git ls-remote --tags "$URL" 'refs/tags/settlement/S*' 2>/dev/null)"
+    N="$(printf '%s\n' "$TAGS" \
       | sed -n 's#^[0-9a-f]*[[:space:]]*refs/tags/settlement/S\([0-9][0-9]*\)\(^{}\)\{0,1\}$#\1#p' \
       | sort -un | tail -n1)"
     if [ -z "$N" ]; then echo "no settlement/S<n> tag on $URL — nothing is blessed" >&2; exit 2; fi
     BRANCH="settlement/S$N" ;;   # a tag NAME: clone --branch and fetch both take it, and reset peels it
   *) echo "usage: world2-refresh-clone.sh world|town|world-blessed" >&2; exit 2 ;;
 esac
+
+# ── --sha-only: WHICH COMMIT IS BLESSED, AND NO CHECKOUT (POS-1522) ─────────
+# The law pen asks this first (deploy/world2-ingest.sh § THE UNCHANGED LAW IS
+# LEFT ALONE): when the store already holds the newest settlement's law there
+# is no reason to fetch, reset and clean a checkout that nothing will read.
+# The answer is the ls-remote above and nothing more: the tag's PEELED line
+# (`^{}`, the commit an annotated tag blesses) when origin prints one, else the
+# tag's own line (a lightweight tag is its commit). That is the commit the
+# fetch and reset below would land on, because reset peels FETCH_HEAD the same
+# way. world-blessed only: the other two read a branch tip.
+if [ "${2:-}" = --sha-only ]; then
+  [ "$1" = world-blessed ] || { echo "usage: world2-refresh-clone.sh world-blessed --sha-only" >&2; exit 2; }
+  SHA="$(printf '%s\n' "$TAGS" | sed -n "s#^\([0-9a-f]\{40\}\)[[:space:]]*refs/tags/settlement/S${N}\^{}\$#\1#p" | head -n1)"
+  [ -n "$SHA" ] || SHA="$(printf '%s\n' "$TAGS" | sed -n "s#^\([0-9a-f]\{40\}\)[[:space:]]*refs/tags/settlement/S${N}\$#\1#p" | head -n1)"
+  [ "${#SHA}" -eq 40 ] || { echo "origin's settlement/S$N names no commit this script can read" >&2; exit 2; }
+  echo "$SHA"
+  exit 0
+fi
 
 DIR="$WORLD2_LAB/ingest-clones/$1"
 mkdir -p "$(dirname "$DIR")"

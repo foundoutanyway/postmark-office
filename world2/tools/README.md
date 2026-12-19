@@ -68,7 +68,15 @@ INSERT — so the grant and the code say one thing.
 Both ingesters take a checkout **as an argument** and treat it as read-only. They
 do not create, fetch, rebase, clean, or write one, and the only git either runs is
 `rev-parse HEAD` to check the caller's `--sha`. There is no state between runs:
-every run is a full re-derivation of one sha.
+every run that writes is a full re-derivation of one sha.
+
+The law pen can be handed one thing more, and only by a caller that asks:
+`--seal <file>`. It then asks the store first whether it already holds exactly
+the rows this pen last wrote for this sha, with the pin on it, and if so derives
+and writes nothing (`law-ingest.mjs` § THE SEAL; `unchanged-seal.mjs` says why
+that is exact and what a seal must never do). The seal is the caller's file, as
+the checkout is, and never an input to a derivation. The law unit passes it
+(`deploy/world2-ingest.sh`); a hand run without the flag rewrites, as below.
 
 This is gold §2's ruling, and its point is negative — it makes the month's whole
 clone-pathology class (wedged rebases, ownership poisonings, stash and upstream

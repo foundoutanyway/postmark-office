@@ -1250,7 +1250,10 @@ export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfter
   if (age > staleAfterMs) {
     return { verdict: "STALE", reason: `the law pen last wrote ${humanDuration(age)} ago (${st.at}; stale after ${humanDuration(staleAfterMs)}) — the store's law stops advancing and nothing says so`, detail };
   }
-  if (st.status === "ok") return { verdict: "OK", reason: `ingested the law at ${String(st.law?.sha ?? "?").slice(0, 9)} (${st.at})`, detail };
+  // An `ok` run that found the newest settlement's law already in the store wrote
+  // nothing (POS-1522; `law.unchanged`, deploy/world2-ingest.sh), and says so: `at`
+  // is still when the pen last ran and looked, which is what the 45 minutes measure.
+  if (st.status === "ok") return { verdict: "OK", reason: `${st.law?.unchanged === true ? "the store already holds the law at" : "ingested the law at"} ${String(st.law?.sha ?? "?").slice(0, 9)} (${st.at})`, detail };
   if (typeof st.refusal === "string" && st.refusal.trim()) {
     const [first, ...rest] = st.refusal.trim().split("\n");
     const marks = rest.filter((l) => l.startsWith("  ")).map((l) => l.trim());

@@ -2322,6 +2322,16 @@ test("§12 an ok run is OK", () => {
   assert.match(r.reason, /^ingested the law at aaaaaaaaa/);
 });
 
+test("§12 an ok run that found the law already in the store is OK, stays fresh on `at`, and never says ingested (POS-1522)", () => {
+  const unchanged = (at) => LAW_STATE({ at: new Date(at).toISOString(), law: { exit: 0, sha: "a".repeat(40), unchanged: true }, detail: "law: [law-ingest] UNCHANGED — the store already holds the law" });
+  const r = classifyLawPen({ raw: unchanged(T0 - 2 * MINUTE), nowMs: T0, staleAfterMs: CONFIG.lawPen.staleAfterMs });
+  assert.equal(r.verdict, "OK");
+  assert.match(r.reason, /^the store already holds the law at aaaaaaaaa/);
+  assert.doesNotMatch(r.reason, /ingested/, "a run that wrote nothing was reported as an ingest");
+  // the 45 minutes still measure when the pen last ran and looked: a pen that stops looking goes stale as before
+  assert.equal(classifyLawPen({ raw: unchanged(T0 - 46 * MINUTE), nowMs: T0, staleAfterMs: CONFIG.lawPen.staleAfterMs }).verdict, "STALE");
+});
+
 test("§12 a REFUSED law is DOWN, and the reason carries the refusal and the lint's sentence", () => {
   const r = classifyLawPen({ raw: LAW_STATE({ status: "law-failed", law: { exit: 1, sha: "b".repeat(40) }, refusal: LAW_REFUSAL }), nowMs: T0 });
   assert.equal(r.verdict, "DOWN");

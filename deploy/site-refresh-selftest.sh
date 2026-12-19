@@ -526,6 +526,14 @@ createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/json", ...(v ? { "x-postmark-town-index-as-of": v } : {}) });
     return res.end("[]");
   }
+  // POS-1522: the box door's baked-store read. A 404 while $SANDBOX/store-as-of is empty or absent (an office that has no such read), a 503 while store-503 exists.
+  if (req.url.startsWith("/box/baked-store-as-of")) {
+    if (existsSync(`${dir}/store-503`)) { res.writeHead(503); return res.end("{}"); }
+    const v = read("store-as-of");
+    if (!v) { res.writeHead(404); return res.end("{}"); }
+    res.writeHead(200, { "content-type": "application/json", "x-postmark-baked-store-as-of": v });
+    return res.end("{}");
+  }
   res.writeHead(404); res.end();
 }).listen(0, "127.0.0.1", function () { writeFileSync(`${dir}/mock-port`, String(this.address().port)); });
 EOF
@@ -617,7 +625,8 @@ echo "crossing 12" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
 git -C "$TOWN_SRC" commit -qam "a ferry landed, and the index catches up mid-build"
 printf '%s' "idxD0000000000000000000000000000000000000" > "$SANDBOX/advance-index"
 run POSTMARK_API="$OFFICE"
-echo "$OUT" | grep -q "the town moved during the build" && ok "an index advance mid-build is one more moved input" || bad "no convergence line: $OUT"
+echo "$OUT" | grep -q "moved during the build: index" && ok "an index advance mid-build is one more moved input, and it is named (POS-1522)" || bad "no convergence line: $OUT"
+echo "$OUT" | grep -q "the town moved during the build" && bad "the loop said the TOWN moved when only the index did" || ok "and nothing says the town moved when it did not"
 echo "$OUT" | grep -q "pass 2 —" && ok "and the loop ran a second pass" || bad "no second pass: $OUT"
 check "THE POINT: the published stamp names the version the SECOND pass surveyed" "$(stampv)" "idxD0000000000000000000000000000000000000"
 # THE BUDGET IS UNCHANGED: with one pass allowed, the same advance is left to the next tick, and says so
@@ -631,6 +640,283 @@ check "that pass's stamp is the version it surveyed, not the newer one the build
 run POSTMARK_API="$OFFICE"
 echo "$OUT" | grep -q "pass 1 —" && ok "and the next tick takes the remainder (the advance that was left over)" || bad "the leftover advance was lost: $OUT"
 check "stamped with the newer version" "$(stampv)" "idxE0000000000000000000000000000000000000"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522 · THE INDEX IS BROUGHT LEVEL BEFORE THE KEY IS MADE, BEHIND SITE_REFRESH_LEVEL_INDEX
+#
+# The index keeps its own clock, so a survey often finds the town a commit ahead of it: that pass bakes new town files beside the office's old rows, and when the index
+# catches up the key moves again and the same commit is built twice (§ 17 reproduces it with the switch off). Switched on, the survey runs the town-index ingest itself
+# first, bounded. THE STAND-IN INGEST below is what the real one is to this script: a file it runs, which leaves the office's index at the town's head. It counts its
+# runs in $SANDBOX/ingest-calls, refuses while $SANDBOX/ingest-fails exists, hangs while $SANDBOX/ingest-hangs exists, and prints a line that must never reach the log.
+
+cat > "$SANDBOX/stub-ingest.sh" <<EOF
+#!/usr/bin/env bash
+echo ran >> "$SANDBOX/ingest-calls"
+echo "THE-INGEST-SAID-THIS"; echo "THE-INGEST-SAID-THIS" >&2
+[ ! -f "$SANDBOX/ingest-fails" ] || exit 1
+[ ! -f "$SANDBOX/ingest-hangs" ] || exec sleep 60
+git -C "$TOWN_SRC" rev-parse HEAD | tr -d '\n' > "$SANDBOX/index-as-of"
+EOF
+ingests() { if [ -f "$SANDBOX/ingest-calls" ]; then wc -l < "$SANDBOX/ingest-calls" | tr -d ' '; else echo 0; fi; }
+townhead() { git -C "$TOWN_SRC" rev-parse HEAD; }
+# The key as the script made it before POS-1522, from the sandbox's own inputs: five terms, the last the index version named.
+oldkey() { # index-version
+  local tag; tag="$(git -C "$SITE_SRC" tag -l 'release/*' --sort=-creatordate | head -1)"
+  printf 'town:%s site:%s tag:%s@%s world:%s index:%s' "$(townhead)" "$(git -C "$SITE_SRC" rev-parse main)" "$tag" \
+    "$(git -C "$SITE_SRC" rev-parse "refs/tags/$tag^{commit}")" "$(git ls-remote "$WORLD_SRC" 'refs/tags/settlement/*' | sha1sum | cut -d' ' -f1)" "$1"
+}
+LEVEL=(SITE_REFRESH_LEVEL_INDEX=1 SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh")
+STALE="idxE0000000000000000000000000000000000000"
+
+head_ "16 · SWITCH OFF: the index behind the town, no ingest is run, and the key is the old key byte for byte"
+echo "crossing 14" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the town moves and the index has not caught up"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh"
+check "exit 0" "$RC" "0"
+check "the ingest was not run (the switch is unset)" "$(ingests)" "0"
+check "THE KEY IS THE OLD KEY, byte for byte: the town's new sha beside the index's old version" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+echo "$OUT" | grep -q "\[site-refresh\] index:" && bad "the survey said something about levelling with the switch off: $OUT" || ok "and the survey says nothing new"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_LEVEL_INDEX=0 SITE_REFRESH_INDEX_INGEST="$SANDBOX/stub-ingest.sh"
+check "SITE_REFRESH_LEVEL_INDEX=0 is off too: no ingest" "$(ingests)" "0"
+
+head_ "17 · SWITCH ON, INDEX BEHIND: the ingest runs once, the key's index term is the town's sha, and one commit is one pass"
+# THE DEFECT FIRST, with the switch off: one commit, two builds (the pass that surveyed ahead of the index, then the one the catch-up starts).
+echo "crossing 15" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "one commit, switch off"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switch off: the commit is built against the index's old version" || bad "no build: $OUT"
+setindex "$(townhead)"                      # the index's own timer catches up, and nothing else moves
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switch off: the SAME commit is built a second time when the index catches up (the defect, reproduced)" || bad "the catch-up did not rebuild, so this is not the defect: $OUT"
+# THE POINT, with the switch on: the same shape, one build.
+echo "crossing 16" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "one commit, switch on"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "exit 0" "$RC" "0"
+check "the ingest ran ONCE (the survey after the pass found the index level and ran none)" "$(ingests)" "1"
+echo "$OUT" | grep -q "index: brought level with the town" && ok "one line says the index was brought level" || bad "no levelling line: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the commit is built" || bad "no build: $OUT"
+echo "$OUT" | grep -q "pass 2 —" && bad "a second pass ran for one commit" || ok "in one pass"
+echo "$OUT" | grep -q "converged: nothing moved during the build" && ok "and the run converged" || bad "no convergence line: $OUT"
+check "THE KEY'S INDEX TERM IS THE TOWN'S SHA" "$(jget "$ROOT/state.json" key)" "$(oldkey "$(townhead)")"
+check "and the stamp names the version the pass read after the ingest" "$(stampv)" "$(townhead)"
+echo "$OUT" | grep -q "THE-INGEST-SAID-THIS" && bad "the ingest's own output reached the refresh's log: $OUT" || ok "the ingest's own output never reaches the log"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+echo "$OUT" | grep -q "pass 1 —" && bad "the next tick rebuilt the same commit" || ok "and the next tick is quiet: one commit, one pass"
+
+head_ "18 · SWITCH ON AND THE INGEST FAILS, RUNS PAST ITS BOUND, OR IS MISSING: the old key, a line saying so, and the run goes on"
+rm -f "$SANDBOX/ingest-calls"; STALE="$(townhead)"
+echo "crossing 17" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the ingest refuses"
+touch "$SANDBOX/ingest-fails"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "a failed ingest: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "not brought level: the ingest exited 1" && ok "and it says the ingest failed, with its exit code" || bad "no failure line: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the pass runs as it always did" || bad "no build: $OUT"
+check "on the OLD key: the town's new sha beside the index's old version" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+echo "$OUT" | grep -q "THE-INGEST-SAID-THIS" && bad "a failed ingest's output reached the log: $OUT" || ok "a failed ingest's output stays out of the log too"
+rm -f "$SANDBOX/ingest-fails"; touch "$SANDBOX/ingest-hangs"
+echo "crossing 18" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "the ingest hangs"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}" SITE_REFRESH_LEVEL_INDEX_SECS=1
+check "an ingest stopped at its bound: exit 0" "$RC" "0"
+echo "$OUT" | grep -Eq "not brought level: the ingest exited (124|137)" && ok "and it says the ingest was stopped at the bound" || bad "no bound line: $OUT"
+check "on the old key" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+rm -f "$SANDBOX/ingest-hangs"
+# NEAR THE END OF THE RUN'S TIME BUDGET no ingest is started: the survey after the last pass is all that stands before the unit's kill.
+# A budget of one minute is less than the bound (120 s) and the ten seconds to stop it, so every survey of this run declines.
+rm -f "$SANDBOX/ingest-calls"
+echo "crossing 18b" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a run with no time left for an ingest"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}" SITE_REFRESH_MAX_MINUTES=1
+check "no time for the ingest: exit 0" "$RC" "0"
+check "and no ingest was started" "$(ingests)" "0"
+echo "$OUT" | grep -q "budget are left, less than the ingest's bound" && ok "and it says why" || bad "no time-budget line: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the pass still runs" || bad "no build: $OUT"
+check "on the old key" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+echo "crossing 19" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "no ingest on this box"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_LEVEL_INDEX=1 SITE_REFRESH_INDEX_INGEST="$SANDBOX/no-such-ingest.sh"
+check "no ingest at that path: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "not brought level: no ingest at" && ok "and it names the missing ingest" || bad "no missing-ingest line: $OUT"
+check "on the old key" "$(jget "$ROOT/state.json" key)" "$(oldkey "$STALE")"
+
+head_ "19 · SWITCH ON, INDEX ALREADY LEVEL: no ingest is run"
+rm -f "$SANDBOX/ingest-calls"
+setindex "$(townhead)"
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"       # the index term moved (it caught up), so this builds; what matters is that nothing was ingested
+run POSTMARK_API="$OFFICE" "${LEVEL[@]}"
+check "two ticks with the index level: the ingest was never run" "$(ingests)" "0"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "and the second is quiet" || bad "no quiet line: $OUT"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522 · THE OFFICE'S STORE IS A SIXTH INPUT OF THE KEY, AND AN OPTIONAL ONE
+#
+# Much of what the site bakes is read from the office's own record and is in no git repo. The office states one token for those rows on its box door
+# (src/baked-store-as-of.mjs), and the survey carries it by the index's own rule. The mock office answers GET /box/baked-store-as-of with whatever
+# $SANDBOX/store-as-of holds: a 404 while it is empty or absent (an office that has no such read, which is every section above this line), a 503 while
+# $SANDBOX/store-503 exists (the blip).
+setstore() { printf '%s' "$1" > "$SANDBOX/store-as-of"; }
+storekey() { oldkey "$2" | sed "s/ index:/ store:$1 index:/"; }   # store-token index-version: the key with the token in it, before the index term
+STORE_A="aaaa000000000000000000000000000000000000"; STORE_B="bbbb000000000000000000000000000000000000"; STORE_C="cccc000000000000000000000000000000000000"
+LEVELLED="$(townhead)"
+
+head_ "20 · AN OFFICE WITHOUT THE READ: the key is the old key, byte for byte"
+grep -q ' store:' "$ROOT/state.json" && bad "the state carries a store token though the office never stated one" || ok "nineteen sections against an office with no such read left no store token in the key"
+check "the last key is the old key, to the byte" "$(jget "$ROOT/state.json" key)" "$(oldkey "$LEVELLED")"
+
+head_ "21 · THE STORE MOVES ALONE: a change that lives only in the store builds, and an unchanged one stays quiet"
+setstore "$STORE_A"
+run POSTMARK_API="$OFFICE"
+check "exit 0" "$RC" "0"
+echo "$OUT" | grep -q "pass 1 —" && ok "the first token an office states starts one build (it is an input now)" || bad "no build on the first token: $OUT"
+check "THE KEY CARRIES THE TOKEN, after the world tags and before the index term" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_A" "$LEVELLED")"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "the same token again: quiet" || bad "no quiet line: $OUT"
+echo "$OUT" | grep -q "where the last build left them; so is the office's baked store$" && ok "and the quiet line names the store, read and unmoved" || bad "the quiet line does not name the store: $OUT"
+BEFORE_STORE="$(readlink -f "$WEBROOT")"
+TOWN_FIXED="$(townhead)"; SITE_FIXED="$(git -C "$SITE_SRC" rev-parse HEAD)"
+setstore "$STORE_B"                          # ONLY THE STORE MOVES: nothing is committed anywhere, and the index stands
+run POSTMARK_API="$OFFICE"
+check "the git inputs really were held fixed (town)" "$(townhead)" "$TOWN_FIXED"
+check "…(site)" "$(git -C "$SITE_SRC" rev-parse HEAD)" "$SITE_FIXED"
+echo "$OUT" | grep -q "pass 1 —" && ok "THE POINT: a store that moved, on a town that did not, starts a build" || bad "the store moved alone and nothing was built: $OUT"
+echo "$OUT" | grep -q "moved since the last build: store$" && ok "and the survey names what moved: the store, alone" || bad "no line naming the moved input: $OUT"
+echo "$OUT" | grep -q "$STORE_B" && bad "the store's token was printed in the log: $OUT" || ok "by name only: the token is not in the log"
+[ "$(readlink -f "$WEBROOT")" != "$BEFORE_STORE" ] && ok "and the webroot swung to a new release dir" || bad "the link did not move"
+check "the key carries the NEW token" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_B" "$LEVELLED")"
+check "and the index's version is still read back out of the key, behind the token" "$(sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$ROOT/state.json")" "$LEVELLED"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "it built again with the new token already built" || ok "and the next tick, same token, is quiet"
+# THE FALSIFIER: the same script with the store token cut out of the key says nothing moved.
+mkdir -p "$SANDBOX/nostore"
+sed 's/\${STORE_KEYED:+ store:\$STORE_KEYED}//' "$SCRIPT" > "$SANDBOX/nostore/site-refresh.sh"
+cp "$HERE/site-refresh-pin.mjs" "$SANDBOX/nostore/site-refresh-pin.mjs"
+cmp -s "$SCRIPT" "$SANDBOX/nostore/site-refresh.sh" && bad "the no-store copy is identical to the script: the cut did not land" || ok "the no-store copy differs from the script by the store token alone"
+SCRIPT_KEEP="$SCRIPT"; SCRIPT="$SANDBOX/nostore/site-refresh.sh"
+run POSTMARK_API="$OFFICE"                    # its key differs from the last (stored) one once: it rebuilds to its own key
+setstore "$STORE_C"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "WITHOUT the token the key says nothing moved though the store did (the defect, reproduced)" || bad "the no-store key did not stay quiet: $OUT"
+SCRIPT="$SCRIPT_KEEP"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "the same state, the real script: it builds" || bad "the real script stayed quiet on the store-only move: $OUT"
+
+head_ "22 · THE READ FLAPS: a blip of the box door is not a moved input, and an office rolled back to one without the read is not either"
+touch "$SANDBOX/store-503"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "the read answering 503 for one tick: quiet" || bad "the blip was treated as a moved input: $OUT"
+echo "$OUT" | grep -q "the office's baked store could not be read this tick and is taken as unmoved$" && ok "and the quiet line says the store was not read, never that it was found unmoved" || bad "the quiet line claims a read it did not make: $OUT"
+# a blip while ANOTHER input moves: the build runs, and the key keeps the token it last carried
+echo "crossing 20" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit lands during the blip"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "another input moved during the blip: it builds as it always did" || bad "no build on a moved town: $OUT"
+check "and the key keeps the token it last carried" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_C" "$LEVELLED")"
+rm -f "$SANDBOX/store-503"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "the token came back unchanged and it rebuilt (two builds for one blip)" || ok "the blip over, the same token: quiet, not a second rebuild"
+setstore ""
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && bad "an office that stops answering the read caused a build" || ok "the read gone (a 404): quiet, the key keeps its token"
+
+head_ "23 · ITS OFF: SITE_REFRESH_STORE_KEY=0 never asks for the token and carries none"
+setstore "$STORE_C"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_STORE_KEY=0   # the key loses its token once: one build to the five-input key
+check "exit 0" "$RC" "0"
+check "SWITCHED OFF, the key is the five-input key, byte for byte, though the office states a token" "$(jget "$ROOT/state.json" key)" "$(oldkey "$LEVELLED")"
+setstore "$STORE_A"
+run POSTMARK_API="$OFFICE" SITE_REFRESH_STORE_KEY=0
+echo "$OUT" | grep -q "quiet: town, site main" && ok "and a store that moves while it is off moves nothing" || bad "the store moved the key with the switch off: $OUT"
+echo "$OUT" | grep -q "the office index are all where the last build left them$" && ok "and the quiet line is the old line: it says nothing of a store it did not ask about" || bad "the quiet line names the store with the switch off: $OUT"
+run POSTMARK_API="$OFFICE"
+echo "$OUT" | grep -q "pass 1 —" && ok "switched back on, the token is read and built once" || bad "no build when the token came back: $OUT"
+check "and it is in the key again" "$(jget "$ROOT/state.json" key)" "$(storekey "$STORE_A" "$LEVELLED")"
+
+# ══════════════════════════════════════════════════════════════════
+# POS-1522, slice 1e · THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER
+#
+# The things on the box that move a key input may leave an empty file, a poke, in SITE_REFRESH_POKE_DIR, and a path unit starts this same
+# service while the directory is not empty. A poke carries nothing: the survey decides from its six inputs. What is held here, on the whole
+# script: the pokes are taken at the survey; a run never leaves one behind (quiet, built, or out of passes); a start the path unit made
+# inside the gap is held and surveys nothing; the timer's start is never held. The path unit itself is systemd's and is not run here:
+# TRIGGER_UNIT and INVOCATION_ID below are what it and the timer put in the service's environment.
+POKES="$SANDBOX/refresh-poke"; mkdir -p "$POKES"
+TRIG=(SITE_REFRESH_POKE_DIR="$POKES")
+BYPATH=(TRIGGER_UNIT=postmark-site-refresh.path INVOCATION_ID=selftest)
+BYTIMER=(TRIGGER_UNIT=postmark-site-refresh.timer INVOCATION_ID=selftest)
+pokes() { ls -A "$POKES" | wc -l | tr -d ' '; }
+cp "$SANDBOX/npm.default" "$SANDBOX/bin/npm"   # the plain shim back: nothing advances mid-build until § 26 asks for it
+
+head_ "24 · THE POKES ARE TAKEN AT THE SURVEY: off they are nobody's; on, one survey takes them and a run leaves none behind"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE"
+check "no poke directory named: a file lying in one is not removed" "$(pokes)" "1"
+echo "$OUT" | grep -q "poked by\|trigger:" && bad "the script spoke of pokes with the trigger off: $OUT" || ok "and nothing is said of it"
+[ -e "$ROOT/last-pass.stamp" ] && bad "a pass stamp was written with the trigger off" || ok "and no pass stamp exists: with the setting unset the script is what it was"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}"
+check "exit 0" "$RC" "0"
+echo "$OUT" | grep -q "poked by: pen$" && ok "the survey says who poked it, by name" || bad "no poked-by line: $OUT"
+echo "$OUT" | grep -q "quiet: town, site main" && ok "A POKE WITH NOTHING CHANGED ends in a quiet survey" || bad "a poke alone caused something other than a quiet survey: $OUT"
+check "and the directory is empty: the script left no poke, so the path unit rests" "$(pokes)" "0"
+echo "crossing 21" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit lands, and the pen pokes"
+: > "$POKES/pen"; : > "$POKES/ingest"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}"
+echo "$OUT" | grep -q "poked by: ingest, pen$" && ok "two pokes, one survey, both named" || bad "the two pokes were not taken together: $OUT"
+echo "$OUT" | grep -q "pass 1 —" && ok "the change is built on the trigger's start (no pass had run with the trigger on: nothing to be too soon after)" || bad "no build: $OUT"
+check "a run that built leaves no poke behind" "$(pokes)" "0"
+[ -f "$ROOT/last-pass.stamp" ] && ok "and the pass left its stamp, which the gap is counted from" || bad "no pass stamp after a pass with the trigger on"
+
+head_ "25 · THE GAP: a start the path unit made just after a pass is held; the timer's is not; at gap 0 the trigger's builds"
+echo "crossing 22" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "another commit, seconds after a pass"
+: > "$POKES/act"
+AT_BEFORE="$(jget "$REPORT" at)"; LINK_BEFORE="$(readlink -f "$WEBROOT")"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}"
+check "a held start: exit 0" "$RC" "0"
+echo "$OUT" | grep -q "trigger: held (poked by: act)" && ok "it says it is held, and who poked" || bad "no held line: $OUT"
+echo "$OUT" | grep -q "inside the 1800s gap" && ok "by the default gap of 1800 s" || bad "the held line names no gap: $OUT"
+echo "$OUT" | grep -q "pass 1 —\|quiet:" && bad "a held start surveyed or built: $OUT" || ok "NOTHING is surveyed and nothing built, though the town moved"
+check "the webroot stands" "$(readlink -f "$WEBROOT")" "$LINK_BEFORE"
+check "the board keeps the last real survey's stamp (a held start writes no report)" "$(jget "$REPORT" at)" "$AT_BEFORE"
+check "and the poke is gone, so the path unit does not start it again" "$(pokes)" "0"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}"
+echo "$OUT" | grep -q "pass 1 —" && ok "THE TICK THAT FOLLOWS builds it: the timer's start is never held, however soon after a pass" || bad "the timer's start was held: $OUT"
+echo "crossing 23" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit with the gap at 0"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYPATH[@]}" SITE_REFRESH_TRIGGER_MIN_GAP_SECS=0
+echo "$OUT" | grep -q "pass 1 —" && ok "SITE_REFRESH_TRIGGER_MIN_GAP_SECS=0: the trigger's start builds at once" || bad "gap 0 was held: $OUT"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}"
+echo "$OUT" | grep -q "trigger: held" && bad "a run by hand was held: $OUT" || ok "a run by hand (no INVOCATION_ID) is never held"
+
+head_ "26 · A RUN THAT ENDS WITH ITS KEY STILL MOVED LEAVES NO POKE FOR ITSELF: the next tick takes it, as it always has"
+cat > "$SANDBOX/bin/npm" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  ci|install) mkdir -p node_modules; exit 0;;
+  run) if [ "\${2:-}" = "build" ]; then
+         mkdir -p dist-town; date -u +%s%N > dist-town/index.html
+         if [ -f "$SANDBOX/advance-index" ]; then
+           printf '%s' "\$(cat "$SANDBOX/advance-index")" > "$SANDBOX/index-as-of"
+           rm -f "$SANDBOX/advance-index"
+         fi
+       fi; exit 0;;
+esac
+exit 0
+EOF
+chmod +x "$SANDBOX/bin/npm"
+echo "crossing 24" >> "$TOWN_SRC/WHITE_PAGES/mail-ledger.md"
+git -C "$TOWN_SRC" commit -qam "a commit, and the index moves under the one pass allowed"
+printf '%s' "idxF0000000000000000000000000000000000000" > "$SANDBOX/advance-index"
+: > "$POKES/pen"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}" SITE_REFRESH_MAX_PASSES=1
+echo "$OUT" | grep -q "pass budget is spent" && ok "the run ends with its key still moved and its passes spent" || bad "the run converged, so this is not the case: $OUT"
+check "AND IT LEAVES NO POKE: nothing starts it again but the timer or a change of someone's" "$(pokes)" "0"
+run POSTMARK_API="$OFFICE" "${TRIG[@]}" "${BYTIMER[@]}"
+echo "$OUT" | grep -q "pass 1 —" && ok "and the next tick takes the remainder" || bad "the remainder was lost: $OUT"
 kill "$MOCK_PID" 2>/dev/null || true
 
 # ═══════════════════════════════════════════════════════════════════════════

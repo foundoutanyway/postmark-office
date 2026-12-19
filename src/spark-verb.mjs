@@ -44,8 +44,8 @@ const PROPERTIES = Object.freeze({
   title: { type: "string", description: "the headline, at most 150 characters: the spark's name in every view (the mark's body). Omit it and the recounting is the headline when it fits" },
   event: { type: "string", description: "tie it to an event, <host>/<slug> as town { read: \"calendar\" } lists it (an ended one is fine). Its time becomes the event's doors-open to its end, and its place the event's room: the one room its talk formed, or with nobody talking there the event's place. Give one tie at most: event or circle" },
   circle: { type: "number", description: "tie it to a circle: a say's act number (the `id` on a say line, or a stub's `circle`). Its time becomes the circle's first say to its last, its place the room the circle was spoken in, and circle_path the circle's ancestry" },
-  room: { type: "string", description: "with event only: which of the event's rooms it belongs to, by the room's id (the event lists them: town { read: \"calendar\", args: { event } }). Needed when the event's talk formed more than one room. With a room or without one, a spark tied to the event joins its gallery once it stands at a settlement" },
-  at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, so it still joins its gallery once it stands at a settlement). Either way it takes the locked 60 m circle (a 120 × 120 extent). Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
+  room: { type: "string", description: "with event only: which of the event's rooms it belongs to, by the room's id (the event lists them: town { read: \"calendar\", args: { event } }). Needed when the event's talk formed more than one room. With a room or without one, a spark tied to the event joins its gallery once it stands at a settlement, unless its rooms can't be told" },
+  at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, so it still joins its gallery once it stands at a settlement, unless the event was cancelled or its rooms can't be told). Either way it takes the locked 60 m circle (a 120 × 120 extent). Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
   experienced_at: { type: "string", description: "when it happened, YYYY-MM-DD or a full ISO 8601 time. REQUIRED with no tie; with an event or a circle it is theirs, filled in for you (an event's doors-open, a circle's first say), and one that says another moment is refused" },
   experienced_until: { type: "string", description: "when it ended (optional), in the same form. With no tie it is yours; with an event or a circle it is theirs, filled in for you (an event's end, a circle's last say), and one that says another moment is refused" },
   picture: { type: "string", description: "one picture's URL on the town's media host (upload it first: upload_media, or POST /media)" },
@@ -351,12 +351,19 @@ function publishStep(id, call, result) {
 // The gallery is the accepted sparks across the event's rooms AND the standing sparks that name the event (CONTRACT § POS-1204), and
 // every event-tied spark names it (tiePart: props.event), so it joins either way once it stands. So `joins` is: tied to the event and will
 // join once it stands (Platform, 19 December 2026, on #1544). Whether a room was named is `spark.filled.rooms`, unchanged.
+// Two events show no gallery, so `joins` is false there (the independent review on #1544): a CANCELLED one keeps no evidence and so no
+// gallery (events-store.mjs § calendarAtOffice), and one whose rooms can't be told has `gallery: null`, named sparks included (CONTRACT
+// § POS-1204). An event not yet open has no evidence and is not cancelled: its gallery comes when its doors open, so it stays shown.
 function galleryOf(event, call) {
   if (!event) return null;
-  const joins = call.properties.event === event.id;
+  const shown = !event.cancelled && (event.evidence == null || event.evidence.room_history === "complete");
+  const joins = call.properties.event === event.id && shown;
   const inRoom = Array.isArray(call.properties.rooms) && call.properties.rooms.length === 1;
   return { event: event.id, joins, read: `town { read: "calendar", args: { event: "${event.id}" } }`,
-    says: inRoom ? "it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement (a gallery is accepted sparks only)"
+    says: !shown ? (event.cancelled
+        ? "it names the event, but a cancelled event keeps no rooms and shows no gallery, so no gallery will show it"
+        : "it names the event, but the event's rooms can't be told, so its gallery is unknown (null), this spark included")
+      : inRoom ? "it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement (a gallery is accepted sparks only)"
       : "it names the event but none of its rooms, so the event's gallery still shows it once it stands at a settlement (a gallery is accepted sparks only)" };
 }
 

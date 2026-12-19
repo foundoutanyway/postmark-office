@@ -98,6 +98,43 @@ test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle,
   assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: standing at its own point, in no room, it still names the event and joins its gallery once it stands");
 });
 
+// The independent review on #1544 (finding 1): two events show no gallery, so a spark that names them joins none. A CANCELLED event keeps no
+// evidence and so no gallery (events-store.mjs § calendarAtOffice computes evidence only when the row is not cancelled), and CONTRACT § POS-1204:
+// "A gallery whose rooms genuinely cannot be told is still `null` (unknown, not none), named Sparks included". At c790a814 these answered joins:true.
+const CANCELLED = () => eventView([], { evidence: null, cancelled: true });
+const UNTELLABLE = (rooms = []) => eventView([], { evidence: { window: { from: DOORS, to: ENDS }, rooms: rooms.map(withFrame), room_history: "unavailable", room_note: "the window opens before the oldest settlement" } });
+const NOT_YET_OPEN = () => eventView([], { evidence: null, cancelled: false });
+
+test("EVENT WITH NO GALLERY — cancelled, or rooms that can't be told: the spark is written, and `joins` is false; an event not yet open still joins", async () => {
+  for (const [what, view, fields] of [
+    ["cancelled, at:", CANCELLED(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, at:", UNTELLABLE(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, a named room", UNTELLABLE([ROOM_A]), { room: ROOM_A.id }],
+  ]) {
+    const r = readers({ event: view });
+    const out = await spark({ recounting: "After all.", event: "pica/sorbet-opening", ...fields }, r);
+    assert.equal(r.calls.length, 1, `${what}: the spark is still written (leave-mark was called)`);
+    assert.equal(r.calls[0].call.properties.event, "pica/sorbet-opening", `${what}: and it names the event`);
+    assert.equal(out.spark.gallery.joins, false, `${what}: CONTRACT POS-1204 and calendarAtOffice: this event shows no gallery, so joins is false`);
+  }
+  // the control: no evidence because the doors have not opened (not cancelled) — its gallery comes when they do
+  const open = await spark({ recounting: "Before the doors.", event: "pica/sorbet-opening", at: { x: 1, y: 1 } }, readers({ event: NOT_YET_OPEN() }));
+  assert.equal(open.spark.gallery.joins, true, "not yet open is not cancelled: it joins once it stands");
+});
+
+test("THE GALLERY'S WORDS — each case says its own thing (room; no room; cancelled; rooms can't be told), so no two texts can swap", async () => {
+  const saysOf = async (view, fields) => (await spark({ recounting: "Words.", event: "pica/sorbet-opening", ...fields }, readers({ event: view }))).spark.gallery.says;
+  const cases = [
+    ["a room", await saysOf(eventView([ROOM_A]), {}), /^it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement/],
+    ["no room", await saysOf(eventView([]), {}), /^it names the event but none of its rooms, so the event's gallery still shows it once it stands at a settlement/],
+    ["cancelled", await saysOf(CANCELLED(), { at: { x: 2, y: 2 } }), /^it names the event, but a cancelled event keeps no rooms and shows no gallery, so no gallery will show it$/],
+    ["rooms can't be told", await saysOf(UNTELLABLE(), { at: { x: 2, y: 2 } }), /^it names the event, but the event's rooms can't be told, so its gallery is unknown \(null\), this spark included$/],
+  ];
+  for (const [what, says, re] of cases) assert.match(says, re, `${what}: its own words`);
+  assert.equal(new Set(cases.map((c) => c[1])).size, cases.length, "four cases, four different texts");
+  for (const [what, says] of cases.slice(2)) assert.doesNotMatch(says, /shows it once it stands/, `${what}: no promise of a gallery`);
+});
+
 // POS-1474: LOGOS § The spark: "An event's spark takes its doors-open to its end, or a circle's its first say to its last". The retained build let a
 // maker's own times override the tie's; the law has no such override. A tied spark's interval is the tie's, an explicit time that says another moment
 // is refused (never silently changed), and a spark tied to neither keeps the times the maker states.

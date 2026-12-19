@@ -463,6 +463,10 @@ export function createVoices({
   const spentNonces = new Map(); // "<handle> <nonce>" -> the instant that voice was spoken (THE RETRY KEY, below)
   const nonceInFlight = new Map(); // "<handle> <nonce>" -> the say still being spoken under it
   const landedListeners = new Set(); // THE PUSH's ear (say-push.mjs): told, after the log line, that a voice landed
+  // THE PAGE'S REVISION (conversationsStamp, below; the conversations page's cheap question). A count of the times the voices the KEYLESS page can
+  // show changed in this memory: a voice spoken in the open landed, the memory cap dropped one, or the log was read again. A voice spoken inside a
+  // dungeon room is not on the page (WLD-74) and does not count, so the page's question never says that a room it cannot read just spoke.
+  let pageRev = 0;
   // What a room costs, counted where it is spent: `rooms` is every snapshot
   // built (one derivation of what the town can hear at an instant), and the
   // three beneath it are the expensive reads a snapshot makes. The push's
@@ -531,6 +535,7 @@ export function createVoices({
     voices = [];
     loadedFrom = file;
     bytes = 0;
+    pageRev += 1; // the memory is read again: whatever the page was shown may not be what it holds now
     if (!existsSync(file)) return voices;
     let raw = "";
     try { raw = readFileSync(file, "utf8"); bytes = Buffer.byteLength(raw); }
@@ -561,8 +566,11 @@ export function createVoices({
     // without a name founds its own room, so no line is ever written without one.
     if (!isRoomId(voice.root)) voice.root = roomIdOf(voice);
     pending.delete(voice);
+    const oldest = voices[0];
     voices.push(voice);
     voices = trimmed(voices);
+    // the page's revision moves with what the page can show: this voice, unless it was spoken inside a room, or the open voice the cap just dropped for it
+    if (!voice.room || (oldest && voices[0] !== oldest && !oldest.room)) pageRev += 1;
     const file = pathOf();
     const line = `${JSON.stringify({
       at: new Date(voice.at).toISOString(),
@@ -1464,6 +1472,33 @@ export function createVoices({
     };
   }
 
+  // WHAT THE PAGE'S READ IS MADE OF, IN ONE SHORT STRING (the conversations page's cheap question; world.mjs § worldConversationsVersion).
+  //
+  // `conversations()` above walks and clusters the whole memory, and the page used to ask for it every seven seconds to learn that nothing had
+  // been said. This answers "would `conversations()` say anything different now?" without building it: two stamps taken at two instants are EQUAL
+  // only if the two `conversations()` answers would be the same but for their `now`. Everything that read takes from this store is in it:
+  //   - the voices it clusters        `pageRev`: the open voices held, counted at the one place they change (append, the cap, a re-read of the log);
+  //   - where a conversation splits   every settlement known at `t` (`boundariesAt`, the read's own list);
+  //   - which rooms are still live    a room closes on the clock, an hour after the settlement that followed its last say (hearing-window.mjs §
+  //                                   roomOpen), with no voice to announce it; so the stamp counts the settlements whose hour has run out, asked of
+  //                                   `roomOpen` itself, and moves at that instant;
+  //   - `hearable_since`              the ear's window.
+  // The dials (`earshot_m`, `fade_minutes`, the memory cap) are fixed when the office boots. `fade_minutes` is a number the page fades by on its
+  // own clock; no voice leaves this read on a fade.
+  //
+  // It may move when the answer's bytes would not (the cap dropping a voice from a closed thread beyond the page; a settlement that split nothing):
+  // that costs one list read. It must NEVER stand still across a change, and it must never walk the voices: its cost is the settlements this
+  // office keeps (about sixty numbers), whatever the town has said. It is a STAMP, not a token: it is readable and guessable, and world.mjs
+  // hashes it before a caller sees it.
+  function conversationsStamp() {
+    const t = now();
+    hydrate();
+    const marks = boundariesAt(t);
+    let lapsed = 0;
+    for (const m of marks) if (!roomOpen(m - 1, t, marks)) lapsed += 1; // a room silent since just before settlement `m`: has its hour run out?
+    return `${pageRev}:${marks.join(",")}:${lapsed}:${windowOf(t).since ?? ""}`;
+  }
+
   // Which of these handles is most recently ALIVE in the world — spoke or
   // listened, whichever is later. `presence` already tracks exactly that (touch
   // fires on both), and it expires on its own after presenceMs, so an idle
@@ -1512,5 +1547,5 @@ export function createVoices({
     now,
   };
 
-  return { say, hear, heardAt, earshotSnapshot, conversations, lastPresent, room, log: pathOf, _voices: () => hydrate(), _presence: presence };
+  return { say, hear, heardAt, earshotSnapshot, conversations, conversationsStamp, lastPresent, room, log: pathOf, _voices: () => hydrate(), _presence: presence };
 }

@@ -66,7 +66,7 @@ import { noteRestRefusal } from "./refusal-log.mjs"; // POS-1003: a refused writ
 import { newTiming, runTiming, markRouted, timingLine, restActDoor } from "./read-timing.mjs"; // POS-1064/b: where a doorstep or household read's time goes (measurement only)
 import { APEX_DOORS, callShape, finishCall, meterOut, queryArgs } from "./call-shape.mjs"; // POS-722: the call's shape, never its content
 import { settlements } from "./settlements.mjs";
-import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
+import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldConversationsVersion, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
 import { world2MyDrafts, world2MyMarks, world2Pool, world2Serve, world2ServeEnabled } from "./world2-serve.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1132
 import { isStoreLostCode, isStoreUnreachable } from "./store-pool.mjs"; // POS-544: a store lost mid-request answers 503, not 500
@@ -1904,6 +1904,20 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           { onBounce: (b) => bounce(res, b.code ?? 422, b.defect, b.hint) })
           .catch((e) => { if (!res.headersSent) bounceFault(res, "the world door tripped", e); else res.end(); });
         return;
+      }
+      // GET /world/conversations/version — the conversations page's cheap question:
+      // { v }, a token that moves when the list below would answer differently (at
+      // most once in ten seconds), so the page asks this every seven seconds and
+      // fetches the list only when it moved (world.mjs § worldConversationsVersion
+      // says what `v` is made of and what this read must never do). Keyless like the list it speaks for. It is
+      // the main thread's memory (read-workers.mjs § MAIN_ONLY_READS) and it waits
+      // on nothing: no speakerBook, no store, no record. Its path is one segment
+      // past the list's so that neither of nginx's cached world locations matches
+      // it (deploy/nginx-api.conf: both regexes end at `conversations$`); it falls
+      // to `location /api/`, uncached, under the keyless shield only.
+      if (path === "/world/conversations/version") {
+        try { return j(res, 200, worldConversationsVersion()); }
+        catch (e) { return bounceFault(res, "the world door tripped", e); }
       }
       // GET /world/conversations — every conversation in the world, live threads
       // first, closed ones still browsable. Keyless like the rest of the world's

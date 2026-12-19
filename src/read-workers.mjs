@@ -56,6 +56,10 @@ export const IN_READ_WORKER = !isMainThread && workerData?.readWorker === true;
  *                          on the main thread; a worker's copy hydrates the log
  *                          once and would never see another voice. voices.mjs is
  *                          O1's, so the window is not taught to listen here.
+ *   /world/conversations/version — the same window, asked "has it changed?"
+ *                          (world.mjs § worldConversationsVersion): a worker's
+ *                          answer would never move, and the conversations page
+ *                          would never fetch another voice.
  *   /world/dynamic       — `acts_by_channel` (channel.mjs), counted per act on
  *                          the main thread.
  *   /household           — the standing read carries `world_writes`, the
@@ -67,7 +71,7 @@ export const IN_READ_WORKER = !isMainThread && workerData?.readWorker === true;
  * A read not named here, not refused by `workerSafe` and not the REST listen
  * (`listensToVoices` below) goes to a worker.
  */
-export const MAIN_ONLY_READS = new Set(["/world/conversations", "/world/dynamic", "/household", "/world/say/stream"]);
+export const MAIN_ONLY_READS = new Set(["/world/conversations", "/world/conversations/version", "/world/dynamic", "/household", "/world/say/stream"]);
 
 /**
  * GET /world/apex?read=say is the one read whose answer is the voices window by

@@ -1120,6 +1120,18 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       .catch((e) => bounceFault(res, "the heard tally tripped", e));
     return;
   }
+  // GET /box/baked-store-as-of — THE BOX DOOR'S OWN READ (POS-1522; src/baked-store-as-of.mjs says what it is a version of).
+  // The site refresh asks it once a survey and keys on the token, so a change that lives only in the store starts a pass.
+  // ANSWERED ON THE BOX DOOR AND NOWHERE ELSE: a request that did not arrive on that listener falls through this line and
+  // is the 404 every unknown path is, so the public port cannot tell the door exists. Here, above the pool's handover, for
+  // the reason /berth's bucket is: which socket a request came in on is the main thread's knowledge, and a read worker has none.
+  // The token rides a header as the index's version does, so the caller reads it the same way and never parses a body.
+  if (path === "/box/baked-store-as-of" && req.method === "GET" && boxLocal(req, BOX_SOCKETS)) {
+    import("./baked-store-as-of.mjs")
+      .then(async ({ bakedStoreAsOf, BAKED_STORE_HEADER }) => { const r = await bakedStoreAsOf(); res.setHeader(BAKED_STORE_HEADER, r.as_of); return j(res, 200, r); })
+      .catch((e) => (e?.code && e?.defect ? bounce(res, e.code, e.defect, e.hint, undefined, e) : bounceFault(res, "the baked store's version tripped", e)));
+    return;
+  }
 
   // OAuth + discovery routes are unauthenticated by nature (the dance IS the
   // authentication) — they come before the bearer gate.

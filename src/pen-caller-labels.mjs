@@ -21,6 +21,7 @@ const TOKEN = /^[a-z][a-z0-9-]{0,23}$/;
 /** The callers, one per module, provider family or tool that borrows from the pen pool. Values are what the label carries. */
 export const PEN_CALLERS = Object.freeze({
   actNonce: "act-nonce",
+  bakedStoreAsOf: "baked-store-as-of",
   ballots: "ballots",
   creatureTick: "creature-tick",
   creatures: "creatures",

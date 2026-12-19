@@ -29,7 +29,9 @@
 // query reads `claims` (a draft is a claim) or a letter, so nothing private
 // can reach an envelope by this road.
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.earpiece); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { composeAnchor } from "./world-journal.mjs";
 import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";

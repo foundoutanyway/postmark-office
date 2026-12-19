@@ -12,10 +12,16 @@
 // function. That is what makes "a drained record is byte-identical to what the
 // git door would have written" a falsifiable claim rather than a hope.
 //
-// This module is PURE and dependency-free on purpose: no fs, no git, no clone.
+// This module is PURE on purpose: no fs, no git, no clone. Its one import is the
+// reader's own text selector, `needsQuoting`, from the office's PINNED copy of
+// the World's `marks-fold.mjs` (src/world-pins/, POS-1078), so the writer quotes
+// exactly what the reader it is pinned to decodes (WLD-281, POS-1710), and no
+// World change moves it without an office pin PR.
 // The frame conversion (world coordinates → the parent's frame, SCHEMA v3) is
 // the CALLER's, because it needs the fold; this only serializes what it is
 // handed. See `WORLD/marks/SCHEMA.md` in the world repo for the format's law.
+
+import { needsQuoting } from "./world-pins/tools/marks-fold.mjs";
 
 /**
  * One value, serialized the way the record parser reads it back.
@@ -49,6 +55,21 @@
  * `extent`, both `{x,y}`/`{w,h}` number pairs on all 1,044 standing rows, so
  * both keep the bare form they have always had. The arm below is reached only by
  * the authored pass-through, which had no reader before this date.
+ *
+ * ── A TEXT IS QUOTED ONLY WHEN THE READER NEEDS IT (WLD-281, POS-1710, 2026-12-18) ──
+ *
+ * The rule, decided by Platform on WLD-281 (Jetto with Bevel): "decode only what
+ * needs it". A whole quoted value is decoded when its decoded text holds a line
+ * break, a `#` or edge spaces, or would itself be decoded if written bare. So a
+ * text is written as one JSON string exactly when the pinned reader's own
+ * `needsQuoting(text)` says so (`marks-fold.mjs` § a quoted text): its paragraphs,
+ * its `#` and its edge spaces read back whole, and a text that is itself such a
+ * quoted value (the six characters "a\nb") is wrapped once more and reads back
+ * exactly. Every other text is written bare, as before, byte for byte, the
+ * eleven quote-led `derived_from:` literals already in the town among them. This
+ * chooses a text's encoding and nothing else: a number-shaped or `{`/`[`-led text
+ * that needs no quoting still reads by the reader's other rules, and the door's
+ * guard (event-sparks.mjs § recordLoss) still refuses it.
  */
 const allNumeric = (v) => Object.values(v).every((n) => typeof n === "number" && Number.isFinite(n));
 
@@ -56,6 +77,7 @@ export const fmtVal = (v) => Array.isArray(v) ? JSON.stringify(v)
   : (v && typeof v === "object") ? (allNumeric(v)
     ? `{ ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")} }`
     : JSON.stringify(v))
+  : typeof v === "string" && needsQuoting(v) ? JSON.stringify(v)
   : String(v);
 
 /**

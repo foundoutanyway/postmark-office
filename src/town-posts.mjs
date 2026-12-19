@@ -88,7 +88,9 @@ import { pageRows, keepOrder } from "./page-rows.mjs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.townPosts); // POS-1697: this module's pen borrows say whose they are
 import { postRowsOf, postOrder, TERMINAL_STATES, FIELDS, BODY } from "./household-posts.mjs";
 import { BALLOT_CLASS, BALLOT_STATES, STATE_CLOSED as BALLOT_CLOSED, choicesOf } from "./ballots.mjs";
 import { EVENT_CLASS, refuse } from "./events.mjs";

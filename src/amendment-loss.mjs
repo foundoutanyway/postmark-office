@@ -53,14 +53,16 @@ export function amendmentLossAnswer(lost) {
   if (lost === null || lost === undefined) {
     return {
       fields_dropped: null,
-      fields_dropped_note: "the mark's earlier declaration could not be read, so this answer cannot say which authored fields, if any, this change deletes — an amendment replaces the whole mark",
+      fields_dropped_note: "the mark's earlier declaration could not be read, so this answer cannot say which authored fields, if any, this change deletes",
     };
   }
   if (lost.length === 0) return { fields_dropped: [] };
   const names = lost.join(", ");
   return {
     fields_dropped: lost,
-    fields_dropped_note: `an amendment replaces the whole mark: when this change publishes, ${lost.length === 1 ? "this authored field it leaves out is" : "these authored fields it leaves out are"} deleted — ${names}. Send ${lost.length === 1 ? "it" : "them"} again to keep ${lost.length === 1 ? "it" : "them"}.`,
+    // Under Carry (postmark#5105) an amend keeps what it does not send, so what is named here is what it CLEARED on
+    // purpose, or the place and shape it did not send again (the door's own rule, which Carry leaves as it was).
+    fields_dropped_note: `when this change publishes, ${lost.length === 1 ? "this authored field is" : "these authored fields are"} removed — ${names}: what clear names goes on purpose, and a ring the amend does not send again is replaced. Everything else the amend does not send is kept.`,
   };
 }
 

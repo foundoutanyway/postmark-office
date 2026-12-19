@@ -240,7 +240,7 @@ for (const tree of ["pinned", "w2"]) {
       assert.equal(r.did, "drop", `the door answered ${JSON.stringify(r).slice(0, 400)}`);
       assert.equal(p.rows().some((a) => a.action === "amend"), false, "no amend act on the record");
       assert.equal(r.set_down?.amend, undefined);
-      assert.match(r.stands_note, /the settlement prints it here at the next crossing/);
+      assert.match(r.stands_note, /the next settlement prints it here/);
     });
 
     test(`[${tree} tree · ${form}-form stool] fileSetDownAmend (the call the stance welcome makes too) files in the ${tree} form`, async () => {

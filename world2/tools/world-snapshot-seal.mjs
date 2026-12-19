@@ -34,8 +34,10 @@
 //                     key = "households/<slug>" | "household_pins/<handle>"
 //   snapshot digest   sha256 of "<marks_digest> <law_sha> <town_sha> <world_sha> <register_digest>",
 //                     "-" for an absent value, then " <stance_through>" when it is set (069),
-//                     then " stances:<counted|not-counted>:<cutover|->:<settlement|->:<how>"
-//                     when the decision is recorded (072). The number a seal allocates (095,
+//                     then " stances:<counted|not-counted>:<cutover|->:<settlement|->:<how>[:welcomes]"
+//                     when the decision is recorded (072); `:welcomes` ends it only when the seal folded with a
+//                     ground's welcomes (POS-1316: the decision's `welcomes: true`), so a seal sealed before that keeps
+//                     the digest it always had. The number a seal allocates (095,
 //                     `sealed_settlement`) is the decision's `settlement_inferred` (`how:
 //                     "sealed"`), so the digest already names it; it adds no part of its own;
 //                     then " held:<slug>=<why>,…" (slug order, COLLATE "C") when the seal holds anything
@@ -145,7 +147,8 @@ const HEADER_CTES = `
              CASE WHEN $2::jsonb IS NULL THEN '' ELSE
                ' stances:' || CASE WHEN ($2::jsonb->>'counted')::boolean THEN 'counted' ELSE 'not-counted' END
                || ':' || coalesce($2::jsonb->>'cutover', '-') || ':' || coalesce($2::jsonb->>'settlement_inferred', '-')
-               || ':' || coalesce($2::jsonb->>'how', '-') END ||
+               || ':' || coalesce($2::jsonb->>'how', '-')
+               || CASE WHEN ($2::jsonb->>'welcomes') = 'true' THEN ':welcomes' ELSE '' END END ||
              CASE WHEN $4::jsonb IS NULL THEN '' ELSE
                ' held:' || (SELECT string_agg((e->>'slug') || '=' || coalesce(e->>'held', '-'), ',' ORDER BY (e->>'slug') COLLATE "C")
                               FROM jsonb_array_elements($4::jsonb) e) END, 'UTF8')), 'hex') AS digest,

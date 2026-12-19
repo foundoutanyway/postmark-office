@@ -627,6 +627,29 @@ test("hearth: two corrections after the merge: the second is the correcting comm
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// POS-1327: the keeping tick reads the entries' history on every tick, off the town lock (deploy/hearth-joins.mjs § 3). A git that
+// does not answer is killed when its read's time is up, and the read fails BY NAME: never an empty history, never a wait without end.
+test("hearth: a git read that does not answer in time is killed and fails by name, never read as an empty history", { skip: process.platform === "win32" && "a POSIX shell stands in for git here" }, () => {
+  const { dir } = hearthTown();
+  const fake = tempDir("quest-pay-slow-git-");
+  const was = process.env.PATH;
+  try {
+    writeFileSync(join(fake, "git"), "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+    process.env.PATH = `${fake}:${was}`;
+    const t0 = Date.now();
+    assert.throws(() => hearthEntries(dir, HSOURCE, { timeoutMs: 300 }), /^Error: git ls-tree did not answer within 300 ms \(a read: nothing was written\)$/);
+    assert.ok(Date.now() - t0 < 4000, `killed at its deadline, not waited out (${Date.now() - t0} ms)`);
+  } finally {
+    process.env.PATH = was;
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(fake, { recursive: true, force: true });
+  }
+  // and with a git that answers, the same read is whole (the deadline is the only change)
+  const again = hearthTown();
+  try { assert.ok(hearthEntries(again.dir, HSOURCE, { timeoutMs: 30_000 }).length > 0); }
+  finally { rmSync(again.dir, { recursive: true, force: true }); }
+});
+
 test("hearth: --accept-author is the Hearth quest's, one entry per flag, never with --reject on the same entry", async () => {
   const out = [];
   const opts = { log: (s) => out.push(s), err: (s) => out.push(`ERR ${s}`), env: {} };
@@ -692,8 +715,16 @@ function windowTown(ledger) {
   copyTownTools(join(OFFICE_ROOT, "town-clone"), dir);
   const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
   const closed = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: null, until: null })";
-  assert.equal(mint.split(closed).length, 2, "the pinned town names the hearth-entry quest once, closed");
-  writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  // POS-1401: until the pin moved to World S214's town (3cce44ba) the pinned town named the quest once, closed (from: null), and this fixture opened it
+  // from 2026-11-01. That town has opened it itself (from 2026-11-15, postmark's own mint), so the fixture keeps the town's own row: a town that
+  // still names it closed is patched as before, and one that names it open must name it once, open, or the fixture says so.
+  const open = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-15', until: null })";
+  if (mint.includes(closed)) {
+    assert.equal(mint.split(closed).length, 2, "an older pinned town names the hearth-entry quest once, closed");
+    writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  } else {
+    assert.equal(mint.split(open).length, 2, "the pinned town names the hearth-entry quest once, open from 2026-11-15");
+  }
   writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 } }));
   writeFileSync(join(dir, "tools", "households.json"), JSON.stringify(WINDOW_ROLL));
   mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });

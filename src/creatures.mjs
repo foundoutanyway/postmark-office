@@ -77,6 +77,7 @@
 // DESPAWN_REASONS, and creatureLaw's `named` declarations.
 
 import { createHash } from "node:crypto";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { join } from "node:path";
 import { readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -1267,7 +1268,7 @@ const isActCost = (r) => r.action === NERVE_ACTION && asPayload(r.payload).why =
  * (encounter.mjs): the cost alone, once. Answers { rows }.
  */
 export async function writeCost(rows, { officeWrite: ow = null, insertAct: ins = null } = {}) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.creatures);
   const officeWrite = ow ?? pen.officeWrite;
   const insertAct = ins ?? pen.insertAct;
   return officeWrite(async (client) => {
@@ -1329,7 +1330,7 @@ async function writeHurledOnce(client, row, insertAct) {
  * the first and then finds its row: one reaction, never two.
  */
 export async function writeReaction(rows, { officeWrite: ow = null, insertAct: ins = null } = {}) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.creatures);
   const officeWrite = ow ?? pen.officeWrite;
   const insertAct = ins ?? pen.insertAct;
   return officeWrite(async (client) => {
@@ -1370,7 +1371,7 @@ export async function writeReaction(rows, { officeWrite: ow = null, insertAct: i
 export async function recordFinish(creature, act, { now = Date.now(), officeWrite: ow = null, insertAct: ins = null } = {}) {
   if (!creature?.stays || creature.gone) return { written: false, why: "only a living creature that stays can be finished" };
   if (typeof act?.actor !== "string" || !/^\d+$/.test(String(act?.actId ?? ""))) return { written: false, why: "a finish names the resident and their act on the record" };
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.creatures);
   const officeWrite = ow ?? pen.officeWrite;
   const insertAct = ins ?? pen.insertAct;
   const row = finishRow(creature, act, { now });

@@ -54,7 +54,7 @@ import { join } from "node:path";
 // same bytes because it is literally the same builder.
 import {
   validateResidencyRequest, buildBerthCard, berthAshore, buildJoinFiles, gangwayState,
-  slugFromName, houseForAccount, houseForName,
+  slugFromName, houseForAccount, houseForName, keptSince,
 } from "./residency.mjs";
 import { loadRegistry, loadPins } from "./registry-store.mjs";
 import { probeOf } from "./index-probe.mjs";
@@ -548,7 +548,11 @@ export function planDeclaration(registry, pins, decl, { date = townDate(), gangw
       : `declaration of ${household} through the office door (${date}) — join-as-declaration, stage 1: admitted to ${LANDING_GROUND} on conforming params with no review in the loop. ${anchored ? "The gangway is raised, so settling waits for it to come down." : "Settling ashore waits on an anchor — a verified GitHub id, or a human co-sign."}`,
   };
 
-  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: decl.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null };
+  // THE CONTINUITY DATE THIS ACT KEEPS (POS-1400): decided once, here, and handed to the cards as a date they keep exactly; the
+  // plan carries it out, and the writer's answer carries the plan's (declare-exec.mjs). The day it falls back to is the cards'
+  // own (townDate, as `joined:` and `boarded:` are), so a declaration and a boarding PR still write the same bytes.
+  const continuity = keptSince(decl.since, townDate());
+  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: continuity.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null };
   // The berth this act writes, marked ashore in the same commit when the act
   // settles (POS-574, residency.mjs § berthAshore, the one helper every road calls).
   const berth = buildBerthCard(card);
@@ -570,6 +574,8 @@ export function planDeclaration(registry, pins, decl, { date = townDate(), gangw
   return {
     slug,
     date,
+    since: continuity.since,
+    since_note: continuity.note,
     settled: settles,
     anchored,
     gangway,
@@ -803,6 +809,12 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
   // at all, because the alternative is a receipt that says everything landed.
   const registryOutcome = landed?.registry ?? null;
 
+  // THE CONTINUITY DATE KEPT (POS-1400, POS-1370): the writer's, which built the cards in its commit; the plan's only for the
+  // injected-capture path that returns a bare sha, as `settled` does. Never recomputed here, where the day may have turned.
+  const kept = typeof landed === "object" && landed !== null && typeof landed.since === "string"
+    ? { since: landed.since, note: typeof landed.since_note === "string" ? landed.since_note : null }
+    : { since: plan.since, note: plan.since_note };
+
   // The credential. Not a second mechanism — this is the office's own key desk
   // (oauth.mjs mintHouseholdKey), called at the moment of declaration instead of
   // at a separate visit to the join page. Minting is idempotent-by-rotation: it
@@ -871,6 +883,9 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
       settled,                     // anchored + gangway open ⇒ ashore in this same act (POS-178)
     },
     resident: decl.handle,
+    // "continuity since", as the cards in this act's commit hold it, and why when a date sent was not kept (POS-1400)
+    since: kept.since,
+    ...(kept.note ? { since_note: kept.note } : {}),
     berth: `HARBOR/berths/${decl.handle}.md`,
     // The berth desk's own words for the same claim (server.mjs § POST /berth).
     ...(decl.fromTown ? { from_town: { claimed: decl.fromTown, note: "printed on your berth as your claim — papers cross by attestation (HARBOR/papers-register.md)" } } : {}),

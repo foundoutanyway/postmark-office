@@ -194,6 +194,14 @@ else
 fi
 
 # ── 3. restart ───────────────────────────────────────────────────────────────
+# The release that was LIVE, asked of the running process before it is bounced:
+# GET /release names what that process booted with, which is the live line's
+# "from" (step 7). Empty when it is unstamped or does not answer; the live line
+# then takes the newest release tag below this one.
+WAS_LIVE="$(curl -fsS --max-time 5 "http://127.0.0.1:$PORT/release" 2>/dev/null | node -e '
+  let raw = ""; process.stdin.on("data", (d) => { raw += d; });
+  process.stdin.on("end", () => { try { const s = JSON.parse(raw); if (s.deployed === true && /^release\//.test(s.tag ?? "")) process.stdout.write(s.tag); } catch {} });
+' 2>/dev/null || true)"
 BEFORE="$(sudo -n systemctl show "$SERVICE" -p ActiveEnterTimestamp --value)"
 say "was up since: ${BEFORE:-<unknown>}"
 
@@ -258,6 +266,20 @@ done
 [ -n "$town_ok" ] \
   || die "$SERVICE booted the new release but GET /town did not answer within 90s. The office is up and broken — this is the state to roll back from (deploy/DEPLOY.md: 'Rollback: systemctl stop postmark-office'). Last try: $(curl -sS -o /dev/null -w '%{http_code} in %{time_total}s' --max-time 20 "http://127.0.0.1:$PORT/town" 2>&1 | head -c 200)"
 say "GET /town answers"
+
+# ── 7. the live line (POS-1412) ──────────────────────────────────────────────
+# Darko, 2026-12-12, POS-1412/a: "Yes, as a hotfix" — the live line on each town
+# bug issue at release. The new release is proven served (steps 4 to 6), so
+# every PR merged since the release that was live is live now, and each town bug
+# they name hears it: deploy/live-line.mjs, with the box's own town pen
+# credential. Prod only (dev's unit is postmark-office-dev, and dev is not live).
+# It never fails the deploy: the code is already serving, the tool is
+# idempotent, and the line below says how to finish it by hand.
+if [ "$SERVICE" = "postmark-office" ] && [ -f "$ROOT/deploy/live-line.mjs" ]; then
+  say "the live line: saying $TAG's fixes on their town issues${WAS_LIVE:+ (since $WAS_LIVE)}"
+  timeout 300 node "$ROOT/deploy/live-line.mjs" --repo postmark-town/postmark-office --to "$TAG" ${WAS_LIVE:+--from "$WAS_LIVE"} \
+    || say "the live line did not finish (its words are above); the deploy stands. To finish it: node $ROOT/deploy/live-line.mjs --repo postmark-town/postmark-office --to $TAG${WAS_LIVE:+ --from $WAS_LIVE}"
+fi
 
 echo "== deployed $TAG @ ${SHA:0:12} to $SERVICE =="
 printf '%s\n' "$served"

@@ -86,7 +86,7 @@ test("on the wire: tools/list carries each tool's annotations", async () => {
   const { status, body } = await rpc({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
   assert.equal(status, 200);
   const tools = body.result.tools;
-  assert.ok(tools.length >= 7);
+  assert.equal(tools.length, 5, "doorstep, world, household, town, upload_media (POS-1377 delisted world_note and world_investigate)");
   holdsAll(tools, "wire");
   const doorstep = tools.find((t) => t.name === "doorstep");
   assert.deepEqual(doorstep.annotations, { readOnlyHint: true, destructiveHint: false, openWorldHint: false });

@@ -1,6 +1,11 @@
 // town-discovery.test.mjs — discover, slice one (POS-497): what it reads, what
 // it finds across a piece's seam, and how its bounded pages walk the record.
 //
+// suite-file-timeout: 600000
+// (POS-732's 10× case walks 437 pages, 88–195 s on a CI runner and locally; 180 s
+// timed it out twice on the week-53 take-main #1481. About 3× its measured time,
+// as suite-lib.mjs asks.)
+//
 //   node --import ./test/helpers/sparse-guard.mjs --test test/town-discovery.test.mjs   (a pool tree's Postgres, or EMBEDDED_PG_DIR)
 //
 // LAW (Darko, 2026-11-03 09:22 EDT, POS-497/a): "Literal search + common correspondents".

@@ -196,12 +196,18 @@ const actLinesOf = (text) =>
  * text is the same whether or not the previous run's copy is standing there.
  */
 export function frozenLinesIn(repo) {
+  const { source, text } = frozenTextIn(repo);
+  return { source, lines: source ? actLinesOf(text) : [] };
+}
+
+/** The frozen era's file as it stands now — which name, and its whole text — read fresh on every call (POS-1224: the key, below). */
+function frozenTextIn(repo) {
   for (const name of [LEDGER_FROZEN, LEDGER_OLD]) {
     const path = join(repo, name);
     if (!existsSync(path)) continue;
-    return { source: name, lines: actLinesOf(readFileSync(path, "utf8")) };
+    return { source: name, text: readFileSync(path, "utf8") };
   }
-  return { source: null, lines: [] };
+  return { source: null, text: null };
 }
 
 /**
@@ -289,7 +295,7 @@ export async function enterExitLedgerText(repo, rows) {
 let _passages = null;   // { mark, rows }
 
 /** Forget the kept passages — for suites that swap the record under the office. */
-export function __forgetPassages() { _passages = null; }
+export function __forgetPassages() { _passages = null; _served = null; }
 
 /** The passage set's high-water mark (the key of the block above): `max(id)`
  *  and `count(*)` over the rows `livePassageRows` returns, joined with the
@@ -411,11 +417,19 @@ export async function livePassageRows({ env = process.env } = {}) {
  * one of them.
  */
 export async function servedEnterExitLedger(repo, { env = process.env } = {}) {
-  const frozen = frozenLinesIn(repo);
+  const file = frozenTextIn(repo);
   const { rows, unread } = await livePassageRows({ env });
+  const header = await ledgerHeaderFrom(repo);
+  // THE SAME INPUTS, THE SAME ANSWER (POS-1224): a read whose every input is the one the kept answer was derived from is handed that answer
+  // (§ DERIVED ONCE PER IDENTICAL INPUT, below). Never an unread one: a read that could not reach the record is derived, and named, afresh.
+  const kept = _served;
+  if (!unread && kept && kept.repo === repo && kept.rows === rows && kept.header === header && kept.source === file.source && kept.text === file.text)
+    return kept.answer;
+  _work.derived++;
+  const frozen = { source: file.source, lines: file.source ? actLinesOf(file.text) : [] };
   const live = journalLinesIn(rows);
-  const ledger = deriveEnterExitLedger({ header: await ledgerHeaderFrom(repo), frozen: frozen.lines, journal: live });
-  return {
+  const ledger = deriveEnterExitLedger({ header, frozen: frozen.lines, journal: live });
+  const answer = deepFrozen({
     ledger,
     bytes: ledger.length,
     acts: ledger.split("\n").filter(isActLine).length,
@@ -437,7 +451,53 @@ export async function servedEnterExitLedger(repo, { env = process.env } = {}) {
       ...(unread ? { journal_unread: unread, incomplete: true } : {}),
     },
     source: "derived live — the frozen era from the office's own world clone, the passages since from the record's `acts`",
-  };
+  });
+  if (!unread) _served = { repo, rows, header, source: file.source, text: file.text, answer };
+  return answer;
+}
+
+// ── DERIVED ONCE PER IDENTICAL INPUT, NOT ONCE PER CALL (POS-1224) ──────────
+//
+// Every say paid the derivation whole, and a busy say path paid it again and again: the office's own profile (2026-12-15, serving Office
+// af069354) sampled about 3.2 s of main-thread self time in this module's derivation and the engine's parse of its text over 48 s, while the
+// passage rows themselves were already kept under their high-water mark (§ READ ONCE PER PASSAGE above). So two pure steps keep their last
+// answer, and only for exactly the inputs it came from:
+//
+//   THE DERIVED ANSWER is kept beside its inputs: the clone it was asked of, the clone's header, the frozen file's name and WHOLE TEXT (read
+//   fresh on every call, as before, and compared whole), and the passage rows — by identity, because `livePassageRows` hands back the kept
+//   array exactly while the mark (count, high-water id and the record's URL) is unchanged and a new array the moment any of it moves, or when
+//   no mark could be read. A passage landing (a lower id committed late too: the count moves), another record, a rewritten frozen era or a
+//   changed header each derive afresh. An unread record is never kept and never answered from the kept one.
+//   THE PARSE of that text is kept per parser (`parsedLedger`): the grammar is the loaded engine's own function, so another engine is another
+//   key, and the text is compared whole.
+//
+// Neither is a clock: occupancy is still folded by each caller at its own instant (`occupancyAt(acts, at)`), so an entry scheduled for later
+// becomes current without a new passage. One answer each, never a growing table; and each kept answer is FROZEN, so no caller can change what
+// the next one is handed.
+let _served = null;   // { repo, rows, header, source, text, answer }
+const _parsed = new WeakMap();   // parser → { text, parsed }
+const _work = { derived: 0, parsed: 0 };
+
+/** How many derivations and parses this office has actually run (POS-1224's cost falsifier reads it). */
+export function __ledgerWork() { return { ..._work }; }
+
+const deepFrozen = (o) => {
+  if (o && typeof o === "object" && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFrozen(v); }
+  return o;
+};
+
+/**
+ * The engine's parse of a derived ledger's text, kept for that parser and that text (§ DERIVED ONCE PER IDENTICAL INPUT). `parse` is the loaded
+ * grammar's own `parseEnterExitLedger`; the answer is exactly what it answers, frozen.
+ */
+export function parsedLedger(parse, text) {
+  const s = String(text ?? "");
+  const kept = _parsed.get(parse);
+  if (kept && kept.text === s) return kept.parsed;
+  _work.parsed++;
+  const parsed = deepFrozen(parse(s));
+  _parsed.set(parse, { text: s, parsed });
+  return parsed;
 }
 
 /**

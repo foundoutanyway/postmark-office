@@ -44,6 +44,7 @@ import { markClassOf } from "./world-grants.mjs";
 import { restoredClass } from "./restored-classes.mjs"; // a taken class given back by the town's own act (WLD-25/j)
 import { holdingOf } from "./holding-law.mjs"; // holder, capacity, open: read from the class tree (LOGOS v2, O1)
 import { snapProperty } from "./law-classes.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // this module's fixed pen caller name (POS-1697)
 import { chestsCandyOn, chestsCandyOffError } from "./chests-candy.mjs"; // WLD-27 ships dark until LOGOS v2's doors replace it
 
 // ── SLOTS HELD FOR AN ACT STILL IN FLIGHT (Bevel's review, finding 3) ───────
@@ -136,10 +137,11 @@ export function classViewOf(snap, { restored = restoredClass } = {}) {
 
 /** The live collaborators. Every one is injectable; a falsifier hands in its own. */
 export async function liveUnitDeps() {
-  const [{ lawSnapshot }, world, guards, journal, pen, hold, stake, branches, crossings] = await Promise.all([
+  const [{ lawSnapshot }, world, guards, journal, penModule, hold, stake, branches, crossings] = await Promise.all([
     import("./law-snapshot.mjs"), import("./world.mjs"), import("./world2-guards.mjs"), import("./world-journal.mjs"),
     import("./world2-pen.mjs"), import("./world-hold.mjs"), import("./world-stake.mjs"), import("./world-branches.mjs"), import("./crossings.mjs"),
   ]);
+  const pen = penModule.penFor(PEN_CALLERS.worldUnits);
   const { WORLD_CLONE } = await import("./world-store.mjs");
   return {
     classes: () => classViewOf(lawSnapshot()),
@@ -212,10 +214,10 @@ const sentenceOf = {
   [UNIT_ACTION.take]: (r, p) => `${r.actor} took ${p.n} ${p.label} from ${p.from}`,
   [UNIT_ACTION.consume]: (r, p) => `${r.actor} consumed 1 ${p.label}; a held unit carries no stakes, so nothing was returned`,
   [UNIT_ACTION.refill]: (r, p) => `${r.actor} refilled ${p.to} with ${p.n} ${p.label}`,
-  [UNIT_ACTION.drop]: (r, p) => `${r.actor} set 1 ${p.label} down; it is filed as a sited mark and stands at the next crossing`,
+  [UNIT_ACTION.drop]: (r, p) => `${r.actor} set 1 ${p.label} down; it is filed as a sited mark and stands at the next settlement`,
   [UNIT_ACTION.dropUndone]: (r, p) => `the set-down's mark could not be filed, so 1 ${p.label} came back to ${p.to}`,
-  [UNIT_ACTION.takeBack]: (r, p) => `${r.actor} took the set-down ${p.label} back into a holding; the mark it was leaves at the next crossing`,
-  [UNIT_ACTION.consumeInPlace]: (r) => `${r.actor} consumed the set-down unit where it stood; the mark it was leaves at the next crossing`,
+  [UNIT_ACTION.takeBack]: (r, p) => `${r.actor} took the set-down ${p.label} back into a holding; the mark it was leaves at the next settlement`,
+  [UNIT_ACTION.consumeInPlace]: (r) => `${r.actor} consumed the set-down unit where it stood; the mark it was leaves at the next settlement`,
 };
 
 async function writeUnits(deps, key, actor, { action, object, moves, payload = {}, nonce = null }, { guard = null } = {}) {
@@ -551,7 +553,7 @@ export async function callUnits(route, args, key, actor, deps) {
         mark: `${payload.by}/${payload.slug}`, stands_at: stood, put_forward: filed.put_forward === true,
         filed: { id: filed.id ?? `${payload.by}/${payload.slug}`, put_forward: filed.put_forward ?? null, ...(filed.to_publish ? { to_publish: filed.to_publish } : {}) },
         stands_note: filed.put_forward === true
-          ? "it is a sited mark at the next crossing, staked with your one stamp; until then it is on no public map"
+          ? "it is a sited mark at the next settlement, staked with your one stamp; until then it is on no public map"
           : "it is filed as your draft (no stamp stood behind it), so it is on no public map until it is staked and crosses" };
     }
     case "take-back":

@@ -13,7 +13,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { twinGolden, steady, unpaged, withoutTeaserPager } from "./helpers/twin-golden.mjs";
-import { overlayRegistry, overlayCard, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
+import { overlayRegistry, overlayCard, overlayCardBody, cardBodyOf, overlayProfile, frontMatterScalars, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 import { currentCrossing } from "../src/crossings.mjs"; // the town clock the manifest serves
@@ -212,6 +212,12 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   [`{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"card":{"required":true},`,
     `{"act":"add-resident","teaches":"Add a resident to the house you already keep.","fields":{"household":{},"handle":{"required":true},"full_address":{"required":true},`]);
+// AND THE STANCE ACT SAYS WHAT EACH WORD DOES (POS-1295; WLD-267/a, Darko 2026-11-30: "Say it at the door, and confirm"): its teaching line no
+// longer calls every word "revisable forever", and names a thing's words beside the ground's. Its fields on this index do not move (accept
+// stays off it, like preview). Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
+    "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };
@@ -246,7 +252,12 @@ const pristine = (was) => {
   const fields = { architecture: frontMatterScalar(card, "architecture"), note: frontMatterScalar(card, "note") };
   // and the card's `homeImages` are the image files under wright's HOME/ in the pinned town (POS-1031: wright-at-la-cave.jpg arrived after the recorded town)
   const images = homeImagesOf("wright", readdirSync(join(TOWN, "WHITE_PAGES", "wright", "HOME")));
-  return overlayHomeImages(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", images });
+  // and the card's prose is the pinned town's own too (POS-1401: wright's ADDRESS.md body moved in the town at 3cce44ba, "the one who wakes reads them" where the record has "someone wakes")
+  const body = cardBodyOf(card);
+  // and so is the profile bubble: the whole front matter of wright's PROFILE.md (POS-1401: the town at 3cce44ba has `avatar_url` where the record has `avatar: avatar.jpg`)
+  // (every resident's, each from its own file: the record's other profiles moved the same way)
+  const profileOf = (h) => { const f = join(TOWN, "WHITE_PAGES", h, "PROFILE.md"); return existsSync(f) ? frontMatterScalars(readFileSync(f, "utf8")) : null; };
+  return overlayProfile(overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images }), { profileOf });
 };
 // the twin's recorded answer under `label` (helpers/twin-golden.mjs), against this one;
 // `asked` is the town clock's crossing read just before the ask

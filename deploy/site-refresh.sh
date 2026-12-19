@@ -531,6 +531,23 @@ by_trigger() {
   return 1
 }
 
+# THE LIVE LINE (POS-1412; Darko, 2026-12-12, POS-1412/a: "Yes, as a hotfix"). When a publish
+# serves a code tag or a settlement the previous release did not, every fix in between is live,
+# and each town bug those PRs name hears it (deploy/live-line.mjs, with the box's town pen
+# credential; idempotent, so a repeat says nothing twice). The site's code is live at the
+# release tag this build came from; the World's law and data at the settlement tag the World
+# page now serves. Prod's own publishes only: a hand build for dev (SITE_REFRESH_CODE_REF) is
+# not live, and SITE_REFRESH_LIVE_LINE=0 (the selftest's sandbox) says nothing. It never fails
+# the run: the site is already serving, and the line it prints says how to finish by hand.
+live_line() { # repo was-live now-live
+  [ -z "$CODE_BRANCH" ] && [ "${SITE_REFRESH_LIVE_LINE:-1}" = 1 ] || return 0
+  [ -n "$3" ] && [ "$2" != "$3" ] || return 0
+  [ -f "$SELF_DIR/live-line.mjs" ] || { say "live line: $SELF_DIR/live-line.mjs is missing, so $1 $3 is live and unsaid"; return 0; }
+  say "live line: $1 ${2:-<the tag before>} -> $3"
+  timeout 300 node "$SELF_DIR/live-line.mjs" --repo "$1" --to "$3" ${2:+--from "$2"} \
+    || say "live line: it did not finish for $1 $3 (its words are above); the publish stands. To finish it: node $SELF_DIR/live-line.mjs --repo $1 --to $3${2:+ --from $2}"
+}
+
 # EVERY failure writes the board, not just the ones with a `|| die` on them.
 # Without this, an unguarded command failing under `set -e` exits with its own
 # code and leaves the LAST run's report standing — so a dashboard reading the
@@ -1266,6 +1283,13 @@ build_once() {
   mv -Tf "$tmplink" "$link"
   PUBLISHED="$rel"
   say "published: $link -> $rel ($(du -sh "$rel" | cut -f1))"
+  # What the release this one replaced was serving, from its own stamp (POS-1412), read now,
+  # before the prune below can take that release; said at the end of this pass.
+  local was_code="" was_world=""
+  if [ -n "$prev" ] && [ -f "$prev/build.json" ]; then
+    was_code="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).code_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
+    was_world="$(node -e 'try{process.stdout.write(String(require(process.argv[1]).world_ref??""))}catch{}' "$prev/build.json" 2>/dev/null || true)"
+  fi
   # the manifest the NEXT pass carries from: named for the release it describes, beside it, never inside it
   [ -f "$NEW_MANIFEST" ] && mv -f "$NEW_MANIFEST" "$MANIFESTS/$(basename "$rel").json"
 
@@ -1287,6 +1311,11 @@ build_once() {
     [ -d "$RELEASES/$(basename "$m" .json)" ] || rm -f "$m"
   done
   [ -z "$POKE_DIR" ] || touch "$PASS_STAMP" 2>/dev/null || true   # the pass ended (POS-1522: the trigger's gap counts from here)
+
+  # THE LIVE LINE, LAST (POS-1412): after the manifest move, the state write and the prune, so a
+  # TERM inside its up-to-2×300 s leaves this pass's state whole; the line itself is idempotent.
+  live_line postmark-town/postmark-site "$was_code" "$TAG"
+  live_line postmark-town/postmark-world "$was_world" "$world_ref"
 }
 
 # ── build, then converge ────────────────────────────────────────────────────

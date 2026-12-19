@@ -27,6 +27,7 @@
 // inside `officeRead`'s READ ONLY transaction and a test runs it on its own.
 
 import { dayListSince, utcDayBound } from "./date-filter.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: the index's pen borrows (both pools below) say they are the index's
 import { wholeNumber } from "./whole-number.mjs";
 import { deepFreeze, sameScalars } from "./hoist.mjs"; // POS-1086: the doorstep's town-wide halves, kept once per input
 import { publicActSql } from "./hearth-public.mjs"; // POS-1027: which acts a public read may name
@@ -1664,7 +1665,7 @@ export async function home(q, handle, fresh = null) {
  */
 export async function readTownIndex(fn, { env = process.env, statementTimeoutMs = null } = {}) {
   const read = async (client) => ({ out: await fn(client), asOf: await townIndexAsOf(client) });
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.townIndex);
   // the test seam's pool takes the pen's own shape, its one-connection-per-chain
   // guard included, so a suite on it sees what the office would
   if (_indexPoolForTest) return officeRead(read, { pool: _indexPoolForTest, by: "readTownIndex", statementTimeoutMs });

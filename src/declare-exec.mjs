@@ -253,7 +253,10 @@ async function main() {
     // against this declarer's GitHub id lands as the new house's came_from,
     // privately. After the commit, best-effort, and never in the answer.
     await landSource({ ghId: decl.ghId, household: plan.slug });
+    // THE CONTINUITY DATE THE CARDS IN THIS COMMIT HOLD (POS-1400), and the note when a date sent was not the one kept: this
+    // process wrote them, so its answer is the authority, as for `settled`.
     return { slug: plan.slug, handle: decl.handle, commit, settled: plan.settled, gangway: plan.gangway, registry: registryOutcome, files: plan.files.map((f) => f.path),
+      since: plan.since, ...(plan.since_note ? { since_note: plan.since_note } : {}),
       ...(unrecorded ? { unrecorded } : {}),
       ...(ashore ? { ashore: ashore.recorded } : {}),
       ...(heardLine ? { heard_about: heardLine } : {}),

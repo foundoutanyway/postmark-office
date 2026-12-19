@@ -166,6 +166,15 @@ export const LANDED = {
   "101_household_human_profile.sql": { probe: `${col("households", "human_profile")} AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'households_human_profile_shape')` },
   // 103 (POS-1203, CORE-170): the fixed record of a closed room, its says, an ended event's window membership; office_api's INSERT only, no UPDATE or DELETE.
   "103_durable_rooms.sql": { probe: `${rel("durable_rooms")} AND ${rel("durable_room_says")} AND ${rel("durable_event_memberships")} AND ${rel("durable_event_rooms")} AND ${rel("durable_event_room_says")} AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'durable_event_rooms' AND column_name = 'frame_flag') AND has_table_privilege('office_api', 'durable_rooms', 'INSERT') AND NOT has_table_privilege('office_api', 'durable_rooms', 'UPDATE') AND NOT has_table_privilege('office_api', 'durable_rooms', 'DELETE')` },
+  // 104 (POS-1330): UAT's live-attachment overlay. The grant is the file's last act and depends on the store: none on prod's
+  // world2_dev, SELECT and INSERT (never UPDATE or DELETE) elsewhere. CASE, so the privilege is never asked of a missing table.
+  "104_uat_live_attachments.sql": { probe: `CASE WHEN ${rel("uat_live_attachments")} THEN (CASE WHEN current_database() = 'world2_dev'
+    THEN NOT has_table_privilege('office_api', 'uat_live_attachments', 'SELECT') AND NOT has_table_privilege('office_api', 'uat_live_attachments', 'INSERT')
+    ELSE has_table_privilege('office_api', 'uat_live_attachments', 'SELECT') AND has_table_privilege('office_api', 'uat_live_attachments', 'INSERT')
+      AND NOT has_table_privilege('office_api', 'uat_live_attachments', 'UPDATE') AND NOT has_table_privilege('office_api', 'uat_live_attachments', 'DELETE') END)
+    ELSE false END` },
+  // 105 (POS-1433): the Office's own sentence about a joiner's inviter, kept on the berth row at the co-sign and returned on /me.
+  "105_berth_invite_receipt.sql": { probe: col("oauth_berths", "invite_receipt") },
   // 106 (POS-1451, carrying #1311): the event_rsvps view answers standing RSVPs only, so a withdrawn one is no guest to the earpiece (the file's only statement).
   "106_event_rsvps_standing.sql": { probe: `${rel("event_rsvps")} AND pg_get_viewdef(to_regclass('public.event_rsvps')) LIKE '%state = ''standing''%'` },
 };

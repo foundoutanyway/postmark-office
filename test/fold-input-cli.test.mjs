@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,8 @@ test("TWO foldDeltas REFUSE rather than one winning silently", () => {
     // (POS-765, the one held contract); give the copy the real ones.
     mkdirSync(join(dir, "src"), { recursive: true });
     for (const f of ["mark-record.mjs", "held.mjs"]) copyFileSync(join(OFFICE, "src", f), join(dir, "src", f));
+    // and `mark-record.mjs` imports the pinned reader's needsQuoting (POS-1710, WLD-281): its closure is the office's World pins
+    cpSync(join(OFFICE, "src", "world-pins"), join(dir, "src", "world-pins"), { recursive: true });
 
     const r = spawnSync(process.execPath, [join(tools, "fold-input-cli.mjs"),
       "--world-sha", "a".repeat(40), "--town-clone", OFFICE, "--town-sha", "b".repeat(40), "--window", "177"], {

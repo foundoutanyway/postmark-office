@@ -129,9 +129,24 @@ test("without a service the route still says no vehicle runs", () => {
 test("from afar the route rides — board the stop nearest you, ride to: the stop nearest the mark", () => {
   const hit = findMarks(marks, "snug harbour", { service, at: { x: 5, y: 5 } }).hits[0];
   assert.equal(hit.distance_m, Math.round(Math.hypot(-355, 4973)));
-  assert.deepEqual(hit.how_to_get_there, { by: "ride",
+  const { note, ...route } = hit.how_to_get_there;
+  assert.match(note, /world \{ do: "enter", args: \{ mark: "the-town\/the-post-office" \} \}/);
+  assert.deepEqual(route, { by: "ride",
     board: { stop: "the-town/the-post-office", distance_m: 7 },
     alight: { stop: "current-the-reader/the-snug-mooring", distance_m: 10 } });
+});
+
+test("a resident at the stop gets the boarding call and terms step (postmark#5163)", () => {
+  const route = findMarks(marks, "the-town/the-post-office", { service, at: service.stops[1].at }).hits[0].how_to_get_there;
+  assert.equal(route.by, "ride");
+  assert.deepEqual(route.board, { stop: "current-the-reader/the-snug-mooring", distance_m: 0 });
+  assert.deepEqual(route.alight, { stop: "the-town/the-post-office", distance_m: 0 });
+  assert.match(route.note, /use enter on that stop/);
+  assert.ok(route.note.includes(JSON.stringify(route.board.stop)));
+  assert.match(route.note, /Read the terms.*if you agree.*accept: true/);
+  const spectator = findMarks(marks, "snug harbour", { service }).hits[0].how_to_get_there;
+  assert.ok(route.note.startsWith(spectator.note.match(/To board: [^;]+/)[0]));
+  assert.doesNotMatch(spectator.note, /board\.stop|mark:|accept: true/);
 });
 
 test("close by, the route is \"walk\"", () => {

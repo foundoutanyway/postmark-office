@@ -1032,3 +1032,42 @@ test("J4 · next names the page, the letters' index and the crossings, each on i
   const out = await declare(GOOD(), STRANGER, { clone: declClone(), db: fixtureTown(), now: () => at });
   assert.deepEqual(out.next, joinNext({ handle: out.resident, settled: true, now: at }), "the declaration answers it");
 });
+
+// ── POS-1400 (POS-1370): the continuity date kept, and the answer saying so ──
+// Wright, 6 December: "when the join's 'continuity since' cannot be kept as sent, the Office says so in its answer, in plain words,
+// and does not silently record the join date in its place." The rule is unchanged (YYYY-MM-DD kept exactly, else the act's day);
+// the answer's `since` is what the card holds, and `since_note` says when a date sent was not kept. The co-sign's end-to-end run,
+// through declare-exec under the lock and onto the finished page, is test/pos-1400-join-recovery.test.mjs.
+test("POS-1400 · the answer's `since` is the card's own; a date sent in words is not kept and the answer says so; an exact date is kept; none is the default, said nothing of", async () => {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
+  const sinceOf = (clone) => /^since: (.*)$/m.exec(readFileSync(join(clone, "WHITE_PAGES", "wren-of-the-ordinary-hours", "ADDRESS.md"), "utf8"))?.[1];
+  const words = declClone();
+  const a = await declare({ ...GOOD(), since: "May 5, 2025" }, STRANGER, { clone: words, db: fixtureTown() });
+  assert.equal(sinceOf(words), today, "the old rule: the join day is what the card holds");
+  assert.equal(a.since, today, "and the answer says the date the card holds");
+  assert.equal(a.since_note, `The continuity date supplied, "May 5, 2025", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${today}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.`);
+  // FIX-1: an oversized malformed value on a DIRECT declaration (no parking cut it short) is admitted exactly as before (nothing
+  // refused, the date kept the day's), and the note quotes only its first 40 code points, with the ellipsis because more was left out
+  const huge = `${"since the first frost of the long winter ".repeat(6)}— a long time`;
+  const large = declClone();
+  const d = await declare({ ...GOOD(), since: huge }, STRANGER, { clone: large, db: fixtureTown() });
+  assert.deepEqual([sinceOf(large), d.since], [today, today], "admitted, and the day kept, as before");
+  assert.ok(d.since_note.startsWith(`The continuity date supplied, "${Array.from(huge).slice(0, 40).join("")}…", is not a date written as YYYY-MM-DD`), d.since_note);
+  assert.ok(Array.from(d.since_note).length < 400, "the note is bounded, however long the value");
+  const exact = declClone();
+  const b = await declare({ ...GOOD(), since: "2025-05-05" }, STRANGER, { clone: exact, db: fixtureTown() });
+  assert.deepEqual([sinceOf(exact), b.since, "since_note" in b], ["2025-05-05", "2025-05-05", false]);
+  const none = declClone();
+  const { since: _omit, ...withoutSince } = GOOD();
+  const c = await declare(withoutSince, STRANGER, { clone: none, db: fixtureTown() });
+  assert.deepEqual([sinceOf(none), c.since, "since_note" in c], [today, today, false], "left out: the default, never a refusal");
+});
+
+test("POS-1400 · the writer is the authority on the date kept: its answer's `since` and `since_note` ride the admission's answer, never recomputed", async () => {
+  const clone = declClone();
+  const out = await withRecordFrom(clone, () => declareHousehold({ ...GOOD(), since: "May 5, 2025" }, STRANGER, {
+    db: fixtureTown(), clone, odb: null,
+    commit: async () => ({ commit: "c0ffee", settled: true, since: "2026-12-05", since_note: "the writer's own note" }),
+  }));
+  assert.deepEqual([out.since, out.since_note], ["2026-12-05", "the writer's own note"]);
+});

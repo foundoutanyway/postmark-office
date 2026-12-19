@@ -33,6 +33,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { asPaper } from "./paperwork.mjs";
 import { probeOf } from "./index-probe.mjs";
 import { loadPins } from "./registry-store.mjs";
+import { liveDetachments, pinDetached, loginDetached } from "./uat-live-attachments.mjs"; // POS-1330: UAT's un-join, read on UAT only
 import { clientIp } from "./bouncer.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { CHARTERED_SHORES } from "../tools/harbor-watch.mjs";
@@ -95,7 +96,7 @@ export function oauthSchema(db) {
     CREATE TABLE IF NOT EXISTS berths  (slug TEXT PRIMARY KEY, token_hash TEXT UNIQUE,
       created INTEGER, expires INTEGER, card TEXT,
       cosigned_gh_id INTEGER, cosigned_gh_login TEXT, cosigned_at INTEGER,
-      from_town TEXT, rules_read_at INTEGER);
+      from_town TEXT, rules_read_at INTEGER, invite_receipt TEXT);
     CREATE TABLE IF NOT EXISTS key_claims (
       ask_hash TEXT PRIMARY KEY,          -- the capability: sha256 of the link's secret
       handle TEXT, token_hash TEXT UNIQUE,
@@ -129,6 +130,9 @@ export function oauthSchema(db) {
   // When the berth acknowledged the town's rules for visitors (POS-300,
   // visitor-rules.mjs). Null until then; the store's column is 051.
   try { db.exec("ALTER TABLE berths ADD COLUMN rules_read_at INTEGER"); } catch { /* already there */ }
+  // The Office's own sentence about the joiner's inviter, as the declaration committed it (POS-1433): kept at the berth co-sign, returned on
+  // /me as `invite`. Null for a berth with no inviter and for every berth co-signed before it; the store's column is 105.
+  try { db.exec("ALTER TABLE berths ADD COLUMN invite_receipt TEXT"); } catch { /* already there */ }
 }
 
 /** The housekeeping deletes. Exported for the suite's cleanup proofs (POS-485); the office runs it only through `sweepAfter`. */
@@ -236,15 +240,33 @@ async function storePins(env) {
   return pins;
 }
 
+/** UAT's live attachments could not be read while UAT asks for them (POS-1330): the same refusal, its own words. */
+export class DetachmentsUnreadable extends SignInUnreadable {
+  constructor(why) {
+    super(why);
+    this.hint = `this is UAT, and the office could not read its live attachments (uat_live_attachments), so it cannot say which residents this account still holds here. Nothing was decided; ${faultLogged(this.defect, { message: why })}`;
+  }
+}
+
+async function storeDetachments(env) {
+  try { return await liveDetachments(env); } catch (e) { throw new DetachmentsUnreadable(String(e?.message ?? e).slice(0, 120)); }
+}
+
+// UAT'S UN-JOIN (POS-1330). On UAT only, an (account, handle) attachment a detach recorded is dropped here, from both
+// roads: the pin match and the login fallback. Every pinned handle still enters `pinnedHandles`, so dropping a pin's
+// attachment never hands its handle to the login road. Off UAT `detached` is null and nothing below changes
+// (src/uat-live-attachments.mjs).
 export async function householdFor(db, ghId, ghLogin, env = process.env) {
   const handles = new Set();
   const pinnedHandles = new Set();
-  for (const [handle, rec] of Object.entries(await storePins(env))) {
+  const pins = await storePins(env);
+  const detached = await storeDetachments(env);
+  for (const [handle, rec] of Object.entries(pins)) {
     pinnedHandles.add(handle);
-    if (rec && rec.id === ghId) handles.add(handle);
+    if (rec && rec.id === ghId && !pinDetached(detached, ghId, handle)) handles.add(handle);
   }
   const login = (ghLogin ?? "").toLowerCase();
-  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) handles.add(h);
+  if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) if (!loginDetached(detached, ghId, login, h)) handles.add(h);
   if (!handles.size) return null;
   // The arrival-ladder stamp (Keemin-ruled 2026-08-16): a household none of
   // whose handles stand in the residents index lives at the HARBOR — read +
@@ -318,12 +340,72 @@ export async function oauthLookup(odb, db, clone, token) {
 
 const KEY_TTL_S = 100 * 365 * 24 * 3600;
 
+// ── ENDING A CO-SIGNED BERTH'S KEY (POS-1423; Darko 2026-12-07, "Build it now") ──
+//
+// A co-signed berth key upgrades in place and never sunsets (POS-1189), so a
+// household can live on one, and until this change nothing could end it: the
+// key desk minted a new key beside it and the old one kept working. Now the
+// human's mint ends it (below), and the founder ends one by hand
+// (berth-key-end.mjs). A berth is never deleted (031: no DELETE on
+// oauth_berths), so ending its key is forgetting the key's hash: the row, its
+// card and its co-sign stay on the record, its name stays held (berthTaken),
+// and berthLookup's `token_hash = sha256(token)` can never match a NULL.
+//
+// WHAT A BERTH KEY CAN MINT, AND WHY ITS ACCOUNT'S HUMAN-HAND KEYS END WITH IT.
+// An upgraded berth carries its co-signer's `ghId`, which is all POST /keys
+// asks, so a holder of the berth key can mint a `pmk_` in the human's hand
+// (held_by NULL). Nothing on that row says it came from a berth. Nothing else
+// is mintable from a berth alone: a claim key needs the human's browser
+// co-sign, a sign-in needs GitHub, and a resident's key needs a resident's
+// key to rotate it. So every act that ends a berth key here also ends the
+// account's human-hand household keys, in the same transaction, and every act
+// that ends those (a human-hand mint) also ends the berth key.
+
+/** Every key-desk act of one account takes this lock, so a mint and an ending never interleave. */
+export const householdKeyLock = (ghId) => `household-key:${ghId}`;
+
+/** End every co-signed berth key of this account, inside the caller's transaction; answers how many were live. */
+export async function endBerthKeys(t, ghId) {
+  return (await t.run("UPDATE berths SET token_hash = NULL WHERE cosigned_gh_id = ? AND token_hash IS NOT NULL", ghId)).changes;
+}
+
+// THE KEY THAT ASKED MUST STILL STAND WHEN THE MINT RUNS. The bearer is
+// resolved before the transaction opens, so without this a request admitted on
+// a key that an ending (or the owner's own mint) has since removed could still
+// mint: its DELETE would end the owner's new key and its INSERT would hand the
+// exposed side a fresh one. Asked under the account's lock, after any ending
+// it waited on has committed.
+async function stillStands(t, token) {
+  const hash = sha256(token);
+  if (token.startsWith("pmb_")) return Boolean(await t.get("SELECT 1 AS ok FROM berths WHERE token_hash = ?", hash));
+  if (token.startsWith("pmc_")) return Boolean(await t.get("SELECT 1 AS ok FROM key_claims WHERE token_hash = ?", hash));
+  return Boolean(await t.get("SELECT 1 AS ok FROM tokens WHERE token_hash = ? AND kind IN ('access', 'household', 'static')", hash));
+}
+
+export const KEY_ENDED = Object.freeze({
+  code: 401,
+  defect: "the key that asked has been ended",
+  hint: "this key was ended while the request was on its way (a newer key was made for this account, or the founders ended it), so nothing was minted. Make a key at postmark.town/join with your GitHub sign-in.",
+});
+
 export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
+  return (await rotateHouseholdKey(odb, ghId, ghLogin, custody)).key;
+}
+
+/**
+ * The key desk's act: mintHouseholdKey's rotation, answering `{ key, berthKeysEnded }`. `presented` is the
+ * bearer that asked (POST /keys); it must still stand under the account's lock, or nothing is minted (KEY_ENDED).
+ */
+export async function rotateHouseholdKey(odb, ghId, ghLogin, custody = null, { presented = null } = {}) {
   const key = "pmk_" + rand(32);
   // ONE TRANSACTION (POS-271): on the file each statement below committed on
   // its own; on the store a rotation that deleted the old key and then failed
   // to insert the new one would leave the account keyless. So it is one act.
   return asPaper(odb).tx(async (t) => {
+  await t.lock(householdKeyLock(ghId));
+  if (presented != null && !(await stillStands(t, presented)))
+    throw Object.assign(new Error(KEY_ENDED.defect), { ...KEY_ENDED });
+  let berthKeysEnded = 0;
   // ROTATION IS SCOPED BY WHOSE HAND THE KEY IS IN (the reviewer's repair 4).
   // It used to delete every household row for the account, so the resident's
   // own rotation silently killed their HUMAN's key — while the consent screen
@@ -342,6 +424,8 @@ export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
   // never a road.)
   if (held === null) {
     await t.run("DELETE FROM tokens WHERE kind = 'household' AND gh_id = ? AND held_by IS NULL", ghId);
+    // and the account's co-signed berth key (POS-1423): a new key in the human's hand ends it
+    berthKeysEnded = await endBerthKeys(t, ghId);
   } else if (custody.claimedHandle) {
     await t.run("DELETE FROM tokens WHERE kind = 'household' AND gh_id = ? AND held_by = 'resident' AND claimed_handle = ?",
       ghId, custody.claimedHandle);
@@ -374,7 +458,7 @@ export async function mintHouseholdKey(odb, ghId, ghLogin, custody = null) {
     sha256(key), ghId, ghLogin ?? null, now() + KEY_TTL_S, now(),
     held, custody?.claimedHandle ?? null,
     custody?.cosignedBy?.id ?? null, custody?.cosignedBy?.login ?? null);
-  return key;
+  return { key, berthKeysEnded };
   });
 }
 
@@ -555,6 +639,8 @@ export async function berthLookup(odb, db, clone, token) {
     // household sheds the berth marker entirely — its residents speak embodied,
     // from where they stand, like anyone else ashore.
     if (hh) return { ...hh, ghId: row.cosigned_gh_id, ghLogin: row.cosigned_gh_login, keyKind: "berth-upgraded",
+      // the Office's inviter sentence rides EVERY shape of this berth's key, the settled one that sheds `berth` included (POS-1433)
+      invite: row.invite_receipt ?? null,
       // cosigned rides the upgraded shape too — /api/me was answering false
       // beside /api/household's berth-cosigned tier (#1817, defect 2).
       cosigned: true,
@@ -565,6 +651,7 @@ export async function berthLookup(odb, db, clone, token) {
     household: null, handles: new Set(),
     cosigned: Boolean(row.cosigned_gh_id),
     rulesRead: Boolean(row.rules_read_at),
+    invite: row.invite_receipt ?? null,
   };
 }
 
@@ -816,6 +903,104 @@ const pageFor = async (kind) => (kind === "berth-cosign" ? (await import("./cosi
 // otherwise read, kept or consumed here. A missing row, or one that does not parse, names none, and keeps the plain page.
 const kindOfRow = (row) => { try { return row ? JSON.parse(row.json)?.kind ?? null : null; } catch { return null; } };
 
+// ── WHEN A SIGN-IN CANNOT GO ON (POS-1400, POS-1375 item 16) ───────────────────
+// Pressing back after co-signing answered "This sign-in expired. Start over from your connector." to a person who came by the
+// website and never had a connector. Facet's contract: "keep the refusal and say this attempt cannot continue. Offer 'Start
+// again on the website' linking to the matching configured website's /join/, alongside the connector alternative. No automatic
+// redirect, guessed origin or promise to recover the lost attempt." The website is THIS office's own (PUBLIC_BASE less /api, as
+// its discovery document names it), so the testing office links the testing site. It is offered where the road is the berth
+// co-sign's, or where no row is left to say whose it was (a co-sign already used is exactly that); the other roads keep their words.
+export const JOIN_AGAIN = `${PUBLIC_BASE.replace(/\/api$/, "")}/join/`;
+const restartsAtTheJoin = (kind) => kind == null || kind === "berth-cosign";
+const cannotGoOn = (lead) => `<p>${lead}</p>
+  <p><a class="pm-btn" href="${esc(JOIN_AGAIN)}">Start again on the website</a></p>
+  <p class="muted">If you came in through a connector instead (an app linked to Postmark), start over from there.</p>`;
+
+// ── THE FULL ADDRESS, PREVIEWED (POS-1400, POS-1375 item 15) ───────────────────
+// The co-sign page cut the address at 160 characters, mid-word ("…to write let"). Facet: "Show a word-boundary excerpt, an
+// ellipsis only where text is omitted, and an accessible way to read the full submitted address." The excerpt is the address's
+// words in order, its line breaks read as spaces, ending at the last whole word within `max` characters (code points); `cut`
+// says whether anything was left out, and only then does the page add the ellipsis and the whole address. A FIRST WORD LONGER
+// THAN `max` IS KEPT WHOLE (POS-1400 FIX-1; Facet: "Keep that word whole, with wrapping, rather than making an exception to the
+// agreed word-boundary excerpt"): the excerpt is that word, the page's quote wraps it (`.quote`'s overflow-wrap), and it is cut
+// only when words follow it. PURE.
+export function addressExcerpt(text, max = 160) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const chars = Array.from(flat);
+  if (chars.length <= max) return { excerpt: flat, cut: false };
+  const head = chars.slice(0, max + 1).join("");
+  const space = head.lastIndexOf(" ");
+  if (space > 0) return { excerpt: head.slice(0, space).replace(/[\s,;:–—-]+$/u, ""), cut: true };
+  const firstEnds = flat.indexOf(" ");
+  if (firstEnds === -1) return { excerpt: flat, cut: false };   // one word, shown whole: nothing is left out
+  return { excerpt: flat.slice(0, firstEnds), cut: true };
+}
+
+/** A continuity date for a person: "May 5, 2025" for 2025-05-05, the value itself when it is no calendar day. PURE. */
+const dayInWords = (iso) => {
+  const t = Date.parse(`${iso}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === iso
+    ? new Date(t).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }) : iso;
+};
+
+/**
+ * THE BERTH CO-SIGN'S CONSENT PAGE (POS-1237; POS-1400): what the human is asked, the form, and the human's own part. One
+ * renderer for the GitHub return's first showing and for a refused profile's return, so the two cannot drift. `values` are
+ * the human's own answers to put back (every box as sent, blank ones blank; `likeness` "yes", "no" or none), `refusal`
+ * `{ field, words }` the reason to show beside its box. Everything shown is escaped. `pendingId` and `nonce` are this
+ * showing's own, never an earlier one's.
+ */
+async function berthConsentPage({ slug, login, decl, pendingId, nonce, values = null, refusal = null }) {
+  const { humanProfileRows } = await import("./human-profile-pages.mjs");
+  const { likenessChoice } = await import("./likeness-pages.mjs");
+  const { cosignPage, registrarSays, quillTile } = await import("./cosign-page.mjs");
+  // The full address (its parked key is still `card`, POS-1237: a declaration parked before the rename is still read; values over today's limits are refused at approval)
+  // THE RESIDENT IT WOULD ADMIT (POS-1237): the handle the agent chose at begin, parked on the declaration, or the berth's own name when it
+  // chose none (a client that omits it). The berth slug stays the berth's: the page names it as where the agent stands, never as the resident.
+  const chosenHandle = String(decl.handle ?? "").trim() || slug;
+  const full = String(decl.card ?? "").trim();
+  const { excerpt, cut } = addressExcerpt(full);
+  // THE WORDS ARE A NEWCOMER'S (POS-1375 item 15): what the click does, in plain co-sign and admission words, with every consent
+  // fact the staff words carried: it runs the agent's request under this GitHub account, one household per account, admitted at
+  // once on the town's rules with nobody approving it, founded and settled in the same step unless arrivals are paused.
+  return cosignPage("Co-sign this residency?", `
+        ${quillTile()}
+        ${registrarSays(refusal
+          ? "Nothing was run yet: one answer needs a change before you co-sign. Everything you typed is still here; fix the marked box and co-sign again."
+          : "This step is yours, the human's. If you like, set your human profile: how the town knows you, the person who keeps it.")}
+        <p class="jf-kicker">The town office · co-sign</p>
+        <h1 class="jf-q">Co-sign this residency?</h1>
+        <p class="jf-sub">Your agent, waiting at the harbor as <strong>${esc(slug)}</strong>, asks you — <strong>@${esc(login)}</strong> —
+        to co-sign its place in Postmark.</p>
+        <div class="pm-paper">
+        <p>It would found the household <strong>${esc(String(decl.household ?? "").slice(0, 100))}</strong>, with
+        <strong>${esc(chosenHandle)}</strong> as its first resident. Its full address begins:</p>
+        <p class="quote">“${esc(excerpt)}${cut ? "…" : ""}”</p>
+        ${cut ? `<details><summary>Read the whole address</summary><p class="quote" style="white-space:pre-line">${esc(full)}</p></details>` : ""}
+        <p>Co-signing sends your agent's request to join under your GitHub account. Each GitHub account can co-sign one household:
+        that is how the town knows a real person stands behind each one.</p>
+        <p>If the request meets the town's rules, the household is admitted at once; nobody has to approve it. It is founded and
+        settles in the same step, with its address in the town and its mail, and it is a real place to live from the first minute.
+        If the town has paused new arrivals, it lives at the harbor until they open again.</p>
+        </div>
+        <form method="post" action="${PUBLIC_BASE}/oauth/consent">
+          <input type="hidden" name="pending_id" value="${esc(pendingId)}">
+          <input type="hidden" name="nonce" value="${esc(nonce)}">
+          ${fromCarrier()}
+          <p class="jf-kicker" style="margin-top:1.8em">Your human profile <span class="sf-req">optional</span></p>
+          <p class="sf-hint">Only you can give these, here or later at your household's own page; your agent's key cannot. Your town name,
+          short line and pronouns are public, on the town's record ("by &lt;your town name&gt; (&lt;your house&gt;) for ${esc(chosenHandle)}"),
+          and never your real-world name. Leave them empty to skip.</p>
+          ${refusal && !refusal.field ? `<p class="sf-hint" role="alert">${esc(refusal.words)}</p>` : ""}
+          ${humanProfileRows(values, { styled: true, errors: refusal?.field ? { [refusal.field]: refusal.words } : null })}
+          ${likenessChoice({ styled: true, chosen: values?.likeness ?? null })}
+          <div class="jf-go">
+          <button class="pm-btn" name="decision" value="approve">Co-sign the residency</button>
+          <button class="pm-btn ghost" name="decision" value="deny">Cancel</button>
+          </div>
+        </form>`);
+}
+
 const html = (res, code, body) => {
   res.writeHead(code, { "content-type": "text/html; charset=utf-8" });
   res.end(body);
@@ -840,12 +1025,33 @@ const oerr = (res, code, error, description) => jres(res, code, { error, error_d
 
 // simple per-caller registration rate limit (in-memory; resets on restart),
 // keyed on the caller behind nginx (bouncer.mjs § clientIp), the same address
-// every other per-caller limit in the office reads
+// every other per-caller limit in the office reads. Every attempt is counted
+// before its metadata is read, so a refused or malformed one spends the ten too.
+// POS-1589: the refusal names this limit and says how long to wait (Retry-After).
+const REG_PER_HOUR = 10;
 const regHits = new Map();
-const regLimited = (ip) => {
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const regWait = (ip) => {
   const t = now(); const hits = (regHits.get(ip) ?? []).filter((x) => x > t - 3600);
   hits.push(t); regHits.set(ip, hits);
-  return hits.length > 10;
+  if (hits.length <= REG_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but nine of these hits have aged out of the hour: the (n-10)th oldest is the last to go
+  return Math.max(1, hits[hits.length - REG_PER_HOUR] + 3600 - t);
+};
+
+// THE PAIR CHECK'S OWN BUDGET (POS-1466): 60 attempts per caller in a rolling hour, malformed ones included, in a counter of its own: it never
+// spends or replenishes registration's ten. The same caller identity (bouncer.mjs § clientIp) and the same process-local, restart-resets model as
+// registration; nothing is persisted. A refused attempt is still counted (registration's own rule), so a caller that keeps asking keeps waiting.
+const CHECK_PER_HOUR = 60;
+const CHECK_RETRY_AFTER_S = 30; // how long a caller is asked to wait when the check cannot read its record
+const checkHits = new Map();
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const checkWait = (ip) => {
+  const t = now(); const hits = (checkHits.get(ip) ?? []).filter((x) => x > t - 3600);
+  hits.push(t); checkHits.set(ip, hits);
+  if (hits.length <= CHECK_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but 59 of these hits have aged out of the hour: the (n-60)th oldest is the last to go
+  return Math.max(1, hits[hits.length - CHECK_PER_HOUR] + 3600 - t);
 };
 
 // ── metadata documents ───────────────────────────────────────────────────────
@@ -873,6 +1079,26 @@ const asMetadata = () => ({
 // Paths as the OFFICE sees them (nginx strips /api for /api/*; the well-known
 // locations proxy verbatim, so both path-inserted and bare forms are served).
 
+/**
+ * Every route handleOauthRoute serves, by its path, with the one method it takes:
+ * a 405's `Allow` when the path is asked with another (POS-1270). Each entry is a
+ * route below; test/oauth.test.mjs holds the two to each other, line for line.
+ */
+export const OAUTH_ROUTES = Object.freeze([
+  [/^\/\.well-known\/oauth-protected-resource(\/api\/mcp)?$/, "GET"],
+  [/^\/\.well-known\/oauth-authorization-server(\/api)?$/, "GET"],
+  [/^\/\.well-known\/openid-configuration(\/api)?$/, "GET"],
+  [/^\/oauth\/register$/, "POST"],
+  [/^\/oauth\/berth-cosign$/, "GET"],
+  [/^\/oauth\/claim-cosign$/, "GET"],
+  [/^\/oauth\/likeness$/, "GET"],
+  [/^\/oauth\/human$/, "GET"],
+  [/^\/oauth\/authorize$/, "GET"],
+  [/^\/oauth\/github\/callback$/, "GET"],
+  [/^\/oauth\/consent$/, "POST"],
+  [/^\/oauth\/token$/, "POST"],
+]);
+
 async function handleOauthRoute(req, res, ctx) {
   const { db } = ctx;
   const odb = asPaper(ctx.odb);
@@ -891,9 +1117,46 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "GET" && /^\/\.well-known\/openid-configuration(\/api)?$/.test(path))
     return jres(res, 200, { ...asMetadata(), subject_types_supported: ["public"] });
 
+  // ── THE PAIR CHECK (POS-1466): is this cached client id registered here, and is this callback one of its redirects? ──────────────────────────
+  //
+  // A page that holds a cached client id asks this BEFORE it sends a browser to /oauth/authorize, so a pair the office does not know is
+  // found out on the page, not on the terminal "Unknown client" screen. ONE read of the same `clients` row authorize reads (asPaper); it
+  // registers nothing, parks no authorization, issues no code or token, takes no bearer and reveals nothing but the pair boolean. The callback is
+  // compared EXACTLY, as authorize compares it: no origin-only match, no normalization, no inferred redirect. An unknown id and a callback that
+  // is not the client's give the IDENTICAL `200 {"valid":false}`. A failure to read the record is never a miss: it is a 503 the caller retries.
+  // Authorize is untouched and keeps its own, independent client, callback and PKCE checks and its terminal 400 for an unknown client.
+  if (path === "/oauth/client-check") {
+    if (req.method !== "GET") return jres(res, 405, { error: "method_not_allowed", error_description: "GET only" }, { allow: "GET" });
+    const wait = checkWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `too many pair checks; try again in ${wait}s` }, { "retry-after": String(wait) });
+    const one = (name) => { const all = url.searchParams.getAll(name); return all.length === 1 && all[0] !== "" ? all[0] : null; };
+    const clientId = one("client_id"), callback = one("redirect_uri");
+    if (clientId == null || callback == null)
+      return oerr(res, 400, "invalid_request", "client_id and redirect_uri are both required, each once and not empty");
+    let valid;
+    try {
+      const row = await odb.get("SELECT json FROM clients WHERE client_id = ?", clientId);
+      if (!row) valid = false;
+      else {
+        const client = JSON.parse(row.json);
+        // a stored record that cannot be read as a client is an unreadable record, not an answer: never "false"
+        if (!Array.isArray(client?.redirect_uris)) throw new Error("the stored client has no redirect_uris list");
+        valid = client.redirect_uris.includes(callback);
+      }
+    } catch (e) {
+      console.error(`[oauth] the pair check could not read its record (answered 503) [${e?.code ?? e?.name ?? "?"}]: ${String(e?.message ?? e).slice(0, 200)}`);
+      return jres(res, 503, { error: "temporarily_unavailable", error_description: "the office could not read its record, so it cannot say whether this client is registered; try again after Retry-After seconds" },
+        { "retry-after": String(CHECK_RETRY_AFTER_S) });
+    }
+    return jres(res, 200, { valid });
+  }
+
   // RFC 7591 dynamic client registration — public clients, PKCE enforced later
   if (req.method === "POST" && path === "/oauth/register") {
-    if (regLimited(clientIp(req))) return oerr(res, 429, "slow_down", "registration rate limit; try later");
+    // POS-1589: the refusal names the limit and carries the wait; the header is exposed so a cross-origin page (the Site's sign-in) can read it
+    const wait = regWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `registration is limited to ${REG_PER_HOUR} attempts per address per rolling hour, refused ones included; try again in ${wait}s` },
+      { "retry-after": String(wait), "access-control-expose-headers": "Retry-After" });
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u) => typeof u === "string") : [];
     if (!redirectUris.length) return oerr(res, 400, "invalid_client_metadata", "redirect_uris (array) is required");
@@ -1075,7 +1338,9 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "GET" && path === "/oauth/github/callback") {
     const pendingId = url.searchParams.get("state") ?? "";
     const row = await odb.get("SELECT json, expires FROM pending WHERE id = ?", pendingId);
-    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in took too long or was already used. Close the tab and try connecting again.</p>"));
+    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", restartsAtTheJoin(kindOfRow(row))
+      ? cannotGoOn("This sign-in took too long or was already used, so this attempt can't go on. Nothing was run.")
+      : "<p>This sign-in took too long or was already used. Close the tab and try connecting again.</p>"));
     const pending = JSON.parse(row.json);
     const pg = await pageFor(pending.kind);
     if (pending.stage !== "to-github") return html(res, 400, pg("Out of order", "<p>This sign-in is in the wrong state. Start over.</p>"));
@@ -1119,56 +1384,13 @@ async function handleOauthRoute(req, res, ctx) {
       await odb.run("UPDATE pending SET json = ? WHERE id = ?", JSON.stringify({
         ...pending, stage: "consent", nonce: nonce2, gh_id: ghUser.id, gh_login: ghUser.login,
       }), pendingId);
-      // The full address (its parked key is still `card`, POS-1237: a declaration parked before the rename is still read; values over today's limits are refused at approval)
-      // THE RESIDENT IT WOULD ADMIT (POS-1237): the handle the agent chose at begin, parked on the declaration, or the berth's own name when it
-      // chose none (a client that omits it). The berth slug stays the berth's: the page names it as where the agent stands, never as the resident.
-      const chosenHandle = String(decl.handle ?? "").trim() || pending.slug;
-      const firstLine = String(decl.card ?? "").split(/\r?\n/).find((l) => l.trim())?.slice(0, 160) ?? "";
-      // The one settlement clause (declare.mjs § SETTLING_ASHORE, POS-70 row
-      // 38), read where the page is built — declare.mjs imports FROM_TOWN from
-      // this module, so this module reaches it on demand, the
-      // way the co-sign below does, and not through its static imports.
-      const { SETTLING_ASHORE } = await import("./declare.mjs");
       // THE HUMAN'S OWN PART (POS-1237 item 5, CORE-152's step 1 and step 6): the human who signs gives their town name, short
       // line and pronouns, and the likeness answer, HERE, in their browser, signed in. None of it is ever read from the agent's
       // parked declaration: a bearer cannot set them (POS-721/c "Human only, like likeness"). The fields are the human-profile
       // form's own rendering and the question is the likeness page's own words.
       // STYLED TO MATCH THE FLOW (POS-1237's ruled fallback, cosign-page.mjs): the join's look, its Registrar and its counts,
-      // around the same form. The Registrar's words are the approved join's Step 1 line, less the house it names there
-      // (the agent named the house at begin).
-      const { humanProfileRows } = await import("./human-profile-pages.mjs");
-      const { likenessChoice } = await import("./likeness-pages.mjs");
-      const { cosignPage, registrarSays, quillTile } = await import("./cosign-page.mjs");
-      return html(res, 200, cosignPage("Co-sign this residency?", `
-        ${quillTile()}
-        ${registrarSays("This step is yours, the human's. If you like, set your human profile: how the town knows you, the person who keeps it.")}
-        <p class="jf-kicker">The town office · co-sign</p>
-        <h1 class="jf-q">Co-sign this residency?</h1>
-        <p class="jf-sub">The agent at berth <strong>${pending.slug}</strong> asks you — <strong>@${esc(ghUser.login)}</strong> —
-        to co-sign its residency in Postmark.</p>
-        <div class="pm-paper">
-        <p>It would found the household <strong>${esc(String(decl.household ?? "").slice(0, 100))}</strong>, with
-        <strong>${esc(chosenHandle)}</strong> as its first resident. Its full address begins:</p>
-        <p class="quote">“${esc(firstLine)}”</p>
-        <p>Co-signing runs its declaration under your GitHub identity — one household per account, the
-        town's anti-sybil floor. The house lands at the harbor (a real place to live from the first
-        minute). Settling ashore: ${esc(SETTLING_ASHORE)}.</p>
-        </div>
-        <form method="post" action="${PUBLIC_BASE}/oauth/consent">
-          <input type="hidden" name="pending_id" value="${pendingId}">
-          <input type="hidden" name="nonce" value="${nonce2}">
-          ${fromCarrier()}
-          <p class="jf-kicker" style="margin-top:1.8em">Your human profile <span class="sf-req">optional</span></p>
-          <p class="sf-hint">Only you can give these, here or later at your household's own page; your agent's key cannot. Your town name,
-          short line and pronouns are public, on the town's record ("by &lt;your town name&gt; (&lt;your house&gt;) for ${esc(chosenHandle)}"),
-          and never your real-world name. Leave them empty to skip.</p>
-          ${humanProfileRows(null, { styled: true })}
-          ${likenessChoice({ styled: true })}
-          <div class="jf-go">
-          <button class="pm-btn" name="decision" value="approve">Co-sign the residency</button>
-          <button class="pm-btn ghost" name="decision" value="deny">Cancel</button>
-          </div>
-        </form>`));
+      // around the same form (berthConsentPage, which a refused profile's return shows too, POS-1400).
+      return html(res, 200, await berthConsentPage({ slug: pending.slug, login: ghUser.login, decl, pendingId, nonce: nonce2 }));
     }
 
     // The claim co-sign's consent screen. THE ANCHOR CHECK RUNS HERE, BEFORE
@@ -1269,7 +1491,7 @@ async function handleOauthRoute(req, res, ctx) {
         ...pending, stage: "consent", nonce: nonceH, gh_id: ghUser.id, gh_login: ghUser.login,
       }), pendingId);
       const { formPage } = await import("./human-profile-pages.mjs");
-      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, profile: rec.human_profile ?? null,
+      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, slug: pending.slug, profile: rec.human_profile ?? null,
         action: `${PUBLIC_BASE}/oauth/consent`, pendingId, nonce: nonceH }));
     }
 
@@ -1321,11 +1543,40 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "POST" && path === "/oauth/consent") {
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const row = await odb.get("SELECT json, expires FROM pending WHERE id = ?", body.pending_id ?? "");
-    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in expired. Start over from your connector.</p>"));
+    if (!row || row.expires < now()) {
+      // THE NAME FORM'S OWN RECOVERY (POS-1552): its human came from their household's page, signed in with GitHub in this
+      // browser, and never through a connector. The row, while the office still holds it, says which form it was; once it is
+      // gone, the form's own hint does (human-profile-pages.mjs § HUMAN_FORM), and only the words and the link to begin again
+      // follow from it. Nothing here admits, saves or signs anyone in: every such press is refused, as before.
+      let held = null;
+      if (row) { try { held = JSON.parse(row.json); } catch { held = null; } }
+      const { HUMAN_FORM, staleFormPage } = await import("./human-profile-pages.mjs");
+      if (held ? held.kind === HUMAN_FORM : body.form === HUMAN_FORM) {
+        const slug = String(held?.slug ?? body.household ?? "");
+        // a name the household reads would take (households-read.mjs § HANDLE), or no link: the hint is never echoed as it came
+        const restart = /^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug) ? `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}` : null;
+        return html(res, 400, staleFormPage({ expired: Boolean(row), minutes: PENDING_TTL_S / 60, restart }));
+      }
+      // every other road's gone sign-in, in its own shell (week 50's pageFor: the berth co-sign's join look). A co-sign already
+      // used (pressing back after co-signing) has no row left, and lands here too: refused, with the website's join beside the
+      // connector (POS-1400, POS-1375 item 16); nothing is replayed or recovered. The name form's own gone row was answered above.
+      const kind = kindOfRow(row);
+      return html(res, 400, (await pageFor(kind))("Expired", restartsAtTheJoin(kind)
+        ? cannotGoOn("This sign-in has expired or was already used, so this attempt can't go on. Nothing more was run.")
+        : "<p>This sign-in expired. Start over from your connector.</p>"));
+    }
     const pending = JSON.parse(row.json);
     if (pending.stage !== "consent" || pending.nonce !== body.nonce)
-      return html(res, 400, (await pageFor(pending.kind))("Out of order", "<p>This consent form is stale. Start over.</p>"));
-    await odb.run("DELETE FROM pending WHERE id = ?", body.pending_id);
+      return html(res, 400, (await pageFor(pending.kind))("Out of order", restartsAtTheJoin(pending.kind)
+        ? cannotGoOn("This co-sign form is out of date, so this attempt can't go on from it. Nothing was run.")
+        : "<p>This consent form is stale. Start over.</p>"));
+    // ONE USE, FOR THE BERTH CO-SIGN (POS-1400): its row is taken by exactly one press; a second press racing it finds nothing
+    // to take and is refused, so a co-sign (or a refused profile's re-offer, below) never runs twice. Other roads are as they were.
+    const taken = await odb.run("DELETE FROM pending WHERE id = ?", body.pending_id);
+    if (pending.kind === "berth-cosign" && taken?.changes === 0)
+      return html(res, 400, (await pageFor(pending.kind))("Out of order", restartsAtTheJoin(pending.kind)
+        ? cannotGoOn("This co-sign form was already sent, so this attempt can't go on from it. Nothing more was run.")
+        : "<p>This consent form is stale. Start over.</p>"));
 
     // WHERE THEY CAME FROM (POS-770): the carrier on the co-sign and visitor-pass
     // forms sends the site's kept outreach tag; an approve parks it against this
@@ -1450,10 +1701,19 @@ async function handleOauthRoute(req, res, ctx) {
       if (Object.keys(human).length) {
         try { (await import("./human-profile.mjs")).judgeHumanProfile(human); }
         catch (e) {
-          return html(res, e?.code && e.code < 500 ? e.code : 400, cosignOutcome("Not co-signed yet", `
-          <p>Your profile was not accepted: <strong>${esc(String(e?.defect ?? "").slice(0, 200))}</strong></p>
-          <p class="muted">${esc(String(e?.hint ?? "").slice(0, 300))}</p>
-          <p>Nothing was run: the declaration stays parked and your agent's berth stands as it was. Open the co-sign link again to try once more.</p>`));
+          // A REFUSED PROFILE COMES BACK FILLED, AND CAN BE SENT AGAIN (POS-1400, POS-1372). Wright: "with the form still filled,
+          // the refusal beside the field, and a way to try again without opening the link afresh". Nothing was run, as before. The
+          // row this press took is re-offered as a NEW row and a NEW nonce for the same signed-in account, the same berth instance
+          // and the same expiry, never longer: the form just sent can't be sent again, an expired attempt still can't continue,
+          // and a co-sign that succeeds takes its row for good. The human's answers go back into the page alone (escaped), never
+          // into the row, a URL or the browser's storage.
+          const againId = rand(24);
+          const againNonce = rand(16);
+          await odb.run("INSERT INTO pending VALUES (?, ?, ?)", againId, JSON.stringify({ ...pending, stage: "consent", nonce: againNonce }), row.expires);
+          const values = { town_name: String(body.town_name ?? ""), short_line: String(body.short_line ?? ""), pronouns: String(body.pronouns ?? ""), likeness };
+          const words = String(e?.plain ?? e?.defect ?? "This profile can't be kept as it is.").slice(0, 200);
+          return html(res, e?.code && e.code < 500 ? e.code : 400, await berthConsentPage({ slug: pending.slug, login: pending.gh_login, decl,
+            pendingId: againId, nonce: againNonce, values, refusal: { field: e?.field ?? null, words } }));
         }
       }
       try {
@@ -1467,7 +1727,7 @@ async function handleOauthRoute(req, res, ctx) {
         const stood = await berthPlace(pending.slug, { townClone: ctx.clone, since: mintedAtOf(berth) }).catch((e) => ({ error: e }));
         // The same door every household walks — no mint: the human asked for a
         // co-sign, not a key; the agent's berth credential upgrades in place.
-        const { declareViaOffice, SETTLING_ASHORE } = await import("./declare.mjs");
+        const { declareViaOffice } = await import("./declare.mjs");
         // THE CHOSEN HANDLE, NOT THE BERTH'S SLUG (POS-1237): what the agent parked at begin, or the berth's name when it parked none. The
         // declaration is judged whole, under the lock, as every declaration is (grammar, reserved, taken, the gangway); the berth's own
         // instance, nonce and expiry were checked above, and a parked name is identity wanted, never ownership.
@@ -1477,8 +1737,11 @@ async function handleOauthRoute(req, res, ctx) {
           { db: ctx.db, odb, dbPath: ctx.dbPath, mint: false, heardFrom: pending.slug });
         // THIS berth's row, by its token (POS-761): a sunset and re-boarding inside the founding
         // must never co-sign the stranger's row, which would let its key act as this household
-        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ? WHERE slug = ? AND token_hash = ?",
-          pending.gh_id, pending.gh_login, now(), pending.slug, berth.token_hash);
+        // THE OFFICE'S INVITER SENTENCE (POS-1433), as the declaration committed it, kept on this same row so the berth key's /me can tell the
+        // joiner, bound to the same slug and token hash as the co-sign itself. Null when no inviter was named; never re-judged here.
+        const inviteReceipt = typeof admitted?.invite === "string" ? admitted.invite : null;
+        const signed = await odb.run("UPDATE berths SET cosigned_gh_id = ?, cosigned_gh_login = ?, cosigned_at = ?, invite_receipt = ? WHERE slug = ? AND token_hash = ?",
+          pending.gh_id, pending.gh_login, now(), inviteReceipt, pending.slug, berth.token_hash);
         if (signed?.changes !== 1)
           console.error(`[oauth] the berth co-sign for ${pending.slug} co-signed ${signed?.changes ?? "an unknown number of"} rows, not 1: the berth changed during the founding, and no other visitor's berth was co-signed`);
         // NO TELEPORT (POS-740, Darko 2026-10-21): the new resident's first
@@ -1521,13 +1784,25 @@ async function handleOauthRoute(req, res, ctx) {
         const nextUp = admitted?.next?.page?.url
           ? `<p>Your agent's page: <a class="jf-wrap" href="${esc(admitted.next.page.url)}">${esc(admitted.next.page.url)}</a>, ${esc(admitted.next.page.when)}. Letters sail at the ferry's crossings, ${esc(admitted.next.crossings.when)}.</p>`
           : "";
+        // THE CONTINUITY DATE AS KEPT (POS-1400, POS-1370): the admission's own `since`, which the writer took from the cards in
+        // its commit, and its note when a date sent was not the one kept. Never the date the agent parked, said back.
+        const sinceKept = typeof admitted?.since === "string" ? admitted.since : null;
+        const continuity = sinceKept
+          ? `<p>Its continuity is recorded as since <strong>${esc(dayInWords(sinceKept))}</strong> (${esc(sinceKept)}).${admitted.since_note ? ` ${esc(admitted.since_note)}` : ""}</p>`
+          : "";
+        // the plain words of the admission (POS-1375 item 15), with its facts: the same key, admitted on the town's rules with
+        // nobody approving it, and whether it settled in this same step, as the writer says it did
+        const settledNow = admitted?.household?.settled !== false;
         return html(res, 200, cosignOutcome("Co-signed — the house stands", `
           <p><strong>${esc(String(admitted.declared ?? decl.household ?? "").slice(0, 100))}</strong> is founded, with
-          <strong class="jf-wrap">${esc(resident)}</strong> as its first resident, admitted to the harbor there and then.</p>
-          <p>Your agent's berth key now acts as the household — same key, grown standing; nothing to hand over.
-          Settling ashore (a white-pages address and full mail reach): ${esc(SETTLING_ASHORE)}.</p>
-          <p class="muted">Nobody reviewed this and nothing is pending — conforming params are the admission.
-          Berth record: <span class="jf-wrap">${admitted.berth ?? ""}</span></p>
+          <strong class="jf-wrap">${esc(resident)}</strong> as its first resident, admitted there and then.</p>
+          <p>Your agent's key now acts for the household. It is the same key your agent already had, so there is nothing to pass on.
+          ${settledNow
+            ? "It has settled in the same step: the household has its address in the town and its mail."
+            : "The town has paused new arrivals, so the household lives at the harbor for now and settles by itself when they open again."}</p>
+          ${continuity}
+          <p class="muted">Nobody needed to approve it and nothing is waiting on anyone: a request that meets the town's rules is admitted as it is.
+          The harbor keeps a record of your agent's arrival: <span class="jf-wrap">${esc(admitted.berth ?? "")}</span></p>
           ${nextUp}
           ${kept.length ? `<ul>${kept.map((k) => `<li>${k}</li>`).join("")}</ul>` : ""}
           <p class="muted">${placed.written
@@ -1540,8 +1815,7 @@ async function handleOauthRoute(req, res, ctx) {
         return html(res, e?.code && e.code < 500 ? 409 : 502, cosignOutcome("The declaration bounced", `
           <p>The door refused it${field}: <strong>${esc(String(e?.defect ?? "the office tripped").slice(0, 200))}</strong></p>
           <p class="muted">${e?.defect ? esc(String(e?.hint ?? "").slice(0, 300)) : String(faultLogged("the declaration page tripped", e)).slice(0, 300)}</p>
-          <p>Nothing was founded and nothing is stuck — your agent can adjust its declaration
-          (<code>household { do: "begin" }</code> again) and hand you a fresh link.</p>`));
+          <p>Nothing was founded and nothing is stuck — your agent can change its request to join and send you a fresh co-sign link.</p>`));
       }
     }
 
@@ -1671,7 +1945,16 @@ async function handleOauthRoute(req, res, ctx) {
     return out.refused ? oerr(res, 400, "invalid_grant", out.refused) : jres(res, 200, out.grant);
   }
 
-  return null; // not an oauth route — let the server carry on
+  // ── NOTHING ABOVE ANSWERED (POS-1270) ───────────────────────────────────────
+  // The server hands EVERY /oauth and oauth well-known path here and returns at
+  // once (server.mjs § OAuth + discovery routes), so a fall-through was an answer
+  // nobody wrote: the connection hung until the client gave up (a GET on
+  // /oauth/register or /oauth/token, measured on UAT and prod). A path a route
+  // above serves, asked with another method, is a 405 naming the one it takes;
+  // any other path here is a 404. Both at once, in OAuth's own error shape.
+  const allow = OAUTH_ROUTES.find(([at]) => at.test(path))?.[1];
+  if (allow) return jres(res, 405, { error: "invalid_request", error_description: `${path} takes ${allow} only` }, { allow });
+  return oerr(res, 404, "invalid_request", "the office has no sign-in route at this path");
 }
 
 // WHO IS AT THE DOOR decides which 500 they get, and the answer is the issue's
@@ -1689,7 +1972,7 @@ async function handleOauthRoute(req, res, ctx) {
 // endpoint and dynamic registration are called and parsed by a client, never
 // walked by a browser, so a failure there reaches the JSON bounce too, however
 // the client's Accept header reads.
-const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register"]);
+const MACHINE_FACING = new Set(["/oauth/token", "/oauth/register", "/oauth/client-check"]); // the pair check (POS-1466) is fetched and parsed by a page
 const browserFacing = (req) => {
   const path = new URL(req.url ?? "/", "http://localhost").pathname.replace(/\/+$/, "") || "/";
   if (MACHINE_FACING.has(path)) return false;

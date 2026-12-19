@@ -90,6 +90,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     rolledBack: 0,
     household: null,      // the last `app.household` declared, so a suite can assert the scoping happened
     householdKeys: [],    // and the spelling set declared beside it (POS-160 / #165)
+    applicationName: null, // the session's caller name as last set (POS-1697)
+    labels: [],            // every name set, in order: a lease's caller, then the pool's own back
   };
 
   const answer = async (sql, params = []) => {
@@ -106,6 +108,15 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
       throw new Error(`acts-pen-stub was told to fail this query: ${q.slice(0, 120)}`);
     }
 
+    // THE LEASE'S CALLER NAME (POS-1697): every pen borrow names its fixed caller
+    // in the session's `application_name` before its first statement and sets the
+    // pool's own name back after. Kept as Postgres keeps it, and answered as
+    // `set_config` answers, the value it set; `labels` is the order it was given.
+    if (/^SELECT set_config\('application_name', \$1, false\)$/i.test(q)) {
+      state.applicationName = params[0] ?? null;
+      state.labels.push(state.applicationName);
+      return { rows: [{ set_config: state.applicationName }], rowCount: 1 };
+    }
     if (/^BEGIN/i.test(q)) return { rows: [], rowCount: 0 };
     // A TRANSACTION-SCOPED ADVISORY LOCK (WLD-27: the mark's stake lock, the
     // drop's and the chest's) is granted at once: this pen is one client with

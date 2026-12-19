@@ -246,11 +246,13 @@ test("POS-761: the rules acknowledgement and the co-sign write land on THIS bert
   // the co-sign's own statement, read from the office, run for the OLD berth's token
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/oauth.mjs", import.meta.url), "utf8");
-  const sql = /odb\.run\("(UPDATE berths SET cosigned_gh_id = \?, cosigned_gh_login = \?, cosigned_at = \? WHERE [^"]+)"/.exec(src)?.[1];
+  // until POS-1433 this statement ended `cosigned_at = ? WHERE …`; the Office's inviter sentence now rides the same statement (`invite_receipt = ?`), still bound by its WHERE
+  const sql = /odb\.run\("(UPDATE berths SET cosigned_gh_id = \?, cosigned_gh_login = \?, cosigned_at = \?, invite_receipt = \? WHERE [^"]+)"/.exec(src)?.[1];
   assert.ok(sql, "the co-sign's write is not where this test reads it");
-  const r = odb.prepare(sql).run(4242, "old-human", 1, "pinned-name", old.token_hash);
+  const r = odb.prepare(sql).run(4242, "old-human", 1, "Recorded publicly: invited by someone.", "pinned-name", old.token_hash);
   assert.equal(Number(r.changes), 0, "the old berth's co-sign wrote onto the stranger's row");
   assert.equal(odb.prepare("SELECT cosigned_gh_id FROM berths WHERE slug = 'pinned-name'").get().cosigned_gh_id, null);
+  assert.equal(odb.prepare("SELECT invite_receipt FROM berths WHERE slug = 'pinned-name'").get().invite_receipt, null, "nor did its inviter sentence (POS-1433)");
 });
 
 // ── POS-1189: A CO-SIGNED BERTH KEY KEEPS WORKING (Darko 2026-11-22 18:41 EST, "keep working") ─────────────────────────────

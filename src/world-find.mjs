@@ -69,6 +69,8 @@ const nearest = (stops, p) => {
   return best;
 };
 
+const BOARDING = "To board: walk to a timetable stop and use enter on that stop to board the vehicle, wherever its hull is";
+
 /** How to get from where the reader stands to where the mark stands.
  *  `walk` when the mark is no further than the reader's own nearest stop, or
  *  when one stop serves both ends; otherwise board at the stop nearest you and
@@ -77,10 +79,11 @@ const nearest = (stops, p) => {
 export function routeTo(markAt, readerAt, stops, distanceM) {
   if (!stops.length) return { by: null, note: "no vehicle runs in this world — walk" };
   const alight = nearest(stops, markAt);
-  if (!readerAt) return { by: null, board: null, alight, note: "by and board are null because a spectator has no position, not because there is no carrier — ask again as a resident with a position for a route from where you stand. To board: walk to a timetable stop and use enter on that stop to board the vehicle, wherever its hull is; the alight stop is nearest the mark" };
+  if (!readerAt) return { by: null, board: null, alight, note: `by and board are null because a spectator has no position, not because there is no carrier — ask again as a resident with a position for a route from where you stand. ${BOARDING}; the alight stop is nearest the mark` };
   const board = nearest(stops, readerAt);
   if (board.stop === alight.stop || distanceM <= board.distance_m) return { by: "walk" };
-  return { by: "ride", board, alight };
+  const note = `${BOARDING}. Call world { do: "enter", args: { mark: ${JSON.stringify(board.stop)} } }. Read the terms and, if you agree, repeat the call with accept: true inside args.`;
+  return { by: "ride", board, alight, note };
 }
 
 /**

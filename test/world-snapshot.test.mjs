@@ -22,7 +22,7 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import {
   snapshotHeader, snapshotRows, checkSnapshot, compareToStore, markRowsOfVersions,
   marksDigestOf, snapshotDigestOf, snapshotRegisterRows, registerDigestOf, registerOfVersions,
-  householdsAt, snapshotFoldInputs, foldOfSnapshot, canonicalJson, foldComparison,
+  householdsAt, snapshotFoldInputs, foldOfSnapshot, canonicalJson, foldComparison, stancesPart,
 } from "../src/world-snapshot.mjs";
 import { marksFromRows } from "../src/world2-fold.mjs";
 
@@ -399,6 +399,22 @@ test("a seal with no stance act keeps stance_through NULL and the five-part dige
 // settlement it is making (the store's newest plus one), the seal writes it, and
 // the digest covers it.
 
+// ── POS-1316 (Wright's settlement, part C): A SEAL NAMES WHETHER IT FOLDED WITH WELCOMES, in the digest it already has ────────────────────────
+//
+// LAW §Wright's settlement on POS-1316, part C: "Preserve each sealed World's published result through recorded fold semantics and identity.
+// The existing per-seal stance decision and digest are the carrier; preserve legacy identity and prevent cache aliasing."
+test("POS-1316: a seal that folded with welcomes names it in its digest, and a seal that recorded none keeps exactly the digest it had", () => {
+  const header = { marks_digest: "a".repeat(64), law_sha: LAW_SHA, town_sha: TOWN_SHA, world_sha: WORLD_SHA, register_digest: "b".repeat(64), stance_through: "7" };
+  const decision = { counted: true, cutover: "S7", settlement_inferred: 8, how: "sealed" };
+  const legacy = snapshotDigestOf({ ...header, stances: decision });
+  assert.equal(snapshotDigestOf({ ...header, stances: { ...decision, welcomes: false } }), legacy, "a recorded false is the same as none: the identity it always had");
+  const welcomes = snapshotDigestOf({ ...header, stances: { ...decision, welcomes: true } });
+  assert.notEqual(welcomes, legacy, "a World folded with welcomes is a different World, so a different digest: no cache holds one under the other's key");
+  assert.equal(stancesPart({ ...decision, welcomes: true }), "stances:counted:S7:8:sealed:welcomes");
+  assert.equal(stancesPart(decision), "stances:counted:S7:8:sealed", "and the part a legacy seal hashes is unchanged, byte for byte");
+  assert.equal(snapshotDigestOf({ ...header, stances: JSON.stringify({ ...decision, welcomes: true }) }), welcomes, "the column's own text reads the same");
+});
+
 test("072 against seeded rows: a snapshot sealed before 072 keeps its digest and reads NULL (not counted)", { skip }, async () => {
   await seed();
   const header = { marks_digest: "a".repeat(64), law_sha: LAW_SHA, town_sha: TOWN_SHA, world_sha: WORLD_SHA, register_digest: "b".repeat(64), stance_through: null };
@@ -427,10 +443,10 @@ test("072 + 095: a new seal under each cutover case writes the expected record a
   // 095 (POS-1025, "Every settlement"): the seal allocates its own number, so the decision is made at it
   // (`how: "sealed"`), never inferred from the settlements table at the crossing.
   const cases = [
-    [null, { counted: false, cutover: null, settlement_inferred: 8, how: "sealed" }],
-    ["S7", { counted: true, cutover: "S7", settlement_inferred: 8, how: "sealed" }],
-    ["S8", { counted: true, cutover: "S8", settlement_inferred: 8, how: "sealed" }],
-    ["S9", { counted: false, cutover: "S9", settlement_inferred: 8, how: "sealed" }],
+    [null, { counted: false, cutover: null, settlement_inferred: 8, how: "sealed", welcomes: true }],
+    ["S7", { counted: true, cutover: "S7", settlement_inferred: 8, how: "sealed", welcomes: true }],
+    ["S8", { counted: true, cutover: "S8", settlement_inferred: 8, how: "sealed", welcomes: true }],
+    ["S9", { counted: false, cutover: "S9", settlement_inferred: 8, how: "sealed", welcomes: true }],
   ];
   for (const [cutover, expected] of cases) {
     await seed();

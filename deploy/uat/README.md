@@ -42,7 +42,7 @@ sudo bash deploy/uat/stubs.sh main settlement/S<N>     # bare stubs for town, wo
 #   the env files from env/*.template (root:root 0600), and /etc/postmark-uat-aws.env from Darko's key
 #   the frozen release into /srv/postmark-office, as uat. The FIRST time:
 #     sudo -u uat sh -c 'curl -sL https://github.com/postmark-town/postmark-office/archive/<sha>.tar.gz | tar -xz --strip-components=1 -C /srv/postmark-office && cd /srv/postmark-office && PATH=/usr/bin:/bin npm ci'
-#   after that: deploy/dev-office-carry.sh with BOX=town-rig DEV_ROOT=/srv/postmark-office DEV_SERVICE=postmark-office DEV_PORT=4380
+#   after that: the carry below ("Carrying a release after the first time"), never dev-office-carry.sh's own deploy step
 #   then /srv/postmark-office/release.json (as uat), naming the tag and sha carried: /release reads it, and the hydrate
 #   takes as_of_office from it (the tree has no .git), without which the world graph is never written to the store:
 #     {"tag":"release/<…>","sha":"<full sha>","deployed_at":"<now>","run":null}
@@ -57,9 +57,81 @@ sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the toke
 
 At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh scrubbed copy), and rerun `units.sh` (the unit files ride the release).
 
+### Carrying a release after the first time
+
+`deploy/dev-office-carry.sh` stages a release well, but its deploy step can't finish here, and that's by design. It deploys as `meepo` and refuses a tree it can't write. `DEPLOY.md` § The one-hand rule then says chown, never sudo, but UAT's tree is `uat`'s (every UAT unit runs as `uat`, and `units.sh` refuses otherwise), so that chown would break UAT. Carry it in four steps instead, from a workstation with the office clone:
+
+1. **Stage:** run the script with `BOX=town-rig DEV_ROOT=/srv/postmark-office DEV_SERVICE=postmark-office DEV_PORT=4380` and the release's ref. It archives the commit to a stage in `/tmp` on the box and writes the stage's `release.json`. Its deploy step then refuses, which is expected. The script writes `"target":"dev"` and a short sha, so rewrite the stage's `release.json` in UAT's shape before step 2: `"tag"`, the full `"sha"`, `"target":"uat"`, `"frozen":true`, and a `"run"` naming the issue. `/release` reads it, and the hydrate takes `as_of_office` from it.
+2. **Back up, then sync as `uat`:** tar the tree without `node_modules` into `/root/uat-carry/pre-<sha>/`, with the old `release.json` beside it. Then copy the stage in as `uat` the way the script would: the top-level files without delete, then each top-level directory with delete, skipping `telemetry`, `.github` and `.omc`:
+   ```
+   sudo -u uat rsync -a --exclude='/*/' <stage>/ /srv/postmark-office/
+   for d in <each top-level directory of the stage, less those three>; do sudo -u uat rsync -a --delete <stage>/$d/ /srv/postmark-office/$d/; done
+   ```
+   If `package-lock.json` changed since the last carry, run `npm ci --omit=dev` as `uat`, with `PATH=/usr/bin:/bin`.
+3. **Units:** rerun `sudo bash deploy/uat/units.sh` (without `--start`) whenever the release changed a file under `deploy/`.
+
+   On an existing Testing box, add or update `POSTMARK_SITE_BASE=https://uat.postmark.town` in its `/etc/postmark-office.env` before restarting. Syncing the template does not update that file. Keep `PUBLIC_BASE=https://uat.postmark.town/api` for the OAuth callback and API. After restart, an authorized tester can verify that a successful co-sign links to the Testing resident page, then open the page after the indicated Site rebuild.
+4. **Restart and read back:** `sudo systemctl restart postmark-office`, then confirm that `/release` names the tag and the full sha with target `uat`, that the service's start time moved, that `/town` answers 200, that the journal has no warnings, and that the next keep tick succeeds.
+
+A migration the release brings that UAT's store lacks goes in before step 4, by hand as its file's header says. `world2/tools/migrations-landed.mjs` reads it back.
+
 **On a box set up before CORE-165's ingest fix (2026-11-28), run `stubs.sh` once before `units.sh`.** `units.sh` alone points the blessed tag lookup at the stub while an existing ingest checkout still fetches its GitHub origin, and nothing refuses that pair; `stubs.sh` repoints the checkouts first.
 
 **The notary is masked on UAT, on purpose.** Its job is to push a certified snapshot off-box, and nothing from UAT pushes off-box (Wright, CORE-165, 2026-11-24). Its first runs failed only because UAT had no notary checkout, and the fix is not to give it one. Leave it masked.
+
+## Detaching one household (POS-1330)
+
+**Why.** Darko, 2026-12-03 (CORE-210/a): "Un-join testers the present way and accept the red record on the test site this week". The option he chose ends: "Rivet builds a detach the check does not trip, on the week 50 train." The present way negates the tester's pins. The pins are also the stamp ledger's identity, so the tester's old welcome lines then fail LAWFUL and UAT's tick mints nothing. `detach-household.sh` un-joins a household and leaves every pin, date, retirement, resident, signed line and the verifier alone. It records the un-join in UAT's own live-attachment overlay (`world2/schema/104_uat_live_attachments.sql`), which UAT's sign-in reads (`src/uat-live-attachments.mjs`) and prod's never does.
+
+**Before it can be used, once (Jetto).** The wrapper checks each of these, and refuses until all hold:
+1. **The code.** A release carrying POS-1330 is carried to `/srv/postmark-office`, and `postmark-office.service` has been restarted since. The running sign-in must read the overlay, or a detach would not be honoured.
+2. **The schema.** `world2_uat` has migration 104. `store-restore-scrub.sh` applies it to every fresh copy (its probe is in `world2/tools/migrations-landed.mjs`). On the copy UAT holds now, apply it once by hand, as the file's header says, as `world2_owner`. On a database not named `world2_dev`, `office_api` gets SELECT and INSERT on the table and nothing more. On prod's `world2_dev` it gets nothing.
+3. **The binding.** The office's `WORLD2_PG_URL` in `/etc/postmark-office.env` is exactly `postgres://office_api:<UAT password>@localhost:5432/world2_uat` (the template's line). The detach writes as that same role, to that same database, and nothing else. The backend's fixed target is `127.0.0.1:5432/world2_uat` as `office_api`. Inside its transaction it reads back from the server that the database is `world2_uat`, that the role is `office_api`, and that the server holds no `world2_dev`.
+   - **The clone, lock and code are fixed the same way.** The office's `TOWN_CLONE` must resolve to `/srv/postmark-office/town-clone` (the template's line); the wrapper refuses otherwise. The backend judges that clone, takes `/srv/postmark-office/town.lock`, and runs only as `/srv/postmark-office/tools/uat-detach-household.mjs`. All three are compared by real path, so a symlinked release resolves and a copied tool or another clone is refused. There is no `--town` argument and no lock-path override.
+   - **The keep units are readable.** `uat` must be able to ask the local system manager (`/usr/bin/systemctl show`) for `postmark-office-keep.service` and `postmark-office-keep-by-hand.service`. If their state can't be read, every apply refuses.
+4. **The box.** The marker (`/etc/postmark-uat/marker`), the `uat` user, and a hostname that is not prod's (`lib.sh`). If `/etc/postmark-uat/stamp-trust.json` is present, `uat` must be able to read it: the ledger check verifies with UAT's trust, as the keep does.
+
+**The order, per household:**
+```
+sudo bash deploy/uat/detach-household.sh --household <slug> --dry-run
+#   names each account (login, id), the residents whose attachment ends, what it would retire (counts only),
+#   the ledger check (lines, problems now, none added), and the digest
+sudo bash deploy/uat/detach-household.sh --household <slug> --apply --confirm <digest> --note "jetto, CORE-210"
+```
+`--account <gh_id>` (repeatable) detaches only those accounts of a house that holds several. Without it, every account the house lists is detached. Running it a second time answers `already detached` and changes nothing. Each tester then signs out of UAT and in again, arrives as a newcomer, and can start at J1. When they join again, their new household's keys are new.
+
+**What one apply does, in one transaction:**
+- the selected accounts leave the house's `accounts`, so the join's one-household rule lets them found anew;
+- their old credentials are retired, so none comes back when they join again:
+  - OAuth access and refresh tokens;
+  - household keys (`pmk_`, in the human's hand or a resident's);
+  - claims (`pmc_`);
+  - the bearer of each berth they co-signed;
+  - every static key that names only detached residents of this house (a `retired` row, which the static-key import then refuses);
+- one overlay row per account, naming those residents.
+
+The pins, the households' residents, the printed registry and the ledger are not touched. The receipt and the overlay row carry counts, households, handles, logins and ids, never a key, a token, a hash or the password.
+
+**What it refuses (nothing changes):**
+- **An account the PRESENT way already detached** (it is not in the house's `accounts`, and pins carry its negative id).
+- **An account another house also lists.**
+- **An account that would still sign in as a resident of another house,** through a pin or a `github:` line. It would not arrive as a newcomer.
+- **A static key a person has to decide on:** one that names a detached resident beside one who stays, or a detached resident under another household's name.
+- **A red ledger.** The verifier stops at its first red line, so on a red ledger a problem the detach would add further down could not be seen. Every detach is refused until the ledger reads green; the tick's own "owed" sentences (mints owed, settlement owed) don't count as red. The refusal names the first red line and points at the restoration below. Today's UAT ledger is red (CORE-210), so nothing can be detached this way until Jetto's restoration is done.
+- **A detach that would trip the check.** Before writing, it runs the office's pinned verifier over one exact commit of UAT's town clone three times: as the store is, with the accounts removed, and with them removed and listed by a later house (a join anew). A problem the second or third run finds that the first did not refuses the detach, naming the line. This matters because the verifier folds `gh:<id>` into the house that lists the account, with no date. A welcome whose line and recipient spell one house two ways (`gh:<id>` against `hh:<slug>`) is lawful only through that fold.
+- **Anything that moved since the dry run:** the digest differs. So do two writers at once (a 2-second lock wait).
+- **Anything that moved since the ledger was checked.** The check runs off the town lock, since a whole-ledger verify never holds it. The write then takes the town lock (`/srv/postmark-office/town.lock`, the one the keep tick, the ferry and every write door take) and holds it through its COMMIT. Under it, the town clone must still be at the commit the verifier judged, with a clean tracked view, and the store's registry must still be the one the verifier was handed. Otherwise it refuses and writes nothing: run it again. If the lock isn't free within 30 seconds, it answers busy.
+- **A keep tick in flight.** The keep tick holds the town lock only at its arrival (where it writes the registry file from the store) and at its landing (which checks the clone, never the store); it plans off the lock. So a tick that arrived before a detach could land after it an invite line the detach has made red. Under the town lock, before writing, both keep units must read inactive or failed. A running oneshot reads `activating`, so that answers busy, and so does any other running state. A unit not found, or a state that can't be read, refuses. The detach starts, stops and reconfigures nothing. A tick that starts after the check waits at its arrival for the same lock, so it reads the store after the detach. Run it again once the tick has finished.
+
+**What it is not: Jetto's trusted restoration.** UAT already holds households the present way detached (CORE-210: negative pins), and its ledger stays red until they are repaired. One clean detach cannot clear that baseline. The repair is a separate, trusted operator step, and never this tool's:
+- restore each damaged pin's id from the trusted before-state;
+- keep those testers' accounts out of their old houses, and record each one's attachment in `uat_live_attachments` (one row per house and account, naming its residents), so they stay un-joined;
+- reconcile any join they have made since, and every field the exports changed;
+- then establish a full green verify and record the ledger's line count before the first clean detach is tried.
+
+Never guess an id from `abs(id)`, never import saved rows wholesale, never waive LAWFUL or rewrite a signed line. Undoing a clean detach is also the owner's hand: put the account back and delete its overlay row. A fresh store restore (`store-restore-scrub.sh`) brings every account back from prod's copy, whose overlay is empty, so every detach has to be run again after one.
+
+**Not permission.** This build's go is not a go to run it. A trial on UAT needs the approved release installed with the binding above, on Jetto's word.
 
 ## Checked before UAT is trusted
 

@@ -773,3 +773,100 @@ test("POS-1094 · the full household glance as the MCP door's default, with its 
   assert.ok(served(dflt) > served(base), "the line is there");
   assert.ok(served(dflt) <= 10000, `the default glance is ${served(dflt)} characters as served`);
 });
+
+// ── POS-1576 · a signed-in visitor gets the visitor answer on every household read shape ─────────────────────────────────────────────────────────────
+//
+// WHY THIS WAS FILED (Shard House, the testers' thread, 2 December 2026): "the bare household read on UAT … signed in as this account with no
+// household … `{ "error": "bounce", "code": 422, "defect": "which household?", … }`", where the Maddox House's `household { read_shape: "v1" }`, also
+// signed in with no household, got `tier: "visitor"` and how to found a house. LAW (Jetto, 2026-12-13, POS-1576): "a signed-in sign-in with no handles
+// gets the v2 visitor answer, `tier: visitor` with the join's next step, the same as the Maddox House's read got, on every household read shape. Prove
+// it with the two sign-ins this issue names (no house ever, and a house before the un-join), both answering the visitor shape."
+//
+// THE SIGN-IN IS RESOLVED, NOT WRITTEN BY HAND: a real access token in an oauth table of the test's own, resolved by oauth.mjs § oauthLookup against an
+// embedded store holding the pins and UAT's live-attachment overlay (104), so the key read is the resolver's own shape: `visitor: true`, no handles,
+// and the account's login in `household` (the label v2 used to mistake for a house). Then the connector's own call, mcp.mjs § callTool("household",
+// …, { door: "mcp" }), under every configured shape (HOUSEHOLD_READ_SHAPE unset, h0, h1, h2, v2) and with read_shape "v1" and "v2" named.
+// FLIP: household-apex.mjs § householdGlance back to `if (!key?.household)` → every v2 read here reds with the 422 "which household?".
+test("POS-1576 · two signed-in visitors, freshly resolved (never a house; a house before the un-join), get tier: visitor and the join's next step on every household read shape at the connector", async (t) => {
+  const { startStore } = await import("./helpers/embedded-store.mjs");
+  const { seedRegistry, recordInProcess } = await import("./helpers/office-under-test.mjs");
+  const { openOauthDb, oauthLookup, sha256 } = await import("../src/oauth.mjs");
+  const { OVERLAY_ENV } = await import("../src/uat-live-attachments.mjs");
+  const { probeOver, probeRows } = await import("../src/town-index-store.mjs");
+  const { callTool, visitorBounces } = await import("../src/mcp.mjs");
+  const store = await startStore({ db: "pos1576_visitor_read" });
+  if (store.skip) { t.skip(store.skip); return; }
+  const unrecord = await recordInProcess(store);
+  const owner = await store.connect("world2_owner");
+  const saved = { overlay: process.env[OVERLAY_ENV], shape: process.env.HOUSEHOLD_READ_SHAPE };
+  const odb = openOauthDb(":memory:");
+  try {
+    // Invented accounts: one that never held a house, and one whose pin (restored, as POS-1399 restored UAT's) names a resident of a house.
+    const NEWCOMER = { id: 157601, login: "pos1576-newcomer" };
+    const FORMER = { id: 157602, login: "pos1576-former" };
+    await seedRegistry(store, { schema_version: 1, note: "invented for POS-1576", households: {
+      "kiln-house": { since: "2026-11-01", declared_by: "kiln", residents: ["kiln"], accounts: [{ login: FORMER.login, id: FORMER.id }] },
+    } }, { kiln: { login: FORMER.login, id: FORMER.id, pinned: "2026-11-01" } });
+    process.env[OVERLAY_ENV] = "1"; // UAT's sign-in in this process (the suite's switch), as uat-detach-household.test.mjs asks for it
+    const at = Math.floor(Date.now() / 1000);
+    const token = (who) => {
+      const tok = `pos1576-access-${who.login}`;
+      odb.prepare("INSERT INTO tokens (token_hash, kind, gh_id, gh_login, client_id, expires, created, family) VALUES (?, 'access', ?, ?, 'c', ?, ?, ?)")
+        .run(sha256(tok), who.id, who.login, at + 3600, at, `f-${who.login}`);
+      return tok;
+    };
+    const tokens = { newcomer: token(NEWCOMER), former: token(FORMER) };
+    // the town copy's probe, read by the office's own probeRows from this store's town_residents (none of these accounts has an ADDRESS line,
+    // so the login road gives nothing): the snapshot the office holds, handed to the resolver as a door hands its loaded probe
+    const reader = await store.connect("office_api");
+    const town = probeOver(await probeRows(reader));
+    await reader.end();
+    const resolve = (who) => oauthLookup(odb, town, null, tokens[who]);
+
+    // the former resident's control: with the pin restored and no detachment, the account signs in AS the house
+    const before = await resolve("former");
+    assert.deepEqual([...before.handles], ["kiln"], "control: the restored pin is live, so the former resident resolves to the house");
+    assert.notEqual(before.visitor, true);
+    // the un-join as UAT records it (POS-1330): this account's attachment to kiln is dropped at sign-in, the pin untouched
+    await owner.query("INSERT INTO uat_live_attachments (household, gh_id, gh_login, handles, detached_by) VALUES ('kiln-house', $1, $2, $3, 'pos1576-test')",
+      [FORMER.id, FORMER.login, ["kiln"]]);
+
+    for (const [who, login] of [["newcomer", NEWCOMER.login], ["former", FORMER.login]]) {
+      const key = await resolve(who);
+      // the resolver's real shape, which the fix must meet: a visitor, no handles, and a NONEMPTY login label in household
+      assert.equal(key.visitor, true, `${who}: resolved as a visitor`);
+      assert.equal(key.handles.size, 0, `${who}: no handle reachable`);
+      assert.equal(key.household, login, `${who}: household carries the login label, not null`);
+      for (const shape of [undefined, "h0", "h1", "h2", "v2"]) {
+        if (shape === undefined) delete process.env.HOUSEHOLD_READ_SHAPE; else process.env.HOUSEHOLD_READ_SHAPE = shape;
+        for (const args of [{}, { read_shape: "v1" }, { read_shape: "v2" }]) {
+          const r = await callTool("household", args, { key, door: "mcp", odb, db: town, clone: null, canWrite: false });
+          const said = `${who}, configured ${shape ?? "unset"}, ${JSON.stringify(args)}: ${JSON.stringify(r).slice(0, 220)}`;
+          // LAW (POS-1576): "`tier: visitor` with the join's next step … on every household read shape"
+          assert.notEqual(r.defect, "which household?", said);
+          assert.equal(r.code, undefined, said);
+          assert.equal(r.tier, "visitor", said);
+          assert.ok((r.next ?? []).some((line) => /found your house — household \{ do: "declare"/.test(line)), `the join's next step: ${said}`);
+        }
+      }
+      delete process.env.HOUSEHOLD_READ_SHAPE;
+      // PRESERVED: a cursor that is not one is judged before anything else, a visitor's writes stay gated, and the founding door stays open
+      const badCursor = await callTool("household", { read_shape: "v2", since: "yesterday" }, { key, door: "mcp", odb, db: town, clone: null });
+      assert.equal(badCursor.code, 422, `${who}: a bad cursor is still refused`);
+      assert.match(badCursor.hint, /cursor/);
+      assert.equal(visitorBounces("household", { do: "send", args: { to: "wright", body: "hello" } }, key), true, `${who}: a visitor's write is still bounced`);
+      assert.equal(visitorBounces("household", { do: "declare", args: {} }, key), false, `${who}: the founding act stays open to a visitor`);
+    }
+    // PRESERVED: a key that names a household and holds no handle WITHOUT the resolver's visitor word is refused as before (no house is guessed)
+    const unflagged = await householdApex({ read_shape: "v2" }, { household: "some-house", handles: new Set() }, {});
+    assert.equal(unflagged.code, 422);
+    assert.equal(unflagged.defect, "which household?");
+  } finally {
+    if (saved.overlay === undefined) delete process.env[OVERLAY_ENV]; else process.env[OVERLAY_ENV] = saved.overlay;
+    if (saved.shape === undefined) delete process.env.HOUSEHOLD_READ_SHAPE; else process.env.HOUSEHOLD_READ_SHAPE = saved.shape;
+    odb.close();
+    await owner.end().catch(() => {});
+    await unrecord();
+    await store.stop();
+  }
+});

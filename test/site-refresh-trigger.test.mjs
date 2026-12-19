@@ -10,6 +10,8 @@
 //   · the pokes are removed BEFORE the inputs are read, every survey; a poke left during the survey survives it and starts exactly one more run;
 //   · a poke with nothing changed ends in one quiet survey and the script leaves no poke behind: it never creates one, anywhere;
 //   · a start the path unit made inside the gap is held: the pokes go, one line says so, nothing is surveyed; a timed start and a run by hand never are;
+//   · whose start it is comes from systemd's TRIGGER_UNIT alone, and the path unit is installed only where systemd sets it (252 or later, checked at the install):
+//     a start under an older systemd is the timer's, so a stray file there never loops quiet surveys (office #1445's review, FIX 1);
 //   · a start that stands down behind the lock takes the pokes with it, so the path unit does not start it again and again;
 //   · the levelling ingest the refresh runs is handed no poke directory.
 // The emitters have their own tests (test/refresh-poke.test.mjs for the office's; test/ferry-ingest-sandbox.test.mjs for the ingest's; the keeping tick's beside it).
@@ -72,6 +74,26 @@ function top(b, { env = {}, busy = false } = {}) {
 }
 const BY_PATH = { TRIGGER_UNIT: "postmark-site-refresh.path", INVOCATION_ID: "0123456789abcdef" };
 const BY_TIMER = { TRIGGER_UNIT: "postmark-site-refresh.timer", INVOCATION_ID: "0123456789abcdef" };
+// A systemd before 252 names no trigger: it puts INVOCATION_ID alone in the service's environment, for the timer's start and a path unit's alike (and so does a
+// run by hand inside a `systemd-run` scope).
+const OLD_SYSTEMD = { INVOCATION_ID: "0123456789abcdef" };
+
+// The proposed units, as the repo holds them.
+const unitText = (f) => readFileSync(new URL(`../deploy/${f}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const unitSet = (text, key) => text.split("\n").filter((l) => l.startsWith(`${key}=`)).map((l) => l.slice(key.length + 1));
+
+// THE INSTALL STEP'S PRECONDITION (the path unit's header, § INSTALL step 0), lifted from the shipped text and run under bash. `systemctl` is a stand-in
+// printing the line `systemctl --version` prints first; an empty line is a systemctl that printed nothing.
+const PRECONDITION = () => {
+  const lines = unitText("postmark-site-refresh.path").split("\n").filter((l) => /^#\s+systemctl --version \| awk /.test(l));
+  assert.equal(lines.length, 1, "deploy/postmark-site-refresh.path has one precondition line in its INSTALL step 0; this test runs it");
+  return lines[0].replace(/^#\s+/, "");
+};
+function precondition(versionLine) {
+  const program = `systemctl() { printf '%s\\n' ${JSON.stringify(versionLine)}; }\n${PRECONDITION()}`;
+  const r = spawnSync("bash", ["-c", program], { encoding: "utf8" });
+  return { status: r.status, out: r.stdout.trim(), err: r.stderr };
+}
 
 // the office the surveys ask: level with the town, and no store read (the trigger is about when a survey runs, never what it finds)
 let onIndexRead = () => {};
@@ -242,18 +264,94 @@ test("the gap: past it, at 0, or with no pass yet, a triggered start surveys; th
   assert.equal(went(b, {}), true);
 });
 
-test("WHOSE START IT IS: the timer's and a hand's are never held; where systemd does not say, a start under it with a poke present is the trigger's", () => {
+test("WHOSE START IT IS: TRIGGER_UNIT alone names the path unit's; the timer's, a hand's, and one under a systemd that names no trigger are never held", () => {
   const b = box();
   const held = (env) => { b.lastPass(60); const t = top(b, { env }); assert.equal(t.status, 0, t.err); return !t.wentOn; };
   b.poke("pen");
   assert.equal(held(BY_TIMER), false, "the timer's start, a minute after a pass, with a poke lying there: it surveys (the floor is the floor)");
   assert.deepEqual(b.pokes(), ["pen"], "and the poke is the survey's to take, not the gap's");
-  assert.equal(held({}), false, "a run by hand (no INVOCATION_ID) is never held either");
-  assert.equal(held({ INVOCATION_ID: "0123456789abcdef" }), true, "an older systemd names no trigger: under it, with a poke present, the start is taken for the path unit's");
-  assert.deepEqual(b.pokes(), []);
-  assert.equal(held({ INVOCATION_ID: "0123456789abcdef" }), false, "and with no poke present it is the timer's");
-  b.poke("pen");
+  assert.equal(held({}), false, "a run by hand is never held either");
+  // Until 2026-12-19 this asserted the opposite: INVOCATION_ID with a poke present was taken for the path unit's start (by_trigger's fallback for a systemd
+  // before 252). The fallback is retired (office #1445, FIX 1): the path unit is installed only where systemd sets TRIGGER_UNIT.
+  assert.equal(held(OLD_SYSTEMD), false, "INVOCATION_ID alone is not the path unit's start: never held, a poke present or not");
+  assert.deepEqual(b.pokes(), ["pen"], "and the poke is still the survey's to take");
   assert.equal(held(BY_PATH), true, "systemd saying so settles it");
+  assert.deepEqual(b.pokes(), [], "(the held start took the poke)");
+});
+
+/** systemd's start limit over the path unit, as the drop-in sets it: while the directory is not empty, start the service; a start that fails counts, and at
+ *  StartLimitBurst failed starts the service is start-limit-hit and the path unit fails with it (it stops watching). Answers each start, and whether it stopped. */
+async function pathUnitToItsEnd(b, opts) {
+  const burst = Number(unitSet(unitText("postmark-site-refresh.service-dropin-trigger.conf"), "StartLimitBurst")[0]);
+  assert.ok(burst > 0, "the drop-in states its StartLimitBurst");
+  const starts = [];
+  let failed = 0;
+  while (b.pokes().length && failed < burst && starts.length < burst + 3) {
+    const s = await start(b, opts);
+    starts.push(s);
+    failed = s.status === 0 ? 0 : failed + 1;
+  }
+  return { starts, burst, stopped: failed >= burst };
+}
+
+test("AN OLDER SYSTEMD'S START IS THE TIMER'S, AND THE PATH UNIT IS NEVER INSTALLED THERE (FIX 1): a stray file with no pass stamp, or the gap expired, never loops quiet surveys", async () => {
+  // THE REVIEWER'S CASE (office #1445, the independent review at 870d3d5f, FIX 1): no TRIGGER_UNIT, INVOCATION_ID set, one plain file no emitter writes in the
+  // poke directory, and no last-pass stamp or an expired gap. By_trigger's fallback took that start for the path unit's, M2 never ran for it, and each start was
+  // a whole quiet survey that left the file, so the path unit would start it again, back to back, for as long as nothing moved.
+  // The box keeper's decision (Jetto, POS-1522, 2026-12-19): TRIGGER_UNIT (systemd 252 or later) is a precondition of installing the path unit, checked in the
+  // install step, and the fallback goes. The accepted limit then holds as written: "a stray file in the poke directory switches the trigger off until it's cleared".
+  const installed = (versionLine) => precondition(versionLine).status === 0;
+  for (const [what, stamp] of [["no pass stamp", null], ["the gap expired", 1900]]) {
+    // 1. A SYSTEMD BEFORE 252: every start names no trigger, so every start is the timer's, and the timer's start is what it was
+    const old = box();
+    old.poke("stray");
+    if (stamp !== null) old.lastPass(stamp);
+    office.asked.length = 0;
+    const tick = await start(old, { env: OLD_SYSTEMD });
+    assert.equal(tick.status, 0, tick.err);
+    assert.equal(tick.key, keyBefore(TOWN, TOWN), `${what}: the timer's start under the old systemd surveyed, once, as the floor`);
+    assert.ok(office.asked.length > 0, `${what}: (it asked the office, so it really surveyed)`);
+    assert.deepEqual(tick.said, [], `${what}: nothing is said of a file that is no poke`);
+    assert.deepEqual(old.pokes(), ["stray"], `${what}: the stray file is nobody's to remove`);
+    const t = top(old, { env: OLD_SYSTEMD });
+    assert.deepEqual([t.status, t.wentOn], [0, true], `${what}: never stopped by M2, which is the path unit's alone: ${t.err}`);
+    // and inside the gap too: the fallback held this start (the timer's floor swallowed by a stray file); now it is the timer's
+    old.lastPass(60);
+    const soon = await start(old, { env: OLD_SYSTEMD });
+    assert.equal(soon.key, keyBefore(TOWN, TOWN), `${what}: a minute after a pass, the timer's start under the old systemd still surveys (never held): ${soon.said.join(" | ")}`);
+    // and that start, which leaves the stray file, is never started again by a path unit: on this systemd the install step refuses to put one there
+    assert.equal(installed("systemd 251 (251.4-1ubuntu7.1)"), false, `${what}: there is no path unit on this box, so nothing re-fires on the file the survey left`);
+
+    // 2. A SYSTEMD THAT PASSES: every start the path unit makes names it in TRIGGER_UNIT, so the same state ends at the start limit, every start failing
+    //    before the lock and asking nothing, and the path unit stops. Driven to its end.
+    const now = box();
+    now.poke("stray");
+    if (stamp !== null) now.lastPass(stamp);
+    office.asked.length = 0;
+    const end = await pathUnitToItsEnd(now, { env: BY_PATH });
+    assert.equal(end.stopped, true, `${what}: the path unit reached the start limit and stopped`);
+    assert.equal(end.starts.length, end.burst, `${what}: exactly StartLimitBurst (${end.burst}) starts, then none`);
+    for (const s of end.starts) {
+      assert.equal(s.status, 1, s.err);
+      assert.equal(s.key, null, `${what}: no start surveyed`);
+      assert.deepEqual(s.said, [`[site-refresh] trigger: started by the path unit, and pokes are still in ${posix(now.dir)} once taken; exit 1, so the start limit fails the path unit instead of a quiet loop`]);
+    }
+    assert.equal(office.asked.length, 0, `${what}: nothing was asked of the office (each start ended before the lock)`);
+    assert.deepEqual(now.pokes(), ["stray"]);
+    // and the timer's start on the same box, with the same stray file, is unaffected
+    const floor = await start(now, { env: BY_TIMER });
+    assert.equal(floor.status, 0, floor.err);
+    assert.equal(floor.key, keyBefore(TOWN, TOWN), `${what}: the timer's start surveyed (the floor is the floor)`);
+    assert.equal(installed("systemd 255 (255.4-1ubuntu8.4)"), true, `${what}: (and this is a box the install step lets the path unit onto)`);
+  }
+
+  // 3. THE INSTALL STEP ITSELF: it refuses every systemd that would start the service with INVOCATION_ID alone, and passes 252 and the box's 255
+  const STOP_251 = "STOP: systemd 251 does not set TRIGGER_UNIT, which needs 252 or later: do not install the path unit";
+  assert.deepEqual(precondition("systemd 251 (251.4-1ubuntu7.1)"), { status: 1, out: STOP_251, err: "" }, "251: the check says STOP and fails");
+  assert.equal(precondition("systemd 249 (249.11-0ubuntu3.12)").status, 1);
+  assert.deepEqual(precondition("systemd 252 (252.5-2ubuntu3)"), { status: 0, out: "ok: systemd 252 sets TRIGGER_UNIT", err: "" });
+  assert.deepEqual(precondition("systemd 255 (255.4-1ubuntu8.4)"), { status: 0, out: "ok: systemd 255 sets TRIGGER_UNIT", err: "" }, "the production box's 255 passes");
+  assert.equal(precondition("").status, 1, "a systemctl that printed nothing is never a yes");
 });
 
 test("A PATH START THAT COULD NEVER REST FAILS (M2): no poke directory, or a poke left once taken, is exit 1 before the lock; the timer's start with the same state is as it was", () => {
@@ -438,10 +536,10 @@ test("A POKE AFTER THE RUN'S LAST RE-SURVEY survives the run and starts one more
 });
 
 test("the proposed units: the path unit starts the timer's own service while the poke directory is not empty, and the drop-in names the same directory", () => {
-  const read = (f) => readFileSync(new URL(`../deploy/${f}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const read = unitText;
   const path = read("postmark-site-refresh.path");
   const dropin = read("postmark-site-refresh.service-dropin-trigger.conf");
-  const set = (text, key) => text.split("\n").filter((l) => l.startsWith(`${key}=`)).map((l) => l.slice(key.length + 1));
+  const set = unitSet;
   assert.deepEqual(set(path, "Unit"), ["postmark-site-refresh.service"], "the same service the timer starts: one unit never runs twice, so a poke mid-run waits for the run to end");
   const watched = set(path, "DirectoryNotEmpty");
   assert.equal(watched.length, 1, "level-triggered on one directory (not PathChanged=: a poke left during a run must still start one more)");

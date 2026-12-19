@@ -1426,8 +1426,8 @@ posts to the Meepo bot on Discord, and its board (`/ops/sentinel.json`) is what
 Wright's /fleet reads, so the two always hear the same thing from one record.
 A new box alarm is a probe in `tools/site-sentinel.mjs`, never a script with
 its own webhook call; `test/site-sentinel.test.mjs` § ONE ROUTE reds on a PR
-that adds one. The root disk is probe `disk_root` (DOWN at 85%, the line the
-retired disk watch used). The meeps are probe `meeps`: it reads
+that adds one. The root disk is probe `disk_root` (WARN at 85% used, the line
+the retired disk watch used; DOWN at 95% used or under 4G free, POS-1715). The meeps are probe `meeps`: it reads
 `/srv/postmark-sentinel/meeps.json`, a record landed from outside the box. The
 desktop watcher that once wrote it (`G:/Wright-HQ/tools/meep-watch.mjs`, every 5
 minutes by scp) is **retired**; the producer is routed to the

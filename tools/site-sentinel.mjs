@@ -109,7 +109,8 @@
 //                 every write that pulls the clone refuses while it stands
 //                 (2026-09-28, 4.5 hours, found by a resident). The reader is
 //                 tools/clone-state.mjs, shared with the box roll-call.
-//  9. DISK      — the box's root disk is under 85% used. The ground: on
+//  9. DISK      — the box's root disk is under 85% used; 85% is a WARN, and
+//                 DOWN is 95% used or under 4G free (POS-1715). The ground: on
 //                 2026-10-09 a full disk took Postgres, sign-in and the ferry
 //                 down two hours before anyone looked. This probe replaced
 //                 postmark-disk-watch, which shouted into the same channel on its
@@ -385,10 +386,13 @@ export const CONFIG = {
   cloneDirtyGraceMs: DIRTY_GRACE_MS,
   cloneBehindAfterMs: 25 * MINUTE,
 
-  // §9 — the root disk, read from the disk this runs on. 85% is
-  // postmark-disk-watch's line, carried over unchanged when this probe
-  // replaced it (POS-556): at 38G, 15% is under 6G, about eight site releases.
-  disk: { key: "disk_root", label: "the box's root disk", path: "/", limitPct: 85 },
+  // §9 — the root disk, read from the disk this runs on. 85% was
+  // postmark-disk-watch's line, carried over when this probe replaced it
+  // (POS-556), on a 38G disk. On the 77G disk the box sits at 81–85% at rest and
+  // every settlement's 2–3G work folder crosses 85% for half an hour, so 85% is
+  // a WARN (on the board, said once, never BAD). DOWN is 95% used or under 4G
+  // free, whichever comes first (POS-1715, 2026-12-19).
+  disk: { key: "disk_root", label: "the box's root disk", path: "/", warnPct: 85, downPct: 95, downFreeGiB: 4 },
 
   // §10 — the meeps. The desktop watcher writes every 5 minutes, so 15 is two
   // missed pushes plus one of ours. The record's own path and freshness are
@@ -1111,23 +1115,30 @@ export function humanBytes(n) {
   return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)}${units[i]}`;
 }
 
-// PURE. DOWN at the line, never STALE: a full disk is not late, it is broken,
-// and every writer on the box fails with it. The reason is disk-watch's own
-// sentence, so a reader who knew that alarm reads the same words here.
-export function classifyDisk({ usedPct = null, freeBytes = null, error = null, limitPct = 85 } = {}) {
+// PURE. Two lines (POS-1715, 2026-12-19). At warnPct used it is a WARN: on the
+// board and said once, never BAD, so neither the site's header mark nor an
+// alarm fires for a settlement's half-hour work folder. DOWN, never STALE, at
+// downPct used or with under downFreeGiB free, whichever comes first: a full
+// disk is not late, it is broken, and every writer on the box fails with it.
+// An unread free size never makes DOWN by itself. Every reason states where the
+// disk is and where both lines are, so it never says "full" when it isn't.
+export function classifyDisk({ usedPct = null, freeBytes = null, error = null, warnPct = 85, downPct = 95, downFreeGiB = 4 } = {}) {
   if (error || !Number.isFinite(usedPct)) {
     return { verdict: "UNKNOWN", reason: `could not read the root disk${error ? ` (${String(error).slice(0, 120)})` : ""}` };
   }
-  const free = Number.isFinite(freeBytes) ? humanBytes(freeBytes) : "unknown";
-  const detail = { used_pct: usedPct, free_bytes: freeBytes, limit_pct: limitPct };
-  if (usedPct >= limitPct) {
+  const freeKnown = Number.isFinite(freeBytes);
+  const free = freeKnown ? humanBytes(freeBytes) : "unknown";
+  const detail = { used_pct: usedPct, free_bytes: freeBytes, warn_pct: warnPct, down_pct: downPct, down_free_gib: downFreeGiB };
+  const where = `at ${usedPct}% used (${free} free); warns at ${warnPct}%, down at ${downPct}% or under ${downFreeGiB}G free`;
+  if (usedPct >= downPct || (freeKnown && freeBytes < downFreeGiB * 2 ** 30)) {
     return {
       verdict: "DOWN",
-      reason: `at ${usedPct}% used (${free} free; alarm at ${limitPct}%). On 10-09 a full disk took Postgres and sign-in down. Look at /tmp, /srv/postmark-site-refresh and /srv/world2-lab first`,
+      reason: `${where}. On 10-09 a full disk took Postgres and sign-in down. Look at /tmp, /srv/postmark-site-refresh and /srv/world2-lab first`,
       detail,
     };
   }
-  return { verdict: "OK", reason: `${usedPct}% used, ${free} free: under ${limitPct}%`, detail };
+  if (usedPct >= warnPct) return { verdict: "WARN", reason: where, detail };
+  return { verdict: "OK", reason: `${usedPct}% used, ${free} free: under ${warnPct}%`, detail };
 }
 
 // §10 — the meeps. PURE: `raw` is the file's text, or null when there is none.
@@ -2810,7 +2821,7 @@ export async function tick({
 
   // §9 — the ground. A local statfs, no network, no budget.
   if (config.disk) {
-    const dk = classifyDisk({ ...readDisk(config.disk.path), limitPct: config.disk.limitPct });
+    const dk = classifyDisk({ ...readDisk(config.disk.path), warnPct: config.disk.warnPct, downPct: config.disk.downPct, downFreeGiB: config.disk.downFreeGiB });
     probes.push({ key: config.disk.key, label: config.disk.label, kind: "disk", verdict: dk.verdict, reason: dk.reason, ...(dk.detail ? { detail: dk.detail } : {}) });
   }
 

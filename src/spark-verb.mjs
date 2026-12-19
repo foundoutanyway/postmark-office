@@ -349,13 +349,14 @@ function publishStep(id, call, result) {
 }
 
 // The gallery is the accepted sparks across the event's rooms AND the standing sparks that name the event (CONTRACT § POS-1204), and
-// every event-tied spark names it (tiePart: props.event), so it joins either way once it stands. `joins` is computed as before: whether
-// it names one of the event's rooms.
+// every event-tied spark names it (tiePart: props.event), so it joins either way once it stands. So `joins` is: tied to the event and will
+// join once it stands (Platform, 19 December 2026, on #1544). Whether a room was named is `spark.filled.rooms`, unchanged.
 function galleryOf(event, call) {
   if (!event) return null;
-  const joins = Array.isArray(call.properties.rooms) && call.properties.rooms.length === 1;
+  const joins = call.properties.event === event.id;
+  const inRoom = Array.isArray(call.properties.rooms) && call.properties.rooms.length === 1;
   return { event: event.id, joins, read: `town { read: "calendar", args: { event: "${event.id}" } }`,
-    says: joins ? "it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement (a gallery is accepted sparks only)"
+    says: inRoom ? "it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement (a gallery is accepted sparks only)"
       : "it names the event but none of its rooms, so the event's gallery still shows it once it stands at a settlement (a gallery is accepted sparks only)" };
 }
 

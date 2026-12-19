@@ -56,20 +56,24 @@ test('EVENT, ONE ROOM — LAW: "An event\'s spark takes its doors-open to its en
       experienced_at: DOORS, experienced_until: ENDS, rooms: [ROOM_A.id] } }, "LAW: the event's window and its one room's frozen frame");
   assert.deepEqual(out.spark.filled.rooms, [ROOM_A.id]);
   // until 19 December 2026 this message said naming the room "is what puts it in the gallery"; CONTRACT § POS-1204 says a spark
-  // naming the event joins it with or without a room, so the words changed and the assertion did not (`joins` is whether it names a room)
-  assert.equal(out.spark.gallery.joins, true, "it names one of the event's rooms");
+  // naming the event joins it with or without a room, so `joins` is true for every event-tied spark (Platform, on #1544)
+  assert.equal(out.spark.gallery.joins, true, "it is tied to the event, so it joins its gallery once it stands");
   assert.deepEqual(out.spark.leave_mark, { do: "leave-mark", args: r.calls[0].call }, "the answer names the exact call it made");
 });
 
 // until 19 December 2026 this title ended "and NOT in the gallery"; CONTRACT § POS-1204 puts a spark naming the event in its gallery
-// once it stands, room or none, so the title changed and the assertions did not (`joins` is false: it names none of the rooms)
-test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, and no room", async () => {
+// once it stands, room or none
+test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and still in the gallery once it stands", async () => {
   const r = readers({ event: eventView([]) });
   const out = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening" }, r);
   const call = r.calls[0].call;
   assert.deepEqual([call.at, call.extent], [placeFrame({ x: 100, y: 200 }).at, { w: 120, h: 120 }], "LAW: \"an extent locked at 60 radius\"");
   assert.equal("rooms" in call.properties, false, "no room is written");
-  assert.equal(out.spark.gallery.joins, false);
+  // until 19 December 2026 this asserted joins:false for a room-less event spark; CONTRACT § POS-1204: "a named Spark joins after it
+  // stands at a settlement, and it appears with zero rooms", and this spark names the event, so the answer says it joins (Platform, on #1544)
+  assert.equal(call.properties.event, "pica/sorbet-opening", "it names the event");
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: \"a named Spark joins after it stands at a settlement, and it appears with zero rooms\"");
+  assert.equal("rooms" in out.spark.filled, false, "and the answer still says no room was taken");
 });
 
 test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark binds one room at most\"); named, that room's frame; an unknown room refused", async () => {
@@ -91,6 +95,7 @@ test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle,
   assert.equal(call.properties.experienced_at, DOORS, "the doors-open: a tied spark's time is the law's");
   assert.equal(call.properties.experienced_until, ENDS);
   assert.equal(out.spark.filled.experienced_at, DOORS);
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: standing at its own point, in no room, it still names the event and joins its gallery once it stands");
 });
 
 // POS-1474: LOGOS § The spark: "An event's spark takes its doors-open to its end, or a circle's its first say to its last". The retained build let a

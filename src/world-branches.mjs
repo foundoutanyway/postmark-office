@@ -22,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gitNet } from "./git-net.mjs";
 
 import { NEWEST_SETTLEMENT_FORMAT, newestSettlementFromRefLines } from "./settlements.mjs";
 import { answerFrom, askRefresher, refresherBehind, replay } from "./world-refresher.mjs";
@@ -780,7 +781,7 @@ function seatDraftCheckout(repo, household, { pooled = false, shared = null } = 
   // stale write is self-healing (the next successful fetch rebases it out),
   // and the push at the end reports the truth either way. Repos with no
   // origin at all (test fixtures) simply have nothing to reseat against.
-  try { git(repo, ["fetch", "--quiet", "--prune", "origin"]); } catch { /* degrade to local refs */ }
+  try { execFileSync(...gitNet(["-C", repo, "fetch", "--quiet", "--prune", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); } catch { /* degrade to local refs (bounded: git-net.mjs, POS-1720) */ }
 
   const current = git(repo, ["branch", "--show-current"]).trim();
   if (current !== branch) {
@@ -939,10 +940,18 @@ function settledStakes(state) {
 //
 // The memo is content-addressed on the stakes as well as the sha, so a forecast
 // can never answer for a book that has moved on. Nothing lands on disk (the-town/
-// the-forecast: never stored) — the archive directory is removed in `finally` and
-// this map dies with the process. It is a memo rather than a per-request
-// derivation because the real fold costs ~6s of judgment on the live world, and
-// the operator asking for a forecast accepts exactly this trade.
+// the-forecast: never stored) — the archive directory is removed in `finally`. It
+// is a memo rather than a per-request derivation because the real fold costs ~6s
+// of judgment on the live world, and the operator asking for a forecast accepts
+// exactly this trade.
+//
+// KEPT A FEW AT A TIME (POS-1712). Every new stake moves the book and every commit
+// moves main, so each is a new key, and each value is a whole folded world (~2.8
+// MB of heap on the 18 December world) — kept for the process's life, on each
+// thread that answered a forecast, it grew without bound. Only the newest
+// FOLD_CAP stay (insertion order, as contentCache); an older book re-folds when
+// asked, to the same answer.
+const FOLD_CAP = 2;
 //
 // The fold prints the whole folded world on stdout, so it needs the buffer the
 // git helper above has (POS-710): at Node's 1 MiB default every forecast failed
@@ -983,6 +992,7 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
     if (state.errors?.length)
       throw new Error(`fold at ${ref} has ${state.errors.length} error(s): ${JSON.stringify(state.errors[0])}`);
     viewCache.set(key, state);
+    if (viewCache.size > FOLD_CAP) viewCache.delete(viewCache.keys().next().value);
     return state;
   } finally {
     rmSync(dir, { recursive: true, force: true });

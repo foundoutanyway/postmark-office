@@ -29,6 +29,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync
 import { join, resolve, dirname, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { gitNet } from "./git-net.mjs";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
@@ -196,7 +197,7 @@ async function main() {
     finally { if (savedW !== undefined) process.env.TOWN_PUSH = savedW; }
     let pushedW = false, pushErrW;
     if (pushReqW && commitW) {
-      try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushedW = true; }
+      try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushedW = true; }
       catch (e) { pushErrW = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); }
     }
     return answer({ id, withdrawn: true, was_published: wasPublished,
@@ -460,7 +461,7 @@ async function main() {
 
   let pushed = false, push_error;
   if (pushRequested && commit) {
-    try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushed = true; }
+    try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushed = true; }
     catch (e) { push_error = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); console.error(`[leave-exec] push pending for ${id}: ${push_error}`); }
   }
 

@@ -64,7 +64,7 @@ test('EVENT, ONE ROOM — LAW: "An event\'s spark takes its doors-open to its en
 
 // until 19 December 2026 this title ended "and NOT in the gallery"; CONTRACT § POS-1204 puts a spark naming the event in its gallery
 // once it stands, room or none
-test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and still in the gallery once it stands", async () => {
+test("EVENT, NOBODY TALKING — the event's place, 120 × 120 when no extent is named, no room, and still in the gallery once it stands", async () => {
   const r = readers({ event: eventView([]) });
   const out = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening" }, r);
   const call = r.calls[0].call;
@@ -86,7 +86,7 @@ test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark bind
   await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", room: "t1-nobody" }, r), refusedWith(/is not one of the event's rooms/));
 });
 
-test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle, still tied to the event, in no room; the time is still the event's", async () => {
+test("EVENT, THE MAKER'S OWN POINT — at: stands it there, 120 × 120 when no extent is named, still tied to the event, in no room; the time is still the event's", async () => {
   const r = readers({ event: eventView([ROOM_A]) });
   const out = await spark({ recounting: "On the way home.", event: "pica/sorbet-opening", at: { x: 500, y: 600 } }, r);
   const call = r.calls[0].call;
@@ -204,7 +204,7 @@ test('CIRCLE — LAW: "a circle\'s its first say to its last" and "A circle\'s s
   await assert.rejects(spark({ recounting: "x", circle: 50101, at: { x: 1, y: 2 } }, readers({ circle: CIRCLE })), refusedWith(/stands in the room the circle was spoken in/));
 });
 
-test("NEITHER — where the maker stands, on the locked circle; experienced_at is the maker's to state (LOGOS: \"the maker states its start\")", async () => {
+test("NEITHER — where the maker stands, 120 × 120 when no extent is named; experienced_at is the maker's to state (LOGOS: \"the maker states its start\")", async () => {
   const r = readers();
   await spark({ recounting: "A walk by the water.", experienced_at: "2026-11-20" }, r, { standpoint: { x: 40, y: -12 } });
   assert.deepEqual([r.calls[0].call.at, r.calls[0].call.extent], [{ x: 40, y: -12 }, { w: 120, h: 120 }], "the apex's standpoint");

@@ -6250,7 +6250,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // still the stake verb's; this is the declaration saying what was asked for.
     ...(payload.stamps === undefined || payload.stamps === null ? {} : { stamps: stakeLands }) };
   // A SPARK IS PRE-CHECKED BY THE WORLD'S OWN RULE (World #391 tools/spark.mjs § sparkProblems: the required recounting and
-  // experienced_at, the frame, the circle spine, a standalone spark's locked radius read off the class), before anything is
+  // experienced_at, the frame, the circle spine, a standalone spark's size bounds read off the class's radius), before anything is
   // written. The record-line round trip stays this door's own check (properties, above): the World's lint is not serialization.
   if (isSpark) {
     const w = await sparkWorld();

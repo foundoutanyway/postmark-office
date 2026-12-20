@@ -87,7 +87,7 @@ export function surveyDir(town) {
 /**
  * Run the shipped survey() once. `vars` are the script's own variables as the run should find them (LEVEL_INDEX, INDEX_KEYED, STORE_KEYED, …); `functions` the
  * shipped functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed,
- * and the KEY, TOWN_SHA, INDEX_AS_OF and STORE_AS_OF it ended with.
+ * and the KEY, TOWN_SHA, INDEX_AS_OF, STORE_AS_OF and EVENTS_AS_OF it ended with.
  */
 export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "events_as_of", "level_index", "survey"], env = {}, prelude = "", then = "" }) {
   const d = posix(dir);
@@ -120,7 +120,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     ...functions.map(fn),
     prelude,   // shipped text a test wants run between the functions and the survey (the trigger's gap, say)
     "survey",
-    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\"",
+    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\nEVENTS_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\" \"${EVENTS_AS_OF:-}\"",
     then,      // shipped text a test wants run after the first survey (the decision and the convergence loop, say)
   ].join("\n");
   // Run from a file, never as `bash -c <program>`: with every shipped function in it the program is longer than a Windows command line may be
@@ -132,7 +132,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     p.stdout.on("data", (c) => { out += c; }); p.stderr.on("data", (c) => { err += c; });
     p.on("close", (status) => {
       const field = (k) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1] ?? null;
-      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"), store: field("STORE_AS_OF"),
+      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"), store: field("STORE_AS_OF"), events: field("EVENTS_AS_OF"),
         said: out.split("\n").filter((l) => l.startsWith("[site-refresh] ")) });
     });
   });

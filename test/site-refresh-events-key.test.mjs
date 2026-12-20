@@ -171,8 +171,9 @@ test("EACH CHANGE WAKES THE REFRESH ALONE, ACROSS A CROSSING BOUNDARY: the RSVP 
   await eachChangeWakes(t, atLine, at);
   const c = currentCrossing(B - 1);
   const { rows } = await owner.query("SELECT action, crossing FROM acts WHERE object = $1 ORDER BY id", [atLine]);
-  // the reschedule files the office's own schedule-change notice beside its amendment (POS-1393), in the same crossing
-  assert.deepEqual(rows.map((r) => [r.action, Number(r.crossing)]), [["amend", c], ["announce", c], ["rsvp", c], ["withdraw-rsvp", c + 1], ["close", c + 1]],
+  // the reschedule files the office's own schedule-change notice beside its amendment (POS-1393), in the same crossing; the cancellation
+  // files the office's cancellation notice beside its close (POS-1656, week 53's, met here at its take of main), in the same crossing
+  assert.deepEqual(rows.map((r) => [r.action, Number(r.crossing)]), [["amend", c], ["announce", c], ["rsvp", c], ["withdraw-rsvp", c + 1], ["close", c + 1], ["announce", c + 1]],
     "the reschedule and the RSVP filed before the line, the withdrawal and the cancellation after it");
 });
 

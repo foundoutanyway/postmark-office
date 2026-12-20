@@ -493,6 +493,10 @@ test("POS-1743 · AN EXTENT IS TWO NUMBERS AS WRITTEN: null, text, a numeric str
     const r = readers({ event: eventView([]) });
     await assert.rejects(spark({ recounting: "x", experienced_at: "2026-11-20", at: { x: 1, y: 1 }, extent: bad }, r), refusedWith(/extent: is \{ w, h \}, two numbers/), JSON.stringify(bad));
     assert.deepEqual([r.asked, r.calls], [[], []], `${JSON.stringify(bad)}: nothing read, nothing delegated`);
+    // tied to an event the event is read before the frame is made, so this one shows the refusal comes first, before the calendar is asked
+    const re = readers({ event: eventView([]) });
+    await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", at: { x: 1, y: 1 }, extent: bad }, re), refusedWith(/extent: is \{ w, h \}, two numbers/), `with an event: ${JSON.stringify(bad)}`);
+    assert.deepEqual([re.asked, re.calls], [[], []], `with an event, ${JSON.stringify(bad)}: the event was not read`);
     assert.throws(() => V.tiePart({ recounting: "x", experienced_at: "2026-11-20", at: { x: 1, y: 1 }, extent: bad }, {}), refusedWith(/extent: is \{ w, h \}, two numbers/), `tiePart alone: ${JSON.stringify(bad)}`);
   }
 });

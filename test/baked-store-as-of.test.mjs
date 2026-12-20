@@ -258,7 +258,10 @@ test("THE SHIPPED SCRIPT READS WHAT THE OFFICE STATES: store_as_of() prints the 
   assert.equal(before.status, 0, before.err);
   assert.equal(before.store, stated);
   assert.ok(before.index, "the same office states its index version too, as on the box");
-  assert.equal(before.key, keyWithStore(TOWN, stated, before.index), "the key carries the office's token");
+  // since POS-1654 (met here at week 53's take of main) the same office's GET /calendar states its events' marker too, the key's last term
+  assert.ok(before.events, "the same office states its events' marker too, as on the box");
+  const events = ` events:${before.events}`;
+  assert.equal(before.key, keyWithStore(TOWN, stated, before.index) + events, "the key carries the office's token");
 
   // ONE STORE-ONLY CHANGE: an idea post, written through the office's own pen. No git anywhere.
   await postIdea({ title: "A lamp at the ferry steps", body: "So the late crossing can be met." }, HOST, { now: Date.now(), env: ENV });
@@ -266,7 +269,7 @@ test("THE SHIPPED SCRIPT READS WHAT THE OFFICE STATES: store_as_of() prints the 
   assert.equal(after_.status, 0, after_.err);
   const now_ = await token();
   assert.notEqual(now_, stated, "the idea moved the office's token");
-  assert.equal(after_.key, keyWithStore(TOWN, now_, before.index), "and the shipped survey's key carries the new one");
+  assert.equal(after_.key, keyWithStore(TOWN, now_, before.index) + events, "and the shipped survey's key carries the new one");
   assert.notEqual(after_.key, before.key, "THE POINT: a change that lives only in the store moves the refresh's key, end to end");
   assert.equal(after_.key.replace(now_, stated), before.key, "and nothing else in the key moved");
 });

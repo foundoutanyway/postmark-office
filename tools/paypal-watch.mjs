@@ -368,7 +368,9 @@ export function decide({ transactions, lastRefreshed = null, journal = [], live,
 /** The journal row for one witnessed payment. */
 export function witnessedRow(w, out, at = new Date().toISOString()) {
   return { kind: "witnessed", at, txn: w.txn, ref: w.ref, pot: w.pot, from: w.from, usd: w.usd,
-    attributed: w.attributed, handle_typed: w.handle_typed, line: out?.line ?? null, commit: out?.commit ?? null };
+    attributed: w.attributed, handle_typed: w.handle_typed, line: out?.line ?? null, commit: out?.commit ?? null,
+    // POS-1309: witnessed and NOT recorded by the store (stamp-lines.mjs § landedNotRecorded): the receipt stands, never re-recorded
+    ...(out?.unrecorded ? { unrecorded: out.unrecorded } : {}) };
 }
 
 // ── the CLI ─────────────────────────────────────────────────────────────────
@@ -471,7 +473,7 @@ export async function main(argv = process.argv.slice(2), { fetchImpl = fetch, lo
   for (const a of report.anomaly)
     log(`  ${a.anomaly.toUpperCase().padEnd(14)} ${a.txn}  ${a.why}\n                 rule: ${a.rule}\n                 resolves: ${a.resolves}`);
   for (const w of written)
-    log(`  ${w.kind === "witnessed" ? "WITNESSED" : "REFUSED  "} ${w.txn}  $${w.usd} → ${w.pot}  as ${w.from}${w.defect ? `  — ${w.defect}` : ""}`);
+    log(`  ${w.kind === "witnessed" ? "WITNESSED" : "REFUSED  "} ${w.txn}  $${w.usd} → ${w.pot}  as ${w.from}${w.defect ? `  — ${w.defect}` : ""}${w.unrecorded ? `  — LANDED, NOT RECORDED by the store (${w.unrecorded.commit}); never record it again` : ""}`);
   return 0;
 }
 

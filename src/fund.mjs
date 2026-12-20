@@ -328,10 +328,18 @@ export async function fundVerify(clone, body, {
   // 8 · record, through the town's own CLI under the flock
   if (!record) throw bounce(409, "not-yet-open", "the office has no pen configured for the stamp-ledger");
   const written = await record({ pot: String(pot), usd: whole, from: String(handle), ref: w.receipt_ref });
+  // POS-1309: the receipt LANDED in the town's ledger and the office's store did not record it (stamp-lines.mjs §
+  // landedNotRecorded). The payment is witnessed and its receipt stands: `recorded: false` says only that the store's record
+  // is behind, beside the landed commit, the window's `unrecorded` block and the word never to verify it again.
+  const partial = written?.unrecorded ? {
+    recorded: false, landed: true, unrecorded: written.unrecorded,
+    recorded_note: "your payment is verified and its receipt is in the town's stamp ledger at this commit; the office's own record has not caught up with it yet. Do not verify this transaction again: it is witnessed once, and the office records it from the ledger.",
+  } : null;
 
   return {
     verified: true,
     recorded: true,
+    ...(partial ?? {}),
     pot: String(pot),
     handle: String(handle),
     // POS-317: the household the payment is in the name of, when the form named it

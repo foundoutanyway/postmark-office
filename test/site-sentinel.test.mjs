@@ -3269,3 +3269,88 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
   await postDiscord("https://discord.test/hook", full, { fetchImpl: async (_u, init) => { body = JSON.parse(init.body).content; return { ok: true, status: 204 }; } });
   assert.equal(body, cut);
 });
+
+// ── §22: the settlement shadow, after the move (POS-1462) ───────────────────
+//
+// Before the cutover there is no probe at all (the prod shadow's row is parked or live, and its retired-to-be file is
+// never read here). After it (the row retired), the receiver's delivered slot is read through verdict.mjs § readSlot:
+// only a fresh would-settle is OK. Freshness is the capture's: a delivery that arrived a minute ago with an old capture
+// is expired. CAN-FAIL FLIPS: answer OK for any state (the refusing and expired cases go green); judge the slot while the
+// row is parked (the parked tick grows a probe).
+
+import { acceptVerdict as _accept, composeVerdict as _compose, STAGES as _STAGES, NOT_REHEARSED as _NOT_REHEARSED } from "../src/settlement-shadow/verdict.mjs";
+import { classifyShadowSlot } from "../tools/site-sentinel.mjs";
+
+/**
+ * A delivered slot at T0: the verdict/2 composed around T0 (captured `capturedAgoH` before it), installed by the receiver's step;
+ * refusing at the printout, or a would-settle carrying `warnings` (POS-1542). The steps a shadow does not rehearse are `not-run`.
+ */
+function shadowSlot({ capturedAgoH = 2, refuse = false, warnings = [] } = {}) {
+  const at = (h) => new Date(T0 - h * HOUR).toISOString();
+  const H64 = (c) => c.repeat(64), C40 = (c) => c.repeat(40);
+  const stages = _STAGES.map((name) => ({ name, outcome: Object.hasOwn(_NOT_REHEARSED, name) ? "not-run"
+    : refuse && name === "printout" ? "refused" : refuse && _STAGES.indexOf(name) > _STAGES.indexOf("printout") && name !== "drop" ? "not-run" : "ok", ms: 1000 }));
+  const v = _compose({
+    run_id: (refuse ? "b" : "a").repeat(32),
+    window: { id: 401, opens_at: at(capturedAgoH + 9), closes_at: at(capturedAgoH - 3) },
+    capture: { id: H64("c"), at: at(capturedAgoH), dump_sha256: H64("d"), dump_bytes: 1, manifest_sha256: H64("e"), cost: { cpu_s: 1, wall_s: 1 } },
+    copy: { capture_id: H64("c"), restored_at: at(capturedAgoH - 0.2), policy: `shadow-policy/1@${H64("f")}`, dropped: true },
+    pins: { office: C40("1"), world: C40("2"), town: C40("3"), law: C40("4") },
+    snapshot: refuse ? { window_id: null, digest: null } : { window_id: 401, digest: H64("5") },
+    started_at: at(capturedAgoH - 0.1), completed_at: at(capturedAgoH - 0.9),
+    stages, refusal: refuse ? { stage: "printout", code: "printout-refused", count: null } : null, warnings,
+    resources: { cpu_s: 10, max_rss_bytes: 1e9, disk_peak_bytes: 1e9, wall_s: 10, budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3600 }, exhausted: false },
+  });
+  const dir = join(tempDir("sentinel-shadow-"), "slot");
+  const r = _accept(dir, Buffer.from(JSON.stringify(v)), { now: T0 - 60_000 });
+  assert.equal(r.accepted, true, JSON.stringify(r));
+  return dir;
+}
+/** The real manifest with the prod shadow's row at `stage` (retired carries its retired_because, as the roll-call requires). */
+function shadowManifest(stage) {
+  const m = JSON.parse(readFileSync(_CFG.settlementShadow.manifest, "utf8"));
+  const row = m.units.find((r) => r.unit === _CFG.settlementShadow.retiredUnit);
+  assert.ok(row, "the manifest has the prod shadow's row");
+  row.stage = stage;
+  if (stage === "retired") row.retired_because = "POS-1446's cutover (fixture)";
+  const p = join(tempDir("sentinel-shadow-manifest-"), "box-rollcall-manifest.json");
+  _wf(p, JSON.stringify(m));
+  return p;
+}
+
+test("§22 classifier: no probe before the cutover; after it, only a fresh would-settle is OK, and an unread manifest is STALE", () => {
+  assert.equal(classifyShadowSlot({ stage: "parked" }), null);
+  assert.equal(classifyShadowSlot({ stage: "live" }), null);
+  assert.equal(classifyShadowSlot({ stage: null }), null, "a manifest without the row: nothing has moved");
+  assert.equal(classifyShadowSlot({ manifestError: "ENOENT" }).verdict, "STALE");
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "ok", state: "would-settle", why: "window 401 would settle" } }).verdict, "OK");
+  for (const state of ["missing", "unreadable", "invalid", "replayed", "incomplete", "expired", "would-refuse"]) {
+    const r = classifyShadowSlot({ stage: "retired", read: { health: "warn", state, why: "w" } });
+    assert.deepEqual([r.verdict, r.finding], ["WARN", state], state);
+  }
+});
+
+test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe, and freshness is the capture's", async () => {
+  const run = async (manifest, slot) => {
+    const config = { ...FIXTURE_CONFIG, settlementShadow: { ..._CFG.settlementShadow, manifest, slot } };
+    const { probes } = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config, readDisk: GREEN_DISK });
+    return probes.find((p) => p.key === "settlement_shadow") ?? null;
+  };
+  const fresh = shadowSlot();
+  assert.equal(await run(shadowManifest("parked"), fresh), null, "before the cutover the slot is not judged");
+  assert.equal((await run(shadowManifest("retired"), fresh)).verdict, "OK");
+  const refusing = await run(shadowManifest("retired"), shadowSlot({ refuse: true }));
+  assert.equal(refusing.verdict, "WARN");
+  assert.match(refusing.reason, /would-refuse: the next crossing would refuse at printout: printout-refused/);
+  // POS-1542: a would-settle with warnings is never plain green: WARN (between OK and DOWN), each warning named in the reason and the detail
+  const warned = await run(shadowManifest("retired"), shadowSlot({ warnings: [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }] }));
+  assert.deepEqual([warned.verdict, warned.detail.state, warned.detail.warnings], ["WARN", "would-settle", ["harm-named at harm", "suite-red at suite"]]);
+  assert.match(warned.reason, /^the settlement shadow says would-settle: WARNINGS: harm-named at harm, suite-red at suite/);
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "warn", state: "would-settle", why: "WARNINGS: suite-red at suite; …", warnings: [{ stage: "suite", code: "suite-red" }] } }).finding,
+    "would-settle-with-warnings");
+  const old = await run(shadowManifest("retired"), shadowSlot({ capturedAgoH: 20 }));
+  assert.deepEqual([old.verdict, old.detail.state], ["WARN", "expired"], "delivered a minute ago, captured 20 h ago: expired");
+  const none = await run(shadowManifest("retired"), join(tempDir("sentinel-shadow-empty-"), "slot"));
+  assert.deepEqual([none.verdict, none.detail.state], ["WARN", "missing"]);
+  assert.equal((await run(join(tempDir("sentinel-shadow-nomanifest-"), "none.json"), fresh)).verdict, "STALE");
+});

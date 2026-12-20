@@ -55,6 +55,7 @@ import { notLandedError, penTransaction, penCommit } from "../src/write.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { moveResident, planMove, describe, main, MOVE_REFUSALS } from "../tools/move-resident.mjs";
+import { LANDED_UNRECORDED, landedNotRecorded, stampedCommit } from "../src/stamp-lines.mjs";
 import { rekeyHousehold } from "../tools/rekey-household.mjs";
 
 const TOWN = townClone();
@@ -307,6 +308,29 @@ test("M3 · THE MOVE: pin kept, membership and accounts moved, only the empty so
   assert.deepEqual(KEYS.describe(KEYS.householdKeySplits({ roll: ENGINE.currentHouseholds(t.dir), houses: printed })), [], "one household, one key");
   assert.equal(ENGINE.currentHouseholds(t.dir).get("moss").key, "hh:harbor-lights");
   assert.ok(clean(t.dir));
+});
+
+// POS-1309 (the lead's FIX of 82c668a5): the function's own `env` chooses the store and the switch for the stamped write, as it
+// does for the registry: the default stampedCommit is handed it, never left to the process's defaults
+test("M3b · the stamped write takes moveResident's own env (the store and the switch the registry work used)", { skip: SKIP }, async () => {
+  const t = await town();
+  const env = { ...process.env, POS1309_ENV_MARK: "the function's own" };
+  let seen = null;
+  const out = await withPen(t, () => moveResident({ handle: "moss", to: "harbor-lights", clone: t.dir, date: D, owner: asOwner, env,
+    commit: (clone, paths, message, opts) => { seen = opts; return stampedCommit(clone, paths, message, opts); } }));
+  assert.match(out.commit, /^[0-9a-f]{40}$/);
+  assert.equal(seen?.env, env, "the stamped write was handed the function's env, not the process's");
+});
+
+// POS-1309: Git landed and the store did not record: the move HAPPENED, so it is answered with its commit and `unrecorded`,
+// never as the refusal a caller would run again (M5's road) and never as a plain success
+test("M3c · landed and not recorded: the move answers its commit and `unrecorded`, not a refusal to repeat", { skip: SKIP }, async () => {
+  const t = await town();
+  const out = await withPen(t, () => moveResident({ handle: "moss", to: "harbor-lights", clone: t.dir, date: D, owner: asOwner,
+    commit: () => { throw landedNotRecorded("c".repeat(40), new Error("invented COMMIT failure"), () => {}); } }));
+  assert.equal(out.commit, "c".repeat(40));
+  assert.equal(out.unrecorded?.code, LANDED_UNRECORDED);
+  assert.match(out.unrecorded.hint, /do NOT retry/);
 });
 
 // ── M4 only the owner ───────────────────────────────────────────────────────

@@ -22,7 +22,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's engine is the office's pinned copy
 import { penTransaction } from "./write.mjs";
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { withMarkHeld } from "./mark-stake-lock.mjs"; // WLD-27 A: no reader sees a change on these marks half-landed
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -84,9 +84,12 @@ async function main() {
         throw e;
       }
       if (receipt.appended) {
-        const commit = await landStamped(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
+        // POS-1309: landed and not recorded is the return's own receipt plus `unrecorded`, never a trip to retry (§ landStampedTold)
+        const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
           `town return: ${receipt.removal} · ${receipt.returned.length} position(s) · ${receipt.total} on ${receipt.marks.join(", ")}`);
-        if (commit?.error) return commit;
+        if (landing?.error) return landing;
+        if (landing?.unrecorded) receipt.unrecorded = landing.unrecorded;
+        const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
         // No commit means the lines are not in the clone any more (another
         // writer reset it before the pen staged them); the answer refuses.
         if (!commit) return { error: { code: 503, defect: "the town's return did not reach the ledger", hint: `${refusal} — the next settlement asks again` } };

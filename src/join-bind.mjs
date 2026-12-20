@@ -33,7 +33,7 @@ import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { validateResidencyRequest, planRegistryJoin, buildJoinFiles, berthAshore } from "./residency.mjs";
 import { handleTaken } from "./declare.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN, REFUSALS } from "./ceremony.mjs";
-import { penCommit, landOrRefuse } from "./write.mjs";
+import { landStampedTold } from "./stamp-lines.mjs";
 import { planHouseKey, appendHouseKey, houseKeyBounce, registryWith } from "./house-key.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
@@ -177,9 +177,13 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
   const ledger = appendHouseKey(clone, keyed?.signed);
   if (ledger) paths.push(ledger);
 
-  const commit = landOrRefuse(() => penCommit(clone, paths,
-    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`));
-  if (commit?.error) return commit;
+  // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped).
+  // Git landed and the store did not record: the admission happened (no retry is invited), and the answer says `unrecorded`.
+  const landing = await landStampedTold(clone, paths,
+    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`, { env });
+  if (landing?.error) return landing;
+  const unrecorded = landing?.unrecorded ?? null;
+  const commit = unrecorded ? unrecorded.commit : landing;
 
   // ASHORE, IN THIS ACT (POS-444, 071): the card is on the record as of
   // `commit`, so the store records the handle ashore now, after the commit
@@ -193,6 +197,7 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
       ...(plan.action === "chosen" ? { formerly: plan.from } : {}),
     },
     commit,
+    ...(unrecorded ? { unrecorded } : {}),
     registry: joined.registry,
     files: files.map((f) => f.path),
     ashore: ashore.recorded,

@@ -110,6 +110,8 @@ test("P4 · needs-you that does not fit is its parts counted, each paged by its 
     stakes_at_risk: { next_settlement: { at: "2026-11-15T00:00:00.000Z" }, rows: big(60, (i) => ({ mark: `r000/shed-${i}`, cause: body(3, "cause"), act: "world { do: stake }" })) },
     alerts: big(30, (i) => ({ kind: "mark-taken", severity: "act", about: { mark: `r000/a-${i}`, body: body(4, "body") }, message: body(3, "m"), act: { verb: "world.stake", args: { mark: `r000/a-${i}` } }, since: "d", until: null })),
     alerts_unread: [{ kind: "x", reason: "the store could not be reached" }],
+    recountings_awaiting: { rows: big(8, (i) => ({ event: `r000/supper-${i}`, drafts: [`r000/supper-${i}`], host: "r000", cause: body(3, "cause"), act: body(2, "act"),
+      as_it_stands: [{ slug: `supper-${i}`, kind: "spark", amend: true, body: "Supper", at: { x: 1, y: 2 }, extent: { w: 38, h: 68 }, properties: { recounting: body(2, "r"), present: ["hh:a", "hh:b"] } }] })) },
   };
   assert.ok(textBytes(answer) > CAP_BYTES * 5);
   const sk = pageNeeds(answer, {});
@@ -295,4 +297,52 @@ test("P8 · needs-you of 9,001 to 10,000 bytes fits the connector and comes back
   assert.ok(seen >= 1);
   const over = pageNeeds(make(n), {});
   assert.ok(over.paged && textBytes(over) <= PAGE_BYTES);
+});
+
+test("P6 · a recounting row's copies go out whole or not at all: kept while the row fits, the rest counted and pointed to, never cut", async () => {
+  const { copiesThatFit, COPIES_BUDGET_BYTES } = await import("../src/household-read-page.mjs");
+  const copy = (i, n) => ({ slug: `fair-${i}`, kind: "spark", amend: true, body: "Fair", at: { x: 1.5, y: 0 }, extent: { w: 0, h: 120 },
+    properties: { recounting: "x".repeat(300), rooms: [`t${i}-host`], present: Array.from({ length: n }, (_, k) => `hh:house-number-${k}`) } });
+  const row = (copies) => ({ event: "host/fair", drafts: copies.map((c) => `host/${c.slug}`), host: "host", cause: "c", act: "a", as_it_stands: copies });
+  // fits: untouched, byte for byte
+  const small = row([copy(0, 30)]);
+  assert.equal(copiesThatFit(small, 0, "house"), small);
+  // a row with no copies is never touched, however big
+  const bare = { event: "host/x", drafts: ["host/x"], cause: "c".repeat(20000) };
+  assert.equal(copiesThatFit(bare, 0, "house"), bare);
+  // too big: whole copies kept in order while they fit, the rest counted with where the whole row is
+  const many = row(Array.from({ length: 20 }, (_, i) => copy(i, 120)));
+  assert.ok(textBytes(many) > CAP_BYTES);
+  const fit = copiesThatFit(many, 3, "house");
+  assert.ok(textBytes(fit) <= COPIES_BUDGET_BYTES, `${textBytes(fit)}`);
+  assert.ok(fit.as_it_stands.length >= 1);
+  assert.deepEqual(fit.as_it_stands, many.as_it_stands.slice(0, fit.as_it_stands.length), "each kept copy whole, in order");
+  assert.equal(fit.as_it_stands.length + fit.as_it_stands_rest.count, 20, "every copy kept or counted");
+  assert.equal(fit.as_it_stands_rest.whole, "GET /household?read=needs-you&household=house → recountings_awaiting.rows[3].as_it_stands");
+  assert.deepEqual(fit.drafts, many.drafts, "the ask itself is never trimmed");
+  assert.doesNotMatch(JSON.stringify(fit), /…cut/, "nothing inside a copy is cut");
+  // one copy alone too big: none kept, all counted, the ask still there
+  const huge = row([copy(0, 2000)]);
+  const h = copiesThatFit(huge, 0, "house");
+  assert.equal("as_it_stands" in h, false);
+  assert.deepEqual(h.as_it_stands_rest.count, 1);
+  assert.deepEqual(h.drafts, ["host/fair-0"]);
+  // through pageNeeds: a busy house's skeleton counts and opens the asks, and the part pages them with copies made to fit
+  const answer = { read: "needs-you", household: "house", count: 1, alerts: Array.from({ length: 60 }, (_, i) => ({ kind: "k", message: "m".repeat(300), i })),
+    recountings_awaiting: { rows: [many, small] } };
+  const sk = pageNeeds(answer, {});
+  assert.equal(sk.recountings_awaiting.total, 2);
+  assert.equal(sk.recountings_awaiting.read, 'household { read: "needs-you", args: { part: "recountings_awaiting" } }');
+  const got = [];
+  let cursor = null;
+  for (let i = 0; i < 10; i++) {
+    const p = pageNeeds(answer, { part: "recountings_awaiting", ...(cursor ? { cursor } : {}) });
+    assert.ok(textBytes(p) <= CAP_BYTES, `${textBytes(p)}`);
+    got.push(...p.rows);
+    if (p.complete) break;
+    cursor = p.cursor;
+  }
+  assert.equal(got.length, 2);
+  assert.equal(got[0].as_it_stands_rest.whole, "GET /household?read=needs-you&household=house → recountings_awaiting.rows[0].as_it_stands");
+  assert.deepEqual(got[1], small, "a row that fits rides whole");
 });

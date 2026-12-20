@@ -1,0 +1,25 @@
+# postmark-settlement-shadow-capture.timer: PROD. When the open-window shadow's capture is taken (POS-1462). NOT INSTALLED BY
+# SHIPPING; installed and enabled only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4).
+#
+# LATE IN EACH WINDOW (Wright's condition 2): the crossings are at 06:00 and 18:00 UTC (postmark-world2-clearing.timer),
+# and the copy sees everything filed up to its capture. 03:00 and 15:00 UTC leave the Beelink's run (its timer at 03:20
+# and 15:20, deploy/settlement-shadow-uat.timer) time to finish before the crossing. THIS THREE-HOUR LEAD IS A
+# PROVISIONAL CANDIDATE, NOT A MEASURED SCHEDULE: the pilot sizes it from measured export, transfer, restore and full
+# rehearsal cost, with margin (box packet § 5), and the final schedule is Darko's box go. Whatever lead is chosen, every
+# verdict says exactly how many minutes of the window the copy did not see (`unseen`).
+#
+# Off the backup's clock on purpose: one pg_dump on prod at a time.
+#
+# Persistent=false: a capture missed while prod was down is not taken late; the Beelink's run would refuse it as stale
+# or as taken after the window it names.
+[Unit]
+Description=Settlement shadow capture on prod at 03:00 and 15:00 UTC, three hours before each crossing (POS-1462)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+OnCalendar=*-*-* 15:00:00 UTC
+Persistent=false
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

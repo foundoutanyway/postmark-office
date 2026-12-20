@@ -1,0 +1,26 @@
+# authorized_keys.example: the two prod lines that carry the settlement shadow's data (POS-1463, POS-1446).
+# A TEMPLATE. No key is made or placed by this file, and shipping installs nothing: the keys are made on town-rig, never
+# copied off it, at Darko's box go (a secret), and prod holds only their public halves, pasted where the placeholders are.
+#
+# EVERY CONNECTION STARTS ON TOWN-RIG. It is on a home network behind NAT, so prod cannot reach it; each key below reaches
+# prod, ssh from town-rig, and can run exactly one forced command. `restrict` turns off every ssh feature (pty, port,
+# agent and X11 forwarding, user rc files) and the four options before it say the same for a sshd that predates it.
+#
+# The forced command's path is the deployed Office's own, so the command a key can run is always the one the release that
+# is live carries. Its paths (the slot, the lock, the logs, the outbox) are the box packet's defaults and need no
+# argument here: an argument on these lines is the admin's, never the client's (carriage-lib.mjs § THE ADMIN'S ARGUMENTS).
+
+# ── 1. THE VERDICT KEY: prod user `shadow-recv` (no shell, no login, home nothing). One file: ~shadow-recv/.ssh/authorized_keys
+# It reads at most 16 KiB of stdin and installs it only through the Office's `accept`, under one flock. It ignores
+# SSH_ORIGINAL_COMMAND entirely. The slot (/srv/postmark-harbor/settlement-shadow) is writable by this user and nobody
+# else's business; its log is /var/log/settlement-shadow-receive.log (run_id, verdict_sha256, exit code, time).
+command="/usr/bin/node /srv/postmark-office/deploy/settlement-shadow/settlement-shadow-receive.mjs",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,restrict ssh-ed25519 <PUBLIC HALF OF THE VERDICT KEY, MADE ON TOWN-RIG AT THE BOX GO> settlement-shadow-verdict
+
+# ── 2. THE CAPTURE KEY: the user that OWNS the capture outbox. One file: that user's ~/.ssh/authorized_keys
+# The capture outbox (/srv/postmark-harbor/settlement-shadow-outbox) is `meepo`, mode 0700, and every capture in it is 0700
+# with 0600 files (box packet § 2.1; capture.mjs). A SEPARATE prod user cannot list, read or remove them, so this line goes in
+# the outbox owner's own authorized_keys, and what keeps it small is the forced command: three verbs, nothing else
+# (`latest`, `fetch <id>`, `remove <id>`), each id a published capture directory, resolved under the outbox with no
+# traversal. Anything else is refused and journaled in /var/log/settlement-shadow-carry.log. It never touches the store
+# or its credential: the capture itself runs under its own unit (postmark-settlement-shadow-capture.service).
+command="/usr/bin/node /srv/postmark-office/deploy/settlement-shadow/settlement-shadow-carry.mjs",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,restrict ssh-ed25519 <PUBLIC HALF OF THE CAPTURE KEY, MADE ON TOWN-RIG AT THE BOX GO> settlement-shadow-capture

@@ -150,6 +150,8 @@ function jobsIn(text) {
   return out;
 }
 const boxFile = (rel) => readFileSync(join(OFFICE, rel), "utf8");
+// POS-1309: a job's `ledgerLanded` is the box's ledger_landed, a shell check that runs no job, so it adds nothing to the census.
+// (Until the week 52 take-main of 3210f0de, a job's `land` here also ran tools/stamp-land.mjs, as week 52's unit ran it.)
 const crossingJobs = (phase) => new Set(CROSSING.filter((j) => j.phase === phase).map((j) => j.box));
 const diff = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 

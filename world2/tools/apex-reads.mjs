@@ -284,15 +284,17 @@ export const PUBLISHED_SOURCE = Object.freeze({
   repo: "postmark-town/postmark-world",
   path: "tools/marks-fold.mjs",
   where: "§ the published mark — the `marks:` map of fold()'s return",
-  blob: "1c4a844d851facca8a4b8f90ab48744eb416ab26",
-  at: "1688a5afbf93d00d858864cb0c00441035a1230f",
+  // WLD-97 part 2: the fold publishes ground_m, after points (postmark-world
+  // #296's merge on main).
+  blob: "e611c0365746154b67e9a918f7ef43ee44cb7301",
+  at: "0976f7c16bd57fb0b8a366be075a2aab4f519235",
 });
 
 /** The fold's published keys this store can answer, in the fold's own order. */
 export const PUBLISHED_KEYS = Object.freeze([
   "id", "kind", "by", "tier", "household", "declared_household", "date",
   "at", "extent", "parent", "slot", "value", "far",
-  "body", "mechanic", "top_m", "feature", "points", "timetable", "entry",
+  "body", "mechanic", "top_m", "feature", "points", "ground_m", "timetable", "entry",
   "class", "ask", "reward", "status", "threshold", "dials", "image", "loot",
   "signal",
 ]);

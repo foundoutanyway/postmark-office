@@ -49,6 +49,23 @@
 # THE WITNESS RECORD (POS-907) rides the EXIT trap as before, and publishes under the lock, so the settlement's publisher and this
 # one never write the clone at once. It reads only committed work.
 #
+# THE STORE IS THE RECORD FOR STAMPS (POS-1309/b and /c, Darko 2026-12-08 and 2026-12-09), and with STAMP_LINES=store every writer of
+# stamp lines lands through the store and its signed export together, INSIDE THE SHORT HOLD THAT LANDS THOSE LINES, after that
+# hold's unchanged-record check and before it is let go (Rivet on POS-1309, 2026-12-10, the spec for week 52 taking this script):
+#   · the drain: its own store-backed landings (src/town-bridge.mjs § stampedCommit), in the delivery hold, before the snapshot is
+#     cut, so the snapshot names their clean HEAD;
+#   · the mint: the prepared plan's store transaction (stamp-mint-run.mjs --land), after the "$base_head clean" check. A store-mode
+#     crossing with no plan never commits mint lines raw (as the keep tick refuses one, office-keep.sh);
+#   · the ballots: each planned stake through landPlannedStake (ballot-pass-run.mjs --land), before the catch-all receipt commit.
+# The Git check compares HEAD and the tracked/index view with the commit the snapshot names, before the hold's own writes; the store's
+# landing separately locks and compares its chain's sequence and signature (and a stake its post and votes), and the hold's own
+# successful landings advance those heads for the next. A ledger that still differs from HEAD where a hold has finished landing is a
+# suffix no landing carried: a coverage defect, so the hold refuses (ledger_landed, below) and its undo puts the clone back. It is
+# never plain-committed, and never handed to tools/stamp-land.mjs, whose whole-ledger verify would put the locked scan back under the
+# lock. LANDED AND NOT RECORDED (exit 5, stamp-lines.mjs § landedNotRecorded) is B: the landed commit stays, it says so, and it is
+# never landed or paid again; the next stamped write or stamp-lines --sync records its lines. With the switch off, Git is the record,
+# and every step runs exactly as before.
+#
 # Every hold prints one line, `[ferry] town lock held <ms> ms (<hold>)`, measured on the kernel's monotonic clock: the week's
 # witness (no 30-second lock refusal in the crossing minutes) reads these beside the doors' refusals.
 #
@@ -120,7 +137,11 @@ hold_undo() {
   [ "$hu_rc" -eq 0 ] || {
     git -C "$TOWN_CLONE" reset --hard -q HEAD
     git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN
-    echo "[ferry] a gate refused (exit $hu_rc): the town clone is back at its last commit, and the refused step re-runs at the next crossing" >&2; }
+    if [ "$hu_rc" -eq 5 ]; then
+      echo "[ferry] exit 5 is LANDED, NOT RECORDED (POS-1309): the landed commit stays (the clone is back at it), nothing is landed or paid again, and the store is behind its export until the next stamped write or stamp-lines --sync records it" >&2
+    else
+      echo "[ferry] a gate refused (exit $hu_rc): the town clone is back at its last commit, and the refused step re-runs at the next crossing" >&2
+    fi; }
   ferry_held "$HOLD" "$held_from"
 }
 
@@ -143,6 +164,16 @@ view() {
   v_head="$(git -C "$TOWN_CLONE" rev-parse HEAD 2>/dev/null)" || return 1
   v_dirty="$(git -C "$TOWN_CLONE" --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null)" || return 1
   if [ -z "$v_dirty" ]; then printf '%s clean\n' "$v_head"; else printf '%s dirty\n' "$v_head"; fi
+}
+
+# UNDER THE LOCK ONLY (POS-1309, § THE STORE IS THE RECORD above): with STAMP_LINES=store, a step that has finished landing leaves the
+# ledger at HEAD. A ledger that differs ($1 is the step) is a suffix no landing carried: refused, never committed raw and never landed
+# here. A failed read is refused too (git diff exits 128), never taken for clean. With the switch off it checks nothing.
+ledger_landed() {
+  [ "$STAMP_LINES" = store ] || return 0
+  git -C "$TOWN_CLONE" diff --quiet HEAD -- "$LEDGER" && return 0
+  echo "[ferry] STAMP_LINES=store and the stamp ledger holds lines $1 did not land through the store: a writer outside the stamped seam (POS-1309). Nothing commits them raw and nothing lands them under the lock; this hold is undone and the crossing stops here" >&2
+  return 1
 }
 
 # UNDER THE LOCK ONLY: the snapshot of the commit that stands, cut from the committed record and named (Wright's condition 1).
@@ -224,6 +255,8 @@ fi
   git -C "$TOWN_CLONE" clean -fdxq -- WHITE_PAGES TOWN_BULLETIN &&
   stage drain && /usr/bin/node /srv/postmark-office/tools/town-drain-run.mjs &&
   push_once_more "the gate's push after the drain" &&
+  # POS-1309: the drain's landings went through the store; the ferry's own `git add -A -- WHITE_PAGES` must never sweep a ledger line
+  ledger_landed "the drain" &&
   stage ferry && cd "$TOWN_CLONE" && /usr/bin/node /srv/postmark-office/tools/town-tool-sandbox.mjs ferry --clone "$TOWN_CLONE" --report "$wreport" &&
   stage mint && take_snapshot
 ) 9>"$LOCK" || exit $?
@@ -299,7 +332,17 @@ while :; do
             git -C "$TOWN_CLONE" checkout -q -- "$LEDGER"
             again "the store's stamp chain moved while the crossing verified"
           fi
+          # POS-1309's B: the mint's commit landed and the store did not record it. It is never landed or paid again (the next
+          # stamped write or stamp-lines --sync records its lines); the crossing stops here, as week 52's single-hold unit stopped on it
+          if [ "$land_rc" -eq 5 ]; then
+            echo "[ferry] the crossing's mint LANDED, NOT RECORDED: its commit is the town's and stays; nothing is minted again, and the ballots, quests and seal wait for the next crossing" >&2
+            exit 5
+          fi
           [ "$land_rc" -eq 0 ] || exit "$land_rc"
+        elif [ "$STAMP_LINES" = store ]; then
+          # POS-1309: with the switch on, mint lines land only through the store's plan, never committed raw (office-keep.sh refuses the same)
+          echo "[ferry] mint NOT LANDED: STAMP_LINES=store and the crossing has no store plan for its lines, so they are not committed raw (POS-1309); the keep tick pays the mints" >&2
+          exit 1
         else
           git add "$LEDGER" && git commit -qm "mint: crossing pass" && git push -q || exit $?
         fi
@@ -309,6 +352,8 @@ while :; do
     stage ballot
     [ "$ballot_rc" -eq 0 ] || exit "$ballot_rc"
     [ ! -s "$SNAP/ballot-$round.json" ] || /usr/bin/node /srv/postmark-office/tools/ballot-pass-run.mjs --land "$SNAP/ballot-$round.json" --town "$TOWN_CLONE" || exit $?
+    # POS-1309: each planned stake landed its ledger through landPlannedStake, so the catch-all below never plain-commits a ledger suffix
+    ledger_landed "the ballot landing" || exit 1
     # the belt for anything the pass left uncommitted (receipts are NEW files), as before
     { git add -A -- WHITE_PAGES && { git diff --quiet --cached || { git commit -qm "ballot: crossing pass" && git push -q; }; }; } || exit $?
     { [ "$STAMP_LINES" != store ] || node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE"; } || exit $?

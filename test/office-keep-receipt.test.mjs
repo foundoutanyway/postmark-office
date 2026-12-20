@@ -306,7 +306,8 @@ if (a.includes("--prepare")) {
   const rows = process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
   if (!(process.env.STUB_FAIL || "").split(",").includes("mint-run")) {
     for (const r of rows) appendFileSync(join(clone, ${JSON.stringify(LEDGER)}), r + "\\n");
-    writeFileSync(a[a.indexOf("--prepare") + 1], JSON.stringify({ appended: rows.length }) + "\\n");
+    // POS-1309: STUB_PLAN_EMPTY is a prepare that answered 0 and wrote no plan (the landing's defensive no-plan refusal)
+    if (!process.env.STUB_PLAN_EMPTY) writeFileSync(a[a.indexOf("--prepare") + 1], JSON.stringify({ appended: rows.length }) + "\\n");
   }
 }
 if (a.includes("--land")) {
@@ -317,6 +318,8 @@ if (a.includes("--land")) {
   // a push that loses its race is the pen's: the commit is unmade, the store rolls back, and the plan is overtaken (exit 4)
   try { execFileSync("git", ["-C", clone, "push", "-q"], { stdio: "ignore" }); }
   catch { execFileSync("git", ["-C", clone, "reset", "-q", "--keep", "HEAD~1"]); console.error("FATAL: the plan's push lost a race"); process.exit(4); }
+  // POS-1309: STUB_LAND_UNRECORDED is the one window: the push landed and the store's COMMIT failed (exit 5, UNRECORDED_EXIT)
+  if (process.env.STUB_LAND_UNRECORDED) { console.error("[stamp-lines] LANDED, NOT RECORDED: commit x is the act's, and the store's transaction failed after it"); process.exit(5); }
 }`),
   "world2/tools/stamp-lines.mjs": plain("sync"),
   // The run prints its four soft steps' lines, as the real tool does (POS-612,
@@ -783,6 +786,54 @@ test("mint · STAMP_LINES=store: the store's mint and the sync are recorded; a f
   const failed = fixture();
   run(failed, { STAMP_LINES: "store", STUB_APPEND: "store row 3", STUB_FAIL: "mint-run" });
   assert.equal(steps(receipt(failed)).mint, "refused:mint-failed");
+});
+
+// POS-1309: the bypass this closes. With the switch on and NO mint owed, the welcome pass's line used to be committed raw by the
+// shell, pushed, and recorded in the store only by a --sync after the push. Now it lands through the store's own landing (--land,
+// whose plan names the head it decided against), and the raw commit is the switch-off road only. CAN-FAIL FLIP: put back the
+// `! grep -q '"appended":0'` condition on the store landing (the trail loses "land", and the origin's commit is the shell's).
+test("mint · POS-1309 · STAMP_LINES=store, no mint owed: the welcome pass's line lands through the store's landing, never a raw commit", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { STAMP_LINES: "store", STUB_WELCOME: "welcome row 4" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(calls(fx).includes("land"), `the store's landing ran: ${calls(fx).join(" ")}`);
+  assert.equal(fx.g("-C", fx.origin, "log", "-1", "--format=%s", "main").trim(), "mint: store pass", "the commit on the town's main is the landing's, not the shell's raw 'mint: tick pass'");
+  assert.match(fx.g("-C", fx.origin, "show", "main:WHITE_PAGES/stamp-ledger.md"), /welcome row 4/);
+  const rec = steps(receipt(fx));
+  assert.deepEqual([rec.commit, rec.push, rec.sync], ["ok", "ok", "ok"]);
+});
+
+// POS-1309 (the FIX of 82c668a5, F2): the landing's exit 5, LANDED and NOT recorded by the store, is its own branch. The tick's
+// lines are on the town (never re-planned, never paid again), the receipt says the recording failed (`sync refused unconfirmed`)
+// even after the recovery sync records them, and the tick's mint handler names it as landed: never the green receipt, never
+// the "overtaken" or "refused" of a landing that did not happen, and never "the town clone holds nothing of it". The mint pass
+// stays non-fatal (the tick's exit is 0, as for any mint failure): the receipt is the record. CAN-FAIL FLIP: drop the
+// `land_rc -eq 5` branch (it reads `commit refused mint-failed`).
+test("mint · POS-1309 · STAMP_LINES=store: a landing that LANDED and was not recorded (exit 5) is said so in the receipt and the log, and recovered by the sync", { skip }, () => {
+  const fx = fixture();
+  const r = run(fx, { STAMP_LINES: "store", STUB_WELCOME: "welcome row 4", STUB_LAND_UNRECORDED: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /mint catch-up LANDED, NOT RECORDED — the store is behind/);
+  assert.match(r.stderr, /the recovery sync recorded the landed lines/);
+  assert.match(r.stderr, /mint catch-up LANDED, NOT RECORDED \(non-fatal\) — its lines are on the town/);
+  assert.doesNotMatch(r.stderr, /the town clone holds nothing of it/, "never the words of a landing that did not happen");
+  const trail = calls(fx);
+  assert.ok(trail.indexOf("land") !== -1 && trail.indexOf("sync") > trail.indexOf("land"), `the landing, then the recovery sync: ${trail.join(" ")}`);
+  assert.match(fx.g("-C", fx.origin, "show", "main:WHITE_PAGES/stamp-ledger.md"), /welcome row 4/, "the tick's line is on the town");
+  const rec = steps(receipt(fx));
+  assert.deepEqual([rec.commit, rec.push, rec.sync], ["ok", "ok", "refused:unconfirmed"]);
+});
+
+// POS-1309: a store-mode candidate with no store plan is refused, never committed raw (the prepare wrote none)
+test("mint · POS-1309 · STAMP_LINES=store and no store plan: nothing is committed raw, and the receipt says the prepare failed", { skip }, () => {
+  const fx = fixture();
+  const before = fx.g("-C", fx.origin, "rev-parse", "main").trim();
+  const r = run(fx, { STAMP_LINES: "store", STUB_WELCOME: "welcome row 4", STUB_PLAN_EMPTY: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /mint catch-up NOT LANDED — STAMP_LINES=store and this tick has no store plan/);
+  assert.equal(fx.g("-C", fx.origin, "rev-parse", "main").trim(), before, "nothing reached the town");
+  assert.ok(!calls(fx).includes("land"), "no landing without a plan");
+  assert.equal(steps(receipt(fx)).commit, "refused:prep-failed");
 });
 
 // ── POS-1030: THE TICK'S LOST PUSH NEVER WEDGES THE CLONE ───────────────────

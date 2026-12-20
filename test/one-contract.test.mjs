@@ -591,3 +591,16 @@ test("POS-427 B · markRefused marks any refusal body the doors send, whatever i
   assert.equal(withRefused({ error: "rate" }).refused, undefined, "the apex marks bounces only");
   for (const other of [null, undefined, "text", [1]]) assert.equal(markRefused(other), other);
 });
+
+// POS-1309 (the FIX of 82c668a5; Rivet 07:16Z, "choose B"): the landed-and-unrecorded partial answer is NOT a refusal. It is
+// the act's own answer (HTTP 200) with `recorded: false`, `landed`, `commit` and `unrecorded`, and the contract layer every
+// door and apex sends through never marks it `refused` (CONTRACT.md § landed, and not recorded by the store).
+test("POS-1309 · the landed-and-unrecorded partial answer passes the contract layer unmarked: no refused, no bounce", async () => {
+  const { markRefused, withRefused } = await import("../src/one-contract.mjs");
+  const partial = { applied: 3, commit: "a".repeat(40), recorded: false, landed: true,
+    unrecorded: { code: "landed-unrecorded", commit: "a".repeat(40), defect: "the store did not record it", hint: "do NOT stake it again" } };
+  assert.equal(withRefused(partial), partial, "an apex passes it through as the same object");
+  assert.equal(withRefused(partial).refused, undefined);
+  assert.equal(partial.error, undefined, "it carries no bounce");
+  assert.equal(markRefused({ error: "bounce", code: 503, defect: "d" }).refused, true, "a refusal is still marked: the control");
+});

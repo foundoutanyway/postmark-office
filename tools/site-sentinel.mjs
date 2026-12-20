@@ -176,6 +176,11 @@
 // 19. TRIPS     — "the office tripped" lines in the office's journal, by door:
 //                 any is WARN, 5 on one door inside 10 minutes DOWN. The MCP
 //                 door wraps a trip in HTTP 200, so §15 cannot see it.
+// 22. SHADOW    — after the cutover (the roll-call manifest's prod shadow row
+//                 retired, POS-1446), the receiver's delivered slot for the
+//                 Beelink's open-window shadow (POS-1462), read through
+//                 verdict.mjs § readSlot: a fresh would-settle is OK, anything
+//                 else WARN by its state. Before the cutover, no probe at all.
 // §20 is the change log every transition is appended to, and §21 the
 // acknowledgement a standing red may carry.
 //
@@ -233,6 +238,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // exactly one place the ruling lives.
 import { CROSSING_EPOCH_UTC, CROSSING_MS } from "../src/crossings.mjs";
 import { DIRTY_GRACE_MS, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
+import { readSlot, SLOT_DIR as SHADOW_SLOT_DIR } from "../src/settlement-shadow/verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -417,6 +423,16 @@ export const CONFIG = {
     path: "/srv/world2-lab/state/ingest-law.json",
     unit: "postmark-world2-law-ingest.timer",
     staleAfterMs: 45 * MINUTE,
+  },
+
+  // §22 — the settlement shadow, once it has moved to the Beelink (POS-1462, POS-1446). It is judged only when the
+  // roll-call manifest says the prod shadow is RETIRED (the cutover); before that there is no probe at all, and the
+  // retired prod file is never read here. `slot` is the receiver's delivered slot (verdict.mjs § SLOT_DIR).
+  settlementShadow: {
+    key: "settlement_shadow", label: "the settlement shadow",
+    slot: SHADOW_SLOT_DIR,
+    manifest: join(HERE, "..", "deploy", "box-rollcall-manifest.json"),
+    retiredUnit: "postmark-settlement-shadow.timer",
   },
 
   // §13 — the Linear handler (POS-631). Every repo that carries the caller,
@@ -1185,6 +1201,31 @@ export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterM
 // file is the one alarm route, so the held law is a probe here. The refusal
 // is the reason verbatim: the lint's own sentence names the mark and the fix.
 // Missing and unreadable are STALE, never UNKNOWN, as with the meeps.
+/**
+ * §22 — THE SETTLEMENT SHADOW, AFTER THE MOVE (POS-1462). `stage` is the roll-call manifest's stage for the retired
+ * prod shadow (null when the manifest did not read); `read` is verdict.mjs § readSlot's answer for the delivered slot.
+ * Answers null while the prod shadow is not retired (nothing has moved, so there is nothing here to judge), and
+ * otherwise one verdict: OK only for what readSlot calls ok (a fresh, valid would-settle whose copy was dropped); a
+ * would-refuse, an incomplete run, an expired capture, and a slot that is missing, unreadable, invalid or replayed
+ * are each WARN, named by their state. Freshness is the capture's, as readSlot judges it, never the file's age.
+ */
+export function classifyShadowSlot({ stage = null, manifestError = null, read = null, slot = "the shadow's slot" } = {}) {
+  if (stage == null && manifestError) {
+    return { verdict: "STALE", reason: `could not tell whether the settlement shadow has moved: the roll-call manifest did not read (${String(manifestError).slice(0, 120)})`, finding: "manifest-unread" };
+  }
+  if (stage !== "retired") return null;
+  if (!read) return { verdict: "WARN", reason: `the settlement shadow's slot (${slot}) was not read`, finding: "unread" };
+  // POS-1542 (verdict/2): each warning is named, in the reason (readDelivered puts them first) and in the detail
+  const warnings = (read.warnings ?? []).map((w) => `${w.code} at ${w.stage}`);
+  const detail = { state: read.state, ...(read.age_h != null ? { age_h: read.age_h } : {}), ...(read.verdict ? { window: read.verdict.window.id, run_id: read.verdict.run_id } : {}),
+    ...(warnings.length ? { warnings } : {}) };
+  if (read.health === "ok") return { verdict: "OK", reason: read.why, finding: "would-settle", detail };
+  // A WOULD-SETTLE WITH WARNINGS IS NEVER PLAIN GREEN (Jetto on POS-1542): WARN, the level between OK and DOWN, never DOWN (the town
+  // is not held: after the seal the crossing only raises alarms, POS-1025/c), and its finding says it is the warned kind
+  const finding = read.state === "would-settle" && warnings.length ? "would-settle-with-warnings" : read.state;
+  return { verdict: "WARN", reason: `the settlement shadow says ${read.state}: ${read.why}`, finding, detail };
+}
+
 export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfterMs = 45 * MINUTE, path = "the law pen's state" } = {}) {
   if (raw == null) {
     return { verdict: "STALE", reason: `there is no law pen state at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — the law pen has not run, so nothing is carrying the world's law into the store` };
@@ -2799,6 +2840,20 @@ export async function tick({
     try { raw = readFileSync(config.lawPen.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
     const lp = classifyLawPen({ raw, readError, nowMs, staleAfterMs: config.lawPen.staleAfterMs, path: config.lawPen.path });
     probes.push({ key: config.lawPen.key, label: config.lawPen.label, kind: "law_pen", verdict: lp.verdict, reason: lp.reason, ...(lp.detail ? { detail: lp.detail } : {}) });
+  }
+
+  // §22 — the settlement shadow on the Beelink: the manifest says whether it has moved; the receiver's slot says what
+  // it found. Both are local reads, and the manifest is read as data (see §17 for why not through box-rollcall.mjs).
+  if (config.settlementShadow) {
+    const sc = config.settlementShadow;
+    let stage = null, manifestError = null;
+    try {
+      const m = JSON.parse(readFileSync(sc.manifest, "utf8"));
+      stage = (Array.isArray(m?.units) ? m.units : []).find((r) => r?.unit === sc.retiredUnit)?.stage ?? null;
+    } catch (e) { manifestError = e?.code ?? "unreadable"; }
+    const read = stage === "retired" ? readSlot(sc.slot, { now: nowMs }) : null;
+    const ss = classifyShadowSlot({ stage, manifestError, read, slot: sc.slot });
+    if (ss) probes.push({ key: sc.key, label: sc.label, kind: "settlement_shadow", verdict: ss.verdict, reason: ss.reason, ...(ss.detail ? { detail: ss.detail } : {}) });
   }
 
   // §11 — the settlement. A local read of the sweep's receipt, the world's tags

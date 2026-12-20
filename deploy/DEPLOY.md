@@ -2623,6 +2623,11 @@ cd /srv/postmark-office && node --env-file=<(sudo cat /etc/postmark-office.env) 
 #   expect: "ledger : store N, file N" … PARITY (exit 0). A DIFFERENCE stops here: report it, reconcile nothing.
 ```
 
+**POS-1309: the cutover's whole handoff** (where prod stands before the switch, parity, activation, the
+monthly close's dry run on prod's own settings, the landed-not-recorded window and its recovery, undo) is
+[STAMP-STORE-CUTOVER.md](STAMP-STORE-CUTOVER.md). Since POS-1309 every supported writer lands through the
+store, and a town verb run by hand is landed with `tools/stamp-land.mjs`, never a raw commit of the ledger.
+
 **Step 7: the switch.** Darko's go, after steps 1–6 are green on the day.
 ```sh
 sudo cp -p /etc/postmark-office.env /var/backups/postmark-office.env.pre-stamp-lines-$(date -u +%Y%m%dT%H%MZ)

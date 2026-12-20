@@ -29,7 +29,7 @@ import { twinGolden, steady } from "./helpers/twin-golden.mjs";
 import { overlayRegistry, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import * as store from "../src/town-index-store.mjs";
-import { estateRead, questsRead, fundReadOf } from "../src/household-stamps.mjs";
+import { estateRead, questsRead, fundReadOf, ESCROW_NOTE, BOOKS_SETTLING } from "../src/household-stamps.mjs";
 import { openOauthDb } from "../src/oauth.mjs";
 
 // THE OFFICE'S SIGN-IN FILE EXISTS before it boots (POS-271's boot guard): an
@@ -123,7 +123,20 @@ const FIXTURE_POT_IDS = ["darko-fund", "Keeping", "a-closed-pot"];   // the pots
 let fixtureDay = null;
 const rawQuests = () => JSON.parse(readFileSync(join(TOWN, "quest-registry.json"), "utf8")).quests
   .filter((q) => !(typeof q.ends === "string" && typeof fixtureDay === "string" && fixtureDay > q.ends));
-const expectedFor = (label) => overlayRegistry(TWINS.of(label), { rawQuests: rawQuests(), fixturePotIds: FIXTURE_POT_IDS });
+// AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): in exactly the two estate answers, the escrow note names post stakes beside
+// ballots and world marks, an event's hosting stake among them, and the books carry `settling` just before `public_read`. The words are
+// household-stamps.mjs's own; every other byte, the key order and the arithmetic stand as recorded.
+const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
+const POS1659_BOOKS = [[JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)], ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
+const CHANGED = { estateRead: POS1659_BOOKS, 'household {"read":"stamps"}': POS1659_BOOKS };
+const expectedFor = (label) => {
+  let was = overlayRegistry(TWINS.of(label), { rawQuests: rawQuests(), fixturePotIds: FIXTURE_POT_IDS });
+  for (const [then, now] of CHANGED[label] ?? []) {
+    assert.ok(was.includes(then), `${label}: the record no longer says ${then.slice(0, 60)}…, so this substitution is stale`);
+    was = was.split(then).join(now);
+  }
+  return was;
+};
 const eq = (label, value) => assert.equal(steady(value), expectedFor(label), label);
 const eqResponse = async (label, response, message = label) => {
   const body = await response.text();

@@ -184,21 +184,43 @@ const stakedTotal = stakes.reduce((s, x) => s + x.stamps, 0);
 
 const SHADOW_FILE = process.env.SHADOW_FILE || "/srv/postmark-harbor/settlement-shadow.json";
 const ROLLCALL_MANIFEST = process.env.ROLLCALL_MANIFEST || undefined; // undefined = box-rollcall's own DEFAULT_MANIFEST (deploy/ beside tools/)
-let shadow = null;
-try { shadow = JSON.parse(readFileSync(SHADOW_FILE, "utf8")); } catch { /* absent until the first run — the card says so */ }
-const shadowAgeH = shadow ? (Date.now() - Date.parse(shadow.at)) / 3.6e6 : null;
-const shadowStatus = !shadow ? "warn" : shadow.status === "would-settle" ? (shadowAgeH > 2.5 ? "warn" : "ok") : "bad";
 // POS-1419/e (Darko, 2026-12-08: "Pause it until the move lands"): the roll-call manifest is where "paused on
 // purpose" is written, so the card asks it, and never infers a pause from the verdict file's age. A manifest
 // that cannot be read (or whose row is absent or live) leaves the card exactly as it was: a live warning is
 // never hidden by a read that failed.
-let shadowParked = false;
+let shadowStage = null;
 try {
   const { loadManifest } = await import("./box-rollcall.mjs");
-  const row = loadManifest(ROLLCALL_MANIFEST).units.find((r) => r.unit === "postmark-settlement-shadow.timer");
-  shadowParked = row?.stage === "parked";
+  shadowStage = loadManifest(ROLLCALL_MANIFEST).units.find((r) => r.unit === "postmark-settlement-shadow.timer")?.stage ?? null;
 } catch { /* unreadable manifest: keep the live card */ }
-const shadowCard = shadowParked
+const shadowParked = shadowStage === "parked";
+// POS-1462 (POS-1446's cutover): once the row is RETIRED the shadow runs on the Beelink, and the card reads the
+// receiver's delivered slot through the same reader as the site sentinel (verdict.mjs § readSlot), or says the shadow
+// has moved. The retired prod file is not read at all, so it can never warn here.
+const shadowRetired = shadowStage === "retired";
+let shadow = null;
+if (!shadowRetired) {
+  try { shadow = JSON.parse(readFileSync(SHADOW_FILE, "utf8")); } catch { /* absent until the first run — the card says so */ }
+}
+const shadowAgeH = shadow ? (Date.now() - Date.parse(shadow.at)) / 3.6e6 : null;
+const shadowStatus = !shadow ? "warn" : shadow.status === "would-settle" ? (shadowAgeH > 2.5 ? "warn" : "ok") : "bad";
+let moved = null;
+if (shadowRetired) {
+  const { readSlot, SLOT_DIR } = await import("../src/settlement-shadow/verdict.mjs");
+  moved = readSlot(process.env.SHADOW_SLOT || SLOT_DIR);
+}
+const shadowCard = shadowRetired
+  ? (moved.state === "missing"
+    ? { label: "settlement shadow — moved", value: "moved",
+        sub: "rehearsed on the Beelink since the cutover (POS-1446) · no verdict delivered yet" }
+    // POS-1542 (verdict/2): the warnings beside the verdict, in its value, never cut short: a warning nobody sees is no rehearsal.
+    // AND THE READING WHOLE (review F3; Jetto 12-11: "The ops card must show the not-certified list whole, on its own line or uncut"):
+    // a green that drops "sealed on the copy, unpaid" or "the returns paying" is the reading the contract forbids. readDelivered's
+    // sentence is composed only from the verdict's closed words, so it is bounded; it is escaped as before, never cut
+    : { label: "next crossing (shadow, Beelink)", value: `${esc(moved.state)}${moved.warnings?.length ? ` · ${moved.warnings.length} warning${moved.warnings.length === 1 ? "" : "s"}` : ""}`,
+        sub: `${moved.warnings?.length ? `${esc(moved.warnings.map((w) => w.code).join(", "))} · ` : ""}${esc(String(moved.why))}${moved.age_h != null ? ` · captured ${moved.age_h}h ago` : ""}`,
+        status: moved.health === "ok" ? "ok" : moved.state === "would-refuse" ? "bad" : "warn" })
+  : shadowParked
   ? { label: "settlement shadow — parked", value: "parked",
       sub: `paused on purpose (POS-1419) · ${shadow
         ? `last verdict ${esc(shadow.status)}, ${esc(String(shadow.at ?? "").slice(0, 16).replace("T", " "))} UTC${Number.isFinite(shadowAgeH) ? `, ${shadowAgeH.toFixed(1)}h old` : ""}`

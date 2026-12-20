@@ -26,7 +26,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -36,6 +36,8 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import { rowsFromRegistry } from "../src/registry-rows.mjs";
 import { mintInputsVia, writeMintInputs } from "../src/mint-inputs.mjs";
 import { stampLinesVia, syncStampLinesVia, verifyStampLinesVia } from "../src/stamp-lines.mjs";
+import { UAT_TRUST_ENV } from "../src/stamp-trust.mjs";
+import { PIN_ROOT } from "../src/town-tool.mjs";
 import { copyTownModule, pinTown } from "./helpers/pinned-town.mjs"; // POS-994: the fixture town, signed with its own key, pinned to itself
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -238,12 +240,12 @@ test("a lost push race re-decides from the new head: no rebase, the chain verifi
 // (landPlannedMint: the store's short transaction re-reads the chain's head; the commit lands, the store committing last). They run
 // last, on the file's own store reset to each fixture's town (the office's pen keeps one pool per process, so a second store is
 // never what it reaches): the chain, the pins and the inputs are the fixture's alone.
-async function planFixture(name) {
+async function planFixture(name, from = A) {
   const own = owner, ing = ingester, off = office;
   for (const t of ["stamp_lines", "household_pins", "town_rooms", "town_mail_lines"]) await own.query(`DELETE FROM ${t}`);
   const remote = join(tmp, `${name}.git`), S = join(tmp, `${name}-shared`);
   execFileSync("git", ["init", "-q", "--bare", remote]);
-  git(A, "push", "-q", remote, "HEAD:refs/heads/main");
+  git(from, "push", "-q", remote, "HEAD:refs/heads/main");
   git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
   execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", remote, S]);
   const rows = rowsFromRegistry(null, JSON.parse(readFileSync(join(S, "tools", "github-ids.json"), "utf8")));
@@ -322,4 +324,153 @@ test("POS-1166 · a plan the chain's head has moved past is overtaken: nothing l
     assert.equal(git(S2, "rev-parse", "HEAD").trim(), base, "still nothing committed");
     assert.equal((await stampLinesVia(fx.off)).length, recorded);
   } finally { await fx.stop(); }
+});
+
+// ── POS-1546: THE TWO HALVES UNDER THE TESTING SITE'S KEY RULE ───────────────
+// LAW (Wright, 2026-11-24 14:32:35Z on POS-1213, as test/stamp-trust.test.mjs quotes it): "the copied prefix verifies with
+// prod's public key up to its trusted seal, then UAT's key only after it", and "with no UAT file bound, every path behaves
+// exactly as today, byte for byte." The issue's ask (POS-1546): "pass the Testing site's key rule through both steps, as
+// mintFromStore does": the handoff to prepareMint's verifier, and the key plan plus the function's own env to both of the
+// two steps' signature checks. Before it, the keep tick's --land refused every plan under STAMP_UAT_TRUST, an empty one too.
+//
+// The trust file and the Testing site's key are invented here, outside every town; the fixture's own key stands in for
+// prod's (the base). The two POS-1166 cases above are prod's control: they run with no STAMP_UAT_TRUST anywhere.
+const UATK = generateKeyPairSync("ed25519");
+const UAT_PUB = UATK.publicKey.export({ type: "spki", format: "pem" });
+const UAT_PRIV = UATK.privateKey.export({ type: "pkcs8", format: "pem" });
+let trustSeq = 0;
+/** An invented Testing-site trust file outside every town: UAT's public key, past `afterSeal`. */
+function trustFile(afterSeal) {
+  const dir = join(tmp, `uat-trust-${++trustSeq}`);
+  mkdirSync(dir, { recursive: true });
+  const p = join(dir, "stamp-trust.json");
+  writeFileSync(p, JSON.stringify({ pubkeyPem: UAT_PUB, afterSeal }));
+  return p;
+}
+/** The seal of a ledger's last line, from the town's own chain (the trusted seal: the base key signs through it). */
+const lastSealOf = (dir) => engine.sealChain(engine.parseStampLedger(LEDGER_AT(dir)).map((e) => e.canonical)).at(-1);
+const noTrustHere = () => assert.equal(process.env[UAT_TRUST_ENV], undefined, "this process's own env carries no trust: only the caller's does");
+// The handoff rule (POS-1213's stampKeyPlan) is in the town code the office ships (src/town-pins), which the town-clone this
+// fixture is built from predates. So the UAT cases run on a copy of the fixture town carrying the office's pinned stamp tools.
+const SHIPPED = await import(pathToFileURL(join(PIN_ROOT, "tools", "stamp-verify.mjs")).href);
+const noHandoff = typeof SHIPPED.stampKeyPlan === "function" ? false
+  : "the office's own pins (src/town-pins) carry no stampKeyPlan: they predate POS-1213's handoff";
+let uatTownAt = null;
+/**
+ * Runs `fn(U)` with U, the fixture town carrying the office's pinned stamp-verify.mjs and its closure, pinned to itself.
+ * U is cloned from A's COMMIT (the first test's town --append leaves A's working ledger minted through), and only tools/
+ * changes on it.
+ */
+async function withUatTown(fn) {
+  if (!uatTownAt) {
+    const U = join(tmp, "uat-town");
+    execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", A, U]);
+    copyTownModule(PIN_ROOT, U, "stamp-verify.mjs"); // the closure brings the shipped stamp-mint.mjs with it; the fixture's own key stands
+    git(U, "add", "tools"); git(U, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the office's pinned stamp tools");
+    assert.equal(git(U, "status", "--porcelain").trim(), "", "the UAT town is clean: its ledger is A's committed one");
+    uatTownAt = U;
+  }
+  const was = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pinTown(uatTownAt);
+  try { return await fn(uatTownAt); } finally { process.env.TOWN_PINS_DIR = was; }
+}
+
+test("POS-1546 · under STAMP_UAT_TRUST in the caller's env, prepareMint then landPlannedMint lands a mint signed past the trusted seal by the Testing site's key, and the store records it", async (t) => {
+  if (skip) return t.skip(skip);
+  if (noHandoff) return t.skip(noHandoff);
+  noTrustHere();
+  await withUatTown(async (U) => {
+    const fx = await planFixture("stamp_mint_plan_uat", U);
+    try {
+      const held = (await stampLinesVia(fx.off)).length;
+      const uat = { ...fx.env, [UAT_TRUST_ENV]: trustFile(lastSealOf(fx.S)) };
+      // control: with the handoff out of the PREPARE (no trust in the env it is given), the town's verifier refuses the same lines
+      const W0 = fx.snapshot(join(tmp, "plan-uat-work-0"));
+      await assert.rejects(runner.prepareMint(W0, { keyPem: UAT_PRIV, env: fx.env }), /stamp-verify is red over the appended ledger/,
+        "without the handoff, the Testing site's lines are red: the fixture separates the two keys");
+      const W = fx.snapshot(join(tmp, "plan-uat-work"));
+      const plan = await runner.prepareMint(W, { keyPem: UAT_PRIV, env: uat });
+      assert.ok(plan.appended > 0 && plan.sigs.length === plan.appended, `the fixture owes lines: ${plan.summary}`);
+      assert.equal(plan.head.seq, held, "the plan names the store head it decided against");
+      assert.equal((await stampLinesVia(fx.off)).length, held, "the prepare recorded nothing");
+      writeFileSync(join(fx.S, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W));
+      const shared = git(fx.S, "rev-parse", "HEAD").trim();
+      // control: with the handoff out of the LANDING, the same plan refuses before any transaction, as it did before POS-1546
+      await assert.rejects(runner.landPlannedMint(fx.S, plan, { env: fx.env }), new RegExp(`line ${held + 1}: its signature does not verify over its seal`));
+      assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), shared, "nothing committed by the refused landing");
+      assert.equal((await stampLinesVia(fx.off)).length, held, "nothing recorded by the refused landing");
+      const out = await runner.landPlannedMint(fx.S, plan, { env: uat, message: "mint: tick catch-up pass" });
+      assert.equal(out.unrecorded, undefined, "a complete landing, never B");
+      assert.equal(out.appended, plan.appended);
+      assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), git(fx.remote, "rev-parse", "main").trim(), "the commit landed");
+      assert.equal(LEDGER_AT(fx.S), LEDGER_AT(W), "exactly the bytes the plan verified");
+      assert.equal((await stampLinesVia(fx.off)).length, held + plan.appended, "the store recorded the plan's rows");
+      const v = await verifyStampLinesVia(fx.off, fx.S, { engine, env: uat });
+      assert.deepEqual(v.problems, [], "LAW: \"the copied prefix verifies with prod's public key up to its trusted seal, then UAT's key only after it\": the store equals the file, its chain verified under the handoff");
+      const prod = await verifyStampLinesVia(fx.off, fx.S, { engine, env: fx.env });
+      assert.ok(prod.problems.some((p) => p.includes(`line ${held + 1}'s signature does not verify`)),
+        `and under the base key alone, the first minted line is not the base key's: it is the Testing site's (${prod.problems[0]})`);
+    } finally { await fx.stop(); }
+  });
+});
+
+test("POS-1546 · the keep tick's own two commands, with STAMP_UAT_TRUST in their environment: an empty plan lands nothing and refuses nothing", async (t) => {
+  if (skip) return t.skip(skip);
+  if (noHandoff) return t.skip(noHandoff);
+  noTrustHere();
+  await withUatTown(async (U) => {
+    const fx = await planFixture("stamp_mint_plan_uat_empty", U);
+    const RUN = join(ROOT, "world2", "tools", "stamp-mint-run.mjs");
+    const uatKey = join(tmp, "uat-key.pem");
+    writeFileSync(uatKey, UAT_PRIV);
+    /** One keep tick, as deploy/office-keep.sh runs it: --prepare on a snapshot, then --land in the shared clone. */
+    const tick = (name, env) => {
+      const W = fx.snapshot(join(tmp, name)), planPath = join(tmp, `${name}.plan.json`);
+      const run = (args) => spawnSync(process.execPath, [RUN, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
+      const prepared = run(["--prepare", planPath, "--key", env[UAT_TRUST_ENV] ? uatKey : keyFile, "--clone", W]);
+      if (prepared.status !== 0) return { prepared };
+      writeFileSync(join(fx.S, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W));
+      const landed = run(["--land", planPath, "--clone", fx.S, "--message", "mint: tick catch-up pass"]);
+      return { prepared, landed, plan: JSON.parse(readFileSync(planPath, "utf8")) };
+    };
+    const said = (r) => `exit ${r?.status}: ${(r?.stdout ?? "").trim()} ${(r?.stderr ?? "").trim()}`;
+    try {
+      // the ledger arrives green: a production tick (no trust) lands everything the fixture owes
+      const first = tick("plan-uat-empty-1", {});
+      assert.equal(first.prepared.status, 0, `the production tick prepared: ${said(first.prepared)}`);
+      assert.equal(first.landed?.status, 0, `and landed: ${said(first.landed)}`);
+      assert.ok(first.plan.appended > 0, "the fixture owed lines, and the production tick landed them");
+      const held = (await stampLinesVia(fx.off)).length, head = git(fx.S, "rev-parse", "HEAD").trim();
+      // the Testing site's trust, past that green ledger's last seal, in the tick's own environment (as the box's drop-in sets it)
+      const next = tick("plan-uat-empty-2", { [UAT_TRUST_ENV]: trustFile(lastSealOf(fx.S)) });
+      assert.equal(next.prepared.status, 0, `the prepare owes nothing and refuses nothing: ${said(next.prepared)}`);
+      assert.deepEqual([next.plan.appended, next.plan.sigs], [0, []], "an empty plan: nothing to mint");
+      assert.equal(next.landed?.status, 0, `the empty landing refuses nothing (before POS-1546 it refused for want of a key plan): ${said(next.landed)}`);
+      assert.match(next.landed.stdout, /nothing past the plan's head to land/, "and lands nothing");
+      assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), head, "nothing committed");
+      assert.equal(git(fx.remote, "rev-parse", "main").trim(), head, "nothing pushed");
+      assert.equal((await stampLinesVia(fx.off)).length, held, "nothing recorded");
+    } finally { await fx.stop(); }
+  });
+});
+
+test("POS-1546 · the env each step is given is the one it reads: a trust in this process's own env is not read when the caller's env has none", async (t) => {
+  if (skip) return t.skip(skip);
+  noTrustHere();
+  const fx = await planFixture("stamp_mint_plan_env");
+  // a decoy no step may read: a relative path, which the trust loader refuses by name the moment anything reads it
+  process.env[UAT_TRUST_ENV] = "decoy-trust-relative.json";
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const W = fx.snapshot(join(tmp, "plan-env-work"));
+    const plan = await runner.prepareMint(W, { keyPem: PRIV, env: fx.env });
+    assert.ok(plan.appended > 0, `prepareMint read the env it was given, not this process's: ${plan.summary}`);
+    writeFileSync(join(fx.S, "WHITE_PAGES", "stamp-ledger.md"), LEDGER_AT(W));
+    const out = await runner.landPlannedMint(fx.S, plan, { env: fx.env });
+    assert.equal(out.appended, plan.appended, "and so did landPlannedMint: production's path, the base key throughout");
+    assert.equal((await stampLinesVia(fx.off)).length, held + plan.appended, "the store recorded the plan's rows");
+  } finally {
+    delete process.env[UAT_TRUST_ENV];
+    await fx.stop();
+  }
 });

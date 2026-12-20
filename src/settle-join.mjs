@@ -63,7 +63,7 @@ import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { HANDLE_RE, joinBranch, houseForName, houseForAccount, planRegistryJoin, ghFetch } from "./residency.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } from "./ceremony.mjs";
 import { planHouseKey, planHouseKeyBeforeSigning, appendHouseKey, houseKeyBounce, registryWith } from "./house-key.mjs";
-import { penCommit, landOrRefuse } from "./write.mjs";
+import { landStampedTold } from "./stamp-lines.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
 import { holdsHand, REGISTRAR_HANDS } from "./named-hand.mjs";
 import { refuse } from "./fault-words.mjs"; // a refusal from SETTLE_REFUSALS, as the error the door sends
@@ -521,9 +521,14 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
     ...(adopt ? { adopt } : {}),
   });
   const ledger = appendHouseKey(clone, keyed?.signed);
-  const commit = landOrRefuse(() => penCommit(clone, [...paths, ...(ledger ? [ledger] : [])],
-    `address: ${h} settled · bound to ${slug} at the merge of #${pr} (via postmark-office, settle-join)`));
-  if (commit?.error) return commit;
+  // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped), from
+  // the door and from the keep tick's settle pass alike.
+  // Git landed and the store did not record: the settle happened (no retry is invited), and the answer says `unrecorded`.
+  const landing = await landStampedTold(clone, [...paths, ...(ledger ? [ledger] : [])],
+    `address: ${h} settled · bound to ${slug} at the merge of #${pr} (via postmark-office, settle-join)`, { env });
+  if (landing?.error) return landing;
+  const unrecorded = landing?.unrecorded ?? null;
+  const commit = unrecorded ? unrecorded.commit : landing;
   const name = founded ?? registry.households[slug]?.name ?? slug;
   return {
     settled: true,
@@ -533,6 +538,7 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
     house: { slug, name },
     pr,
     commit,
+    ...(unrecorded ? { unrecorded } : {}),
     registry: joined.registry,
     note: `${h} is bound to @${ghLogin} (id ${ghId}) and is a resident of ${name}; both files are re-rendered from the record`,
   };

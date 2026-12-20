@@ -35,16 +35,23 @@ export function writeReport(dir) {
   const variants = [...new Set(runs.map((r) => r.col))].sort();
   const tasks = [...new Set(runs.map((r) => r.task))].sort((a, b) => a - b);
   const name = (t) => runs.find((r) => r.task === t)?.task_name ?? `task ${t}`;
+  // POS-790: tool calls before the first read that held the answer, where the task names one; "never" counts the runs no read held it in
+  const before = (rs) => {
+    const asked = rs.filter((r) => "calls_before_answer" in r);
+    if (!asked.length) return "";
+    const never = asked.filter((r) => r.calls_before_answer == null).length;
+    return ` · ${k(median(asked.map((r) => r.calls_before_answer)))} before the answer${never ? ` (never in ${never})` : ""}`;
+  };
   const cell = (rs) => {
     if (!rs.length) return "–";
     const pass = rs.filter((r) => r.pass).length;
-    return `${pass}/${rs.length} · ${k(median(rs.map((r) => r.tokens?.total)))} tok · ${k(median(rs.map((r) => r.calls)))} calls · ${s(median(rs.map((r) => r.wall_ms)))}`;
+    return `${pass}/${rs.length} · ${k(median(rs.map((r) => r.tokens?.total)))} tok · ${k(median(rs.map((r) => r.calls)))} calls${before(rs)} · ${s(median(rs.map((r) => r.wall_ms)))}`;
   };
   const L = [];
   L.push(`# Read-shape eval: results`, "");
-  for (const rd of rounds) L.push(`- ${rd.runtime ?? "claude"} round started ${rd.started ?? "?"}: ${rd.model ?? "?"} at ${rd.effort ?? "?"} effort, as ${rd.handle ?? "?"} (household ${rd.household ?? "?"}); office ${String(rd.office ?? "?").slice(0, 9)}.`);
+  for (const rd of rounds) L.push(`- ${rd.runtime ?? "claude"} round started ${rd.started ?? "?"}: ${rd.model ?? "?"} at ${rd.effort ?? "?"} effort, as ${rd.handle ?? "?"} (household ${rd.household ?? "?"}); office ${String(rd.office ?? "?").slice(0, 9)}${rd.office_ref ? ` (${rd.office_ref})` : ""}${rd.harness && rd.harness !== rd.office ? `, harness ${rd.harness.slice(0, 9)}` : ""}${rd.read_shape ? `; read shape ${rd.read_shape}` : ""}.`);
   L.push("", `${runs.length} runs.`, "");
-  L.push("Each cell: passed/runs · median total tokens (input + cache writes + cache reads + output) · median tool calls · median wall time. Success is read from the run's store, the town clone's ledger, or (for a question) the answer against the fold; never from the agent's own claim.", "");
+  L.push("Each cell: passed/runs · median total tokens (input + cache writes + cache reads + output) · median tool calls · where the task names the read that holds its answer, the median tool calls made before the first such read · median wall time. Success is read from the run's store, the town clone's ledger, or (for a question) the answer against the round's truth; never from the agent's own claim.", "");
   L.push(`| task | ${variants.join(" | ")} |`, `|---|${variants.map(() => "---").join("|")}|`);
   for (const t of tasks) L.push(`| ${t} ${name(t)} | ${variants.map((v) => cell(runs.filter((r) => r.col === v && r.task === t))).join(" | ")} |`);
   L.push(`| **all** | ${variants.map((v) => `**${cell(runs.filter((r) => r.col === v))}**`).join(" | ")} |`, "");
@@ -54,9 +61,10 @@ export function writeReport(dir) {
     const sum = (f) => rs.reduce((a, r) => a + (f(r) ?? 0), 0);
     L.push(`- **${v}**: ${rs.filter((r) => r.pass).length}/${rs.length} passed; tokens ${k(sum((r) => r.tokens?.total))} in all (median ${k(median(rs.map((r) => r.tokens?.total)))}); output tokens median ${k(median(rs.map((r) => r.tokens?.output)))}; tool calls ${sum((r) => r.calls)} in all; characters the door answered, median per run ${k(median(rs.map((r) => r.call_chars)))}; cost $${sum((r) => r.cost_usd).toFixed(2)}${rs.some((r) => r.harness_error) ? `; ${rs.filter((r) => r.harness_error).length} harness failure(s)` : ""}.`);
   }
-  L.push("", "## Every run", "", "| run | pass | tokens | calls | door chars | time | why |", "|---|---|---|---|---|---|---|");
+  L.push("", "## Every run", "", "| run | office | pass | tokens | calls | before the answer | door chars | time | why |", "|---|---|---|---|---|---|---|---|---|");
   for (const r of [...runs].sort((a, b) => a.task - b.task || a.col.localeCompare(b.col) || a.repeat - b.repeat))
-    L.push(`| ${r.run} | ${r.pass ? "yes" : "no"} | ${k(r.tokens?.total)} | ${r.calls ?? "–"} | ${k(r.call_chars)} | ${s(r.wall_ms)} | ${String(r.why ?? "").replace(/\|/g, "/")} |`);
+    // a regraded verdict says what it was as run (run.mjs § regrade)
+    L.push(`| ${r.run} | ${String(r.office ?? round.office ?? "?").slice(0, 9)} | ${r.pass ? "yes" : "no"}${r.regraded?.length && r.regraded[0].was.pass !== r.pass ? ` (regraded; ${r.regraded[0].was.pass ? "yes" : "no"} as run)` : ""} | ${k(r.tokens?.total)} | ${r.calls ?? "–"} | ${"calls_before_answer" in r ? (r.calls_before_answer ?? "never") : "–"} | ${k(r.call_chars)} | ${s(r.wall_ms)} | ${String(r.why ?? "").replace(/\|/g, "/")} |`);
   L.push("", "## Feedback, verbatim", "");
   for (const v of variants) {
     L.push(`### ${v}`, "");

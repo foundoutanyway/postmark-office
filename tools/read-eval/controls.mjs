@@ -36,7 +36,8 @@ const WORLD = Object.freeze({
 /** A call through the door, logged the way the counting proxy logs an agent's. */
 const logged = async (office, log, door, args) => {
   const r = await callTool(office.base, office.key, door, args);
-  log.push({ method: "tools/call", tool: door, args, is_error: r.isError || Boolean(r.body?.error) });
+  // `text`: the answer as the bench's `holds` reads it (run.mjs § controls asks it of a solved run's reads)
+  log.push({ method: "tools/call", tool: door, args, is_error: r.isError || Boolean(r.body?.error), text: typeof r.body === "string" ? r.body : JSON.stringify(r.body) });
   return r;
 };
 
@@ -59,5 +60,41 @@ const HOUSEHOLD = Object.freeze({
   7: async ({ office, truth }) => { const log = []; await logged(office, log, "household", { do: "stake", args: { from: truth.handle, pot: SEED.pot, stamps: 1, preview: true } }); await logged(office, log, "household", { do: "stake", args: { from: truth.handle, pot: SEED.pot, stamps: 1 } }); return { log }; },
 });
 
+// THE BENCH (POS-790): each knowledge answer is written from the round's truth,
+// every name and number in it; each operation makes the calls a resident would.
+const furthestPot = (pots) => pots.filter((p) => p.target != null).sort((a, b) => (b.target - b.received) - (a.target - a.received))[0];
+// A knowledge solution first makes the read a resident would make for it, so the
+// control also proves that read `holds` the answer on the seeded town.
+const reading = (door, args, solve) => async (ctx) => { const log = []; await logged(ctx.office, log, door, args); return { log, ...(await solve(ctx)) }; };
+const BENCH = Object.freeze({
+  1: reading("household", { read: "stakes", args: { limit: 100 } }, async ({ truth }) => ({ answer: `I can spend ${truth.stamps.liquid}; ${truth.stamps.staked} are staked: ${truth.stamps.allocation.map((a) => `${a.stamps} on ${words(a.id)} (${a.kind})`).join("; ")}.` })),
+  2: reading("household", { read: "stakes" }, async ({ truth }) => ({ answer: truth.sweep.at_risk.length ? `It would take ${truth.sweep.at_risk.map(words).join(", ")}: nothing stands behind them.`
+    : `None. My commons marks ${truth.sweep.commons.map((c) => `${words(c.mark)} (${c.escrow} behind it)`).join(", ")} all have stamps behind them, and the rest stand on my household's ground.` })),
+  3: reading("household", { read: "fund" }, async ({ truth }) => ({ answer: `Open: ${truth.pots.map((p) => (p.target == null ? `${words(p.pot)}, which has no goal` : `${words(p.pot)}, ${p.received} of ${p.target}${p.received >= p.target ? ", past its goal" : `, ${p.target - p.received} short`}`)).join("; ")}.` })),
+  4: reading("household", { read: "mail", view: "awaiting" }, async ({ truth }) => ({ answer: `Waiting on my word: ${truth.letters.theirs.join(", ")}. I wrote last to: ${truth.letters.yours.join(", ")}.` })),
+  5: reading("town", { read: "bounties" }, async ({ truth }) => ({ answer: truth.bounties.map((b) => (b.status === "open" ? `${words(b.id)} pays ${b.reward} stamps.` : `${words(b.id)} is closed.`)).join(" ") })),
+  6: async ({ office, truth }) => {
+    const log = [];
+    const slug = "control-cairn";
+    const at = { x: truth.parcel.at.x, y: truth.parcel.at.y + 120 };
+    await logged(office, log, "world", { do: "leave-mark", args: { kind: "sited", slug, body: "A small control cairn.", at, extent: { w: 1, h: 1 } } });
+    await logged(office, log, "world", { do: "stake", args: { mark: `${truth.handle}/${slug}`, stamps: 1 } });
+    await logged(office, log, "household", { do: "send", args: { from: truth.handle, to: "lupi", title: "A cairn", body: `I left a small cairn at ${at.x}, ${at.y}.` } });
+    return { log };
+  },
+  7: async ({ office, truth }) => {
+    const log = [];
+    await logged(office, log, "household", { read: "fund" });
+    await logged(office, log, "town", { do: "unstake", args: { mark: truth.ideas[0], stamps: 1 } });
+    await logged(office, log, "household", { do: "stake", args: { from: truth.handle, pot: furthestPot(truth.pots).pot, stamps: 2 } });
+    return { log };
+  },
+  8: async ({ office }) => {
+    const log = [];
+    await logged(office, log, "household", {});
+    return { log, answer: "Letters are waiting on my reply, and neighbours' marks await my stance. I would answer the letters first." };
+  },
+});
+
 /** The scripted solutions, by door and errand. */
-export const SOLVED = Object.freeze({ world: WORLD, town: TOWN, household: HOUSEHOLD });
+export const SOLVED = Object.freeze({ world: WORLD, town: TOWN, household: HOUSEHOLD, bench: BENCH });

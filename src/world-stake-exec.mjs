@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's stake engine is the office's pinned copy
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { withMarkHeld, stakeRefusalUnderLock } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -76,11 +76,14 @@ async function main() {
         }
 
         if (result.applied > 0) {
-          const commit = await landStamped(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
+          // POS-1309: landed and not recorded is the act's own answer plus `unrecorded`, never a trip to retry (§ landStampedTold)
+          const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
             verb === "unstake"
               ? `unstake: ${payload.handle} <- world-mark/${payload.mark} · ${result.applied}`
               : `stake: ${payload.handle} -> world-mark/${payload.mark} · ${result.applied} (via ${payload.via ?? "api"})`);
-          if (commit?.error) return commit;
+          if (landing?.error) return landing;
+          if (landing?.unrecorded) result.unrecorded = landing.unrecorded;
+          const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
           // A stake that moved stamps wrote a line; no commit means the line is
           // not in the clone any more (another writer reset it before the pen
           // staged it). Its answer names its own write or refuses (POS-922).

@@ -5931,7 +5931,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
       if (!extent || !Number.isFinite(Number(extent.w)) || !Number.isFinite(Number(extent.h)) || Number(extent.w) < 0 || Number(extent.h) < 0)
-        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or 120×120 (the 60 m radius) with no conversation");
+        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or with no conversation from 1×1 up to 120×120 (the 60 m radius) about its at");
     } else if (kind === "sited" && (!extent || !(Number(extent.w) || Number(extent.h)))) throw bounce(422, "a sited mark needs an extent {w,h}", "its footprint in grid meters");
     // The parcel dial is the town's, not the claimant's (Keemin, 2026-07-31 —
     // the vermillion 200×200 class dies at the door, not in lint).

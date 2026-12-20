@@ -389,7 +389,8 @@ test("POS-909 calendar · in `now` a live event leads a cancelled one that start
   ]);
   assert.equal(cal.now[0].cancelled, false);
   assert.deepEqual(cal.now.map((e) => e.cancelled), [false, false, true, true, true, true], "every cancelled one stays listed and marked");
-  assert.deepEqual(cal.now.map((e) => e.phase), ["underway", "underway", "underway", "underway", "underway", "doors-open"], "the clock's phase is untouched");
+  // until POS-1655 the cancelled four read the clock's phase too (underway ×3, doors-open): a cancelled event now says so, in the same list and place
+  assert.deepEqual(cal.now.map((e) => e.phase), ["underway", "underway", "cancelled", "cancelled", "cancelled", "cancelled"], "the live ones keep the clock's phase");
   assert.deepEqual(ids(cal.coming), ["test-host/coming-cancelled", "test-host/coming-live"], "coming stays in time order, cancelled in place");
   assert.equal(cal.coming[0].cancelled, true);
   assert.deepEqual(ids(cal.ended), ["test-host/ended-new", "test-host/ended-cancelled"], "ended: newest end first, 7 days, cancelled still there");
@@ -398,10 +399,85 @@ test("POS-909 calendar · in `now` a live event leads a cancelled one that start
 
 test("POS-909 calendar · a cancelled event alone in its window is still listed and marked in `now`; with no cancelled event nothing about `now` changes", () => {
   const lone = calendarFrom([calRow("test-host/lone", "2030-01-02T10:00:00Z", "2030-01-02T15:00:00Z", "cancelled")], new Map(), CAL_NOW);
-  assert.deepEqual(lone.now.map((e) => [e.id, e.cancelled, e.phase]), [["test-host/lone", true, "underway"]]);
+  assert.deepEqual(lone.now.map((e) => [e.id, e.cancelled, e.phase]), [["test-host/lone", true, "cancelled"]], "listed in `now` by its interval, its phase cancelled (POS-1655)");
   assert.equal(lone.total, 1);
   const live = ["b", "a", "c"].map((s, i) => calRow(`test-host/live-${s}`, `2030-01-02T1${i}:00:00Z`, "2030-01-02T15:00:00Z"));
   assert.deepEqual(ids(calendarFrom(live, new Map(), CAL_NOW).now), ["test-host/live-b", "test-host/live-a", "test-host/live-c"], "all live: starts order, as before");
+});
+
+// POS-1655 · a cancelled event has no live countdown (week 52's K6, CrimsonLace, 15 December: `cancelled: true`, `state: cancelled`,
+// `phase: announced`, and countdowns to a start that would not happen). Its phase says cancelled and both countdowns are null, and the calendar
+// still lists it where its interval puts it. All inputs invented, the clock fixed. Restoring the clock's phase and countdowns on a cancelled
+// event reds P1 and P2; grouping the lists by the displayed phase drops every cancelled event from them and reds P1's membership.
+const CHANGED_BY_CANCELLING = ["id", "phase", "starts_in_s", "ends_in_s", "cancelled", "state"];
+const besides = (v) => Object.fromEntries(Object.entries(v).filter(([k]) => !CHANGED_BY_CANCELLING.includes(k)));
+
+test("POS-1655 P1 calendar · a cancelled event reads phase cancelled with null countdowns, and stays on its interval's list beside its live twin: coming, now, ended, the 7-day retention", () => {
+  // each pair: a live event and its cancelled twin, the same in everything but id and state
+  const pair = (slug, starts, ends, opts) => [calRow(`test-host/${slug}-live`, starts, ends, "announced", opts), calRow(`test-host/${slug}-cancelled`, starts, ends, "cancelled", opts)];
+  const rows = [
+    ...pair("coming", "2030-01-03T10:00:00Z", "2030-01-03T12:00:00Z"),
+    ...pair("doors", "2030-01-02T12:30:00Z", "2030-01-02T15:00:00Z", { doors_open: "2030-01-02T11:30:00Z" }),
+    ...pair("underway", "2030-01-02T10:00:00Z", "2030-01-02T15:00:00Z"),
+    ...pair("ended", "2029-12-30T07:00:00Z", "2029-12-30T08:00:00Z"),
+    ...pair("long-ended", "2029-12-01T07:00:00Z", "2029-12-01T08:00:00Z"),
+  ].map((r) => ({ ...r, title: r.id.replace(/-(live|cancelled)$/, "") }));
+  const cal = calendarFrom(rows, new Map([["test-host/underway-cancelled", ["errant"]], ["test-host/underway-live", ["errant"]]]), CAL_NOW);
+  // MEMBERSHIP: the interval's, so every cancelled twin is on its live twin's list, and ordered as POS-909 orders it
+  assert.deepEqual(ids(cal.coming), ["test-host/coming-cancelled", "test-host/coming-live"], "coming: by starts, the id breaking the tie, as before");
+  assert.deepEqual(ids(cal.now), ["test-host/underway-live", "test-host/doors-live", "test-host/underway-cancelled", "test-host/doors-cancelled"], "now: live first, then cancelled, each by starts (POS-909)");
+  assert.deepEqual(ids(cal.ended), ["test-host/ended-cancelled", "test-host/ended-live"], "ended within 7 days, the cancelled one too, by end and then id");
+  assert.equal(cal.total, 8, "past the 7-day list, cancelled or not, neither is listed: retention is unchanged");
+  const all = [...cal.coming, ...cal.now, ...cal.ended];
+  for (const v of all.filter((e) => e.cancelled)) {
+    assert.equal(v.phase, "cancelled", `${v.id}: phase says cancelled`);
+    assert.equal(v.starts_in_s, null, `${v.id}: no countdown to its start`);
+    assert.equal(v.ends_in_s, null, `${v.id}: nor to its end`);
+    assert.equal(v.state, "cancelled");
+    const twin = all.find((e) => e.id === v.id.replace(/-cancelled$/, "-live"));
+    assert.deepEqual(besides(v), besides(twin), `${v.id}: its schedule, place, guests, revisions and announcements are its live twin's`);
+  }
+  // THE CONTROL: the live twins answer exactly as before, the clock's phase and the integer countdowns at the fixed now
+  const live = Object.fromEntries(all.filter((e) => !e.cancelled).map((e) => [e.id, [e.phase, e.starts_in_s, e.ends_in_s]]));
+  assert.deepEqual(live, {
+    "test-host/coming-live": ["announced", 22 * 3600, 24 * 3600],
+    "test-host/doors-live": ["doors-open", 30 * 60, 3 * 3600],
+    "test-host/underway-live": ["underway", -2 * 3600, 3 * 3600],
+    "test-host/ended-live": ["ended", -(3 * 24 + 5) * 3600, -(3 * 24 + 4) * 3600],
+  });
+});
+
+test("POS-1655 P2 office · the real calendar read of a cancelled event: phase cancelled, both countdowns null, and everything else as it stood the moment before", async () => {
+  setup();
+  // ONE instant, captured once and handed to every act and read (the pen refuses a crossing ahead of the open window, so it is today's)
+  const FIXED = Math.floor(Date.now() / 60000) * 60000;
+  const { event } = await hostAtOffice(HOST(FIXED), WRIGHT, { now: FIXED });
+  const control = (await hostAtOffice({ ...HOST(FIXED), title: "The Snug Harbour Second Night" }, WRIGHT, { now: FIXED })).event;
+  await rsvpAtOffice({ event: event.id, harness: { kind: "webhook", url: "https://hooks.example.org/errant-1655" } }, ERRANT, { fetchImpl: echoing([]), mintSecret: () => SECRET_A, now: FIXED });
+  await announceAtOffice({ event: event.id, text: "Bring a lamp." }, WRIGHT, { now: FIXED + 1000, env: noCap() });
+  const READ_AT = FIXED + 30 * 60 * 1000;   // half an hour on: the start is 30 minutes away, the end 2 h 30 min
+  const before = (await calendarAtOffice({ event: event.id }, { now: READ_AT })).event;
+  assert.equal(before.phase, "announced");
+  const cancelled = await cancelAtOffice({ event: event.id }, WRIGHT);
+  assert.equal(cancelled.event.phase, "cancelled", "the cancellation's own answer reads it too");
+  assert.equal(cancelled.event.starts_in_s, null);
+  const one = (await calendarAtOffice({ event: event.id }, { now: READ_AT })).event;
+  assert.equal(one.cancelled, true);
+  assert.equal(one.state, "cancelled");
+  assert.equal(one.phase, "cancelled", "not `announced` beside `cancelled: true`");
+  assert.equal(one.starts_in_s, null, "no countdown to a start that will not happen");
+  assert.equal(one.ends_in_s, null);
+  assert.deepEqual(besides(one), besides(before), "its schedule, place, guest list, revisions and announcements stand as they were");
+  assert.deepEqual([one.starts, one.ends, one.doors_open], [before.starts, before.ends, before.doors_open], "the actual schedule is kept");
+  assert.deepEqual(one.rsvps.residents, ["errant"]);
+  assert.equal(one.announcements.at(-1).text, "Bring a lamp.");
+  // the whole calendar lists it where its interval does, and its uncancelled neighbour is the control
+  const cal = await calendarAtOffice({}, { now: READ_AT });
+  const listed = cal.coming.find((e) => e.id === event.id);
+  assert.ok(listed, "still on the calendar's coming list, marked");
+  assert.deepEqual([listed.phase, listed.starts_in_s, listed.ends_in_s], ["cancelled", null, null]);
+  const ctl = cal.coming.find((e) => e.id === control.id);
+  assert.deepEqual([ctl.phase, ctl.starts_in_s, ctl.ends_in_s, ctl.cancelled], ["announced", 30 * 60, 150 * 60, false], "the uncancelled event counts down as before");
 });
 
 test("a second host of a STANDING event's title is refused and pointed at the amendment", async () => {

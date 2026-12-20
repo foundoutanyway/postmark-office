@@ -85,6 +85,19 @@
 #   town origin/main · site origin/main · newest release/* tag · settlement tags
 #   · the office's town-index version (POS-1034)
 #   · the office's baked-store version (POS-1522)
+#   · the events' change marker (POS-1654)
+#
+# THE EVENTS' CHANGE MARKER IS A SEVENTH (POS-1654). The site builds the calendar and
+# each event's page from the office's GET /calendar, and an event's amendment,
+# cancellation, RSVP or announcement lives only in the office's store: it moves none
+# of the first five inputs above, so a reschedule sat unpublished for hours while every
+# tick said quiet (testers, week 52 K5). (The baked-store token, the sixth, may move
+# with it where the box keys the store; this marker stands on its own, with the store
+# key on or off.) So the key carries the calendar door's
+# `x-postmark-events-as-of` (`<event acts>:<newest event act id>`, moved by every
+# such change), asked and kept by the index's own rules below: unknown keeps what
+# the key last carried, never an empty marker and never a rebuild of its own. It is
+# the key's last term, after `store:` and `index:`.
 #
 # THE OFFICE INDEX IS A FIFTH INPUT (POS-1034). The site builds its resident and
 # household lists from the office's API (tools/fetch-town.mjs walks GET
@@ -394,11 +407,13 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
 TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""
 # The index version the KEY last carried: what the last build's key held (state.json), kept while the version cannot be read (see survey()).
-INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$STATE" | head -1 || true )"
-# The store token the KEY last carried (POS-1522), kept the same way while it cannot be read. It sits BEFORE the index term in the key, so the line above,
-# which reads the index term as the key's last word, reads what it always read.
+# (Each token is read wherever it stands in the key, ending at the next space or the closing quote: since POS-1654 the index token is
+# no longer the key's last, and a pattern that wanted it last would lose it on every restart while the office could not be read.)
+INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* index:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
+# The store token the KEY last carried (POS-1522), kept the same way while it cannot be read. It sits before the index term in the key, and is read
+# wherever it stands, ending at the next space or the closing quote.
 STORE_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* store:\([^" ]*\)[" ].*/\1/p' "$STATE" | head -1 || true )"
-# ITS OFF (POS-1522): SITE_REFRESH_STORE_KEY=0 never asks the office for the token and carries none, whatever the last key held: the five-input key, byte for byte.
+# ITS OFF (POS-1522): SITE_REFRESH_STORE_KEY=0 never asks the office for the token and carries none, whatever the last key held: the key without a store term, byte for byte.
 # On unless it is 0, because an office that has no such read already leaves the key alone; this is for a box whose office HAS it and whose key should not.
 STORE_KEY="${SITE_REFRESH_STORE_KEY:-1}"
 [ "$STORE_KEY" != 0 ] || STORE_KEYED=""
@@ -414,6 +429,9 @@ TRIGGER_MIN_GAP=$((10#$TRIGGER_MIN_GAP))
 PASS_STAMP="$ROOT/last-pass.stamp"
 PRE_POKED=""
 POKED=""
+# The events' change marker the KEY last carried (POS-1654), kept the same way while the marker cannot be read.
+EVENTS_AS_OF=""
+EVENTS_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* events:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 
@@ -433,9 +451,9 @@ report() { # status detail
 }
 say() { echo "[site-refresh] $*"; }
 
-# WHICH INPUTS MOVED (POS-1522). The key is six named terms, and until now a moved key was reported as "the town moved" whatever
+# WHICH INPUTS MOVED (POS-1522). The key is seven named terms (events joined with POS-1654), and until now a moved key was reported as "the town moved" whatever
 # had moved, which was loose for the index and is wrong more often now that the office's store is a term. moved_terms prints
-# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index), and never a value: the journal
+# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events), and never a value: the journal
 # already carries the town's and site's short shas on the pass line, and the store's token is nobody's to read there. A term
 # one key has and the other lacks has moved. key_term <key> <name> leaves one term's value in KEY_TERM (empty when the key
 # has no such term); moved_terms <old key> <new key> leaves the names in MOVED. Both answer in a variable and start no
@@ -452,7 +470,7 @@ key_term() {
 moved_terms() {
   local t was
   MOVED=""
-  for t in town site tag world store index; do
+  for t in town site tag world store index events; do
     key_term "$1" "$t"; was="$KEY_TERM"
     key_term "$2" "$t"
     [ "$was" = "$KEY_TERM" ] || MOVED="${MOVED:+$MOVED, }$t"
@@ -664,6 +682,20 @@ store_as_of() {
   return 0
 }
 
+# ── the events' change marker, as the office's own calendar door states it (POS-1654) ──
+# An event's amendment, cancellation, RSVP or announcement lives in the office's store and moves none of the other inputs, so a
+# reschedule sat unpublished for hours (testers, week 52 K5). `x-postmark-events-as-of` rides GET /calendar, the whole calendar the
+# site's own fetch ingests (src/server.mjs; events-store.mjs § eventsAsOfVia: `<event acts>:<newest event act id>`, which every such
+# change moves). Asked exactly as index_as_of() asks: the box door, keyless, bounded; it prints the marker or NOTHING (unreachable, no
+# header, a non-2xx, a value that is not one plain token), and it cannot fail the run.
+events_as_of() {
+  local v
+  v="$(curl -fsS --max-time 10 -D - -o /dev/null "$API/calendar" 2>/dev/null \
+    | tr -d '\r' | awk '/^HTTP\// { good = ($2 ~ /^2/) } { n = index($0, ":"); if (good && n > 0 && tolower(substr($0, 1, n - 1)) == "x-postmark-events-as-of") { v = substr($0, n + 1); sub(/^[ \t]+/, "", v); print v; exit } }' || true)"
+  if printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._:+-]{1,80}$'; then printf '%s' "$v"; fi
+  return 0
+}
+
 # ── the index brought level with the town, before the key is made (POS-1522) ─
 # WHAT IT IS FOR. The index keeps its own clock (:05, :20, :35, :50), so a survey
 # often finds the town a commit or more ahead of it. That pass then bakes the new
@@ -786,7 +818,11 @@ survey() {
   STORE_AS_OF=""
   [ "$STORE_KEY" = 0 ] || STORE_AS_OF="$(store_as_of)"
   [ -z "$STORE_AS_OF" ] || STORE_KEYED="$STORE_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}"
+  # POS-1654: the events' change marker, by the index's own rule: UNREADABLE keeps what the key last carried (EVENTS_KEYED), so a blip is
+  # neither a moved input nor a false empty marker, and a script that has never read one keeps the key without it, byte for byte
+  EVENTS_AS_OF="$(events_as_of)"
+  [ -z "$EVENTS_AS_OF" ] || EVENTS_KEYED="$EVENTS_AS_OF"
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}"
 }
 
 survey
@@ -804,7 +840,7 @@ if [ "$KEY" = "$LAST" ]; then
   STORE_SAID=""
   if [ -n "$STORE_AS_OF" ]; then STORE_SAID="; so is the office's baked store"
   elif [ -n "$STORE_KEYED" ]; then STORE_SAID="; the office's baked store could not be read this tick and is taken as unmoved"; fi
-  say "quiet: town, site main, $TAG, the settlement tags and the office index are all where the last build left them$STORE_SAID"
+  say "quiet: town, site main, $TAG, the settlement tags, the office index and the events are all where the last build left them$STORE_SAID"
   exit 0
 fi
 # Which inputs started this build, by name (moved_terms, above). A box with no earlier build has no key to compare with.

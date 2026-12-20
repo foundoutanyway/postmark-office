@@ -77,6 +77,8 @@ export const ACT_SKIP = "skip";
 // (announced · doors-open · underway · ended) are `phaseAt`'s, never stored.
 export const STATE_ANNOUNCED = "announced";
 export const STATE_CANCELLED = "cancelled";
+/** A cancelled event's displayed phase (POS-1655): its view's only phase that `phaseAt` never answers, since a clock does not cancel. */
+export const PHASE_CANCELLED = "cancelled";
 export const RESPONSE_RSVP = "rsvp";
 export const RESPONSE_STANDING = "standing";
 // The ballot class's response (POS-349, Darko 2026-10-05: "ballots are posts
@@ -748,6 +750,10 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
   const starts = iso(row.starts), ends = iso(row.ends);
   const doors_open = iso(row.fields?.doors_open ?? row.starts);
   const residents = [...rsvpHandles].sort();
+  // A CANCELLED EVENT IS NOT COUNTING DOWN (POS-1655; week 52's K6, CrimsonLace, 15 December): it read `cancelled: true`, `state: cancelled`
+  // and `phase: announced`, with countdowns to a start that will not happen. Its phase says cancelled and both countdowns are null; its
+  // schedule, identity, revisions, announcements and guest list stand as they are. Which LIST it is on is still its interval's (calendarFrom).
+  const cancelled = row.state === STATE_CANCELLED;
   return {
     id: row.id,
     title: row.title,
@@ -756,12 +762,12 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
     household: row.household ?? null,
     place: { mark: row.place_mark ?? null, name: markName(row.place_mark), x: Number(row.place_x), y: Number(row.place_y) },
     doors_open, starts, ends,
-    phase: phaseAt({ doors_open, starts, ends }, now),
-    starts_in_s: Math.round((Date.parse(starts) - now) / 1000),
-    ends_in_s: Math.round((Date.parse(ends) - now) / 1000),
+    phase: cancelled ? PHASE_CANCELLED : phaseAt({ doors_open, starts, ends }, now),
+    starts_in_s: cancelled ? null : Math.round((Date.parse(starts) - now) / 1000),
+    ends_in_s: cancelled ? null : Math.round((Date.parse(ends) - now) / 1000),
     rsvps: { total: residents.length, residents },
     revised: Number(row.revised ?? 0),
-    cancelled: row.state === STATE_CANCELLED,
+    cancelled,
     // The announcements, oldest first. The host's are resident text in their own field, nothing of the office's folded in (the reading law).
     // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393): the office's sentence, with the host's
     // title in it only as a quoted, escaped value (never bare words); the host's own announcements carry no such key.
@@ -779,11 +785,14 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
 export function calendarFrom(rows, rsvpsByEvent, now, announcementsByEvent = new Map()) {
   const views = rows.map((r) => eventView(r, rsvpsByEvent.get(r.id) ?? [], now, announcementsByEvent.get(r.id) ?? []));
   const byStart = (a, b) => Date.parse(a.starts) - Date.parse(b.starts) || a.id.localeCompare(b.id);
+  // THE LIST IS THE INTERVAL'S, NOT THE DISPLAYED PHASE'S (POS-1655): a cancelled event's view says `phase: "cancelled"`, and it stays on
+  // whichever list its interval puts it on (docs/calendar-contract.md), so the lists are chosen by `phaseAt` over the view's own times.
+  const timed = (v) => phaseAt(v, now);
   // POS-909: in `now` a live event leads and a cancelled one follows (each by `byStart`); the cancelled one stays listed, marked.
-  const current = views.filter((v) => v.phase === "doors-open" || v.phase === "underway")
+  const current = views.filter((v) => timed(v) === "doors-open" || timed(v) === "underway")
     .sort((a, b) => Number(a.cancelled) - Number(b.cancelled) || byStart(a, b));
-  const coming = views.filter((v) => v.phase === "announced").sort(byStart);
-  const ended = views.filter((v) => v.phase === "ended" && now - Date.parse(v.ends) <= ENDED_LIST_DAYS * DAY_MS)
+  const coming = views.filter((v) => timed(v) === "announced").sort(byStart);
+  const ended = views.filter((v) => timed(v) === "ended" && now - Date.parse(v.ends) <= ENDED_LIST_DAYS * DAY_MS)
     .sort((a, b) => Date.parse(b.ends) - Date.parse(a.ends) || a.id.localeCompare(b.id));
   return { as_of: new Date(now).toISOString(), now: current, coming, ended, total: current.length + coming.length + ended.length };
 }

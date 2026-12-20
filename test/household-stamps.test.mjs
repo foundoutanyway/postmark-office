@@ -120,7 +120,8 @@ test("the escrow split explains the total and never replaces it", () => {
   // The remainder is NAMED. A split that covered only pots without saying so
   // would make ballot and world-mark escrow look like nothing.
   assert.equal(e.elsewhere, 4, "10 total − 6 in pots = 4 in ballots and marks");
-  assert.match(e.note, /ballots and world marks/);
+  // POS-1659: posts are named beside them, an event's hosting stake among them
+  assert.match(e.note, /`elsewhere` is the rest, not split here: ballots, world marks and posts — an event's hosting stake/);
 });
 
 test("a handle with no pot escrow reads empty, never absent", () => {

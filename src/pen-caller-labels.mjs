@@ -34,6 +34,7 @@ export const PEN_CALLERS = Object.freeze({
   fundHolder: "fund-holder",
   guards: "guards",
   householdActivity: "household-activity",
+  householdApex: "household-apex",
   householdPosts: "household-posts",
   householdStakes: "household-stakes",
   ideas: "ideas",

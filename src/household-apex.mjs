@@ -1575,6 +1575,23 @@ export async function ideaIdSet() {
   } catch { return { ids: null, note: "the idea posts could not be read, so a stake behind an idea is shown as kind: mark here, not as idea" }; }
 }
 
+/**
+ * POS-1659: the class of each post the house's `went` rows staked on (`stake:post/<id>`), from the office's posts table, the same lookup
+ * household-stakes.mjs § defaultPostClasses makes: `{ classes: Map<id, class>, note }`. An event's hosting stake is a `stake:post/` line,
+ * and only the post's own class tells it from an idea's. A table that cannot be read leaves them ideas, said in the note.
+ */
+export async function postClassesOf(ids) {
+  const want = [...new Set(ids)];
+  if (!want.length) return { classes: new Map(), note: null };
+  try {
+    // POS-1697 (week 53's, met here at its take of main): this module's pen borrow says whose it is
+    const { PEN_CALLERS } = await import("./pen-caller-labels.mjs");
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.householdApex);
+    const rows = await officeRead(async (client) => (await client.query("SELECT id, class FROM posts WHERE id = ANY($1)", [want])).rows, { by: "went" });
+    return { classes: new Map(rows.map((r) => [String(r.id), String(r.class)])), note: null };
+  } catch { return { classes: null, note: "the posts' classes could not be read, so a stake on a post is shown as kind: idea here; it may be an event's hosting stake" }; }
+}
+
 // ── the typed deep reads (POS-633 part 2): closer, happened, stamps' went ──
 //
 // Each is the house's, read by a key that holds it, and each answers typed
@@ -1662,10 +1679,16 @@ export async function householdDeep(what, f, args, key, ctx) {
   // stamps, view "went"
   const lines = await ix.stampLinesSince(after, { beforeSeq: f.before ?? null });
   // each row's kind (POS-1027): a stake behind a mark is an idea's when the idea posts' ids say so; an idea list that cannot be read leaves them marks, said below
-  const { ids: ideaIds, note: kindNote } = await ideaIdSet();
-  const rows = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds });
+  const { ids: ideaIds, note: ideaNote } = await ideaIdSet();
+  // POS-1659: a stake on a post is an idea's or an event's hosting stake, and the posts table says which (for the posts these rows staked on)
+  const staked = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds }).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.to.slice("stake:post/".length));
+  const { classes: postClasses, note: postNote } = await postClassesOf(staked);
+  const rows = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds, postClasses });
+  const kindNote = [ideaNote, postNote].filter(Boolean).join("; ");
   const head = { read: "stamps", view: "went", household: house.slug, ...(named ? { public: true } : {}), ...(kindNote ? { kind_note: kindNote } : {}), ...(since ? { since: after } : { window: "the last 12 hours" }) };
-  const out = { ...head, ...page(rows, { ...head, cursor }), cursor };
+  // POS-732's pager measures what rides beside the page, so POS-1659's returns_note rides in `around` with the cursor
+  const tail = { cursor, returns_note: v2.WENT_RETURNS_NOTE };
+  const out = { ...head, ...page(rows, { ...head, ...tail }), ...tail };
   out.complete = out.complete && !lines.cut;
   if (lines.cut && lines.next_before) Object.assign(out, { next_before: lines.next_before, ...(out.next_offset != null ? {} : {   // POS-732: as happened's
     more_note: `the window holds more ledger lines than one read takes: household { read: "stamps", args: { view: "went", before: "${lines.next_before}" } } reads on below it` }) });

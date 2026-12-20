@@ -211,8 +211,9 @@ test("MOVED TERMS, BY NAME: the survey says which inputs differ from the last bu
 });
 
 test("THE QUIET LINE CLAIMS ONLY WHAT THE TICK KNOWS OF THE STORE: read and unmoved, unreadable, or not named at all", () => {
-  const BEFORE = "[site-refresh] quiet: town, site main, release/2026-w50, the settlement tags and the office index are all where the last build left them";
-  // no token in the key (an office that never stated one, or SITE_REFRESH_STORE_KEY=0): the line it always was, to the byte
+  // the line names the events too since POS-1654 (main's wording, taken at week 53's take of main); the store's clause follows it
+  const BEFORE = "[site-refresh] quiet: town, site main, release/2026-w50, the settlement tags, the office index and the events are all where the last build left them";
+  // no token in the key (an office that never stated one, or SITE_REFRESH_STORE_KEY=0): the line without a store clause, to the byte
   assert.deepEqual(decide({ last: keyBefore(TOWN, TOWN), key: keyBefore(TOWN, TOWN) }), [BEFORE]);
   // read this tick, and unmoved
   assert.deepEqual(decide({ last: keyWithStore(TOWN, TOKEN_1, TOWN), key: keyWithStore(TOWN, TOKEN_1, TOWN), storeAsOf: TOKEN_1, storeKeyed: TOKEN_1 }),

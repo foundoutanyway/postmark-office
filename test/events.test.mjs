@@ -27,7 +27,7 @@ const STAKE_IN_PROCESS = async (p, env) => (p.mode === "post"
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
   : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } }));
 stakeExecutorForTests(STAKE_IN_PROCESS);
-import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, noticeDay, noticeClock, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
+import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, cancellationNoticeText, noticeDay, noticeClock, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -467,10 +467,15 @@ test("POS-1655 P2 office · the real calendar read of a cancelled event: phase c
   assert.equal(one.phase, "cancelled", "not `announced` beside `cancelled: true`");
   assert.equal(one.starts_in_s, null, "no countdown to a start that will not happen");
   assert.equal(one.ends_in_s, null);
-  assert.deepEqual(besides(one), besides(before), "its schedule, place, guest list, revisions and announcements stand as they were");
+  // POS-1656 (week 53's, met here at its take of main): the cancellation records one office notice, the announcements' last; it alone is added
+  const notice = one.announcements.at(-1);
+  assert.deepEqual([one.announcements.length, notice.office, notice.text], [before.announcements.length + 1, true, cancellationNoticeText({ title: before.title })],
+    "the cancellation's one office notice is added to the announcements");
+  assert.deepEqual(besides({ ...one, announcements: one.announcements.slice(0, -1) }), besides(before),
+    "its schedule, place, guest list, revisions and the announcements before the notice stand as they were");
   assert.deepEqual([one.starts, one.ends, one.doors_open], [before.starts, before.ends, before.doors_open], "the actual schedule is kept");
   assert.deepEqual(one.rsvps.residents, ["errant"]);
-  assert.equal(one.announcements.at(-1).text, "Bring a lamp.");
+  assert.equal(one.announcements.at(-2).text, "Bring a lamp.");
   // the whole calendar lists it where its interval does, and its uncancelled neighbour is the control
   const cal = await calendarAtOffice({}, { now: READ_AT });
   const listed = cal.coming.find((e) => e.id === event.id);

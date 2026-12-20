@@ -1584,7 +1584,9 @@ export async function postClassesOf(ids) {
   const want = [...new Set(ids)];
   if (!want.length) return { classes: new Map(), note: null };
   try {
-    const { officeRead } = await import("./world2-pen.mjs");
+    // POS-1697 (week 53's, met here at its take of main): this module's pen borrow says whose it is
+    const { PEN_CALLERS } = await import("./pen-caller-labels.mjs");
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.householdApex);
     const rows = await officeRead(async (client) => (await client.query("SELECT id, class FROM posts WHERE id = ANY($1)", [want])).rows, { by: "went" });
     return { classes: new Map(rows.map((r) => [String(r.id), String(r.class)])), note: null };
   } catch { return { classes: null, note: "the posts' classes could not be read, so a stake on a post is shown as kind: idea here; it may be an event's hosting stake" }; }

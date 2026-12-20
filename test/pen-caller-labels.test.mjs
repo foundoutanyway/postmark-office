@@ -471,7 +471,7 @@ test("3 · the catalog: short lowercase ASCII tokens, `unnamed` for anything els
 const BOUND = {
   "src/act-nonce.mjs": "actNonce", "src/baked-store-as-of.mjs": "bakedStoreAsOf", "src/ballots-store.mjs": "ballots", "src/creature-tick.mjs": "creatureTick", "src/creatures.mjs": "creatures",
   "src/durable-keep.mjs": "durableKeep", "src/earpiece-store.mjs": "earpiece", "src/encounter-verbs.mjs": "encounter", "src/event-pins.mjs": "eventPins",
-  "src/event-sparks.mjs": "eventSparks", "src/events-store.mjs": "events", "src/fund-holder.mjs": "fundHolder", "src/household-activity.mjs": "householdActivity",
+  "src/event-sparks.mjs": "eventSparks", "src/events-store.mjs": "events", "src/fund-holder.mjs": "fundHolder", "src/household-activity.mjs": "householdActivity", "src/household-apex.mjs": "householdApex",
   "src/household-posts.mjs": "householdPosts", "src/household-stakes.mjs": "householdStakes", "src/idea-store.mjs": "ideas", "src/invite-hold-store.mjs": "inviteHold",
   "src/last-active.mjs": "lastActive", "src/letter-notes.mjs": "letterNotes", "src/mail-blocks.mjs": "mailBlocks", "src/month-close.mjs": "monthClose",
   "src/note-store.mjs": "notes", "src/parcel-room.mjs": "parcelRoom", "src/post-stake.mjs": "postStake", "src/refusal-log.mjs": "refusalLog",

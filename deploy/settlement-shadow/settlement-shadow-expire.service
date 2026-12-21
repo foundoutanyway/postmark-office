@@ -1,0 +1,26 @@
+# settlement-shadow-expire.service: PROD. The staging bound for the capture outbox (POS-1463, POS-1446). NOT INSTALLED BY
+# SHIPPING: a release carries this file and nothing enables it (deploy/settlement-shadow-box-packet.md § 4). It is installed
+# at Darko's box go, with settlement-shadow-expire.timer.
+#
+# What it does (deploy/settlement-shadow/carriage-lib.mjs § expire): removes every published capture past its 14 h expires_at
+# (the capture's instant + 14 h, as a verdict's own `expires_at` is), so a pull that never came, or a remove that never
+# reached prod, leaves no copy of prod's data in staging past its usefulness. It also removes a crashed capture's hidden
+# staging directory and a half-finished removal once they are older than the same bound. It touches nothing else.
+#
+# It runs as the outbox's owner, `meepo` (the outbox is 0700 and its captures 0600; no other user can remove them).
+[Unit]
+Description=Settlement shadow: remove captures past their 14 h expires_at from prod's outbox (POS-1463)
+
+[Service]
+Type=oneshot
+User=meepo
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/postmark-harbor/settlement-shadow-outbox
+ExecStart=/usr/bin/node /srv/postmark-office/deploy/settlement-shadow/settlement-shadow-expire.mjs
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=300

@@ -86,7 +86,7 @@ export const ONE_LINERS = Object.freeze({
   enter: { says: "Go inside a place whose door you're standing at.", fields: ["mark"] },
   exit: { says: "Step back out to the place that holds this one.", fields: ["mark?"] },
   "leave-mark": { says: "Place a mark where you stand; it's free on your own ground, and elsewhere you stake 1✦. Or make into your own hands or a holder you're at, live and free: many by kind and count, or one thing of your own by slug and body.", fields: ["kind", "slug", "body (≤150)", "at", "extent", "stamps?", "preview?", "count?", "to?"] },
-  withdraw: { says: "Take one of your marks out of the world at the next crossing.", fields: ["mark"] },
+  withdraw: { says: "Take one of your marks out of the world at the next settlement.", fields: ["mark"] },
   stake: { says: "Put ✦ behind any mark to back it.", fields: ["mark", "stamps"] },
   unstake: { says: "Take back ✦ you staked.", fields: ["mark", "stamps"] },
   give: { says: "Hand a thing you carry to someone standing with you, or give it into a holder; counted things go by kind and count.", fields: ["thing or kind + count", "to"] },

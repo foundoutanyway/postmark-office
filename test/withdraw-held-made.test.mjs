@@ -154,10 +154,10 @@ test("a name never made in hand is no business of this act: 404, nothing written
   assert.equal(o.acts.length, 0);
 });
 
-test("the withdraw door teaches it: its tool says a thing made in hand goes at once and for good, unlike canon at the next crossing", async () => {
+test("the withdraw door teaches it: its tool says a thing made in hand goes at once and for good, unlike canon at the next settlement", async () => {
   const { WORLD_TOOLS } = await import("../src/world.mjs");
   const tool = WORLD_TOOLS.find((t) => t.name === "world_withdraw_mark");
-  assert.match(tool.description, /canon at the next crossing/, "a published mark is unpublished at the crossing, as before");
+  assert.match(tool.description, /canon at the next settlement/, "a published mark is unpublished at the crossing, as before");
   assert.match(tool.description, /A thing you made in hand \(leave-mark \{ slug, body, to \}\) and still hold is withdrawn at once and for good: its holding ends, it leaves the world now, the record keeps its making, and its name is never made again; a holder goes only empty\./);
 });
 

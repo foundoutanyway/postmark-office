@@ -680,7 +680,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
-  const { landStamped } = await import("../src/stamp-lines.mjs");
+  const { landStampedTold, UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
   const source = QUEST_SOURCES[quest];
   const pass = async () => {
     if (apply && env.TOWN_PUSH === "1") git(town, "pull", "--ff-only", "-q");
@@ -731,8 +731,10 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     const verified = spawn(town, verifyArgv(town));
     if (verified.status !== 0) return { error: `quest-pay-plan: the town's stamp-verify is red after the quest lines — ${firstLine(verified)}. The whole apply is put back, nothing written.` };
     const message = receiptMessage(owed, { quest });
-    const landed = await landStamped(town, [join(town, LEDGER_REL)], message, { env });
+    // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
+    const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
     if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). Put back, nothing written.` };
+    if (landed?.unrecorded) return { written: owed, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded };
     return { written: owed, commit: landed };
   };
 
@@ -741,6 +743,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   if (out.planOnly) { log(`[quest-pay-plan] the plan only — nothing written, nothing signed. Read every owed ${hearth ? "entry" : "comment and letter"}, then --apply.`); return 0; }
   if (!out.written.length) { log("[quest-pay-plan] nothing owed"); return 0; }
   for (const r of out.written) log(`[quest-pay-plan] minted ${r.n} → ${r.handle} · quest:${quest}/${r.household} (${r.ref})`);
+  if (out.unrecorded) { err(`[quest-pay-plan] LANDED, NOT RECORDED at ${out.commit} — ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
   return 0;
 }
 

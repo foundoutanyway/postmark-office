@@ -322,6 +322,17 @@
       "stale_means": "not judged while parked: the verdict file at /srv/postmark-harbor/settlement-shadow.json is no longer a heartbeat here and will age without alarming. While this row was live: THIS IS THE ROW THE ROLL-CALL WAS BUILT AROUND, and on install day it is expected to be red. The shadow rehearses the next crossing with the pen denied, so a WOULD-REFUSE here is a finding roughly twelve hours ahead of the real settlement rather than an outage. On 2026-08-27 the box had this timer disabled, and the verdict on disk read {\"at\":\"2026-08-24T22:23:00Z\",\"status\":\"would-refuse\",\"detail\":\"grammar suite would go red\"} — the exact finding it exists to raise, 2 days 8 hours old when measured at 2026-08-27T06:00Z, unread. The repo says reactivated and the box says disabled, and until this file existed nothing anywhere could see the two disagree. Its own script header claims the verdict is 'polled by the ops page and read on the operator round'; no step of the operator round read it. The allowance is one cadence period plus an hour."
     },
     {
+      "unit": "postmark-settlement-shadow-capture.timer",
+      "label": "the settlement shadow's capture (prod's half of the Beelink shadow)",
+      "stage": "parked",
+      "activation_owner": "Darko's box go on POS-1446, for the reviewed candidate that carries POS-1462. Shipping installs nothing: deploy/postmark-settlement-shadow-capture.service and .timer arrive with a release and are installed, enabled and scheduled only by the steps in deploy/settlement-shadow-box-packet.md § 4.",
+      "parked_because": "Never installed yet, by design: POS-1462 builds the open-window shadow as code and invented-data tests only. The capture takes one pg_dump of prod's store per run, and the first one waits for Darko's box go and the pilot that measures its cost and sizes its lead (box packet § 5). The Beelink's half (settlement-shadow-uat.timer) is not this box's unit.",
+      "adopt_command": "the box packet's § 4 steps, then sudo systemctl enable --now postmark-settlement-shadow-capture.timer and set this row live — ONLY at Darko's box go. The same cutover retires postmark-settlement-shadow.timer (stage retired, with its retired_because); undo disables this timer, sets this row back to parked, and never restarts that one.",
+      "cadence": "none while parked (the unit file keeps 03:00 and 15:00 UTC, a provisional candidate the pilot sizes)",
+      "cadence_source": "the unit file — not installed is this row's healthy state",
+      "stale_means": "not judged while parked. Once live, this row is the prod unit seen directly, as every row is: the timer enabled with a next fire, and the capture service's last run a success within one cadence period plus an hour. The slot's freshness (site sentinel § 22) is the verdict's health, a separate question, never a substitute for this row."
+    },
+    {
       "unit": "postmark-dev-freshen.timer",
       "label": "the dev sandbox freshen",
       "stage": "live",

@@ -29,6 +29,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync
 import { join, resolve, dirname, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { gitNet } from "./git-net.mjs";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
@@ -196,12 +197,12 @@ async function main() {
     finally { if (savedW !== undefined) process.env.TOWN_PUSH = savedW; }
     let pushedW = false, pushErrW;
     if (pushReqW && commitW) {
-      try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushedW = true; }
+      try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushedW = true; }
       catch (e) { pushErrW = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); }
     }
     return answer({ id, withdrawn: true, was_published: wasPublished,
       effect: wasPublished
-        ? "your sketchbook lets it go now; canon lets it go at the next crossing — the settlement unpublishes it, and its whole life stays in the log"
+        ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
       branch, commit: commitW, pushed: pushedW, push_error: pushErrW });
   }
@@ -460,7 +461,7 @@ async function main() {
 
   let pushed = false, push_error;
   if (pushRequested && commit) {
-    try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushed = true; }
+    try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushed = true; }
     catch (e) { push_error = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); console.error(`[leave-exec] push pending for ${id}: ${push_error}`); }
   }
 
@@ -472,7 +473,7 @@ async function main() {
   answer({ id, dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), parent: parentId, ...(relations ?? {}), kind: p.kind,
            at: p.at ?? null, extent: p.extent ?? null, branch, commit, pushed, push_error,
            ...(amending ? { amended: true, moved: amendMoves, ...lossWords,
-             superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next crossing" } : {}) });
+             superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement" } : {}) });
 }
 
 main().catch((e) => { console.error(String(e?.stack ?? e)); process.exit(1); });

@@ -177,7 +177,7 @@ function homeWords(tier) {
  * the crossing still judges.
  */
 export function zeroStakeAnswer({ mark, ground }) {
-  const docket = "It is on the public docket now and locks, or is refused by name, at the next crossing.";
+  const docket = "It is on the public docket now and locks, or is refused by name, at the next settlement.";
   if (!ground?.known)
     return { ground: null,
       effect: "put forward with no escrow. The office could not read its ground just now, so the crossing judges it: " +
@@ -200,9 +200,9 @@ export function zeroStakeAnswer({ mark, ground }) {
  */
 export function zeroStakeUnfiled({ mark, putForward = null, refused = null, error = null }) {
   if (refused)
-    return bounce(409, `"${mark}" was not put forward: it is too late for this crossing's docket`,
-      "this crossing's docket could not take it, so nothing was filed and your draft is as it was. " +
-      "Stake it again at ✦0 and it goes to the next crossing's docket; if it refuses twice, tell the postmaster.");
+    return bounce(409, `"${mark}" was not put forward: it is too late for the current candle's docket`,
+      "the current candle's docket could not take it, so nothing was filed and your draft is as it was. " +
+      "Stake it again at ✦0 and it goes to the next candle's docket; if it refuses twice, tell the postmaster.");
   const dark = (putForward && !putForward.promoted && putForward.window == null) || error?.candleDark === true;
   if (dark)
     return bounce(503, `"${mark}" was not put forward: the candle is dark`,
@@ -889,7 +889,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         console.error(`[world-stake] the unbacked promotion of "${args.mark}" could not be retracted: ${String(e?.message ?? e)}`);
         return bounce(500, `nothing was held behind "${args.mark}" and the claim could not be taken back`,
           "the stamp ledger moved nothing, so this claim stands on the docket with nothing behind it and the " +
-          "candle will refuse it by name at the next crossing. Withdraw it (`world { do: \"withdraw-mark\" }`) " +
+          "candle will refuse it by name when it closes. Withdraw it (`world { do: \"withdraw-mark\" }`) " +
           "or back it before the close — and tell the postmaster, because a promotion this office could not " +
           "retract is the office's defect, not yours.", { held: 0, requested: n });
       }
@@ -909,16 +909,16 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         // both windows rather than quietly moving one.
         ...(putForward.late_from ? { late_from_crossing: putForward.late_from } : {}),
         effect: (putForward.late_from
-          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now, and locks or is refused by name at the next crossing.`
-          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now, and locks or is refused by name at the next crossing.`)
+          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now, and locks or is refused by name at the next settlement.`
+          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now, and locks or is refused by name at the next settlement.`)
           + (applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
     : docket != null
       // ALREADY PUT FORWARD (postmark#3139): the escrow joined the one pending
       // claim on this window's docket, and the answer says which window.
       ? { ...staked, stamps: stampsAt, ...withReadBack, window: docket,
           effect: (applied > 0
-            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one; it locks or is refused by name at that crossing.`
-            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was, and locks or is refused by name at that crossing.`)
+            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one; it locks or is refused by name when that candle is ruled.`
+            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was, and locks or is refused by name when that candle is ruled.`)
             + (applied > 0 && applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
       : { ...staked, stamps: stampsAt, ...withReadBack };
 }

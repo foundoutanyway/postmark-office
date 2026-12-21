@@ -876,6 +876,9 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
     ...(decl.fromTown ? { from_town: { claimed: decl.fromTown, note: "printed on your berth as your claim — papers cross by attestation (HARBOR/papers-register.md)" } } : {}),
     ...(settled ? { address: `WHITE_PAGES/${decl.handle}/ADDRESS.md` } : {}),
     commit: commitSha,
+    // POS-1309: the declaration LANDED and the store did not record its key line (stamp-lines.mjs § landedNotRecorded): the
+    // house is declared, so this is never a refusal to repeat, and never a plain success either
+    ...(landed?.unrecorded ? { unrecorded: landed.unrecorded } : {}),
     verified_github: { login: decl.ghLogin, id: decl.ghId },
     ...(registryOutcome?.rendered === false ? { registry: registryOutcome } : {}),
     // POS-292: one line about the "where did you hear" answer, only when one

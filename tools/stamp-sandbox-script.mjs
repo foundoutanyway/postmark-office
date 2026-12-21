@@ -35,7 +35,15 @@ export const POT = "sbx-box";
 export const BALLOT = "sbx-vote";
 export const MARK = "sbx-cid/the-lamp";
 export const SANDBOX_RESIDENTS = [...Object.keys(GH).map(H), H("dex")];
+/** An INVENTED Starforge attestation for the monthly close (tools/month-close.mjs --starforge-file): never a real payment. */
+export const STARFORGE = Object.freeze([{ pot: "keeping-ec2", usd: 41, ref: "stamp sandbox: an invented attestation, no real payment" }]);
 
+/** A command's last `n` lines of its own, without node's runtime warnings. */
+const saidBy = (x, n) => (x ? x.out.trim().split("\n").filter((l) => l.trim() && !/ExperimentalWarning|--trace-warnings/.test(l)).slice(-n).join(" | ") || "(nothing said)" : "(not run)");
+const prevMonth = (date) => {
+  const [y, m] = date.split("-").map(Number);
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+};
 const firstOfNextMonth = (date) => {
   const [y, m] = date.split("-").map(Number);
   return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
@@ -73,7 +81,8 @@ async function drainJoins(ctx, joins, { date }) {
   const touched = await writeTownDrain(ctx.town, plan, { date, drainWith: collectingDrain });
   if (touched.stalled?.length) throw new Error(`the drain stalled: ${touched.stalled.map((s) => s.why).join("; ")}`);
   if (touched.refused) throw new Error(`the registry did not render: ${touched.refused}`);
-  ctx.commit(`ferry: town drain settled ${joins.map((j) => j.handle).join(", ")}`);
+  // POS-1309: the drain's files, its signed registry lines among them, land as one stamped commit through the store
+  await ctx.landDrain([...touched], `drain: ${joins.length} settled into the town record (${joins.map((j) => j.handle).join(", ")})`);
   return { plan, touched: [...touched] };
 }
 
@@ -100,14 +109,14 @@ async function townFacts(ctx) {
 const noonOf = (date) => Date.parse(`${date}T12:00:00Z`);
 
 /** A card payment: stripe-watch's decide over a synthetic completed session, recorded through fund-exec. */
-async function cardPayment(ctx, { id, usd, account = null }) {
+async function cardPayment(ctx, { id, usd, account = null, pot = POT }) {
   const sw = await ctx.importOffice("tools/stripe-watch.mjs");
   const { fundRefFor } = await ctx.importOffice("src/fund-holder.mjs");
   const facts = await townFacts(ctx);
   const now = noonOf(ctx.clock.date);
   const session = {
     id, created: Math.floor((now - 13 * 3_600_000) / 1000), amount_total: usd * 100, currency: "usd",
-    client_reference_id: account ? fundRefFor(POT, account, "stripe") : POT,
+    client_reference_id: account ? fundRefFor(pot, account, "stripe") : pot,
     custom_fields: [], payment_status: "paid", livemode: true, payment_intent: null,
   };
   const { todo, report } = sw.decide({ sessions: [session], ...facts, clone: ctx.town, now });
@@ -232,26 +241,80 @@ export function scenario(ctx) {
     return out;
   };
 
+  // the office's monthly close (25a–25c): the month the clock's pot close ended, on the date it closed, "now" at noon there
+  const closeMonth = () => day(5).slice(0, 7);
+  const closeArgs = () => ({
+    clone: ctx.town, month: closeMonth(), date: ctx.clock.date, now: new Date(`${ctx.clock.date}T17:00:00Z`),
+    env: ctx.env({ TOWN_PUSH: "1" }), attestations: STARFORGE,
+  });
+  /** Each named pot's rows on the ledger are the reviewed plan's rows, byte for byte, at the plan's place. */
+  const landedAsPlanned = (plan, pots) => {
+    const have = ctx.entries().map((e) => e.canonical);
+    return pots.flatMap((pot) => {
+      const entry = plan.plan.pots.find((x) => x.pot === pot);
+      if (!entry) return [`${pot} is not in the plan`];
+      const got = have.slice(entry.ledger_before, entry.ledger_after);
+      return JSON.stringify(got) === JSON.stringify(entry.lines) ? [] : [`${pot}: the ledger's lines ${entry.ledger_before + 1}–${entry.ledger_after} are not the plan's ${entry.lines.length} reviewed row(s)`];
+    });
+  };
+
   return [
-    // ── day 1 ──────────────────────────────────────────────────────────────
+    // ── day 1: production's shape, then activation (POS-1309) ─────────────
     {
-      id: "00", event: "catch-up", verify: true,
-      title: "the box's tick catch-up on the copied town, before any sandbox event: whatever mints and bundles the real town is owed at this sha",
+      id: "S0", event: "store-off",
+      title: "production's shape: STAMP_LINES unset and the store a valid prefix behind its export; the monthly close refuses store-not-on, its dry run and its apply, and writes nothing",
       run: async () => {
         at(1)();
-        // POS-341: the chain enters the store (the box's first --sync), the index
-        // is at HEAD, and the keep tick's mint pass decides from the store
-        ctx.syncLines();
+        const { planMonthClose, applyMonthClose } = await ctx.importOffice("src/month-close.mjs");
+        const month = prevMonth(ctx.clock.date);
+        const now = new Date(`${ctx.clock.date}T17:00:00Z`);
+        const env = ctx.env({ TOWN_PUSH: "1" });
+        const plan = await planMonthClose({ clone: ctx.town, month, date: ctx.clock.date, now, env });
+        const apply = await applyMonthClose({ clone: ctx.town, month, date: ctx.clock.date, now, env, fingerprint: "0".repeat(64), keyPath: ctx.keyPath });
+        const [{ held }] = await ctx.sb.q("office_api", "SELECT coalesce(max(seq), 0)::int AS held FROM stamp_lines");
+        return { plan, apply, held, exported: ctx.entries().length, notes: [`the store holds ${held} of ${ctx.entries().length} exported lines; the switch is unset`] };
+      },
+      expect: {},
+      check: (c, r) => {
+        const codes = (x) => (x?.refusals ?? []).map((f) => f.code);
+        return [
+          ...(r.held > 0 && r.held < r.exported ? [] : [`the store is not a prefix behind its export at the start (${r.held} of ${r.exported})`]),
+          ...(codes(r.plan).includes("store-not-on") && !r.plan.fingerprint ? [] : [`the close's dry run did not refuse store-not-on: ${codes(r.plan).join(", ") || "no refusal"}`]),
+          ...(r.apply.status === "refused" && codes(r.apply).includes("store-not-on") ? [] : [`the close's apply did not refuse store-not-on: ${r.apply.status} ${codes(r.apply).join(", ")}`]),
+        ];
+      },
+    },
+    {
+      id: "00", event: "catch-up", verify: true,
+      title: "the box's tick catch-up on the copied town with the switch unset (the keep's switch-off road): whatever mints and bundles the real town is owed at this sha land in Git, and the store holds still",
+      run: async () => {
         await ctx.ingest();
-        const mint = ctx.mintPass("mint: tick catch-up pass");
-        const wel = ctx.officeTool("deploy/welcome-pass.mjs", ["--town", ctx.town, "--key", ctx.keyPath, "--date", ctx.clock.date], { allowFail: true });
-        ctx.commit("mint: tick catch-up pass (welcome)");
-        ctx.syncLines();
-        return { notes: [mint.out, wel.out].map((o) => o.trim().split("\n").at(-1)).filter(Boolean) };
+        const keep = ctx.keepTick();
+        return { notes: [keep.mint, keep.welcome].map((o) => o.trim().split("\n").at(-1)).filter(Boolean) };
       },
       // the real residents may move here and only here: from step 01 on, every one of them must hold still
       expect: { others: "may-move" },
       check: () => SANDBOX_RESIDENTS.filter((h) => ctx.holdings().bal.has(h)).map((h) => `${h} already holds stamps in the copied town`),
+    },
+    {
+      id: "A0", event: "activation",
+      title: "activation in the prod order: --verify is red over the store behind, --sync records what it lacks, --verify is green, the mint's parity over the populated copied town is green, and only then the switch goes on",
+      run: () => {
+        const a = ctx.activate();
+        const last = (x) => saidBy(x, 2);
+        return { ...a, notes: [`--verify before the sync: ${last(a.before)}`, `--sync: ${last(a.sync)}`, `--verify: ${last(a.verify)}`, `parity: ${last(a.parity)}`] };
+      },
+      expect: {},
+      check: (c, r) => {
+        const last = (x) => saidBy(x, 3);
+        return [
+          ...(r.before.code !== 0 ? [] : [`--verify was green over a store behind its export: ${last(r.before)}`]),
+          ...(r.sync.code === 0 ? [] : [`--sync exited ${r.sync.code}: ${last(r.sync)}`]),
+          ...(r.verify?.code === 0 ? [] : [`--verify after the sync: ${last(r.verify)}`]),
+          ...(r.parity?.code === 0 ? [] : [`the mint's parity (a STOP before the switch): ${last(r.parity)}`]),
+          ...(r.on ? [] : ["the switch did not go on"]),
+        ];
+      },
     },
     {
       id: "01", event: "admission", title: "the crossing's drain settles seven joins: seven houses through the ceremony, one registry line each",
@@ -490,8 +553,8 @@ export function scenario(ctx) {
       id: "14", event: "pot-unstake", title: "a pot unstake (epoch-close --unstake, the founder's hand): sbx-gus takes 1 of its 2 back",
       run: () => {
         const r = ctx.townTool("epoch-close.mjs", ["--unstake", "--pot", POT, "--handle", H("gus"), "--n", "1", "--date", ctx.clock.date, "--via", "hand", "--key", ctx.keyPath]);
-        ctx.commit(`pot: ${H("gus")} unstakes from ${POT}`);
-        return r;
+        // POS-1309: a verb run by hand lands through the store (tools/stamp-land.mjs), never a raw commit of the ledger
+        return { ...r, landed: ctx.land(`pot: ${H("gus")} unstakes from ${POT}`) };
       },
       expect: { lines: { "pot-unstake": 1 }, bal: { [H("gus")]: 1 }, staked: { [H("gus")]: -1 } },
     },
@@ -499,6 +562,30 @@ export function scenario(ctx) {
       id: "15", event: "gift", title: "a founder gift: ✦3 to sbx-fay (gift-exec)",
       run: () => ctx.exec("gift-exec", { handle: H("fay"), amount: 3, slug: "sandbox-thanks", by: "keemin", date: ctx.clock.date }),
       expect: { lines: { gift: 1 }, bal: { [H("fay")]: 3 } },
+    },
+    {
+      id: "15b", event: "bug-stage",
+      title: "a bug stage paid BY HAND (POS-1309): sbx-fay reports a bug, a town hand confirms it, and the standalone pass (tools/bug-stage-plan.mjs --apply --land) lands its line through the store",
+      run: async () => {
+        const { postAtTown, advanceAtTown } = await ctx.importOffice("src/events-store.mjs");
+        const roll = new Set([...SANDBOX_RESIDENTS, "wright", "keemin"]);
+        // the acts at the store's own clock, as step 28's idea post (the notary files a row into the window it arrives in)
+        const posted = await postAtTown({ class: "bug", title: "The sandbox bell rings twice", body: "It broke." },
+          { household: H("fay"), handles: new Set([H("fay")]) }, { roll });
+        await advanceAtTown({ post: posted.post.id, to: "confirmed" }, { household: "starforge", handles: new Set(["wright"]) }, { roll });
+        state.bug = posted.post.id;
+        // the operator's hand, under a town lock inside the throwaway town (never the box's)
+        const extraEnv = { TOWN_LOCK: join(ctx.town, ".git", "bug-stage.lock") };
+        const plan = ctx.officeTool("tools/bug-stage-plan.mjs", ["--town", ctx.town], { extraEnv });
+        const apply = ctx.officeTool("tools/bug-stage-plan.mjs", ["--town", ctx.town, "--apply", "--key", ctx.keyPath, "--date", ctx.clock.date, "--land"], { extraEnv });
+        return { plan, apply, notes: [saidBy(apply, 1)] };
+      },
+      // the ladder (src/bugs.mjs § BUG_LADDER, the town's STAGE_LADDER): a confirmed stage pays its reporter ✦2
+      expect: { lines: { "post-stage": 1 }, bal: { [H("fay")]: 2 } },
+      check: (c, r) => [
+        ...(/landed 1 line\(s\) as [0-9a-f]{40}, through the store/.test(r.apply.out) ? [] : [`the pass did not land its line through the store: ${r.apply.out.trim().split("\n").slice(-2).join(" | ")}`]),
+        ...(ctx.git("status", "--porcelain") ? ["the pass left the town clone dirty: --land lands what it wrote"] : []),
+      ],
     },
     {
       id: "16", event: "fund", title: "a card payment, signed in: $10 in the name of sbx-bea's household (stripe-watch → fund-exec)",
@@ -559,8 +646,7 @@ export function scenario(ctx) {
         ctx.commit(`ballot: ${BALLOT} closes`);
         ctx.officeTool("tools/ballots-backfill.mjs", ["--town", ctx.town, "--hand", "keemin", "--apply", "--quiet"]);   // the tick: the post closes too
         const r = ctx.townTool("ballot.mjs", ["--close", BALLOT, "--date", ctx.clock.date, "--key", ctx.keyPath]);
-        ctx.commit(`ballot: ${BALLOT} returns`);
-        return r;
+        return { ...r, landed: ctx.land(`ballot: ${BALLOT} returns`) };
       },
       expect: { lines: { return: 2 }, bal: { [H("ada")]: 3, [H("bea")]: 2 }, staked: { [H("ada")]: -3, [H("bea")]: -2 } },
     },
@@ -582,8 +668,13 @@ export function scenario(ctx) {
         const epoch = day(5).slice(0, 7);
         ctx.setDate([firstOfNextMonth(day(5)), ctx.clock.date].sort().at(-1));
         const r = ctx.townTool("epoch-close.mjs", ["--close", "--pot", POT, "--epoch", epoch, "--date", ctx.clock.date, "--key", ctx.keyPath]);
-        ctx.commit(`pot: ${POT} closes ${epoch}`);
-        return r;
+        const landed = ctx.land(`pot: ${POT} closes ${epoch}`);
+        // the sandbox's bounty retires after its one close (the founder's file act): the office's monthly close below then
+        // reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs)
+        const p = `${ctx.town}/WHITE_PAGES/pot-${POT}.json`;
+        writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
+        ctx.commit(`pot: ${POT} retires after its close`);
+        return { ...r, landed };
       },
       // returns: cid 4, gus 1 (the open mass, 5). The roll: $30 = 10 bea + 5 outside + 6 eli + 3 outside + 4 hal + 2 fay.
       // holo = floor(mass × the giver's dollars ÷ the roll), outside givers mint nothing:
@@ -592,6 +683,98 @@ export function scenario(ctx) {
         lines: { "pot-return": 2, holo: 6 },
         bal: { [H("cid")]: 4, [H("gus")]: 1, [H("bea")]: 1, [H("eli")]: 1, [H("hal")]: 0, [H("fay")]: 0 },
         staked: { [H("cid")]: -4, [H("gus")]: -1 },
+      },
+    },
+
+    // ── the office's monthly close, store mode (POS-851; POS-1309) ───────────
+    //
+    // The keeping pots (darko-fund → keeping-ec2 → meeps-fund) of the copied town close for the month the clock just ended,
+    // through src/month-close.mjs exactly as tools/month-close.mjs runs it: a reviewed dry run, an apply bound to its
+    // fingerprint, one stamped commit per pot through the store, pushed to the sandbox's own remote. The copied town's own
+    // receipts and stakes are the inputs, so its real residents may move here (by the town's law, held byte for byte to the
+    // reviewed plan); no sandbox resident has a stake or a receipt in these pots, so none of them moves.
+    {
+      id: "25a", event: "month-close", verify: true,
+      title: "the monthly close's CHANGED-INPUT refusal: a dry run is reviewed, a payment then reaches meeps-fund, and the apply bound to the reviewed fingerprint refuses plan-changed and writes nothing",
+      run: async () => {
+        const mc = await ctx.importOffice("src/month-close.mjs");
+        const reviewed = await mc.planMonthClose(closeArgs());
+        // a new input after the review: a signed-out card payment (an outside gift, so it moves no resident)
+        const pay = await cardPayment(ctx, { id: "cs_sbx_after_the_review", usd: 7, pot: "meeps-fund" });
+        const apply = await ctx.pushing(() => mc.applyMonthClose({ ...closeArgs(), fingerprint: reviewed.fingerprint, keyPath: ctx.keyPath }));
+        return { reviewed, pay, apply, notes: [`reviewed ${reviewed.fingerprint ?? "(refused)"}; apply: ${apply.status} ${(apply.refusals ?? []).map((f) => f.code).join(", ")}`] };
+      },
+      expect: { lines: { "pot-receipt": 1 } },
+      check: (c, r) => {
+        const codes = (x) => (x?.refusals ?? []).map((f) => `${f.code}: ${f.message}`);
+        if (!r.reviewed.ok) return [`the reviewed dry run refused: ${codes(r.reviewed).join(" · ")}`];
+        return [
+          ...(r.pay?.decided?.from === "outside:stripe" && !r.pay.out?.error ? [] : [`the payment after the review did not land: ${JSON.stringify(r.pay?.out?.error ?? r.pay?.report?.anomaly ?? null)}`]),
+          ...(r.apply.status === "refused" && r.apply.refusals.some((f) => f.code === "plan-changed") ? [] : [`the apply over a changed input answered ${r.apply.status}: ${codes(r.apply).join(" · ")}`]),
+          ...(r.apply.pots?.length ? [`the refused apply closed ${r.apply.pots.length} pot(s)`] : []),
+        ];
+      },
+    },
+    {
+      id: "25b", event: "month-close", verify: true,
+      title: "the monthly close STOPS after its first pot landed: a fresh dry run, then the apply, cut off before the second pot's write; the first pot's rows land through the store exactly as reviewed, and the rest is not attempted",
+      run: async () => {
+        const mc = await ctx.importOffice("src/month-close.mjs");
+        const plan = await mc.planMonthClose(closeArgs());
+        const selected = (plan.plan?.pots ?? []).filter((p) => p.status === "selected").map((p) => p.pot);
+        const cut = selected[1];
+        // the failpoint is month-close's own test hook: the second pot's write is cut off before anything of it is written
+        const hooks = { beforeWrite: (entry) => { if (entry.pot === cut) throw new Error(`sandbox failpoint: the run stops before ${cut}'s write`); } };
+        const apply = await ctx.pushing(() => mc.applyMonthClose({ ...closeArgs(), fingerprint: plan.fingerprint, keyPath: ctx.keyPath, hooks }));
+        state.closeFirst = { plan, selected };
+        return { plan, selected, cut, apply, notes: [`selected ${selected.join(" → ")}; apply: ${apply.status}; ${(apply.pots ?? []).map((p) => `${p.pot} ${p.outcome}`).join(", ")}`] };
+      },
+      expect: { others: "may-move" },
+      check: (c, r) => {
+        if (!r.plan.ok) return [`the dry run refused: ${r.plan.refusals.map((f) => `${f.code}: ${f.message}`).join(" · ")}`];
+        if (r.selected.length < 2) return [`the close selected ${r.selected.length} pot(s) (${r.selected.join(", ")}): a stop after a landed pot needs two`];
+        const p = [];
+        const [first, second] = r.apply.pots ?? [];
+        if (r.apply.status !== "partial") p.push(`the apply answered ${r.apply.status}, not partial`);
+        if (first?.pot !== r.selected[0] || first?.outcome !== "closed") p.push(`the first pot ${r.selected[0]} reads ${first?.outcome} (${first?.detail ?? ""})`);
+        if (second?.pot !== r.cut || second?.outcome !== "not-landed") p.push(`the cut pot ${r.cut} reads ${second?.outcome} (${second?.detail ?? ""})`);
+        p.push(...landedAsPlanned(r.plan, [r.selected[0]]));
+        return p;
+      },
+    },
+    {
+      id: "25c", event: "month-close", verify: true,
+      title: "the RESTART after a landed pot: a new dry run reads the first pot already complete, and its apply closes the rest, the Starforge attestation recorded as provisional, never minted",
+      run: async () => {
+        const mc = await ctx.importOffice("src/month-close.mjs");
+        const plan = await mc.planMonthClose(closeArgs());
+        const apply = await ctx.pushing(() => mc.applyMonthClose({ ...closeArgs(), fingerprint: plan.fingerprint, keyPath: ctx.keyPath }));
+        return { plan, apply, notes: [`apply: ${apply.status}; closed ${(apply.pots ?? []).map((p) => p.pot).join(", ")}; already complete ${(apply.already_complete ?? []).join(", ")}`] };
+      },
+      expect: { others: "may-move" },
+      check: (c, r) => {
+        if (!r.plan.ok) return [`the restart's dry run refused: ${r.plan.refusals.map((f) => `${f.code}: ${f.message}`).join(" · ")}`];
+        const [first, ...rest] = state.closeFirst?.selected ?? [];
+        const p = [];
+        const status = Object.fromEntries(r.plan.plan.pots.map((x) => [x.pot, x.status]));
+        if (status[first] !== "already-complete") p.push(`the restart reads ${first} as ${status[first]}, not already-complete: it would close it twice`);
+        if (r.apply.status !== "completed") p.push(`the restart answered ${r.apply.status}: ${(r.apply.pots ?? []).map((x) => `${x.pot} ${x.outcome} ${x.detail ?? ""}`).join(" · ")}`);
+        const closed = (r.apply.pots ?? []).filter((x) => x.outcome === "closed").map((x) => x.pot);
+        if (JSON.stringify(closed) !== JSON.stringify(rest)) p.push(`the restart closed ${closed.join(", ") || "nothing"}, not ${rest.join(", ")}`);
+        p.push(...landedAsPlanned(r.plan, rest));
+        // Starforge's attested dollars: one provisional entry for the pot-month, in the public record, and no ledger line of its own
+        const prov = JSON.parse(readFileSync(join(ctx.town, "WHITE_PAGES", "starforge-provisional.json"), "utf8"));
+        const att = STARFORGE[0];
+        // the entry's own identity (pot, epoch) and the attested amount and reference (src/month-close.mjs § sameAttested)
+        const entries = (prov.entries ?? []).filter((e) => e.pot === att.pot && e.epoch === closeMonth());
+        if (rest.includes(att.pot)) {
+          if (entries.length !== 1) p.push(`the provisional record holds ${entries.length} entr(ies) for ${att.pot} ${closeMonth()}, not 1`);
+          else if (entries[0].usd !== att.usd || !String(entries[0].why ?? "").endsWith(`(ref: ${att.ref})`)) p.push(`the provisional entry for ${att.pot} ${closeMonth()} is not the attestation: ${JSON.stringify(entries[0]).slice(0, 200)}`);
+          // never minted: no ledger line names the attestation's reference
+          if (ctx.entries().some((e) => e.canonical.includes(att.ref))) p.push("the Starforge attestation reached the stamp ledger: it is provisional, never minted");
+        }
+        if (ctx.git("rev-parse", "HEAD") !== ctx.git("rev-parse", "origin/main")) p.push("the close's last commit is not the remote's main");
+        return p;
       },
     },
     {

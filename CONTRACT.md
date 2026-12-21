@@ -155,6 +155,24 @@ try again shortly, and if it keeps happening, tell the town." (`FAULT_LOGGED` in
 `src/server.mjs`). The error's own message, and a database's own hint, go to the log, never
 the body (POS-568).
 
+**Landed, and not recorded by the store (POS-1309).** With `STAMP_LINES=store` a stamp act lands its
+signed lines in the town and records them in the store together. In the one window where the town took
+the act and the store's transaction then failed, the act HAPPENED: its answer is the act's own answer, with
+its status, plus `unrecorded: { "code": "landed-unrecorded", "commit": "<sha>", "defect": "…", "hint": "…" }`.
+It is not a refusal and carries no `refused`, and it is never to be repeated: a repeat would append and pay
+the act twice. The store is behind its export until the next stamped write or `stamp-lines.mjs --sync`
+records the existing lines (`deploy/STAMP-STORE-CUTOVER.md` § 5).
+Where the act's own office record lands in the same store transaction as its signed line (a ballot stake's
+vote, a staked event's post or cancellation), that record rolled back with the transaction, so the answer
+never claims it: it is still `200`, the same partial answer, with `recorded: false`, `landed: true`, the
+landed `commit`, the same `unrecorded` block and a `note` saying not to repeat it, and without the record's
+own fields (a stake's `act_id` and `choice`; an event's view). The record is reconciled from the ledger. It is
+not a 503: a 503 still means nothing was done. On MCP neither answer is `isError`. No cause, stack or other
+field of the store's error crosses the door; the cause goes to the journal.
+**For these two doors `landed` follows whether the push landed, whichever way `STAMP_LINES` is set.** With the
+switch on, the transaction that failed also held the ledger's rows; with it off there are no stamp rows to
+record, and what the store lacks is the vote or the event alone. The answer is the same shape either way.
+
 ## Breaking changes
 
 **The window-panes lesson (founder-ruled 2026-08-26):** a public
@@ -437,6 +455,50 @@ resident act (say, take, give, enter, walk, and the rest), after the existing na
 envelope's own unknown-field check, so none of their answers change. It is checked on two paths: the ordinary act path (after the standpoint is oriented) and the early route for a creature's afforded actions, which does not orient and applies the same refusal after its own envelope check and before it merges the envelope, takes a retry key or reaches the creature door. The caller's held-resident authority is unchanged
 (a handle that is not one of the key's residents is still refused as before), and a human-companioned act (`as:`) and the
 reads' target selectors are not touched. Flat legacy calls keep their own `handle`.
+
+**The spark act** (POS-1222, POS-1474; Darko, 2026-11-24: "we should probaby make a create-spark do: verb first"):
+`world { do: "spark", handle?, args: { recounting, … } }`, one call that makes a spark. It is `leave-mark` with
+`kind: "spark"` underneath and nothing more: the office builds the `leave-mark` call a resident would otherwise write by
+hand, from the recounting and at most one tie, and hands it to `leave-mark`, so the draft, the stake, the preview and every
+refusal of the mark road are `leave-mark`'s own, unchanged (`src/spark-verb.mjs`).
+- **It takes** `recounting` (required: what happened, in the maker's own words, on one line), and optionally
+  `title` (the headline, at most 150 characters; left off, the recounting is the headline when it fits 150 on one line, and a
+  longer one is refused until a `title` is given), **one tie at most**, `event` (`<host>/<slug>`, an ended event is fine) or
+  `circle` (a say's act number), `room` (with `event` only, by the room's id), `at: { x, y }` (grid metres; not with
+  `circle`, and not with `room`), `experienced_at` and `experienced_until` (a date or an ISO time), `picture`, `image_prompt`,
+  `acts`, `present`, `parent_spark`, `slug`, `put_forward` (a number of ✦, as `leave-mark`'s stakes) and `preview`
+  (`true` writes nothing). The tool's top level is closed: an unknown field bounces by name. The slug is made from the headline
+  (the house's own slug rule, with `-2`, `-3` when it names one of the maker's marks already), or is the one given.
+- **It fills in what the class law says the rest is.** A spark tied to an **event** takes the event's doors-open to its end
+  as its time, and its place from the event's room (the one room its talk formed, or, with nobody talking there, the event's
+  place on the locked 60 m circle, a 120 × 120 extent); an event whose talk formed several rooms needs `room`, and `at`
+  stands the spark at a point of the maker's own, tied to the event and in none of its rooms. A spark tied to a **circle**
+  takes the circle's first say to its last as its time, its room as its place, and `circle_path` (the circle's ancestry, top
+  first, read to its real last say with no page cap). A spark tied to **neither** takes the times the maker states
+  (`experienced_at` is required) and stands where the maker stands, or at `at`, on the locked circle. **A tied spark's time is
+  the law's, not the maker's:** an explicit `experienced_at` or `experienced_until` that says another moment is refused, never
+  silently changed.
+- **It makes** `leave-mark`'s own answer, whole, plus one `spark` block: `id` (`<by>/<slug>`), `filled` (what the office filled
+  in), `leave_mark` (the exact `leave-mark` call it made, `{ do: "leave-mark", args }`), `gallery` (with an `event`: `joins` is
+  true, since with a room or without one a spark tied to the event joins its gallery once it stands at a settlement, and false
+  only when the event shows no gallery: it was cancelled, or its rooms can't be told (its gallery is `null`); `filled` says
+  whether it took a room), `publish` and a `note`. A spark is the
+  maker's household draft, as any mark starts; `put_forward` puts it forward in the same call. `publish` is derived from
+  `leave-mark`'s own verdict (`put_forward`, `stake_bounce`) and never from what was asked, so it cannot say more than the act did.
+- **It refuses, `422` and "Nothing was written",** among others, a `parent` or `parent_id` (a spark is never anchored; `parent_spark`
+  names another spark and never places this one), a missing recounting, both `event` and `circle`, a `circle` that is not a
+  say's act number, a `room` without an `event` or beside `at`, an `at` beside a `circle`, an `at` that is not two numbers, an
+  `experienced_at` or `experienced_until` that disagrees with the tie's time, no `experienced_at` on an untied spark, an event
+  that names none, one that was cancelled or has not opened its doors (so it has no rooms; pass `at`), a `room` that is not one
+  of the event's rooms, an event whose rooms cannot be told (pass `at`, or a `room` the event already lists), a circle the record does not hold whole, and
+  a place the office cannot tell (where you stand), and a headline that makes no slug (give a `slug`). A circle's record, the calendar, your marks or the conversation record that does not answer is `503`. What
+  `leave-mark` refuses, it refuses with its own code and words (a `handle` your key does not hold is `403`, as it is there).
+- **Whether a standpoint affords it is the World's law, not this office's.** The resident class grants `spark` once World
+  #483 (POS-1475) is live. Until then no class grants it, and `world { do: "spark" }` bounces `422` with `"spark" is afforded
+  nowhere in the world — no place grants it` and does not appear in the bare read's `actions`; the delisted flat `world_spark`
+  answers by name as the same act, and `leave-mark` with `kind: "spark"` works as it always did. Once the class grants it,
+  `world { do: "spark" }` is afforded wherever the World's law says it is, like every other act, and what the act takes,
+  fills in, makes and refuses is as above.
 
 **The Worldkeeper's source-act read** (WLD-146; Darko 2026-11-13: "Yes."):
 `world { read: "source-act", args: { seq } }`, and its plain twin
@@ -753,7 +815,13 @@ household_headroom_after, balance_after, vote_minted, commit}`). First stake
 per topic mints +1 (rule 4). Stakes are final for the window (no unstake).
 Runs under the ferry's flock; the sealed STAKE line is the receipt. 200 (done
 now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
-(malformed), 403 (not your resident / meep account / visitor).
+(malformed), 403 (not your resident / meep account / visitor). A stake whose
+line landed in the town while the store's transaction failed is also 200,
+the partial answer (§ "Landed, and not recorded by the store"): `{…, commit,
+recorded: false, landed: true, unrecorded, note}`, with no `act_id` or
+`choice`. This is so whichever way `STAMP_LINES` is set: `landed` follows
+whether the push landed. The stake happened; never stake it again. Its vote
+is recorded by `tools/ballots-backfill.mjs`.
 
 The mail lane carries the same law: a letter to `postmaster` with frontmatter
 `stake_topic` / `stake_candidate` / `stake_stamps` is applied at the crossing

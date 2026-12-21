@@ -1259,7 +1259,7 @@ export function setDownAmend({ thing, mark, stood, actor, actId = null, writtenA
     return { refused: "the record does not place you anywhere, so there is no standpoint to re-site it to" };
   const kept = Object.keys(mark).filter((k) => !LEAVES.has(k) && !CARRIES.has(k) && !k.startsWith("_"));
   if (kept.length)
-    return { refused: `its record carries ${kept.map((k) => `\`${k}\``).join(", ")}, which an amend at this door cannot re-declare — filing one would delete ${kept.length === 1 ? "that line" : "those lines"} at the next crossing` };
+    return { refused: `its record carries ${kept.map((k) => `\`${k}\``).join(", ")}, which an amend at this door cannot re-declare — filing one would delete ${kept.length === 1 ? "that line" : "those lines"} at the next settlement` };
   const at = { x: Number(stood.x), y: Number(stood.y) };
   const setDown = { act_id: actId == null ? null : String(actId), by: String(actor), at, written_at: writtenAt ?? null };
   const payload = { by: madeBy, slug, amend: true, at };
@@ -1463,8 +1463,8 @@ export function setDownNote(setDown) {
   if (claim && claim.filed !== true)
     return `${lead}. Your claim on it was put forward where it stood before and could not be re-filed here (${claim.why}), so the next settlement judges it there.`;
   if (setDown.whose === "another household's")
-    return `${lead}. It is ${setDown.owner}'s, lent to you: the settlement prints it here at the next crossing, and ${setDown.owner}'s house may still ask for it back.`;
-  return `${lead}; the settlement prints it here at the next crossing.`;
+    return `${lead}. It is ${setDown.owner}'s, lent to you: the next settlement prints it here, and ${setDown.owner}'s house may still ask for it back.`;
+  return `${lead}; the next settlement prints it here.`;
 }
 
 /** Who owns a thing now (POS-688): the kept record's fold, or its maker when the record cannot say. */

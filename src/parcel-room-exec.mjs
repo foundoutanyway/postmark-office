@@ -26,7 +26,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { quoteAt } from "./parcel-room.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -66,10 +66,12 @@ async function main() {
     if (q.error) return q;
     const { quote } = q;
     appendSigned(CLONE, [quote.line], keyPem);
-    const commit = await landStamped(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
+    // POS-1309: landed and not recorded is the purchase's own receipt plus `unrecorded`; its nonce still guards a repeat
+    const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
       `parcel room: ${quote.handle} buys room for ${quote.household}'s parcel ${quote.room.after} · ${quote.price} (via ${payload.via ?? "api"})`);
-    if (commit?.error) return commit;
-    return { ...quote, commit };
+    if (landing?.error) return landing;
+    if (landing?.unrecorded) return { ...quote, commit: landing.unrecorded.commit, unrecorded: landing.unrecorded };
+    return { ...quote, commit: landing };
   });
   console.log(JSON.stringify(result));
 }

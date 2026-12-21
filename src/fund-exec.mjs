@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { isPinStop, pinStopHint, townToolArgv } from "./town-tool.mjs"; // POS-994: the office's pinned copy of the town's mint runs, checked against the clone
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { lastLedgerLine } from "./stamp-tail.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 
@@ -127,19 +127,23 @@ async function main() {
       return refusal(code, defect, hint);
     }
 
-    const commit = await landStamped(CLONE, [
+    // POS-1309: landed and not recorded is the receipt's own answer plus `unrecorded`; the ledger's ref uniqueness still
+    // refuses a second recording of the same transaction (409 "already recorded"), and the answer never asks for one
+    const landing = await landStampedTold(CLONE, [
       join(CLONE, "WHITE_PAGES", "stamp-ledger.md"),
       join(CLONE, "WHITE_PAGES", `pot-${pot}.json`),
     ], `fund: $${usd} witnessed for ${from} → pot ${pot} (${rail} rail, via ${via})`);
     // A payer reads this, so it says what happened to the MONEY: nothing. The
     // receipt was not kept, and the same transaction verifies once when retried.
-    if (commit?.error) return refusal(commit.error.code, commit.error.defect,
+    if (landing?.error) return refusal(landing.error.code, landing.error.defect,
       "the office lost its race with other town traffic, so this payment is not witnessed yet and nothing was recorded — your payment itself is untouched; verify the same transaction again and it is recorded once");
+    const unrecorded = landing?.unrecorded ?? null;
+    const commit = unrecorded ? unrecorded.commit : landing;
 
     // SNAPSHOT 7 (POS-314): the receipt line is the file's last, read from its end.
     const line = lastLedgerLine(join(CLONE, "WHITE_PAGES", "stamp-ledger.md"));
 
-    return { line, pot, usd, from, ref, date, rail, commit };
+    return { line, pot, usd, from, ref, date, rail, commit, ...(unrecorded ? { unrecorded } : {}) };
   }));
 }
 

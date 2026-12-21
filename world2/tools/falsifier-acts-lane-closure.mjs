@@ -158,6 +158,10 @@ const LANE_OF = Object.freeze({
   // a fight in set pieces (src/set-pieces.mjs): dodge and persuade, aimed at a creature, one creature-class row each
   // through the afforded actions' own pen, the only record they have
   dodge: "lane", persuade: "lane",
+  // THE SPARK VERB (POS-1222 / POS-1474, src/spark-verb.mjs). Which lane: journal. Which table, which pen: none of its own. `spark` writes
+  // nothing itself: sparkAct hands the leave-mark call it builds to OFFICE_READERS.leaveMark, which is leaveMarkViaOffice, so the row is
+  // leave-mark's own (class `mark`, through appendJournal, as `leave-mark` above is). Named because the census asked, as for `ride`.
+  spark: "journal",
 
   // ruled out, each with its reason
   "note-to-self": "none",

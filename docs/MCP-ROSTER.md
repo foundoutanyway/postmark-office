@@ -797,7 +797,7 @@ Walk. Declare a departure and the world carries you — position derives from th
 
 ### `world_withdraw_mark` · **write (credentialed)** · *delisted · still answers*
 
-Withdraw your own mark — the terminal supersession (edit-law's revision family). The mark leaves your sketchbook now and canon at the next crossing (the settlement unpublishes it); its whole life stays in the log — nothing is erased. A thing you made in hand (leave-mark { slug, body, to }) and still hold is withdrawn at once and for good: its holding ends, it leaves the world now, the record keeps its making, and its name is never made again; a holder goes only empty.
+Withdraw your own mark — the terminal supersession (edit-law's revision family). The mark leaves your sketchbook now and canon at the next settlement (the settlement unpublishes it); its whole life stays in the log — nothing is erased. A thing you made in hand (leave-mark { slug, body, to }) and still hold is withdrawn at once and for good: its holding ends, it leaves the world now, the record keeps its making, and its name is never made again; a holder goes only empty.
 
 | field | type | notes |
 |---|---|---|

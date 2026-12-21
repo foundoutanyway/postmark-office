@@ -208,7 +208,8 @@ async function pendingBallots(repo, env) {
 }
 
 export async function ballotPassRun(repo, keyPem, date, { env = process.env, verify = townVerifies } = {}) {
-  const out = { processed: 0, receipts: 0, held: [] };
+  // `unrecorded` (POS-1309's B): a stake that LANDED and that the store did not record, said by name, never held or retried
+  const out = { processed: 0, receipts: 0, held: [], unrecorded: [] };
   for (const { fm, ballotId, voter } of await pendingBallots(repo, env)) {
     out.processed++;
     let receiptFile = null;
@@ -236,6 +237,9 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
       try {
         const res = await stakeInStore({ clone: repo, keyPem, env, prepare, commit: { message: () => message },
           payload: { handle: voter, topic: fm.stake_topic, candidate: fm.stake_candidate, n: fm.stake_stamps, via: `mail:${ballotId}`, date } });
+        // POS-1309: the stake LANDED and the store did not record it (ballots-store.mjs § the one window). Never "held,
+        // nothing written": the ledger holds it, so the next crossing skips this letter, and the pass says what happened
+        if (res.unrecorded) return { unrecorded: { ...res.unrecorded } };
         if (res.applied > 0) return { landed: res };
         const done = await land(zeroLines(res));
         return done?.error ? { error: done.error } : { landed: res };
@@ -246,6 +250,7 @@ export async function ballotPassRun(repo, keyPem, date, { env = process.env, ver
         return done?.error ? { error: done.error } : { refused: e.defect };
       }
     });
+    if (r.unrecorded) { out.unrecorded.push({ letter: ballotId, ...r.unrecorded }); continue; }
     if (r.error) { out.held.push({ letter: ballotId, defect: r.error.defect, hint: r.error.hint }); continue; }
     if (receiptFile) out.receipts++;
   }
@@ -333,9 +338,10 @@ export async function planBallotPass(snapshot, keyPem, date, { env = process.env
 
 /**
  * Land `plan` in the shared clone `repo`, item by item, under the caller's lock. Answers `{ landed, receipts, overtaken, held,
- * unrecorded }`. `unrecorded` (#1363 M1): a stake whose push landed and whose store transaction then failed. Its commit is KEPT
- * (it is the town's ledger now, so it is not an error the pen's undo would take back), it is said as stakeInStore says it (do not
- * stake it again; ballots-backfill --check names it), and the items after it land nothing this crossing and are read again.
+ * unrecorded }`. `unrecorded` (#1363 M1; POS-1309's B): a stake whose push landed and whose store transaction then failed,
+ * landPlannedStake's `{ recorded: false, landed: true, commit, unrecorded }`. Its commit is KEPT (it is the town's ledger now, so
+ * it is not an error the pen's undo would take back), it is said as stakeInStore says it (do not stake it again; ballots-backfill
+ * --check names it), it is never landed again, and the items after it land nothing this crossing and are read again.
  */
 export async function landBallotPlan(repo, plan, planDir, { env = process.env } = {}) {
   const out = { landed: 0, receipts: 0, overtaken: [], held: [], unrecorded: [] };
@@ -355,8 +361,10 @@ export async function landBallotPlan(repo, plan, planDir, { env = process.env } 
         if (!planned.startsWith(now)) return { error: { overtaken: true, defect: "the town clone's ledger is not the one this ballot was planned on" } };
         writeFileSync(ledgerOf(repo), planned);
         const done = await landPlannedStake({ clone: repo, plan: { ...item.stake, paths: receipt ? [receipt] : [] }, message: item.message, env });
+        // B FIRST (POS-1309/c; Rivet on POS-1309, 2026-12-10): LANDED and not recorded is landPlannedStake's partial answer, not an
+        // error, so the pen's undo leaves the landed commit where it is, and it is never taken for an ordinary success either
+        if (done.recorded === false && done.landed === true) return { unrecorded: { ...done.unrecorded, commit: done.commit ?? done.unrecorded?.commit ?? null } };
         if (done.moved) return { error: { overtaken: true, defect: "the ballot or the stamp chain moved since the plan (another writer landed first)" } };
-        if (done.error?.landed) return { unrecorded: done.error };
         return done.error ? { error: done.error } : { landed: true };
       }
       const commit = receipt ? await landStamped(repo, [receipt], item.message, { env }) : null;
@@ -424,6 +432,7 @@ async function main() {
     const r = await ballotPassRun(repo, readFileSync(keyPath, "utf8"), date);
     console.log(`ballot-pass: ${r.processed} ballot(s) processed, ${r.receipts} receipt(s) written`);
     for (const h of r.held) console.error(`[ballot-pass] HELD ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — nothing written; the next crossing reads it again`);
+    for (const u of r.unrecorded) console.error(`[ballot-pass] LANDED, NOT RECORDED ${u.letter}: commit ${u.commit ?? "(unknown)"} — ${u.defect}; ${u.hint}`);
   } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
   process.exit(0);
 }

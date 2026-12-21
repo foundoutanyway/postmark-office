@@ -936,6 +936,8 @@ async function requestResidencyOnce(args, key, db, pen, {
         address: `WHITE_PAGES/${handle}/ADDRESS.md`,
         household: { ...landed.household, lane: house.lane },
         commit: landed.commit,
+        // POS-1309: admitted, and the store did not record the key line (stamp-lines.mjs § landedNotRecorded): never repeat it
+        ...(landed.unrecorded ? { unrecorded: landed.unrecorded } : {}),
         verified_github: { login: key.ghLogin, id: key.ghId },
         ...(landed.registry?.rendered === false ? { registry: landed.registry } : {}),
         ...(logged == null ? {} : { logged: { seq: logged, settles_at: "already admitted — this row is the act's record, and the next crossing skips it (the card already stands)" } }),

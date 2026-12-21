@@ -209,6 +209,30 @@ test("the happy path: a witnessed payment lands as a real pot-receipt row", { sk
   assert.equal(verifyStampLedger(town.repo).ok, true, "and the whole ledger still verifies");
 });
 
+// POS-1309 (the FIX of 82c668a5): the receipt LANDED and the office's store did not record it (fund-exec answers its receipt
+// plus `unrecorded`). The door answers the verified payment and its landed receipt, `recorded: false` BESIDE the landed truth
+// and the word never to verify it again: not a payment that failed, and never a refusal to retry. The same hash then still
+// bounces as already recorded: the ledger's ref uniqueness is untouched.
+test("POS-1309 · landed and not recorded: the door answers the payment witnessed, recorded: false beside landed/commit/unrecorded, and never invites a second verify", { skip: SKIP }, async () => {
+  const town = seamTown({ pots: { ec2: { target_usd_per_epoch: 150 } }, gifts: [{ handle: "paz", n: 10 }] });
+  const real = cliRecorder(town);
+  const unrecorded = { code: "landed-unrecorded", commit: null, defect: "the act landed, and the store did not record its lines", hint: "do NOT retry the act" };
+  const record = async (row) => { const out = await real(row); return { ...out, unrecorded: { ...unrecorded, commit: out.commit } }; };
+  const verify = () => verifyUsdcPayment({ txhash: HASH, rpc: chain({ logs: [transferLog({ usd: 100 })] }) });
+  const rec = await call(town, { txhash: HASH, pot: "ec2", handle: "paz" }, { verify, record });
+  assert.equal(rec.verified, true);
+  assert.equal(rec.recorded, false, "the store's record is behind");
+  assert.equal(rec.landed, true, "and the receipt landed");
+  assert.equal(rec.unrecorded.code, "landed-unrecorded");
+  assert.equal(rec.unrecorded.commit, rec.commit);
+  assert.equal(rec.usd_recorded, 100, "the amount the ledger holds");
+  assert.match(rec.recorded_note, /Do not verify this transaction again/);
+  assert.equal(rec.refused, undefined);
+  // the ref is spent: a second verify of the same hash bounces as already recorded, as for any recorded payment
+  const again = await caught(() => call(town, { txhash: HASH, pot: "ec2", handle: "paz" }, { verify, record: real }));
+  assert.match(again.defect, /already recorded/);
+});
+
 test("the same hash twice BOUNCES — one dollar, one mint chance", { skip: SKIP }, async () => {
   // LAW § 10: "Mint-at-entry, never at spend: a dollar mints (or doesn't)
   //           exactly once, when it crosses the seam."

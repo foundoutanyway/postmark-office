@@ -256,7 +256,29 @@ export const NEEDS_PARTS = Object.freeze({
   set_downs_awaiting: (a) => a.set_downs_awaiting?.rows, takes_awaiting: (a) => a.takes_awaiting?.rows,
   unplaced_bounces: (a) => a.unplaced_bounces?.rows, key_asks: (a) => a.key_asks?.rows,
   likeness_question: (a) => a.likeness_question?.rows, stakes_at_risk: (a) => a.stakes_at_risk?.rows, alerts: (a) => a.alerts,
+  // POS-1035's ask to a host (event-sparks.mjs § THE HOST'S INVITATION): a busy house's skeleton must still count and open it
+  recountings_awaiting: (a) => a.recountings_awaiting?.rows,
 });
+
+// ── a recounting row's copies are handed over whole or not at all ────────────
+//
+// A recounting row may carry `as_it_stands`: each spark as it stands, the exact arguments that amend it (event-sparks.mjs §
+// draftAsItStands). A copy is only useful whole — one with a cut recounting or a short `present` list, sent back, would write the
+// cut into the spark — so a row too big for a page never reaches cutToCap with its copies in it. It keeps the copies that fit, in
+// order, and names the rest: how many, and where the whole row is (the canonical REST read, as every cut field here names it).
+export const COPIES_BUDGET_BYTES = PAGE_BYTES - 1000;
+
+/** One recounting row, its copies kept only while the row fits the budget; the rest counted and pointed to, never cut. */
+export function copiesThatFit(row, index, slug, { budget = COPIES_BUDGET_BYTES } = {}) {
+  const copies = Array.isArray(row?.as_it_stands) ? row.as_it_stands : null;
+  if (!copies || textBytes(row) <= budget) return row;
+  const { as_it_stands: _all, ...bare } = row;
+  const whole = restOpening({ read: "needs-you", ...(slug ? { household: slug } : {}) }, `recountings_awaiting.rows[${index}].as_it_stands`);
+  const rest = (n) => ({ as_it_stands_rest: { count: n, whole } });
+  let kept = 0;
+  while (kept < copies.length && textBytes({ ...bare, as_it_stands: copies.slice(0, kept + 1), ...rest(copies.length - kept - 1) }) <= budget) kept += 1;
+  return { ...bare, ...(kept ? { as_it_stands: copies.slice(0, kept) } : {}), ...rest(copies.length - kept) };
+}
 
 /**
  * `household { read: "needs-you" }` as pages. The answer is `needsYou`'s own.
@@ -279,7 +301,7 @@ export function pageNeeds(answer, args = {}) {
     ...(part === "stakes_at_risk" ? { next_settlement: was?.next_settlement ?? null } : {}),
     ...(part === "alerts" && answer.alerts_unread?.length ? { alerts_unread: answer.alerts_unread } : {}),
   };
-  const list = rows ?? [];
+  const list = part === "recountings_awaiting" ? (rows ?? []).map((r, i) => copiesThatFit(r, i, answer.household)) : (rows ?? []);
   const start = startOf(args.cursor);
   const { answer: out } = fitRows(list, start, (page, next) => ({
     read: "needs-you", household: answer.household, part, total: list.length, shown: page.length, offset: start,

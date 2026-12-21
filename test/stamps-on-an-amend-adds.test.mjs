@@ -51,7 +51,7 @@ test("an amend with no stamps is unchanged: the escrow it found is the escrow it
   const v = putForwardVerdict({ staking: false, amending: true, escrowBehind: 3, groundMin: COMMONS });
   assert.equal(v.staked, 0);
   assert.equal(v.escrow_after, 3);
-  assert.equal(amendmentPublishNote(v), "✦3 already stand in escrow behind it — the amendment publishes at the next crossing.");
+  assert.equal(amendmentPublishNote(v), "✦3 already stand in escrow behind it — the amendment publishes at the next settlement.");
   const own = putForwardVerdict({ staking: true, stamps: 0, amending: true, escrowBehind: 0, groundMin: OWN_GROUND });
   assert.match(amendmentPublishNote(own), /own household's ground/, "stamps: 0 on own ground stakes nothing and says so as before");
 });

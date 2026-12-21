@@ -1,0 +1,24 @@
+# settlement-shadow-uat.timer: THE BEELINK. When the open-window shadow runs (POS-1462). NOT INSTALLED BY SHIPPING;
+# installed and enabled only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4).
+#
+# The crossings are at 06:00 and 18:00 UTC (postmark-world2-clearing.timer). The capture is taken late in each window
+# (Wright's condition 2) and the run starts once the receiver has delivered it, so its verdict lands before the
+# crossing it rehearses. THESE MARKS ARE A PROVISIONAL CANDIDATE, NOT A MEASURED SCHEDULE: capture at 03:00 and 15:00
+# UTC, run at 03:20 and 15:20. Nothing has measured them; the fixtures prove behaviour, not timing. The pilot sizes the
+# lead from measured export, transfer, restore and full rehearsal cost, with margin (box packet § 5), and the final
+# schedule is Darko's box go. Whichever marks are chosen, the verdict says truthfully how much of the window the copy did
+# not see (`unseen`).
+#
+# Persistent=false: a run missed while the box was down is not made up late. A late run would rehearse a window that is
+# already crossing, and the receiver's freshness check would only say so afterwards.
+[Unit]
+Description=Settlement shadow on the Beelink at 03:20 and 15:20 UTC, ahead of the 06:00 and 18:00 crossings (POS-1462)
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+OnCalendar=*-*-* 15:20:00 UTC
+Persistent=false
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

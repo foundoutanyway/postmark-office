@@ -1,0 +1,84 @@
+# settlement-shadow-uat.service: THE BEELINK (town-rig). The open window rehearsed on a disposable copy, and one
+# verdict out (POS-1462, POS-1446). NOT INSTALLED BY SHIPPING: a release carries this file and nothing enables it. It is
+# installed only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4), and never on prod: it will not start on
+# a box without the UAT marker.
+#
+# What it does (tools/settlement-shadow.mjs run, src/settlement-shadow/runner.mjs): removes every store setting from its
+# own environment; starts a PostgreSQL of its own with no TCP listener and its socket in this unit's 0700 runtime
+# directory; restores the newest delivered capture into a `shadow_<24 hex>` database; applies the shadow's data policy
+# (CORE-165's scrub, decided by name: src/settlement-shadow/policy.mjs); clears the copy's sole open window for real with
+# the unchanged clearing job, and feeds its docket and sealed snapshot through the fold, the local write-down, the
+# sweep, the harm gate and the World's suite; drops the database and the cluster; writes one verdict to the outbox; and
+# removes its work. Every capture in the inbox is removed the moment the restore succeeds, before any town or World
+# program runs, and again when the run ends. Nothing is pushed, signed or published.
+#
+# WHAT A HARD STOP LEAVES (Rivet's lead review M2): the run's own cleanup is JavaScript `finally`, which a SIGKILL, an
+# OOM kill or the timeout does not run. So the unit cleans for itself: ExecStopPost runs after every stop, those
+# included, once systemd has killed the whole cgroup (KillMode=control-group, the default, written out below), and
+# removes the work and every capture; ExecStartPre removes the work a power loss left before the next run starts. What
+# survives a hard stop is bounded by that next start of the unit (box packet § 2.3).
+#
+# CONTAINMENT (the same review, L1): the batch, World-repository code included, cannot reach the host's loopback or
+# another PostgreSQL's socket. PrivateNetwork gives it a network namespace of its own with only its own loopback, where
+# the World's suite may still bind a local port; Testing's site and PostgreSQL on the host's 127.0.0.1 are not in it.
+# The standard PostgreSQL socket directories are made inaccessible, and /tmp is private; the box packet § 4.2 names the
+# check that lists every PostgreSQL socket on the Beelink, so any other directory is added here before the go.
+#
+# THE BATCH (Rivet's plan § 5; Wright's fit): one core, 4 GiB, no swap, INSIDE uat.slice (the shared UAT cap, CORE-165),
+# PostgreSQL and every child included, because the cluster is started from inside this unit and so lives in its cgroup.
+# The runner measures the batch from this unit's own cgroup (runner.mjs § unitMeter); a budget that runs out makes the
+# verdict incomplete, never a shorter list of checks.
+[Unit]
+Description=Settlement shadow on the Beelink: the open window cleared on a disposable copy, one verdict out (POS-1462)
+ConditionPathExists=/etc/postmark-uat/marker
+
+[Service]
+Type=oneshot
+User=postmark-shadow
+Group=postmark-shadow
+Slice=uat.slice
+CPUQuota=100%
+MemoryMax=4G
+MemorySwapMax=0
+TasksMax=512
+# No credential file: the run holds none. Its store is its own cluster, reached through this directory alone.
+RuntimeDirectory=settlement-shadow
+RuntimeDirectoryMode=0700
+StateDirectory=settlement-shadow
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/settlement-shadow
+# No network at all: a namespace of its own, whose only interface is its own loopback (the host's is not reachable).
+# AF_NETLINK stays for Node's own interface listing, which sees only this namespace.
+PrivateNetwork=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# No other PostgreSQL's socket: the standard directories ("-": absent is fine). Add any other the § 4.2 check lists.
+InaccessiblePaths=-/run/postgresql -/var/run/postgresql
+KillMode=control-group
+WorkingDirectory=/srv/postmark-shadow/office
+ExecStartPre=/usr/bin/node /srv/postmark-shadow/office/tools/settlement-shadow.mjs cleanup \
+  --work /var/lib/settlement-shadow/work \
+  --sock /run/settlement-shadow \
+  --pg-bin /usr/lib/postgresql/16/bin
+ExecStopPost=/usr/bin/node /srv/postmark-shadow/office/tools/settlement-shadow.mjs cleanup \
+  --work /var/lib/settlement-shadow/work \
+  --sock /run/settlement-shadow \
+  --pg-bin /usr/lib/postgresql/16/bin \
+  --inbox /var/lib/settlement-shadow/inbox
+ExecStart=/usr/bin/node /srv/postmark-shadow/office/tools/settlement-shadow.mjs run \
+  --inbox /var/lib/settlement-shadow/inbox \
+  --out /var/lib/settlement-shadow/outbox \
+  --work /var/lib/settlement-shadow/work \
+  --sock /run/settlement-shadow \
+  --pg-bin /usr/lib/postgresql/16/bin \
+  --town /srv/postmark-shadow/town-clone \
+  --world /srv/postmark-shadow/world-clone
+# The runner's own wall budget is 3 h (runner.mjs § DEFAULT_BUDGET); this is the unit's backstop beyond it.
+TimeoutStartSec=3h 15min
+Nice=10

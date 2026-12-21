@@ -843,7 +843,8 @@ test("send_letter FOLDS UNDER household — your pen lives where your standing d
   // 64 → 66: read_feed, read_pair (POS-1027, 2026-11-13) — town { read: "feed" | "pair" }, born
   // delisted behind the town apex. 66 → 67: discover_town (POS-497, 2026-11-03, merged onto the train) — town { read: "discover" }, born
   // delisted behind the town apex. The counts moved in the same commits.
-  assert.equal(names.length, 67, "no tool was added or removed beyond the paid ledger; the flag-off listing is untouched");
+  // 67 → 68: world_spark (POS-1222/POS-1474) — world { do: "spark" }, a spark in one call (a leave-mark underneath), born delisted behind the world apex.
+  assert.equal(names.length, 68, "no tool was added or removed beyond the paid ledger and the spark verb's world_spark; the flag-off listing is otherwise untouched");
 
   assert.ok(HOUSEHOLD_DISPATCHABLE.includes("send"), "household do: \"send\" is the letter's apex verb");
   assert.equal(householdDispatchToolFor("send"), "send_letter",

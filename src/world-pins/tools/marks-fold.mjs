@@ -1809,6 +1809,13 @@ export function fold({ marks, terrain, stakes, prev = null, tick = 0, dials = DI
       // them, the way `loot` is: undefined on every mark that wrote none, so a world with no such
       // thing serializes exactly as before.
       holder: mk.holder, capacity: mk.capacity, open: mk.open, portable: mk.portable,
+      // AND WHAT IT TAKES IN, WHETHER IT KEEPS IT, AND WHETHER ITS REFUSAL SAYS SO (POS-1558): `accepts`, `keeps`
+      // and `accepts_shown` are sovereign on thing beside the four above (LOGOS/classes.md, WLD-5 B and WLD-25/l),
+      // and the office's give and take doors read them off this fold the same way (holding-law § holdingOf). Dropped
+      // here, every holder that declared them published as the defaults: anything goes in, anything comes out, and
+      // a refusal lists what it takes. Carried as the record says them, an `accepts` list and an explicit false
+      // included; undefined on every mark that wrote none, so a world without them serializes exactly as before.
+      accepts: mk.accepts, keeps: mk.keeps, accepts_shown: mk.accepts_shown,
       // A SPARK'S OWN PARTS (WLD-173; CORE-70 calls 5, 9, 22, 23): the recounting, its time, its rooms,
       // its circle and the circle's path (the spine its tree is read from), its event, picture, image
       // prompt, acts, who was there, and the maker's own optional link. Carried as the record says them,

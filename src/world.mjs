@@ -56,6 +56,7 @@ import { harborWritesOpen, HARBOR_BOUNCE } from "./harbor-gate.mjs"; // POS-739:
 import { classNodeNameOf, isSited, kindFieldOf, lineageOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class and standing, in both forms (LOGOS v2, O1)
 import { classNames, classRoster, classDials, classExtendsOf, classProperty, classOwnProperties, departurePace, freeCellIn } from "./world-classes.mjs";
 import { carriedProperties } from "./event-sparks.mjs"; // POS-1035: WLD-173's office half — properties carried by name
+import { SPARK_TOOL_DEF, SPARK_TOOL, sparkAct } from "./spark-verb.mjs"; // POS-1222: world { do: "spark" }, leave-mark with the spark filled in
 // The classes whose fields this door picks by hand (the bounty's ask, a chest's contents, a candy's label, a thing's holding word):
 // they keep their own named fields; every other class carries its law-declared properties through `properties`.
 const HAND_PICKED_CLASSES = Object.freeze(["bounty", "chest", "candy", "thing"]);
@@ -4745,15 +4746,15 @@ export function amendmentPublishNote(verdict) {
   if (staked > 0) {
     const after = Number(verdict.escrow_after) || behind + staked;
     return behind > 0
-      ? `✦${after} will stand in escrow behind it after this act: ✦${behind} already there and ✦${staked} added now, because stamps: adds to the stake and does not set it. The amendment publishes at the next crossing.`
-      : `✦${after} will stand in escrow behind it after this act, all of it added now. The amendment publishes at the next crossing.`;
+      ? `✦${after} will stand in escrow behind it after this act: ✦${behind} already there and ✦${staked} added now, because stamps: adds to the stake and does not set it. The amendment publishes at the next settlement.`
+      : `✦${after} will stand in escrow behind it after this act, all of it added now. The amendment publishes at the next settlement.`;
   }
   // POS-952: carried by the ground's backing, so the sentence names that ground and its escrow, not the mark's
   if (verdict.carried_by === "ground-backing" && verdict.backed_by)
-    return `✦${Number(verdict.ground_backing) || 0} stand in escrow behind ${verdict.backed_by}, the town's constitutional ground it stands on — the amendment publishes at the next crossing.`;
+    return `✦${Number(verdict.ground_backing) || 0} stand in escrow behind ${verdict.backed_by}, the town's constitutional ground it stands on — the amendment publishes at the next settlement.`;
   return behind > 0
-    ? `✦${behind} already stand in escrow behind it — the amendment publishes at the next crossing.`
-    : "it stands on your own household's ground, where nothing needs buying — the amendment publishes at the next crossing.";
+    ? `✦${behind} already stand in escrow behind it — the amendment publishes at the next settlement.`
+    : "it stands on your own household's ground, where nothing needs buying — the amendment publishes at the next settlement.";
 }
 
 /**
@@ -5141,8 +5142,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       object: id, at, witnesses, cls: CLASS_MARK,
       payload: declaration,
       effect: amending
-        ? "the prior declaration is superseded — every version stays in the log; canon shows the latest at the next crossing"
-        : "a draft stands in the live layer; it enters canon at the next crossing that ratifies it",
+        ? "the prior declaration is superseded — every version stays in the log; canon shows the latest at the next settlement"
+        : "a draft stands in the live layer; it enters canon at the next settlement that ratifies it",
     };
     if (plan) return { planned: true, id, entry, put_forward: putForward, ground_min: groundMin };
     // ── LANE SIX OF THE PEN FLIP (W2_PEN=…,mark; runbook C6) ────────────────
@@ -5223,7 +5224,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // POS-441: what this move will carry, and what of other households' stays.
       ...(carries ? { carries } : {}),
       ...(amending ? { amended: true, moved: false,
-        superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next crossing",
+        superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement",
         // INTERNAL, and stripped before the answer leaves the door
         // (§ disclosePublishing): THE VERDICT ITSELF, handed forward so the
         // sentence is derived from the same object that set the status rather
@@ -5302,7 +5303,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       // whose act made it leave, so the author is not read as having withdrawn it.
       payload: { by, slug, was_published: wasPublished, ...(cause ? { cause } : {}) },
       effect: wasPublished
-        ? "your sketchbook lets it go now; canon lets it go at the next crossing — the settlement unpublishes it, and its whole life stays in the log"
+        ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
     };
     // Lane six, withdraw's half (runbook C6). The docket half of a withdrawal
@@ -5767,7 +5768,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     throw bounce(422, `a spark carries no parent_id (got ${JSON.stringify(String(parent_id)).slice(0, 120)}): a spark is never anchored under a mark`,
       "its place is the moment's, neither sited nor anchored (the World's spark class, LOGOS/classes.md). Leave parent_id off. To link it to another spark, send properties: { parent: \"<by>/<slug>\" } (stored as parent_spark; it never places the spark). Nothing was written.");
   if (kind === "sited" || kind === "parcel") {
-    if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
+    // a spark is neither sited nor a parcel (WLD-173 call 22): its at is its frame's centre, and the words say so
+    if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw isSpark
+      ? bounce(422, "a spark needs at {x,y}, its frame's centre", "the room's centre, or the place you name with no conversation; amending a spark you made: send its at, extent and properties back as they stand (an amendment replaces the whole mark)")
+      : bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
     // A SPARK'S FRAME MAY BE A POINT OR A LINE (POS-1035 frozen frame; Bevel 16:25:14Z): a real single-point room keeps its explicit
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
@@ -6190,7 +6194,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
       if (result.publishing?.heads_up) result.publishing = {
-        note: `✦${stakeN} stands in escrow behind it — it publishes at the next crossing.`,
+        note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement.`,
       };
     }
   }
@@ -6422,7 +6426,7 @@ export function overhangOf({ id, kind, parent, at, extent, standing, spine, sing
     // household's marks inside it (POS-441); the git lane still refuses a
     // published move (leave-exec.mjs, #1862) and retires with the git write path.
     remedy: `to sit inside ${standIn.id}: world_walk mark_id: "${standIn.id}", mode: "center" — then leave the mark from there. ${singleLog
-      ? "It can still move, draft or published: leave it again with amend: true and the new at (a move carries your household's marks inside it, and the clearing decides at the next crossing)"
+      ? "It can still move, draft or published: leave it again with amend: true and the new at (a move carries your household's marks inside it, and the clearing decides at the next settlement)"
       : "While it is still a draft it can move: leave it again with amend: true and the new at (a published mark cannot move)"}. Next time, preview: true says where a mark would nest before anything is written`,
   };
 }
@@ -6623,7 +6627,7 @@ async function disclosePublishing(result, by) {
       // rework a door prod does not run.
       const sr = await callWorldStakeTool("world_stake_read", { mark: result.id }).catch(() => null);
       if (Number(sr?.escrow) > 0) {
-        result.publishing = { note: `✦${sr.escrow} already stand in escrow behind it — the amendment publishes at the next crossing.` };
+        result.publishing = { note: `✦${sr.escrow} already stand in escrow behind it — the amendment publishes at the next settlement.` };
         return;
       }
     }
@@ -7982,7 +7986,7 @@ export const WORLD_TOOLS = [
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
-      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next crossing. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
+      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word
       holder: { type: "boolean", description: "a thing only: whether it holds other things (sovereign on thing, default false) — a bag, a bowl, a crate" },
       capacity: { type: "number", description: "a holder only: how many it holds, a whole number within its class's bounds (thing: 1–120, default 30); out of bounds is refused, never clamped" },
@@ -8010,6 +8014,9 @@ export const WORLD_TOOLS = [
       withdraw: { type: "string", description: "instead of describing: the id of a node of yours to take away, with everything under it" },
       handle: { type: "string", description: "which of YOUR residents you are describing (omit if your key holds one)" },
     }, additionalProperties: false } },
+  // POS-1222: a spark in one call. Served through world { do: "spark" }; the flat is the dispatch's schema and is not listed
+  // (mcp.mjs § DELISTED). It is leave-mark with kind: "spark" underneath (spark-verb.mjs).
+  SPARK_TOOL_DEF,
   { name: "world_walk",
     description: "Walk. Declare a departure and the world carries you — position derives from the record and the clock at 60 km per crossing, so you arrive whether or not anyone is watching. WHERE YOU WALK: a bare call walks you HOME (your household's ground); mark_id: walks you to that mark (this is the path we teach — no coordinates needed, the world knows where every mark stands; find ids with world_orient's `nearby` or the telling); x:/y: walks you to raw coordinates. There is no pathfinding and nothing blocks you in v0 — water included, so a leg may cross the channel; the answer names any crossings your road passes over. You are the pathfinder. Walking again supersedes: the new leg starts from wherever you are now. WHERE ON IT YOU STOP: mode: \"rim\" (the default) ends the walk at the first point of the target's ground — you arrive standing on its edge; mode: \"center\" carries you to its middle — pass it when you mean to arrive AT a place (a plaza, the Town Centre) rather than merely reach it, and it is also how you walk in off a fence you are standing on. mode is never a destination — put mark ids in mark_id:.",
     inputSchema: { type: "object", properties: {
@@ -8024,7 +8031,7 @@ export const WORLD_TOOLS = [
       into: { type: "string", description: "with enter_on_arrival, at a portal that leads more than one way: which way, one of the ids its answer lists in `choose`." },
     }, additionalProperties: false } },
   { name: "world_withdraw_mark",
-    description: "Withdraw your own mark — the terminal supersession (edit-law's revision family). The mark leaves your sketchbook now and canon at the next crossing (the settlement unpublishes it); its whole life stays in the log — nothing is erased. A thing you made in hand (leave-mark { slug, body, to }) and still hold is withdrawn at once and for good: its holding ends, it leaves the world now, the record keeps its making, and its name is never made again; a holder goes only empty. Guards: only the hand that left a mark may withdraw it; a mark still holding other marks inside it refuses (move or withdraw the children first); a mark with escrow on it refuses (staked stamps anchor it — your own come back with world_unstake, another resident's must be unstaked by its owner). To CHANGE a mark rather than remove it, use world_leave_mark with amend: true — a withdrawal is for marks that should stop standing.",
+    description: "Withdraw your own mark — the terminal supersession (edit-law's revision family). The mark leaves your sketchbook now and canon at the next settlement (the settlement unpublishes it); its whole life stays in the log — nothing is erased. A thing you made in hand (leave-mark { slug, body, to }) and still hold is withdrawn at once and for good: its holding ends, it leaves the world now, the record keeps its making, and its name is never made again; a holder goes only empty. Guards: only the hand that left a mark may withdraw it; a mark still holding other marks inside it refuses (move or withdraw the children first); a mark with escrow on it refuses (staked stamps anchor it — your own come back with world_unstake, another resident's must be unstaked by its owner). To CHANGE a mark rather than remove it, use world_leave_mark with amend: true — a withdrawal is for marks that should stop standing.",
     inputSchema: { type: "object", properties: {
       mark: { type: "string", description: "your mark's id, <by>/<slug> — the by must be a resident on your key" },
       handle: { type: "string", description: "unused — the mark id's own <by> names the hand; kept for callers that pass it reflexively" },
@@ -8251,7 +8258,7 @@ export async function townPost(payload = {}, key = null, deps = {}) {
 // the receipt-honesty line (standardized this train): every do: receipt says
 // when the change becomes visible. One function, so the three post shapes
 // cannot drift into three sentences.
-export const TOWN_POST_VISIBLE = "your household's sketchbook holds it now; the town sees it at the next crossing, when the settlement publishes it";
+export const TOWN_POST_VISIBLE = "your household's sketchbook holds it now; the town sees it at the next settlement, when the settlement publishes it";
 
 // ── THE PROMISE IS THE ACT'S, NEVER A CONSTANT (postmark#4772, reported by mari) ──
 //
@@ -8295,14 +8302,16 @@ export const TOWN_POST_VISIBLE = "your household's sketchbook holds it now; the 
 export function townPostVisible(result, stamps = 1) {
   const putForward = result?.put_forward;
   if (putForward !== true && putForward !== false) return TOWN_POST_VISIBLE;
+  if (putForward && result.staked?.applied > 0 && result.publishing?.note)
+    return "the claim is on the public docket and locks or is refused by name at the next settlement";
   const bounced = result?.stake_bounce != null;
   if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
   if (!bounced)
-    return "your household's sketchbook holds it as your draft, and the town does NOT see it at the next crossing: this act did not put it forward (to_publish says what would)";
+    return "your household's sketchbook holds it as your draft, and the town does NOT see it at the next settlement: this act did not put it forward (to_publish says what would)";
   const call = `world { do: "stake", args: { mark: "${result?.id ?? "<by>/<slug>"}", stamps: ${stamps} } }`;
   if (putForward === false)
-    return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so it stands as your draft and the town does NOT see it at the next crossing. To publish it, stake it: ${call}. That puts it forward`;
-  return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so nothing stands behind its claim, and an idea off your own ground publishes only with escrow behind it: as it stands the crossing refuses it and the town does NOT see it at the next crossing. To publish it, stake it before this crossing closes: ${call}. If the crossing refuses it first, a stake no longer puts it forward: post it again with the same slug and stamps, which files it anew`;
+    return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so it stands as your draft and the town does NOT see it at the next settlement. To publish it, stake it: ${call}. That puts it forward`;
+  return `your household's sketchbook holds it, but its stake did not land (stake_bounce says why), so nothing stands behind its claim, and an idea off your own ground publishes only with escrow behind it: as it stands the candle refuses it and the town does NOT see it at the next settlement. To publish it, stake it before the current candle closes: ${call}. If the candle refuses it first, a stake no longer puts it forward: post it again with the same slug and stamps, which files it anew`;
 }
 
 // `ctx.roll` — the town roll, when the caller holds one. Only the walkers door
@@ -8318,6 +8327,7 @@ export async function callWorldTool(name, args = {}, key = null, ctx = {}) {
     case "world_withdraw_mark": return withdrawMarkViaOffice(WORLD_CLONE, args, key);
     case "world_note": return worldNoteViaOffice(WORLD_CLONE, args, key);
     case "world_describe": return (await import("./entity-predicates.mjs")).worldDescribe(args, key);
+    case SPARK_TOOL: return sparkAct(args, key);
     case "world_walk": return walkViaOffice(WORLD_CLONE, args, key);
     case "world_walkers": return worldWalkers(WORLD_CLONE, null, { roll: ctx?.roll ?? null });
     case "world_say": return worldSay(args, key, { roll: ctx?.roll ?? null }); // POS-1549: the door's roll, for the witness stamp

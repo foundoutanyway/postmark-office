@@ -593,7 +593,8 @@ test("MCP tools/list, apex OFF: the full flat list — the slim's delist is apex
   // 64 -> 66 (POS-1027, 2026-11-13): read_feed and read_pair — town { read: "feed" | "pair" }.
   // 66 -> 67 (POS-497, 2026-11-03, merged onto the train): discover_town — town { read: "discover" }, discovery's first slice.
   // Both born delisted behind the town apex. The counts moved in the same commits.
-  assert.equal(names.length, 67);
+  // 67 -> 68 (POS-1222/POS-1474): world_spark — world { do: "spark" }, a spark in one call (a leave-mark underneath), born delisted behind the world apex.
+  assert.equal(names.length, 68);
   assert.ok(names.includes("discover_town"), "the discovery read has a flat definition, delisted only while the apex serves it");
   assert.ok(names.includes("world_describe"), "the describe act has a flat definition, delisted only while the apex serves it");
   assert.ok(names.includes("read_docs"), "the docs read has a flat definition, delisted only while the apex serves it");

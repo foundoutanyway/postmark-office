@@ -40,7 +40,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { importTownTool, pinnedToolsDir } from "../../src/town-tool.mjs"; // POS-994: the town modules are the office pinned copies, checked against the clone
 
 import { mintInputsVia, keyBaseOf, sealedDatesOf, deliveriesOf } from "../../src/mint-inputs.mjs";
-import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia, lockStampLinesVia, insertStampRowsVia, stampKeyPlanFor } from "../../src/stamp-lines.mjs";
+import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia, lockStampLinesVia, insertStampRowsVia, landedNotRecorded, UNRECORDED_EXIT, stampKeyPlanFor } from "../../src/stamp-lines.mjs";
 import { LOST_RACE, penCommit } from "../../src/write.mjs";
 import { uatHandoff, withHandoff } from "../../src/stamp-trust.mjs"; // POS-1214: UAT's trust, one policy for every verifier
 
@@ -183,6 +183,8 @@ export async function mintFromStore(clone, { keyPem, message = "mint: crossing p
       const fresh = stampRowsPast(clone, { ...head, seq: entries.length }, { engine: eng, env, keyPlan });
       if (fresh.length !== d.lines.length) throw new Error(`signed ${d.lines.length} line(s) and the export holds ${fresh.length} past the store; nothing committed`);
       let out;
+      const landed = { commit: undefined };
+      const summary = `stamp-ledger: appended ${d.lines.length} line(s) — ${d.mints} mint(s), ${d.moved} transfer(s), ${d.voided} void(s) (${d.recorded} already recorded), decided from the store${racedNote(raced)}`;
       try {
         out = await officeWrite(async (client) => {
           await lockStampLinesVia(client);
@@ -193,16 +195,16 @@ export async function mintFromStore(clone, { keyPem, message = "mint: crossing p
           // A lost push race throws LOST_RACE out of the transaction: the rows
           // roll back with the unmade commit, and the pass decides again.
           const commit = penCommit(clone, [ledger], message, { rebase: false });
-          return {
-            appended: d.lines.length, commit, raced,
-            summary: `stamp-ledger: appended ${d.lines.length} line(s) — ${d.mints} mint(s), ${d.moved} transfer(s), ${d.voided} void(s) (${d.recorded} already recorded), decided from the store${racedNote(raced)}`,
-          };
+          landed.commit = commit;
+          return { appended: d.lines.length, commit, raced, summary };
         }, { env });
       } catch (e) {
-        if (e?.pen !== LOST_RACE) throw e;
-        raced++;
-        arrive();
-        continue;
+        if (e?.pen === LOST_RACE) { raced++; arrive(); continue; }
+        if (landed.commit === undefined) throw e;
+        // POS-1309: git landed and the store's COMMIT failed: the mints are the town's, the store is behind its export until the
+        // next stamped write or --sync records them, and nothing is minted again. Answered as landed, never as a failed mint.
+        landedNotRecorded(landed.commit, e);
+        return { appended: d.lines.length, commit: landed.commit, raced, unrecorded: true, summary: `${summary}; the store did NOT record them (the next stamped write or --sync does)` };
       }
       if (out !== MOVED) return out;
       putBack();
@@ -238,12 +240,10 @@ const stale = (message) => Object.assign(new Error(message), { stale: true });
 export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null } = {}) {
   const eng = engine ?? await engineOf(clone);
   const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
-  const verifyLedger = verify ?? await (async () => {
-    const { verifyStampLedger } = await importTownTool(clone, "stamp-verify.mjs");
-    const pubkeyPem = readFileSync(join(pinnedToolsDir(clone, ["stamp-verify.mjs"]), "stamp-pubkey.pem"), "utf8");
-    return (repo, opts = {}) => verifyStampLedger(repo, { ...opts, pubkeyPem });
-  })();
-  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng }), { env });
+  // POS-1546: the same verifier and key plan mintFromStore uses, from the caller's env (UAT's handoff; null in production)
+  const verifyLedger = verify ?? await pinnedVerifier(clone, { env });
+  const keyPlan = await stampKeyPlanFor(clone, env);
+  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng, env, keyPlan }), { env });
   const { inputs, entries } = await officeRead(async (client) =>
     ({ inputs: await mintInputsVia(client), entries: await stampLinesVia(client) }), { env });
   if (!inputs.rooms.size) throw new Error("town_rooms is empty: the store has no key base yet (apply 067 and run the town-index ingest)");
@@ -251,14 +251,17 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
   if (!entries.length) throw new Error("stamp_lines is empty: record the chain first (stamp-lines.mjs --sync)");
   const d = owedFromStore(eng, { entries, ...inputs });
   if (d.problems.length) throw new Error(`the recorded ledger diverges from the derivation; nothing appended\n${d.problems[0]}`);
-  if (!d.lines.length) return { appended: 0, summary: "stamp-ledger: up to date — nothing to mint" };
+  const last = entries.at(-1);
+  const head = { seq: entries.length, canonical: last.canonical, sig: last.sig, seal: last.seal };
+  // POS-1309: a plan that owes no mint still names the head it decided against, so the keep tick lands the tick's OWN lines (the
+  // welcome, invite and bug-stage passes') through the store too (landPlannedMint with no signatures of its own), never by a raw
+  // commit and a --sync after the push.
+  if (!d.lines.length) return { appended: 0, head, sigs: [], summary: "stamp-ledger: up to date — nothing to mint" };
   eng.appendSigned(clone, d.lines, keyPem);
   // ONLY A GREEN VERIFY COMMITS (the ferry's POS-295 rule): the town's verifier over the snapshot's export, before anything lands
   const v = await verifyLedger(clone);
   if (!v.ok) throw new Error(`stamp-verify is red over the appended ledger; nothing committed\n${v.problems[0]}`);
-  const last = entries.at(-1);
-  const head = { seq: entries.length, canonical: last.canonical, sig: last.sig, seal: last.seal };
-  const fresh = stampRowsPast(clone, head, { engine: eng });
+  const fresh = stampRowsPast(clone, head, { engine: eng, env, keyPlan });
   if (fresh.length !== d.lines.length) throw new Error(`signed ${d.lines.length} line(s) and the export holds ${fresh.length} past the store; nothing committed`);
   return {
     appended: d.lines.length, head, sigs: fresh.map((r) => r[2]),
@@ -275,10 +278,16 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
   const eng = engine ?? await engineOf(clone);
   const { officeWrite } = await import("../../src/world2-pen.mjs");
   const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
-  const fresh = stampRowsPast(clone, plan.head, { engine: eng });
+  if (!plan?.head || !Array.isArray(plan.sigs))
+    throw new Error("the plan names no store head (a plan written before POS-1309): nothing landed; the next tick plans again");
+  // POS-1546: UAT's key plan from the caller's env, as mintFromStore and prepareMint load it (null in production)
+  const keyPlan = await stampKeyPlanFor(clone, env);
+  const fresh = stampRowsPast(clone, plan.head, { engine: eng, env, keyPlan });
   if (fresh.length < plan.sigs.length || plan.sigs.some((sig, i) => fresh[i][2] !== sig))
     throw new Error("the shared clone's export does not hold the lines the plan signed, past the plan's head; nothing landed");
+  if (!fresh.length) return { appended: 0, recorded: 0, commit: null, summary: "stamp-ledger: nothing past the plan's head to land" };
   let out;
+  const landed = { commit: undefined };
   try {
     out = await officeWrite(async (client) => {
       await lockStampLinesVia(client);
@@ -286,11 +295,17 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
       if (!now || now.seq !== plan.head.seq || now.sig !== plan.head.sig) return MOVED;
       await insertStampRowsVia(client, fresh);
       await client.query("SELECT set_config('idle_in_transaction_session_timeout', $1, true)", [String(landTxMs(env))]);
-      return { commit: penCommit(clone, [ledger], message, { rebase: false }) };
+      landed.commit = penCommit(clone, [ledger], message, { rebase: false });
+      return { commit: landed.commit };
     }, { env });
   } catch (e) {
-    if (e?.pen !== LOST_RACE) throw e;
-    throw stale("the plan's push lost a race (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head");
+    if (e?.pen === LOST_RACE) throw stale("the plan's push lost a race (another writer landed on the town's main first); its commit is unmade and nothing is decided again in this tick: the next tick decides from the new head");
+    if (landed.commit === undefined) throw e;
+    // POS-1309: git landed and the store's COMMIT failed. The lines are the town's now; the next tick's prepare records them
+    // (syncStampLinesVia, first), and nothing is minted twice. Said as LANDED, never as a failed mint.
+    landedNotRecorded(landed.commit, e);
+    return { appended: plan.sigs.length, recorded: 0, commit: landed.commit, unrecorded: true,
+      summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) and ${fresh.length - plan.sigs.length} of the tick's own; the store did NOT record them (the next tick's prepare does)` };
   }
   if (out === MOVED) throw stale("the stamp chain's head moved since the plan was decided (another writer appended); nothing landed: the next tick decides from the new head");
   return { appended: plan.sigs.length, recorded: fresh.length, commit: out.commit, summary: `stamp-ledger: landed ${plan.sigs.length} planned line(s) (${fresh.length} recorded with the tick's own), decided from the store` };
@@ -298,13 +313,18 @@ export async function landPlannedMint(clone, plan, { message = "mint: tick catch
 
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 
+// POS-1309: UNRECORDED_EXIT (5, stamp-lines.mjs) is a pass that LANDED and that the store did NOT record (§ landedNotRecorded):
+// the keep tick reads it as landed-unrecorded and runs the recovery sync; the ferry's chain stops at its mint stage, as it did
+// on this window before.
+
 function arg(name, fallback = null) { const i = process.argv.indexOf(`--${name}`); return i === -1 ? fallback : process.argv[i + 1]; }
 
 async function main() {
   const clone = resolve(arg("clone", process.env.TOWN_CLONE ?? process.cwd()));
   // POS-1166: the keep tick's two halves. --prepare <plan> on a snapshot (no lock): exit 0 with the plan written (or nothing owed),
   // 1 refused. --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
-  // lost its race), nothing landed; 1 refused, nothing landed.
+  // lost its race), nothing landed; 1 refused, nothing landed; 5 LANDED and NOT recorded by the store (UNRECORDED_EXIT, POS-1309).
+  // --append (the ferry): 0 landed, 1 refused, 5 landed and not recorded.
   const prepare = arg("prepare"), land = arg("land");
   if (prepare || land) {
     if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 1; }
@@ -318,6 +338,7 @@ async function main() {
       } else {
         const out = await landPlannedMint(clone, JSON.parse(readFileSync(land, "utf8")), { message: arg("message", "mint: tick catch-up pass") });
         console.log(out.summary);
+        if (out.unrecorded) return UNRECORDED_EXIT;
       }
       return 0;
     } catch (e) { console.error(`FATAL: ${e.message}`); return e?.stale ? 4 : 1; }
@@ -329,7 +350,7 @@ async function main() {
   try {
     const out = await mintFromStore(clone, { keyPem: readFileSync(keyPath, "utf8"), message: arg("message", "mint: crossing pass") });
     console.log(out.summary);
-    return 0;
+    return out.unrecorded ? UNRECORDED_EXIT : 0;
   } catch (e) { console.error(`FATAL: ${e.message}`); return 1; }
 }
 

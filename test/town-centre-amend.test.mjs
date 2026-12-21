@@ -86,7 +86,7 @@ test("T1 · THE REGRESSION: POS-606's signpost amend previews put_forward: true,
   assert.equal(preview._verdict.escrow_after, 0, "and nothing is staked");
   assert.equal(preview._ground_min, 1, "the minimum is unchanged: the Centre is no parcel");
   assert.equal(amendmentPublishNote(preview._verdict),
-    `✦${backing} stand in escrow behind ${CENTRE}, the town's constitutional ground it stands on — the amendment publishes at the next crossing.`);
+    `✦${backing} stand in escrow behind ${CENTRE}, the town's constitutional ground it stands on — the amendment publishes at the next settlement.`);
   assert.equal(applyGate(preview), null, "the tool's apply gate passes on this preview");
   assert.equal(await actsCount(), before, "the preview wrote nothing");
 });

@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { importTownTool, isPinStop, pinStopHint, townToolArgv } from "./town-tool.mjs"; // POS-994: the office's pinned copy of the town's mint runs, checked against the clone
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { lastLedgerLine } from "./stamp-tail.mjs";
 import { heldFor } from "./stamps-preview.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
@@ -85,9 +85,13 @@ async function main() {
 
     // Commit + push the sealed ledger (the pen's ceremony — same push path letters
     // and stakes use). The gift line is the tail; any catch-up mints ride along.
-    const commit = await landStamped(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
+    // POS-1309: landed and not recorded by the store is the gift's own answer plus `unrecorded`, never a trip to retry
+    // (a retried gift would mint again): stamp-lines.mjs § landStampedTold.
+    const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
       `gift: ${by} → ${handle} · ${amount} · gift:${slug} (via postmark-office ops desk)`);
-    if (commit?.error) return commit;
+    if (landing?.error) return landing;
+    const unrecorded = landing?.unrecorded ?? null;
+    const commit = unrecorded ? unrecorded.commit : landing;
 
     // Read back the signed gift line + the recipient's new balance from the town's
     // own fold (one source of truth — never a hand-rolled parse). SNAPSHOT 7
@@ -103,7 +107,7 @@ async function main() {
       return foldBalances(parseStampLedger(readFileSync(join(CLONE, "WHITE_PAGES", "stamp-ledger.md"), "utf8"))).get(handle) ?? 0;
     })() : held.liquid;
 
-    return { line, handle, amount, slug, by, date, balance, commit };
+    return { line, handle, amount, slug, by, date, balance, commit, ...(unrecorded ? { unrecorded } : {}) };
   }));
 }
 

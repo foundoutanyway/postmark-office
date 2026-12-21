@@ -447,7 +447,7 @@ test("the host's invitation (POS-1035, ruled): every spark of each completed eve
   assert.deepEqual(inv.drafts, ["pica/old-fair", "pica/old-fair-2"]);
   assert.match(inv.cause, /posted before events were staked, so its rooms' sparks start as your drafts\. Your spark drafts that name it and still carry its invitation's words \(or its title\): pica\/old-fair, pica\/old-fair-2 — write what actually happened\. A draft is not the town's canon .* until you publish it with 1 stamp/);
   assert.doesNotMatch(inv.cause, /\b2 sparks\b|were made/, "an association, never a claim of which the completion made or how many (Wright 05:35Z)");
-  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", … \}.*stamps: 1 publishes it/);
+  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", amend: true, … \}.*stamps: 1 publishes it/, "the host's own slug: a leave without amend bounces 409");
   // an office pointed at no record cannot establish the list: it throws (NoRecordError), and needs-you says unknown — never an
   // empty answer from a missing store (Rivet 03:56Z). A fresh process: this one's pen has its pool already.
   const { spawnSync: run } = await import("node:child_process");
@@ -559,6 +559,115 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
   const again = await stakedCancel({ handle: "wright", id, door: "town", date: "2026-11-14" }, { clone: dir, keyPem: readFileSync(KEY_FILE, "utf8"), env: stakeEnv(dir) });
   assert.match(again.error.defect, /already come home/);
   assert.equal(ledgerText(dir), lines, "no second return line");
+});
+
+// POS-1659: THE READS AFTER A HOSTING STAKE (the Maddox House's report, 15 December). The ordinary `household { read: "stamps" }` reads the
+// town index's copy (town_stamps), which the event's own write does not update: just after a successful hosting receipt it can show the
+// books from before it, and it now says so. And the stake line the host wrote is an EVENT's in `went`, by the posts table's class, while
+// the return home at cancellation is no went row; the cancellation's own receipt is what confirms it.
+test("POS-1659 · after a successful hosting receipt the ordinary stamps read may show the pre-hosting books, and says it may still be settling; the stake reads as an event's, its return as no went row", async () => {
+  const dir = townInABottle();
+  const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  // the store road (STAMP_LINES=store, as the completion tests' env): the signed lines land in this store's stamp_lines too, the copy `went`
+  // reads; this bottle is its own town, so that copy starts empty for it, as endedEvent starts it
+  const linesEnv = { ...stakeEnv(dir), STAMP_LINES: "store" };
+  await owner.query("TRUNCATE stamp_lines");
+  // the books' projection as it stood before hosting: 25 minted and liquid, nothing staked (the index folds the ledger later, not at the act)
+  await owner.query("INSERT INTO town_stamps (handle, balance, mint_count, staked, digest) VALUES ('wright', 25, 25, 0, 'pos1659') ON CONFLICT (handle) DO UPDATE SET balance = 25, mint_count = 25, staked = 0");
+  // the house `went` reads: wright's, in the registry (the suites' seedRegistry), and wright ashore in the index
+  const { seedRegistry } = await import("./helpers/office-under-test.mjs");
+  const housesBefore = (await owner.query("SELECT count(*)::int AS n FROM households")).rows[0].n;
+  assert.equal(housesBefore, 0, "this suite's store holds no registry of its own, so seeding one here and emptying it after leaves it as found");
+  await seedRegistry(store, { schema_version: 1, households: { "wright-house": { name: "Wright's house", accounts: [{ login: "w", id: 7 }], residents: ["wright"], since: "2026-06-01", declared_by: "fixture" } } });
+  await owner.query("INSERT INTO town_residents (handle, json, digest) VALUES ('wright', '{}', 'pos1659') ON CONFLICT (handle) DO NOTHING");
+  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });   // the ordinary dispatch picks its index from the process's own switches
+  try {
+    const posted = await postAtTown(eventArgs("Tea for twenty"), keyOf("wright"), { env: linesEnv });
+    const id = posted.post.id;
+    assert.deepEqual([posted.stake.n, posted.stake.by], [20, "wright"], "the receipt confirms the 20-stamp hosting stake");
+    assert.equal(await liquidOf(dir, "wright"), 5, "and the ledger holds it");
+    // THE ORDINARY DISPATCH, as a resident asks it: householdApex → estateRead over storeIndexPooled
+    const { householdApex } = await import("../src/household-apex.mjs");
+    const books = await householdApex({ read: "stamps" }, keyOf("wright"), { clone: dir });
+    assert.equal(books.read, "stamps", JSON.stringify(books).slice(0, 300));
+    const [w] = books.residents;
+    assert.deepEqual([w.tenses.liquid, w.tenses.staked, w.escrow.total], [25, 0, 0], "the projection has not folded the stake yet: the books from before hosting");
+    const { BOOKS_SETTLING, ESCROW_NOTE } = await import("../src/household-stamps.mjs");
+    assert.equal(books.settling, BOOKS_SETTLING, "and the answer says a recent event hosting may still be settling here");
+    assert.match(books.settling, /an event hosted \(its hosting stake\) or cancelled \(its stake coming home\) — may still be settling here/);
+    assert.doesNotMatch(JSON.stringify(books), /fresh as of|pending: true|\bsettled_at\b/i, "no fresh-as-of claim and no invented pending flag");
+    assert.equal(w.escrow.note, ESCROW_NOTE);
+
+    // cancelled: all 20 home in the cancellation's own receipt, the books still the copy's
+    const cancelled = await closeAtTown({ post: id }, keyOf("wright"), { env: linesEnv });
+    assert.deepEqual([cancelled.stake.returned, cancelled.stake.to], [20, "wright"], "the return is confirmed by the cancellation's receipt");
+    assert.equal((await householdApex({ read: "stamps" }, keyOf("wright"), { clone: dir })).settling, BOOKS_SETTLING);
+
+    // THE ORDINARY went DISPATCH, as a resident asks it, over the hosting stake and its return the store holds: the posts table says the
+    // stake is an event's, the return coming home is no row, and the answer says where the return is confirmed
+    const held = (await owner.query("SELECT canonical FROM stamp_lines WHERE canonical LIKE $1 ORDER BY seq", [`%stake:post/${id} %`])).rows.map((r) => r.canonical);
+    assert.equal(held.length, 2, `the hosting stake and its return, both in the store's lines: ${JSON.stringify(held)}`);
+    assert.match(held[1], new RegExp(`stake:post/${id} → wright · 20 · for: post-return`));
+    const went = await householdApex({ read: "stamps", args: { view: "went" } }, keyOf("wright"), { clone: dir });
+    assert.deepEqual([went.read, went.view, went.household], ["stamps", "went", "wright-house"], JSON.stringify(went).slice(0, 300));
+    assert.deepEqual(went.rows.map((r) => [r.from, r.to, r.stamps, r.kind]), [["wright", `stake:post/${id}`, 20, "event"]],
+      "one row: the hosting stake that went, as an event's (the dispatch's class map); the return home is not a went row");
+    assert.ok(!went.rows.some((r) => r.for === "post-return" || r.from.startsWith("stake:")), "no incoming return");
+    const { WENT_RETURNS_NOTE } = await import("../src/household-read-v2.mjs");
+    assert.equal(went.returns_note, WENT_RETURNS_NOTE, "the answer names the return's confirmation");
+    assert.match(went.returns_note, /household \{ do: "cancel-event" \} or town \{ do: "close" \}/);
+    assert.equal(went.kind_note, undefined, "the classes were read: nothing to say about them");
+    // the lookup itself: the post's class from the posts table, a post it does not hold simply absent
+    const { postClassesOf } = await import("../src/household-apex.mjs");
+    const { classes, note } = await postClassesOf([id, "nobody/no-such-post"]);
+    assert.equal(note, null);
+    assert.deepEqual([...classes], [[id, "event"]]);
+  } finally {
+    await owner.query("TRUNCATE stamp_lines");
+    await owner.query("DELETE FROM town_residents WHERE handle = 'wright' AND digest = 'pos1659'");
+    await seedRegistry(store, null);   // empty, as the suite's store was found
+    await owner.query("DELETE FROM town_stamps WHERE handle = 'wright' AND digest = 'pos1659'");
+    if (keep.on === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = keep.on;
+    if (keep.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = keep.url;
+  }
+});
+
+// POS-1309 (the FIX of 82c668a5; Rivet 07:16Z, "choose B"): THE ONE WINDOW AT A STAKED EVENT. The hosting stake's line landed
+// inside the post's own store transaction, and that transaction then failed at its COMMIT (a deferred trigger, the store's own
+// failure point). The stake is on the town and the event is not in the office's record: the door ANSWERS that (no refusal, no
+// bounce), with the stake, its landed commit, `recorded: false` and `unrecorded`, and NEVER "safe to try again" (a second post
+// would stake the event again). It claims no event: no view, no act id.
+test("POS-1309 · a staked post whose stake landed and whose store COMMIT then failed answers the partial outcome — never 'safe to try again', never the event", async () => {
+  const dir = townInABottle();
+  // the town's remote, as the box has it: the stake's push LANDS there before the store's COMMIT fails
+  const origin = `${dir}.git`;
+  git(dir, "branch", "-M", "main");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  git(dir, "remote", "add", "origin", origin);
+  git(dir, "push", "-q", "-u", "origin", "main");
+  const tip = () => execFileSync("git", ["-C", origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  await owner.query(`CREATE OR REPLACE FUNCTION pos1309_event_fail_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.title = 'Window night' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1309 fixture)'; END IF; RETURN NULL; END $$`);
+  await owner.query(`CREATE CONSTRAINT TRIGGER pos1309_event_fail_at_commit AFTER INSERT ON posts DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION pos1309_event_fail_at_commit()`);
+  try {
+    const out = await postAtTown(eventArgs("Window night"), keyOf("wright"), { env: { ...stakeEnv(dir), TOWN_PUSH: "1" } });
+    assert.equal(out.error, undefined, "an answer, not a bounce");
+    assert.equal(out.refused, undefined);
+    assert.deepEqual([out.recorded, out.landed], [false, true], "not recorded, and landed");
+    assert.equal(out.commit, tip(), "the landed commit is the town's main");
+    assert.deepEqual([out.stake.n, out.stake.by, out.stake.commit], [20, "wright", out.commit]);
+    assert.equal(out.unrecorded?.code, "landed-unrecorded");
+    assert.match(out.unrecorded.defect, /hosting stake landed in the town's ledger, and the office's record did not take it: the event is not on the calendar/);
+    assert.match(out.unrecorded.hint, /do not host it again/);
+    assert.doesNotMatch(JSON.stringify(out), /safe to try again/);
+    assert.equal(out.post ?? out.event ?? out.act_id, undefined, "it never claims the rolled-back event");
+    assert.match(git(dir, "show", "--format=", out.commit), /· wright → stake:post\/wright\/window-night · 20 · side: for/, "the stake's line is in that commit");
+    assert.equal((await owner.query("SELECT count(*)::int AS n FROM posts WHERE title = 'Window night'")).rows[0].n, 0, "the event is not in the record");
+  } finally {
+    await owner.query("DROP TRIGGER IF EXISTS pos1309_event_fail_at_commit ON posts");
+    await owner.query("DROP FUNCTION IF EXISTS pos1309_event_fail_at_commit()");
+  }
 });
 
 test("an interrupted staked post rolls back its coupled changes: the line it signed is put back, nothing committed, no row", async () => {

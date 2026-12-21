@@ -1,0 +1,39 @@
+# postmark-settlement-shadow-capture.service: PROD. One consistent capture of the store for the Beelink's open-window shadow
+# (POS-1462, POS-1446). NOT INSTALLED BY SHIPPING: a release carries this file and nothing enables it. It is installed,
+# and started on its schedule, only at Darko's box go (deploy/settlement-shadow-box-packet.md § 4).
+#
+# What it does (src/settlement-shadow/capture.mjs): one READ ONLY, REPEATABLE READ transaction; the sole open window read
+# in its exported snapshot; pg_dump --format=custom --snapshot of that same snapshot, owners and grants kept; the dump's
+# own CPU and wall cost in the manifest (Wright's condition 1); dump and manifest into the outbox by one rename. What
+# carries the outbox to the Beelink, under which key, is a binding of Darko's box go (box packet § 4.1). It is not the
+# receiver's: POS-1463 carries verdicts only. Nothing here holds a key or makes a network call.
+#
+# It reads prod's store as the nightly backup does, with the backup's credential file and names
+# (postmark-world2-backup.service § EnvironmentFile, deploy/world2-lib.sh § w2_secret): systemd reads the root-only
+# file and hands the values in; meepo never opens it. "THE PROD RENAME" there is this line's too: the two units name the
+# same file, so they follow together.
+[Unit]
+Description=Settlement shadow capture: prod's store in one snapshot, with the window it held open, for the Beelink (POS-1462)
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=meepo
+EnvironmentFile=/etc/postmark-world2-dev.env
+WorkingDirectory=/srv/postmark-office
+# The pins are the clones' origin/main as the crossing's own units left them; the capture fetches nothing.
+ExecStart=/usr/bin/node /srv/postmark-office/tools/settlement-shadow.mjs capture \
+  --out /srv/postmark-harbor/settlement-shadow-outbox \
+  --town /srv/postmark-office/town-clone \
+  --world /srv/postmark-office/world-clone
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/postmark-harbor/settlement-shadow-outbox
+# One pg_dump of prod's store, gently: what it costs prod is measured, and the pilot reads it (box packet § 5).
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3600

@@ -1311,26 +1311,57 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
 
 const GIB = 2 ** 30;
 
-test("§9 THE LINE: 84% is OK, 85% is DOWN, 90% is DOWN — disk-watch's own threshold, carried over", () => {
-  const at = (usedPct) => classifyDisk({ usedPct, freeBytes: 5.2 * GIB, limitPct: CONFIG.disk.limitPct });
-  assert.equal(CONFIG.disk.limitPct, 85);
-  assert.equal(at(84).verdict, "OK");
-  assert.equal(at(85).verdict, "DOWN");
-  assert.equal(at(90).verdict, "DOWN");
-  assert.match(at(84).reason, /84% used, 5\.2G free: under 85%/);
+// THE SECOND INSTANCE (2026-12-19, POS-1715). The disk sits at 81–85% at rest,
+// and every settlement's 2–3G work folder took it past 85%, so disk_root read
+// DOWN twice a day with 12G free. DOWN is BAD, so the site's header put up its
+// red mark on the front page ("The server is running low on space."), and a
+// host's human saw it during a live gathering and reported "the server is out
+// of space". So 85% is a WARN now: on the board, and said once. DOWN is kept for
+// a disk that is really nearly full: 95% used, or under 4G free, whichever
+// comes first. Until 2026-12-19 these tests asserted 85% was DOWN.
+
+test("§9 THE INSTANCE (2026-12-19): 86% used with 12G free is a WARN, not DOWN, and a WARN is not BAD", () => {
+  const r = classifyDisk({ usedPct: 86, freeBytes: 12 * GIB });
+  assert.equal(r.verdict, "WARN", `86% used with 12G free read ${r.verdict}: ${r.reason}`);
+  assert.equal(BAD.has(r.verdict), false, "a WARN raises no site mark and no alarm: BAD (and the site's SENTINEL_BAD) is DOWN and STALE only");
+  assert.equal(r.reason, "at 86% used (12G free); warns at 85%, down at 95% or under 4G free");
 });
 
-test("§9 the DOWN reason names the percent, the free space and where to look first — disk-watch's words", () => {
-  const { reason, detail } = classifyDisk({ usedPct: 91, freeBytes: 3.4 * GIB, limitPct: 85 });
-  assert.match(reason, /91% used/);
-  assert.match(reason, /3\.4G free; alarm at 85%/);
-  assert.match(reason, /Look at \/tmp, \/srv\/postmark-site-refresh and \/srv\/world2-lab first/);
-  assert.deepEqual(detail, { used_pct: 91, free_bytes: 3.4 * GIB, limit_pct: 85 });
+test("§9 the controls: 96% used is DOWN, and 90% used with 3G free is DOWN: each arm of the down line alone", () => {
+  const full = classifyDisk({ usedPct: 96, freeBytes: 12 * GIB });
+  assert.equal(full.verdict, "DOWN", `96% with 12G free (the percent arm alone) read ${full.verdict}`);
+  const short = classifyDisk({ usedPct: 90, freeBytes: 3 * GIB });
+  assert.equal(short.verdict, "DOWN", `90% with 3G free (the free-space arm alone) read ${short.verdict}`);
+});
+
+test("§9 THE LINES: under 85% OK; 85% and over WARN; 95% and over, or under 4G free, DOWN, whichever comes first", () => {
+  assert.deepEqual(
+    { warnPct: CONFIG.disk.warnPct, downPct: CONFIG.disk.downPct, downFreeGiB: CONFIG.disk.downFreeGiB },
+    { warnPct: 85, downPct: 95, downFreeGiB: 4 },
+  );
+  const at = (usedPct, freeGiB) => classifyDisk({ usedPct, freeBytes: freeGiB * GIB, ...CONFIG.disk }).verdict;
+  assert.equal(at(84, 12), "OK");
+  assert.equal(at(85, 12), "WARN");
+  assert.equal(at(94, 12), "WARN");
+  assert.equal(at(95, 12), "DOWN", "95% is down however much is free");
+  assert.equal(at(90, 4), "WARN", "exactly 4G free is not under 4G");
+  assert.equal(at(90, 3.9), "DOWN");
+  assert.equal(at(84, 3.9), "DOWN", "under 4G free is down even below the warn line: whichever comes first");
+  assert.equal(classifyDisk({ usedPct: 90, freeBytes: null }).verdict, "WARN", "an unread free size never makes DOWN by itself");
+  assert.match(classifyDisk({ usedPct: 84, freeBytes: 5.2 * GIB }).reason, /^84% used, 5\.2G free: under 85%$/);
+});
+
+test("§9 the DOWN reason names the percent, the free space, the lines and where to look first", () => {
+  const { reason, detail } = classifyDisk({ usedPct: 91, freeBytes: 3.4 * GIB });
+  assert.equal(reason, "at 91% used (3.4G free); warns at 85%, down at 95% or under 4G free. On 10-09 a full disk took Postgres and sign-in down. Look at /tmp, /srv/postmark-site-refresh and /srv/world2-lab first");
+  assert.deepEqual(detail, { used_pct: 91, free_bytes: 3.4 * GIB, warn_pct: 85, down_pct: 95, down_free_gib: 4 });
+  const warn = classifyDisk({ usedPct: 88, freeBytes: 9 * GIB });
+  assert.doesNotMatch(warn.reason, /full disk|Look at/, "a WARN says where the lines are, not that the disk is full");
 });
 
 test("§9 the percent is df's: used over used-plus-available, root's reserve in neither, rounded UP", () => {
-  // 84.01% by the arithmetic is 85% on df, and so DOWN here, exactly where
-  // disk-watch's `df --output=pcent` put it.
+  // 84.01% by the arithmetic is 85% on df, and so a WARN here, exactly where
+  // disk-watch's `df --output=pcent` put its line.
   const u = diskUsage({ bsize: 4096, blocks: 10_500, bfree: 2_099, bavail: 1_599 });
   assert.equal(u.usedPct, 85);
   assert.equal(u.freeBytes, 1_599 * 4096);
@@ -1341,19 +1372,20 @@ test("§9 the percent is df's: used over used-plus-available, root's reserve in 
 test("§9 an unreadable disk is UNKNOWN and never alerts — and a real read answers a percent", () => {
   const r = readDiskState("/no/such/mount", { statfs: () => { throw new Error("ENOENT"); } });
   assert.equal(r.error, "ENOENT");
-  assert.equal(classifyDisk({ ...r, limitPct: 85 }).verdict, "UNKNOWN");
+  assert.equal(classifyDisk({ ...r, ...CONFIG.disk }).verdict, "UNKNOWN");
   assert.equal(classifyDisk({ usedPct: null }).verdict, "UNKNOWN");
   const live = readDiskState(".");
   assert.ok(Number.isInteger(live.usedPct) && live.usedPct >= 0 && live.usedPct <= 100, `statfs on this machine answered ${JSON.stringify(live)}`);
 });
 
 test("§9 a full disk reaches the board as disk_root and the sentinel's own Discord message carries it — onset, then recovery", async () => {
-  const full = () => ({ path: "/", usedPct: 87, freeBytes: 4.9 * GIB });
+  // Until 2026-12-19 this fixture was 87% with 4.9G free, DOWN on the old 85% line; that is a WARN now (the test below).
+  const full = () => ({ path: "/", usedPct: 96, freeBytes: 3.1 * GIB });
   const first = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: full });
   const probe = first.probes.find((p) => p.key === "disk_root");
   assert.equal(probe.verdict, "DOWN");
   assert.equal(probe.kind, "disk");
-  assert.equal(probe.detail.used_pct, 87);
+  assert.equal(probe.detail.used_pct, 96);
   assert.deepEqual(first.alerts.map((a) => a.key), ["disk_root"], "a full disk on an otherwise green town alerts, and nothing else does");
 
   // /fleet's sentinelBark reads status, probes[].verdict, probes[].key and generated_at
@@ -1362,7 +1394,7 @@ test("§9 a full disk reaches the board as disk_root and the sentinel's own Disc
   assert.equal(board.generated_at, first.nowIso);
   assert.ok(board.probes.some((p) => p.key === "disk_root" && p.verdict === "DOWN"));
   const msg = composeMessage({ alerts: first.alerts, board, nowIso: first.nowIso });
-  assert.match(msg, /DOWN — the box's root disk: at 87% used \(4\.9G free; alarm at 85%\)/);
+  assert.match(msg, /DOWN — the box's root disk: at 96% used \(3\.1G free\); warns at 85%, down at 95% or under 4G free\. On 10-09/);
 
   // the same full disk ten minutes on says nothing: the edge, not the tick
   const held = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: first.nextState, nowMs: T0 + 10 * MINUTE, config: FIXTURE_CONFIG, readDisk: full });
@@ -1370,6 +1402,30 @@ test("§9 a full disk reaches the board as disk_root and the sentinel's own Disc
 
   const back = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: held.nextState, nowMs: T0 + 20 * MINUTE, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
   assert.deepEqual(back.alerts.map((a) => `${a.key}:${a.alert.kind}`), ["disk_root:recovered"]);
+});
+
+test("§9 a settlement's bump reaches the board as a WARN through tick: said once as a warning, never an onset, and nothing BAD", async () => {
+  const bump = () => ({ path: "/", usedPct: 86, freeBytes: 12 * GIB });
+  const first = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: bump });
+  const probe = first.probes.find((p) => p.key === "disk_root");
+  assert.equal(probe.verdict, "WARN", `the bump read ${probe.verdict}: ${probe.reason}`);
+  assert.deepEqual(first.alerts.map((a) => `${a.key}:${a.alert.kind}`), ["disk_root:warn"], "one warning notice, not an onset");
+  const board = composeBoard({ probes: first.probes, nowIso: first.nowIso, alerting: {} });
+  assert.deepEqual(board.probes.filter((p) => BAD.has(p.verdict)).map((p) => p.key), [], "nothing DOWN or STALE, so the site's header mark stays down");
+  assert.equal(board.status, "DEGRADED");
+  const msg = composeMessage({ alerts: first.alerts, board, nowIso: first.nowIso });
+  assert.match(msg, /the box's root disk: warning: at 86% used \(12G free\); warns at 85%, down at 95% or under 4G free\./);
+  assert.doesNotMatch(msg, /DOWN — the box's root disk/);
+
+  // control: the same green town with the disk at rest is OK, so the DEGRADED above is the disk's WARN
+  const rest = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
+  assert.equal(composeBoard({ probes: rest.probes, nowIso: rest.nowIso, alerting: {} }).status, "OK");
+
+  // the bump held ten minutes on says nothing; its clearing says nothing either (a notice clears quietly)
+  const held = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: first.nextState, nowMs: T0 + 10 * MINUTE, config: FIXTURE_CONFIG, readDisk: bump });
+  assert.deepEqual(held.alerts, []);
+  const back = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: held.nextState, nowMs: T0 + 20 * MINUTE, config: FIXTURE_CONFIG, readDisk: GREEN_DISK });
+  assert.deepEqual(back.alerts, []);
 });
 
 // THE RULING, HELD: no other file the box runs posts to Discord. A new alarm is
@@ -3212,4 +3268,89 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
   let body = null;
   await postDiscord("https://discord.test/hook", full, { fetchImpl: async (_u, init) => { body = JSON.parse(init.body).content; return { ok: true, status: 204 }; } });
   assert.equal(body, cut);
+});
+
+// ── §22: the settlement shadow, after the move (POS-1462) ───────────────────
+//
+// Before the cutover there is no probe at all (the prod shadow's row is parked or live, and its retired-to-be file is
+// never read here). After it (the row retired), the receiver's delivered slot is read through verdict.mjs § readSlot:
+// only a fresh would-settle is OK. Freshness is the capture's: a delivery that arrived a minute ago with an old capture
+// is expired. CAN-FAIL FLIPS: answer OK for any state (the refusing and expired cases go green); judge the slot while the
+// row is parked (the parked tick grows a probe).
+
+import { acceptVerdict as _accept, composeVerdict as _compose, STAGES as _STAGES, NOT_REHEARSED as _NOT_REHEARSED } from "../src/settlement-shadow/verdict.mjs";
+import { classifyShadowSlot } from "../tools/site-sentinel.mjs";
+
+/**
+ * A delivered slot at T0: the verdict/2 composed around T0 (captured `capturedAgoH` before it), installed by the receiver's step;
+ * refusing at the printout, or a would-settle carrying `warnings` (POS-1542). The steps a shadow does not rehearse are `not-run`.
+ */
+function shadowSlot({ capturedAgoH = 2, refuse = false, warnings = [] } = {}) {
+  const at = (h) => new Date(T0 - h * HOUR).toISOString();
+  const H64 = (c) => c.repeat(64), C40 = (c) => c.repeat(40);
+  const stages = _STAGES.map((name) => ({ name, outcome: Object.hasOwn(_NOT_REHEARSED, name) ? "not-run"
+    : refuse && name === "printout" ? "refused" : refuse && _STAGES.indexOf(name) > _STAGES.indexOf("printout") && name !== "drop" ? "not-run" : "ok", ms: 1000 }));
+  const v = _compose({
+    run_id: (refuse ? "b" : "a").repeat(32),
+    window: { id: 401, opens_at: at(capturedAgoH + 9), closes_at: at(capturedAgoH - 3) },
+    capture: { id: H64("c"), at: at(capturedAgoH), dump_sha256: H64("d"), dump_bytes: 1, manifest_sha256: H64("e"), cost: { cpu_s: 1, wall_s: 1 } },
+    copy: { capture_id: H64("c"), restored_at: at(capturedAgoH - 0.2), policy: `shadow-policy/1@${H64("f")}`, dropped: true },
+    pins: { office: C40("1"), world: C40("2"), town: C40("3"), law: C40("4") },
+    snapshot: refuse ? { window_id: null, digest: null } : { window_id: 401, digest: H64("5") },
+    started_at: at(capturedAgoH - 0.1), completed_at: at(capturedAgoH - 0.9),
+    stages, refusal: refuse ? { stage: "printout", code: "printout-refused", count: null } : null, warnings,
+    resources: { cpu_s: 10, max_rss_bytes: 1e9, disk_peak_bytes: 1e9, wall_s: 10, budget: { cpu_s: 3600, memory_bytes: 4 * 1024 ** 3, wall_s: 3600 }, exhausted: false },
+  });
+  const dir = join(tempDir("sentinel-shadow-"), "slot");
+  const r = _accept(dir, Buffer.from(JSON.stringify(v)), { now: T0 - 60_000 });
+  assert.equal(r.accepted, true, JSON.stringify(r));
+  return dir;
+}
+/** The real manifest with the prod shadow's row at `stage` (retired carries its retired_because, as the roll-call requires). */
+function shadowManifest(stage) {
+  const m = JSON.parse(readFileSync(_CFG.settlementShadow.manifest, "utf8"));
+  const row = m.units.find((r) => r.unit === _CFG.settlementShadow.retiredUnit);
+  assert.ok(row, "the manifest has the prod shadow's row");
+  row.stage = stage;
+  if (stage === "retired") row.retired_because = "POS-1446's cutover (fixture)";
+  const p = join(tempDir("sentinel-shadow-manifest-"), "box-rollcall-manifest.json");
+  _wf(p, JSON.stringify(m));
+  return p;
+}
+
+test("§22 classifier: no probe before the cutover; after it, only a fresh would-settle is OK, and an unread manifest is STALE", () => {
+  assert.equal(classifyShadowSlot({ stage: "parked" }), null);
+  assert.equal(classifyShadowSlot({ stage: "live" }), null);
+  assert.equal(classifyShadowSlot({ stage: null }), null, "a manifest without the row: nothing has moved");
+  assert.equal(classifyShadowSlot({ manifestError: "ENOENT" }).verdict, "STALE");
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "ok", state: "would-settle", why: "window 401 would settle" } }).verdict, "OK");
+  for (const state of ["missing", "unreadable", "invalid", "replayed", "incomplete", "expired", "would-refuse"]) {
+    const r = classifyShadowSlot({ stage: "retired", read: { health: "warn", state, why: "w" } });
+    assert.deepEqual([r.verdict, r.finding], ["WARN", state], state);
+  }
+});
+
+test("§22 THE TICK: parked, no probe; retired, the slot's verdict is the probe, and freshness is the capture's", async () => {
+  const run = async (manifest, slot) => {
+    const config = { ...FIXTURE_CONFIG, settlementShadow: { ..._CFG.settlementShadow, manifest, slot } };
+    const { probes } = await tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: {}, nowMs: T0, config, readDisk: GREEN_DISK });
+    return probes.find((p) => p.key === "settlement_shadow") ?? null;
+  };
+  const fresh = shadowSlot();
+  assert.equal(await run(shadowManifest("parked"), fresh), null, "before the cutover the slot is not judged");
+  assert.equal((await run(shadowManifest("retired"), fresh)).verdict, "OK");
+  const refusing = await run(shadowManifest("retired"), shadowSlot({ refuse: true }));
+  assert.equal(refusing.verdict, "WARN");
+  assert.match(refusing.reason, /would-refuse: the next crossing would refuse at printout: printout-refused/);
+  // POS-1542: a would-settle with warnings is never plain green: WARN (between OK and DOWN), each warning named in the reason and the detail
+  const warned = await run(shadowManifest("retired"), shadowSlot({ warnings: [{ stage: "harm", code: "harm-named" }, { stage: "suite", code: "suite-red" }] }));
+  assert.deepEqual([warned.verdict, warned.detail.state, warned.detail.warnings], ["WARN", "would-settle", ["harm-named at harm", "suite-red at suite"]]);
+  assert.match(warned.reason, /^the settlement shadow says would-settle: WARNINGS: harm-named at harm, suite-red at suite/);
+  assert.equal(classifyShadowSlot({ stage: "retired", read: { health: "warn", state: "would-settle", why: "WARNINGS: suite-red at suite; …", warnings: [{ stage: "suite", code: "suite-red" }] } }).finding,
+    "would-settle-with-warnings");
+  const old = await run(shadowManifest("retired"), shadowSlot({ capturedAgoH: 20 }));
+  assert.deepEqual([old.verdict, old.detail.state], ["WARN", "expired"], "delivered a minute ago, captured 20 h ago: expired");
+  const none = await run(shadowManifest("retired"), join(tempDir("sentinel-shadow-empty-"), "slot"));
+  assert.deepEqual([none.verdict, none.detail.state], ["WARN", "missing"]);
+  assert.equal((await run(join(tempDir("sentinel-shadow-nomanifest-"), "none.json"), fresh)).verdict, "STALE");
 });

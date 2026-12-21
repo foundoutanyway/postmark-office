@@ -19,7 +19,8 @@
 // runs. The one window left is a git landing whose COMMIT then fails, which
 // leaves the store BEHIND its export; the next stamped write or
 // `stamp-lines.mjs --sync` records those lines (the store reads git), and the
-// verifier says so until it does.
+// verifier says so until it does. It is answered as its own outcome, landed AND
+// unrecorded, never a success and never a refusal (§ landedNotRecorded).
 //
 // ── THE SWITCH ───────────────────────────────────────────────────────────────
 //
@@ -53,6 +54,7 @@ import { importTownTool } from "./town-tool.mjs"; // POS-994: the town's modules
 import { StampTrustUnusable, uatHandoff, uatTrustRequested } from "./stamp-trust.mjs"; // POS-1214: UAT's trust, one policy for every verifier
 
 import { NOT_LANDED, penCommit } from "./write.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const ledgerOf = (clone) => join(clone, LEDGER_REL);
@@ -282,20 +284,62 @@ export async function verifyStampLinesVia(q, clone, { engine = null, pubkeyPem =
  * the git ceremony runs inside it, and either both land or neither does (see
  * the header). Otherwise it is `penCommit`. Async: callers await it.
  */
-export async function stampedCommit(clone, addPaths, message, { env = process.env, engine = null } = {}) {
+export async function stampedCommit(clone, addPaths, message, { env = process.env, engine = null, log = (l) => console.error(l) } = {}) {
   if (!stampLinesOn(env) || !addPaths.some((p) => isLedger(clone, p))) return penCommit(clone, addPaths, message);
   const { officeWrite } = await import("./world2-pen.mjs");
   const eng = engine ?? await engineOf(clone);
   const keyPlan = await stampKeyPlanFor(clone, env); // UAT only, loaded before the transaction; null in production
-  return officeWrite(async (client) => {
-    await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
-    const commit = penCommit(clone, addPaths, message);
-    // A lost race rebases the commit onto the remote: every line it carries is
-    // recorded again here (a no-op when the rebase brought none).
-    await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
-    return commit;
-  }, { env });
+  const landed = { commit: undefined };
+  try {
+    return await officeWrite(async (client) => {
+      await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
+      const commit = penCommit(clone, addPaths, message);
+      landed.commit = commit;
+      // A lost race rebases the commit onto the remote: every line it carries is
+      // recorded again here (a no-op when the rebase brought none).
+      await syncStampLinesVia(client, clone, { engine: eng, env, keyPlan });
+      return commit;
+    }, { env });
+  } catch (e) {
+    if (landed.commit === undefined) throw e;
+    throw landedNotRecorded(landed.commit, e, log);
+  }
 }
+
+/** The pen code of the one window's answer (§ landedNotRecorded): Git landed, the store did not record. */
+export const LANDED_UNRECORDED = "landed-unrecorded";
+
+/**
+ * GIT LANDED, THE STORE DID NOT (POS-1309; § the header's one window). The pen's commit is on the town (or, with the push off,
+ * in the clone), and the store's transaction then failed: its COMMIT, or a read after the push. The act HAPPENED: its lines are
+ * in the signed export and the store is behind it. That is TWO truths, and the answer keeps both (Rivet, 2026-12-09 04:10Z):
+ *   · the economic act landed, so nothing invites a replay: a retry would append the act again and pay twice;
+ *   · the recording FAILED, so it is never a complete, successful store-mode landing: the store and its export disagree until
+ *     the next stamped write, mint or `stamp-lines.mjs --sync` records the EXISTING signed suffix from git (never re-appended,
+ *     never paid again).
+ * So the window is its own outcome, neither a success nor a refusal. It logs the one line the operator reads in the journal
+ * and answers an Error carrying `pen: LANDED_UNRECORDED` and the landed `commit`, which `stampedCommit` THROWS: a caller that
+ * does not name the window keeps the answer it gave before POS-1309 (a trip, never a success), and a caller that names it
+ * (`landStampedTold`, the mint runner, the keep tick) reports the landed act and the unrecorded store, explicitly.
+ */
+export function landedNotRecorded(commit, cause, log = (l) => console.error(l)) {
+  // the store's own error is the journal's (fault-words.mjs § errorSaid), never the answer's: a door shows `defect` and `hint`
+  log(`[stamp-lines] LANDED, NOT RECORDED: commit ${commit ?? "(nothing to commit)"} is the act's, and the store's transaction failed after it (${errorSaid(cause).split("\n")[0]}). The store is behind its export until the next stamped write or stamp-lines.mjs --sync records it; nothing is appended or paid again.`);
+  return Object.assign(new Error(`landed, not recorded: commit ${commit} is the act's; the store's transaction failed after it`), {
+    pen: LANDED_UNRECORDED, commit,
+    defect: `the act landed as ${commit ?? "(no commit)"}, and the store did not record its lines: the store is behind its export`,
+    hint: "do NOT retry the act: it happened, and a retry would pay twice. The next stamped write, mint or world2/tools/stamp-lines.mjs --sync records the existing lines from git.",
+  });
+}
+
+/**
+ * The exit of an operator command whose act LANDED and was NOT recorded: not 0 (not a complete store-mode landing), not 1 or 4
+ * (nothing is to be decided or paid again). The mint runner, the keep tick, stamp-land, re-key and move-resident share it.
+ */
+export const UNRECORDED_EXIT = 5;
+
+/** The window's answer as a caller reports it: `{ code, commit, defect, hint }`. */
+export const unrecordedOf = (e) => ({ code: LANDED_UNRECORDED, commit: e.commit ?? null, defect: e.defect, hint: e.hint });
 
 /** landOrRefuse for a stamped commit: a push that cannot land is the exec's answer, not a trip. */
 export async function landStamped(clone, addPaths, message, opts = {}) {
@@ -303,6 +347,18 @@ export async function landStamped(clone, addPaths, message, opts = {}) {
   catch (e) {
     if (e?.pen !== NOT_LANDED) throw e;
     return { error: { code: e.code, defect: e.defect, hint: e.hint } };
+  }
+}
+
+/**
+ * landStamped for a caller that reports the window itself (POS-1309): the commit's sha; `{ error }`, nothing landed; or
+ * `{ unrecorded: { code, commit, defect, hint } }`, the act LANDED as `commit` and the store did not record it.
+ */
+export async function landStampedTold(clone, addPaths, message, opts = {}) {
+  try { return await landStamped(clone, addPaths, message, opts); }
+  catch (e) {
+    if (e?.pen !== LANDED_UNRECORDED) throw e;
+    return { unrecorded: unrecordedOf(e) };
   }
 }
 
@@ -352,8 +408,12 @@ export async function landPlannedVia(client, clone, plan, addPaths, message, { e
   let commit;
   try { commit = penCommit(clone, addPaths, message); } catch (e) { return notLanded(e); }
   // A lost push race rebases the commit onto the remote's: the lines it brought
-  // in are recorded too (none, in the town lock's ordinary case).
-  if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine, env, keyPlan: plan.keyPlan ?? null });
+  // in are recorded too (none, in the town lock's ordinary case). POS-1309: the
+  // commit is on the town now, so a failure here is the one window, said with the
+  // landed commit (§ landedNotRecorded), never a refusal a caller would retry.
+  try {
+    if (plan && commit && gitIn(clone, "rev-parse", `${commit}^`) !== base) await syncStampLinesVia(client, clone, { engine: plan.engine, env, keyPlan: plan.keyPlan ?? null });
+  } catch (e) { throw landedNotRecorded(commit, e); }
   return { commit };
 }
 

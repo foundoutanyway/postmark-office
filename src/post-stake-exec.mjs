@@ -17,7 +17,7 @@ import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs";
 import { penTransaction } from "./write.mjs";
-import { landStamped } from "./stamp-lines.mjs";
+import { landStampedTold } from "./stamp-lines.mjs";
 import { postStakeApply, postUnstakeApply, carryApply, DOOR_VIA, CONVERSION_VIA } from "./post-stake-engine.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -57,8 +57,11 @@ async function main() {
         ? `convert: ${out.moves.length} stake(s) carried from marks to posts · ${out.proof.carried}`
         : verb === "unstake" ? `unstake: ${payload.handle} <- post/${payload.post} · ${out.applied}`
           : `stake: ${payload.handle} -> post/${payload.post} · ${out.applied} (via ${payload.via ?? DOOR_VIA})`;
-      const commit = await landStamped(CLONE, [ledgerRel], what);
-      if (commit?.error) return commit;
+      // POS-1309: landed and not recorded is the act's own answer plus `unrecorded`, never a trip to retry (§ landStampedTold)
+      const landing = await landStampedTold(CLONE, [ledgerRel], what);
+      if (landing?.error) return landing;
+      if (landing?.unrecorded) out.unrecorded = landing.unrecorded;
+      const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
       if (!commit) return { error: { code: 503, defect: "the stake's line did not reach the ledger", hint: "nothing moved and every stamp stands where it was — try again" } };
       out.commit = commit;
     }

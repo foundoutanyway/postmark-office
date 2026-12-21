@@ -27,6 +27,7 @@ MASK=(
   postmark-world2-backup.service postmark-world2-backup.timer   # UAT is a copy; it ships nothing to prod's bucket
   postmark-world2-notary.service postmark-world2-notary.timer   # nothing from UAT pushes off-box (Wright, CORE-165, 2026-11-24); off by ruling, not a gap to fix
   postmark-settlement-shadow.service postmark-settlement-shadow.timer  # UAT is the rehearsal; the shadow is prod's
+  postmark-settlement-shadow-capture.service postmark-settlement-shadow-capture.timer  # the Testing site doesn't run the shadow settlement capture (POS-1462: prod's capture for the Beelink)
   postmark-dev-freshen.service postmark-dev-freshen.timer       # dev's, not UAT's
   postmark-world2-ingest.service postmark-world2-ingest.timer   # disabled on prod too (split into law/marks)
   postmark-tmp-janitor.service postmark-tmp-janitor.timer       # deletes MEEPO's /tmp files: on town-rig, the meeps'

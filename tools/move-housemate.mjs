@@ -79,7 +79,8 @@ import { registryFromRows, pinsFromRows, renderPublicRegistry } from "../src/reg
 import { houseKeysOf } from "../src/household-deriver.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
 import { planHouseKey, appendHouseKey, registryWith, currentKeysOf, ledgerTail, LEDGER_REL } from "../src/house-key.mjs";
-import { penCommit, penTransaction, landOrRefuse } from "../src/write.mjs";
+import { NOT_LANDED, penTransaction } from "../src/write.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, stampedCommit, unrecordedOf } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { world2Enabled } from "../src/world2-acts.mjs";
 import { historyCounts, credentialImpact, stampsFold, why } from "../src/housemate-evidence.mjs";
@@ -391,7 +392,7 @@ async function evidenceFor({ handle, from, to, rows, env, open }) {
  */
 export async function moveHousemate({ handle, from, to, clone, env = process.env, date = easternDate(), dryRun = false, credentialReady = null,
   keyPlan = planHouseKey, stamps = stampsFold, currentKeys = currentKeysOf, owner = ownerClient, move = moveHousemateInStore,
-  drainWith = collectingDrain, commit = penCommit, open = openEvidence } = {}) {
+  drainWith = collectingDrain, commit = stampedCommit, open = openEvidence } = {}) {
   const rows = await loadRegistryRows(env);
   if (rows === null) throw refuse(HOUSEMATE_REFUSALS.NO_RECORD);
   const plan = await planHousemate({ handle, from, to, rows, clone, date, keyPlan, stamps, currentKeys });
@@ -422,8 +423,18 @@ export async function moveHousemate({ handle, from, to, clone, env = process.env
   const ledger = appendHouseKey(clone, plan.ledger.signed);
   if (ledger) paths.push(ledger);
 
-  const sha = landOrRefuse(() => commit(clone, paths,
-    `registry: ${handle} moves from ${from} to ${to} · ${from} stays — the pin and past acts unchanged (via postmark-office, move-housemate, POS-1162; credential receipt, ${ATTESTED}: ${receipt.slice(0, 120)})`));
+  // POS-1309: the signed key line rides this commit, so the default commit is stamp-lines.mjs § stampedCommit (the store and
+  // the commit together with STAMP_LINES=store; the pen commit with it off). A push that cannot land is the pen's answer.
+  let sha;
+  // the function's own environment chooses the store and the switch for the stamped write too, as it did for the registry above
+  try { sha = await commit(clone, paths,
+    `registry: ${handle} moves from ${from} to ${to} · ${from} stays — the pin and past acts unchanged (via postmark-office, move-housemate, POS-1162; credential receipt, ${ATTESTED}: ${receipt.slice(0, 120)})`, { env }); }
+  catch (e) {
+    // Git landed and the store did not record: the move happened (never run it again), and the answer says `unrecorded`
+    if (e?.pen === LANDED_UNRECORDED) return { dryRun: false, plan, commit: e.commit, receipt, unrecorded: unrecordedOf(e) };
+    if (e?.pen !== NOT_LANDED) throw e;
+    sha = { error: { code: e.code, defect: e.defect, hint: e.hint } };
+  }
   if (sha?.error) throw Object.assign(new Error(sha.error.defect), sha.error, { detail: "the store has moved; run the same command again to publish" });
   return { dryRun: false, plan, commit: sha, receipt };
 }
@@ -561,6 +572,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, lo
     if (out?.error) { err(`move-housemate: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`); return 1; }
     log(describe(out.plan, out));
     if (out.commit) log(`commit: ${out.commit}`);
+    if (out.unrecorded) { err(`move-housemate: LANDED, NOT RECORDED — ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
     return 0;
   } catch (e) {
     err(`move-housemate: tripped — ${String(e?.stack ?? e).slice(0, 600)}`);

@@ -51,7 +51,8 @@ import { slugIsWellFormed, collectingDrain } from "../src/ceremony.mjs";
 import { isHouseholdName } from "../src/declare.mjs";
 import { registryLine } from "../src/house-key.mjs";
 import { signedRegistryLines } from "../src/ledger-pen.mjs";
-import { penCommit, penTransaction, landOrRefuse } from "../src/write.mjs";
+import { penTransaction } from "../src/write.mjs";
+import { landStampedTold, UNRECORDED_EXIT } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -207,10 +208,13 @@ export async function rekeyHousehold({ from, to, name, clone, env = process.env,
     paths.push(ledgerAbs);
   }
 
-  const commit = landOrRefuse(() => penCommit(clone, paths,
-    `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`));
-  if (commit?.error) throw Object.assign(new Error(commit.error.defect), commit.error);
-  return { dryRun: false, plan, commit, ledger: signed };
+  // POS-1309: the re-key's signed lines ride this commit, so it lands through the store (stamp-lines.mjs § landStamped).
+  // Git landed and the store did not record: the re-key happened (never run it again), and the answer says `unrecorded`.
+  const landing = await landStampedTold(clone, paths,
+    `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`, { env });
+  if (landing?.error) throw Object.assign(new Error(landing.error.defect), landing.error);
+  const unrecorded = landing?.unrecorded ?? null;
+  return { dryRun: false, plan, commit: unrecorded ? unrecorded.commit : landing, ledger: signed, ...(unrecorded ? { unrecorded } : {}) };
 }
 
 // ── the command ─────────────────────────────────────────────────────────────
@@ -254,6 +258,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (out?.error) { console.error(`rekey-household: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`); return 1; }
     console.log(describe(out.plan, out));
     if (out.commit) console.log(`commit: ${out.commit}`);
+    if (out.unrecorded) { console.error(`rekey-household: LANDED, NOT RECORDED — ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
     return 0;
   } catch (e) {
     console.error(`rekey-household: tripped — ${String(e?.stack ?? e).slice(0, 600)}`);

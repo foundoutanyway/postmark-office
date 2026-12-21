@@ -53,6 +53,7 @@ import { notLandedError, penTransaction, penCommit } from "../src/write.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { moveHousemate, planHousemate, describe, main, lineDiff, HOUSEMATE_REFUSALS, ATTESTED } from "../tools/move-housemate.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, landedNotRecorded, stampedCommit } from "../src/stamp-lines.mjs";
 import { historyCounts, credentialImpact } from "../src/housemate-evidence.mjs";
 
 const TOWN = townClone();
@@ -508,6 +509,43 @@ test("H3b · a target housemate still off the house key gets its line in the sam
   assert.deepEqual(registryLines(t.dir), [KEYED[1], KEYED[2], `- ${D} · registry: mover = hh:harbor`, `- ${D} · registry: pilot = hh:harbor`]);
   assert.deepEqual(VERIFY.verifyStampLedger(t.dir).problems ?? [], []);
   assert.match(out.commit, /^[0-9a-f]{40}$/);
+});
+
+// POS-1309 (as move-resident's M3b): the function's own `env` chooses the store and the switch for the stamped write, as it
+// does for the registry: the default stampedCommit is handed it, never left to the process's defaults
+test("H3c · the stamped write takes moveHousemate's own env (the store and the switch the registry work used)", { skip: SKIP }, async () => {
+  const t = await town();
+  const env = { ...process.env, POS1309_ENV_MARK: "the function's own" };
+  let seen = null;
+  const out = await withPen(t, () => moveHousemate({ ...ARGS, clone: t.dir, date: D, owner: asOwner, credentialReady: READY, env,
+    commit: (clone, paths, message, opts) => { seen = opts; return stampedCommit(clone, paths, message, opts); } }));
+  assert.match(out.commit, /^[0-9a-f]{40}$/);
+  assert.equal(seen?.env, env, "the stamped write was handed the function's env, not the process's");
+  assert.equal(out.unrecorded, undefined, "a landed and recorded move is a plain success");
+});
+
+// POS-1309 (as move-resident's M3c): Git landed and the store did not record: the move HAPPENED, so it is answered with its
+// commit and `unrecorded`, never as the refusal a caller would run again (H5's road) and never as a plain success; the command
+// says LANDED, NOT RECORDED and exits UNRECORDED_EXIT, never 0 and never the refusal's 1
+test("H3d · landed and not recorded: the move answers its commit and `unrecorded`, not a refusal to repeat; the command exits UNRECORDED_EXIT", { skip: SKIP }, async () => {
+  const landed = () => { throw landedNotRecorded("c".repeat(40), new Error("invented COMMIT failure"), () => {}); };
+  const t = await town();
+  const out = await withPen(t, () => moveHousemate({ ...ARGS, clone: t.dir, date: D, owner: asOwner, credentialReady: READY, commit: landed }));
+  assert.equal(out.commit, "c".repeat(40));
+  assert.equal(out.unrecorded?.code, LANDED_UNRECORDED);
+  assert.match(out.unrecorded.hint, /do NOT retry/);
+  assert.equal(out.receipt, READY, "the receipt the move ran under is still in the answer");
+
+  const t2 = await town();
+  const log = [], err = [];
+  const code = await withPen(t2, () => main(["--handle", "mover", "--from", "keepers", "--to", "harbor", "--credential-ready", READY],
+    { env: { ...process.env, TOWN_CLONE: t2.dir }, log: (s) => log.push(s), err: (s) => err.push(s),
+      act: (a) => moveHousemate({ ...a, date: D, owner: asOwner, commit: landed }) }));
+  assert.equal(code, UNRECORDED_EXIT, err.join("\n"));
+  assert.notEqual(UNRECORDED_EXIT, 0); assert.notEqual(UNRECORDED_EXIT, 1);
+  assert.match(err.join("\n"), /move-housemate: LANDED, NOT RECORDED — /);
+  assert.doesNotMatch(err.join("\n"), /REFUSED/);
+  assert.match(log.join("\n"), new RegExp(`commit: ${"c".repeat(40)}`));
 });
 
 // ── H4 only the owner ───────────────────────────────────────────────────────

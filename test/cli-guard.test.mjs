@@ -232,6 +232,10 @@ const ROSTER = {
   "tools/town-seal-sandbox.mjs": { args: [], code: 2, needle: "usage: town-seal-sandbox.mjs --clone" },
   // POS-994: the sandboxed town tools' client refuses with no tool or no --clone before it reads a file or a socket.
   "tools/town-tool-sandbox.mjs": { args: [], code: 2, needle: "usage: town-tool-sandbox.mjs <ferry|verify|quests> --clone" },
+  // POS-1462: the settlement shadow's CLI refuses with no verb before it reads a verdict, a slot or a store.
+  "tools/settlement-shadow.mjs": { args: [], code: 2, needle: "usage: settlement-shadow.mjs accept --verdict" },
+  // POS-1309: the supported landing for a town verb's ledger lines refuses with no clone and message before it reads a ledger or a store.
+  "tools/stamp-land.mjs": { args: [], code: 2, needle: "usage: stamp-land.mjs --clone" },
   // POS-1320: the crossing's snapshot cutter refuses with no --clone, --commit or --dest before it reads a clone or writes anything.
   "tools/ferry-snapshot.mjs": { args: [], code: 2, needle: "usage: ferry-snapshot.mjs --clone" },
   "tools/train-week-check.mjs": { args: [], code: 2, needle: "usage: node tools/train-week-check.mjs" },

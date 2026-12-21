@@ -1,0 +1,25 @@
+# settlement-shadow-receive.logrotate: PROD. Thirty days of the carriage's own logs (POS-1463, POS-1446). A TEMPLATE; shipping
+# installs nothing. At the box go it is installed as /etc/logrotate.d/settlement-shadow.
+#
+# The receive log holds one line per call: the time, run_id, verdict_sha256 and the exit code. The carry log holds one line
+# per call of the capture key: the time, the verb, the id and the exit code, and for a refusal the (printable-only,
+# truncated) text that was asked. Neither ever enters the slot, and neither holds a verdict, a capture or a key.
+/var/log/settlement-shadow-receive.log {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 shadow-recv shadow-recv
+}
+
+/var/log/settlement-shadow-carry.log {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 meepo meepo
+}

@@ -332,7 +332,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
-  const { landStamped } = await import("../src/stamp-lines.mjs");
+  const { landStampedTold } = await import("../src/stamp-lines.mjs");
   const pass = async () => {
     if (apply && env.TOWN_PUSH === "1") git(town, "pull", "--ff-only", "-q");
     let engine, store;
@@ -370,8 +370,10 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     const verified = spawn(town, verifyArgv(town));
     if (verified.status !== 0) return { error: `post-award-plan: the town's stamp-verify is red after the award lines — ${firstLine(verified)}. The whole apply is put back, nothing written.` };
     const message = `mint: the reviewed award pass (POS-290), ${owed.length} award line(s)\n\n${owed.map((r) => `post:${r.post}/${r.label} → ${r.handle} · ${r.n} · by: ${r.hand} (act ${r.act})`).join("\n")}`;
-    const landed = await landStamped(town, [join(town, LEDGER_REL)], message, { env });
+    // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
+    const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
     if (landed?.error) return { error: `post-award-plan: the award lines could not land (${landed.error.defect ?? landed.error.code}) — ${landed.error.hint ?? ""}. Put back, nothing written.` };
+    if (landed?.unrecorded) return { written: owed, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded };
     return { written: owed, commit: landed };
   };
 
@@ -380,6 +382,11 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   if (out.planOnly) { log("[post-award-plan] the plan only — nothing written, nothing signed. Review it, then --apply."); return 0; }
   if (!out.written.length) { log("[post-award-plan] nothing owed"); return 0; }
   for (const r of out.written) log(`[post-award-plan] minted ${r.n} → ${r.handle} · post:${r.post}/${r.label} · by: ${r.hand}`);
+  if (out.unrecorded) {
+    log(`[post-award-plan] ${out.written.length} award line(s) verified and landed at ${out.commit}`);
+    err(`[post-award-plan] LANDED, NOT RECORDED — ${out.unrecorded.defect}. ${out.unrecorded.hint}`);
+    return (await import("../src/stamp-lines.mjs")).UNRECORDED_EXIT;
+  }
   log(`[post-award-plan] ${out.written.length} award line(s) verified and landed${out.commit ? ` at ${out.commit}` : ""}${env.STAMP_LINES === "store" ? ", recorded in the store's stamp_lines" : ""}`);
   return 0;
 }

@@ -427,6 +427,8 @@ async function snapshotVerify(ctx, { owed = false } = {}) {
 export const CROSSING = [
   { phase: "ferry", name: "drain", box: "tools/town-drain-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/town-drain-run.mjs", ["--clone", ctx.t.townClone, "--date", ctx.today, ...(ctx.useFlock ? [] : ["--unlocked"])]),
+    // `ledgerLanded` (POS-1309): the box's ledger_landed (deploy/ferry-crossing.sh) before this job's catch-all commit, in store mode
+    ledgerLanded: true,
     commit: (ctx) => `town-log: crossing ${ctx.today} (dev rehearsal ${ctx.run})` },
   // POS-994: on the box the town's ferry, verify and quests run in postmark-town-tool@.service through
   // tools/town-tool-sandbox.mjs, which serves prod's clone only and fixes their arguments (no --date). The
@@ -447,17 +449,17 @@ export const CROSSING = [
   { phase: "ferry", name: "mint", box: "town:tools/stamp-mint.mjs", when: "git",
     run: (ctx) => townJob(ctx, "tools/stamp-mint.mjs", ["--append", "--key", ctx.stampKey]) }, // committed after the verify, as the box does
   { phase: "ferry", name: "verify", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => snapshotVerify(ctx), commit: "mint: crossing pass" },
+    run: (ctx) => snapshotVerify(ctx), ledgerLanded: true, commit: "mint: crossing pass" },
   { phase: "ferry", name: "verify-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => snapshotVerify(ctx, { owed: true }), commit: "mint: crossing pass" },
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), ledgerLanded: true, commit: "mint: crossing pass" },
   // the box cuts a fresh snapshot at the mint's landing, and the ballot plan verifies on it
   { phase: "ferry", name: "snapshot-landed", box: "tools/ferry-snapshot.mjs", run: snapshotJob },
   { phase: "ferry", name: "ballot", box: "tools/ballot-pass-run.mjs",
     run: (ctx) => officeJob(ctx, "tools/ballot-pass-run.mjs", ["--key", ctx.stampKey]) },
   { phase: "ferry", name: "verify-ballot", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !ctx.mintSkipped,
-    run: (ctx) => snapshotVerify(ctx), commit: "ballot: crossing pass" },
+    run: (ctx) => snapshotVerify(ctx), ledgerLanded: true, commit: "ballot: crossing pass" },
   { phase: "ferry", name: "verify-ballot-owed", box: "tools/town-tool-sandbox.mjs verify-snapshot", onlyIf: (ctx) => !!ctx.mintSkipped,
-    run: (ctx) => snapshotVerify(ctx, { owed: true }), commit: "ballot: crossing pass" },
+    run: (ctx) => snapshotVerify(ctx, { owed: true }), ledgerLanded: true, commit: "ballot: crossing pass" },
   { phase: "ferry", name: "lines-sync", box: "world2/tools/stamp-lines.mjs", when: "store",
     run: (ctx) => officeJob(ctx, "world2/tools/stamp-lines.mjs", ["--sync", "--clone", ctx.t.townClone]) },
   { phase: "ferry", name: "quests", box: "world2/tools/quest-snapshot-run.mjs", when: "store",
@@ -732,6 +734,13 @@ export function plan() {
           const r = await job.run(ctx);
           steps.push([job.name, r, job]);
           if (r.code !== 0 && !job.nonFatal) break; // the unit's `&&`: the first refusal stops the chain
+          // POS-1309: the box's ledger_landed before a catch-all commit (deploy/ferry-crossing.sh; Rivet on POS-1309, 2026-12-10): in
+          // store mode every writer landed its lines through the store, so a ledger line left on disk is a suffix no landing carried. It
+          // is refused, never committed raw by the catch-all and never landed here (stamp-land's whole-ledger verify stays off the lock)
+          if (job.ledgerLanded && ctx.storeMint && git(ctx.t.townClone, "status", "--porcelain", "--", "WHITE_PAGES/stamp-ledger.md")) {
+            steps.push([`${job.name}:unlanded`, { code: 1, out: `STAMP_LINES=store and the stamp ledger holds lines ${job.name} did not land through the store (POS-1309): refused, as the box's ledger_landed refuses them; nothing was committed` }, { ...job, nonFatal: false }]);
+            break;
+          }
           if (job.commit) ctx.commitTown(typeof job.commit === "function" ? job.commit(ctx) : job.commit);
         }
         // the store's town index catches up to the clone (on the box: postmark-town-index.service, every 15 min)

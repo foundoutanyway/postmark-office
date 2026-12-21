@@ -790,6 +790,8 @@ export function witnessedRow(w, out, at = new Date().toISOString()) {
     attributed: w.attributed, handle_typed: w.handle_typed,
     ...(w.presented ? { presented: w.presented, settled: w.settled } : {}),
     line: out?.line ?? null, commit: out?.commit ?? null,
+    // POS-1309: witnessed and NOT recorded by the store (stamp-lines.mjs § landedNotRecorded): the receipt stands, never re-recorded
+    ...(out?.unrecorded ? { unrecorded: out.unrecorded } : {}),
   };
 }
 
@@ -952,7 +954,7 @@ async function main() {
   for (const a of report.anomaly)
     console.log(`  ${a.anomaly.toUpperCase().padEnd(14)} ${a.session}  ${a.why}\n                 rule: ${a.rule}\n                 resolves: ${a.resolves}`);
   for (const w of written)
-    console.log(`  ${w.kind === "witnessed" ? "WITNESSED" : "REFUSED  "} ${w.session}  $${w.usd} → ${w.pot}  as ${w.from}${w.defect ? `  — ${w.defect}` : ""}`);
+    console.log(`  ${w.kind === "witnessed" ? "WITNESSED" : "REFUSED  "} ${w.session}  $${w.usd} → ${w.pot}  as ${w.from}${w.defect ? `  — ${w.defect}` : ""}${w.unrecorded ? `  — LANDED, NOT RECORDED by the store (${w.unrecorded.commit}); never record it again` : ""}`);
 }
 
 // ── entry guard ──────────────────────────────────────────────────────────────

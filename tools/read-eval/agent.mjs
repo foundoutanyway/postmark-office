@@ -23,8 +23,13 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** A loopback proxy to `base`; `log` gets one entry per call. Answers `{ url, close }`. */
-export function countingProxy(base, log) {
+/**
+ * A loopback proxy to `base`; `log` gets one entry per call. Answers `{ url, close }`.
+ * `holds(text)`, when given, is asked of each tool call's whole answer and its
+ * verdict kept as the entry's `holds` (POS-790: the read that holds the answer;
+ * the entry keeps only the answer's opening, so the question is asked here).
+ */
+export function countingProxy(base, log, holds = null) {
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -59,6 +64,7 @@ export function countingProxy(base, log) {
       is_error: Boolean(answer?.result?.isError),
       // the answer's opening, for the transcript summary; the whole answer is not kept
       head: content ? content.slice(0, 400) : undefined,
+      ...(holds && rpc?.method === "tools/call" ? { holds: Boolean(content) && !answer?.result?.isError && holds(content) } : {}),
     });
   });
   return new Promise((ok) => server.listen(0, "127.0.0.1", () => ok({
@@ -80,24 +86,58 @@ function proc(cmd, args, { cwd, env, timeoutMs }) {
   });
 }
 
-const claude = (args, opts) => proc("claude", args, opts);
+// ── FINDING `claude` (truey-2's review of #1430, finding 3) ─────────────────
+// Node spawns without a shell, and on Windows that finds `claude.exe` but never
+// the `claude.cmd` shim an npm-global install puts on the PATH (spawn ENOENT,
+// every run). So on Windows the PATH is searched here: an .exe runs as itself;
+// a .cmd shim is read for the script it starts, and that script runs under this
+// node, the way the Codex runtime below runs codex.js. Anywhere else, `claude`.
+export function claudeCommand({ platform = process.platform, path = process.env.PATH ?? process.env.Path ?? "", delimiter = platform === "win32" ? ";" : ":", exists = existsSync, read = (f) => readFileSync(f, "utf8") } = {}) {
+  if (platform !== "win32") return { cmd: "claude", pre: [] };
+  for (const dir of path.split(delimiter).filter(Boolean)) {
+    if (exists(join(dir, "claude.exe"))) return { cmd: join(dir, "claude.exe"), pre: [] };
+    const shim = join(dir, "claude.cmd");
+    if (!exists(shim)) continue;
+    // npm's shim names its script as "%dp0%\node_modules\…\<script>.js" (or the newer %~dp0)
+    const m = /"%~?dp0%?\\([^"]+\.(?:c|m)?js)"/i.exec(read(shim));
+    const script = m ? join(dir, ...m[1].split("\\")) : null;
+    if (script && exists(script)) return { cmd: process.execPath, pre: [script] };
+    throw new Error(`found ${shim}, but not the script it starts (${script ?? "no .js named in it"}): run the round where \`claude\` is an .exe, or name the script`);
+  }
+  throw new Error("no claude.exe or claude.cmd on the PATH");
+}
+let found = null;
+const claude = (args, opts) => { found ??= claudeCommand(); return proc(found.cmd, [...found.pre, ...args], opts); };
 const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
-/** The agent's environment: no CLAUDE.md, no auto-memory, nothing that points at a store or key. */
-function agentEnv() {
-  const e = { ...process.env, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
-  for (const k of Object.keys(e)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN)$/.test(k)) delete e[k];
-  return e;
+/**
+ * The agent's environment: no CLAUDE.md, no auto-memory, nothing that points at
+ * a store or key, and nothing of a Claude Code session that started the round
+ * (truey-2's review of #1430, finding 2): CLAUDECODE and every CLAUDE_CODE_*
+ * go, but for the two this harness sets itself.
+ */
+export function agentEnv(base = process.env) {
+  const e = { ...base };
+  for (const k of Object.keys(e)) {
+    if (/^(PG[A-Z]*|WORLD2_[A-Z_]*|OFFICE_KEYS|GH_TOKEN|GITHUB_TOKEN|CLAUDECODE)$/.test(k) || /^CLAUDE_CODE_/.test(k) || isStoreName(k, e[k])) delete e[k];
+  }
+  return { ...e, CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
 }
+/** A name that can reach a store, a bucket or a cloud account (office.mjs § officeEnv keeps the office from all of them; the agent needs none). */
+// (WORLD2_ is every store role the office takes, STANCE, INGEST, CLEARING, OFFICE and SCRATCH among them; truey-2 at
+// 857b5c0c. OFFICE_STORE_SERVER is not one of these: it is how the stand-in finds this tree's own Postgres.)
+export const STORE_KEYS = /^(R2_|AWS_|S3_|WORLD_GRAPH_|WORLD2_|POSTGRES|DATABASE_URL$|PG)|_(PG_URL|DATABASE_URL|DB_URL)$/;
+/** A name the round leaves out: one STORE_KEYS names, or any *_URL whose value is a Postgres address. */
+export const isStoreName = (k, v) => STORE_KEYS.test(k) || (/_URL$/.test(k) && /^postgres(ql)?:\/\//i.test(String(v ?? "")));
 
 /**
  * One errand. `dir` is the run's folder under the tree (the agent's cwd);
  * answers { result, feedback, calls } with the json outputs and the proxy log.
  */
-export async function runAgent({ base, key, prompt, system, feedback, dir, model = "sonnet", effort = "medium", timeoutMs = 15 * 60_000 }) {
+export async function runAgent({ base, key, prompt, system, feedback, dir, holds = null, model = "sonnet", effort = "medium", timeoutMs = 15 * 60_000 }) {
   mkdirSync(dir, { recursive: true });
   const calls = [];
-  const proxy = await countingProxy(base, calls);
+  const proxy = await countingProxy(base, calls, holds);
   try {
     const config = join(dir, "mcp.json");
     writeFileSync(config, JSON.stringify({ mcpServers: { postmark: { type: "http", url: `${proxy.url}/mcp`, headers: { Authorization: `Bearer ${key}` } } } }, null, 2));
@@ -246,10 +286,10 @@ export function foldCodexEvents(stdout) {
 }
 
 /** One errand on Codex: the same shape of answer as runAgent's. */
-export async function runCodexAgent({ base, key, prompt, system, feedback, dir, home, model = "gpt-5.6-terra", effort = "medium", timeoutMs = 15 * 60_000 }) {
+export async function runCodexAgent({ base, key, prompt, system, feedback, dir, home, holds = null, model = "gpt-5.6-terra", effort = "medium", timeoutMs = 15 * 60_000 }) {
   mkdirSync(dir, { recursive: true });
   const calls = [];
-  const proxy = await countingProxy(base, calls);
+  const proxy = await countingProxy(base, calls, holds);
   const env = { ...agentEnv(), CODEX_HOME: home, POSTMARK_EVAL_KEY: key };
   assertAuthStill(home);
   const common = ["--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${effort}"`,

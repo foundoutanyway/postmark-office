@@ -654,10 +654,19 @@ keep_sparks_prepare
     cp "$KEEP_CANDIDATE" "$LEDGER" && cmp -s "$KEEP_CANDIDATE" "$LEDGER" || { keep_step commit refused prep-failed; exit 1; }
     # The store plan's lines land in the store's own short transaction (stamp-mint-run.mjs § landPlannedMint): the chain's head
     # re-read, the rows inserted, the commit landed, the store committing last. The tick's own later lines ride the same commit
-    # and are recorded with them.
-    if [ "${STAMP_LINES:-}" = store ] && [ -s "$KEEP_MINT_PLAN" ] && ! grep -q '"appended":0' "$KEEP_MINT_PLAN"; then
+    # and are recorded with them. POS-1309: EVERY store-mode candidate lands this way, a plan that owed no mint included (its
+    # head is in the plan, its signatures none): the welcome, invite and bug-stage lines are never committed raw and recorded
+    # after the push. A store-mode candidate with no plan is refused, never committed raw.
+    if [ "${STAMP_LINES:-}" = store ] && [ ! -s "$KEEP_MINT_PLAN" ]; then
+      echo "[office-keep] mint catch-up NOT LANDED — STAMP_LINES=store and this tick has no store plan, so its lines are not committed raw (POS-1309); the rows re-derive on the next tick" >&2
+      keep_step commit refused prep-failed
+      exit 1
+    fi
+    if [ "${STAMP_LINES:-}" = store ]; then
+      land_msg="mint: tick catch-up pass"
+      if grep -q '"appended":0' "$KEEP_MINT_PLAN"; then land_msg="mint: tick pass (welcome, bug stages)"; fi
       land_rc=0
-      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "mint: tick catch-up pass" || land_rc=$?
+      node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --land "$KEEP_MINT_PLAN" --clone "$TOWN_CLONE" --message "$land_msg" || land_rc=$?
       if [ "$land_rc" -eq 0 ]; then
         armed=0
         keep_step rollback ok not-needed
@@ -667,6 +676,26 @@ keep_sparks_prepare
         keep_step sync ok
         git rev-parse HEAD > "$KEEP_VERDICT" || true
         exit 0
+      fi
+      # POS-1309: 5 is LANDED and NOT RECORDED. The tick's lines are on the town (never re-planned or paid again), and the store
+      # is behind its export: said as its own step, then the recovery sync records the existing signed suffix from git.
+      # The receipt keeps `sync refused unconfirmed` even when the recovery sync then records the lines, and this landing's
+      # subshell ends 5, which the handler below names as landed (never "the town clone holds nothing of it"). The mint pass is
+      # non-fatal as it always was: the receipt is the record of the failed recording.
+      if [ "$land_rc" -eq 5 ]; then
+        armed=0
+        keep_step rollback ok not-needed
+        keep_step commit ok
+        keep_step push ok
+        echo "[office-keep] mint catch-up LANDED, NOT RECORDED — the store is behind its export; the recovery sync records the landed lines (nothing is paid again)" >&2
+        if node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE"; then
+          keep_step sync refused unconfirmed
+          echo "[office-keep] the recovery sync recorded the landed lines: the store is at its export again; this tick's own recording still failed" >&2
+        else
+          keep_step sync refused sync-failed
+        fi
+        git rev-parse HEAD > "$KEEP_VERDICT" || true
+        exit 5
       fi
       if [ "$land_rc" -eq 4 ]; then keep_step commit refused moved; else keep_step commit refused mint-failed; fi
       exit 1
@@ -714,14 +743,9 @@ keep_sparks_prepare
             exit 1 ;;
         esac
       fi
-      # with the switch on, the lines this shell committed (the welcome and
-      # stage passes) are recorded in the store now: the store reads git
-      if [ "${STAMP_LINES:-}" = store ]; then
-        node /srv/postmark-office/world2/tools/stamp-lines.mjs --sync --clone "$TOWN_CLONE" || { keep_step sync refused sync-failed; exit 1; }
-        keep_step sync ok
-      else
-        keep_step sync ok switch-off
-      fi
+      # This raw commit is the switch-off road only (POS-1309): with STAMP_LINES=store every candidate landed above, through
+      # the store, so there is nothing for a --sync after the push to catch up.
+      keep_step sync ok switch-off
     else
       keep_step commit ok no-change
       keep_step push ok no-change
@@ -729,7 +753,11 @@ keep_sparks_prepare
     fi
     armed=0
     keep_step rollback ok not-needed
-  ) || echo "[office-keep] mint catch-up FAILED (non-fatal) — the lines above name why; the town clone holds nothing of it (git -C $TOWN_CLONE status)" >&2
+  ) || {
+    # POS-1309: 5 is the landing that LANDED and was not recorded by the store (above): the lines are on the town
+    if [ "$?" -eq 5 ]; then echo "[office-keep] mint catch-up LANDED, NOT RECORDED (non-fatal) — its lines are on the town and the store is behind its export until a sync records them; never re-run for them" >&2
+    else echo "[office-keep] mint catch-up FAILED (non-fatal) — the lines above name why; the town clone holds nothing of it (git -C $TOWN_CLONE status)" >&2; fi
+  }
   fi
   keep_sparks
   # a staked completion that waits is asked again in the sparks rounds below; the Hearth joins and the published head close the

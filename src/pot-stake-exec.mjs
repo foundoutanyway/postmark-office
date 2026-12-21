@@ -33,7 +33,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy
-import { landStamped } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
+import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -119,10 +119,12 @@ async function main() {
       appendSigned(CLONE, [potStakeLine({
         date: payload.date, handle: payload.handle, pot: payload.pot, n: result.applied, via: payload.via ?? "api",
       })], keyPem);
-      const commit = await landStamped(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
+      // POS-1309: landed and not recorded is the stake's own answer plus `unrecorded`, never a trip to retry (stamp-lines.mjs § landStampedTold)
+      const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
         `keeping stake: ${payload.handle} -> pot/${payload.pot} · ${result.applied} (via ${payload.via ?? "api"})`);
-      if (commit?.error) return commit;
-      result.commit = commit;
+      if (landing?.error) return landing;
+      if (landing?.unrecorded) { result.commit = landing.unrecorded.commit; result.unrecorded = landing.unrecorded; }
+      else result.commit = landing;
     }
     return result;
   });

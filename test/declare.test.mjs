@@ -92,7 +92,7 @@ function declClone({ frozen = false, registry = REGISTRY(), pins = {} } = {}) {
 //
 // THE POOL IS SEEDED FROM THE CLONE, so the record starts out holding exactly
 // what the fixture wrote, and the drain renders it back to the same bytes.
-async function declare(args, key, { clone, db, odb = null, mintKey = null, writeProfile = null, now = undefined } = {}) {
+async function declare(args, key, { clone, db, odb = null, mintKey = null, unrecorded = null, writeProfile = null, now = undefined } = {}) {
   const { penCommit } = await import("../src/write.mjs");
   const { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } = await import("../src/ceremony.mjs");
   const { LANDING_GROUND: LG } = await import("../src/declare.mjs");
@@ -122,7 +122,8 @@ async function declare(args, key, { clone, db, odb = null, mintKey = null, write
         pinnedOn: plan.date, drain,
       });
       paths.push(...drained);
-      return { commit: penCommit(clone, paths, `declare ${plan.slug}`) };
+      // `unrecorded`: the exec's answer when git landed and the store did not record (declare-exec § landStampedTold)
+      return { commit: penCommit(clone, paths, `declare ${plan.slug}`), ...(unrecorded ? { unrecorded } : {}) };
     },
   }));
 }
@@ -177,6 +178,20 @@ test("a capitalized handle is normalized, not refused — and the normalized for
   assert.equal(out.resident, "wren-of-the-hours");
   assert.ok(existsSync(join(clone, "HARBOR", "berths", "wren-of-the-hours.md")));
   assert.equal(readJson(clone, PINS_PATH)["wren-of-the-hours"].login, "some-stranger");
+});
+
+// POS-1309 (the FIX of 82c668a5): the declaration LANDED and the store did not record its key line. The writer says so
+// (`unrecorded`), and the door forwards it beside the act's own answer: never dropped into a plain success, never a refusal
+test("the door forwards the writer's `unrecorded`: a declaration that landed and was not recorded says so, with its commit", async () => {
+  const db = fixtureTown();
+  const clone = declClone();
+  const unrecorded = { code: "landed-unrecorded", commit: "c".repeat(40), defect: "the act landed, and the store did not record its lines", hint: "do NOT retry the act" };
+  const out = await declare(GOOD(), STRANGER, { clone, db, mintKey: () => "pmk_x", unrecorded });
+  assert.deepEqual(out.unrecorded, unrecorded);
+  assert.match(out.commit, /^[0-9a-f]{40}$/, "the act's own commit stands beside it");
+  assert.equal(out.refused, undefined);
+  const plain = await declare(GOOD(), STRANGER, { clone: declClone(), db: fixtureTown(), mintKey: () => "pmk_y" });
+  assert.equal(plain.unrecorded, undefined, "and a recorded one carries none");
 });
 
 test("bounce 3: a reserved name is refused", () => {

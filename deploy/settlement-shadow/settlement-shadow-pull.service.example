@@ -1,0 +1,37 @@
+# settlement-shadow-pull.service.example: TOWN-RIG. Brings the newest published capture from prod into the run's inbox, verifies
+# it, and only then tells prod to remove its copy (POS-1463, POS-1446). A TEMPLATE with placeholders; shipping installs
+# nothing, and it is installed (without `.example`, the placeholders filled in) only at Darko's box go.
+#
+# WHEN: before the shadow unit's own run and after prod's capture (box packet § 5: the capture is 03:00 and 15:00 UTC, the
+# run 03:20 and 15:20; the pilot sizes the lead). Schedule it with a timer the pilot's numbers set, never earlier than the
+# capture can have published. It is not ordered inside settlement-shadow-uat.service: that unit has no network at all
+# (PrivateNetwork=yes), so nothing in it can run ssh. This one does, and holds the capture key.
+#
+# THE KEY: made on town-rig at the box go and never copied off it, in /etc/seat-secrets (root, 0600). That is why this unit
+# runs as root and not as postmark-shadow: the shadow unit executes the town's and the World's repository code, and a key
+# its user could read would be a key that code could read. The pull gives the capture to the shadow unit's user itself
+# (--chown), after it has verified it.
+#
+# Exit 0 pulled, verified and removed on prod. 1 failed or did not verify (prod's copy is kept). 3 nothing is published.
+# 6 verified in the inbox, but prod's remove failed (its expiry sweep bounds that copy). A non-zero exit shows the unit failed.
+[Unit]
+Description=Settlement shadow: pull the capture from prod, verify it, then remove prod's copy (POS-1463)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+LogNamespace=settlement-shadow
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/settlement-shadow/inbox
+ExecStart=/usr/bin/node /srv/postmark-shadow/office/deploy/settlement-shadow/settlement-shadow-pull.mjs \
+  --host <PROD HOST> --user <THE CAPTURE OUTBOX'S OWNER ON PROD> \
+  --key /etc/seat-secrets/<THE CAPTURE KEY FILE> --known-hosts /etc/settlement-shadow/known_hosts \
+  --inbox /var/lib/settlement-shadow/inbox --chown postmark-shadow:postmark-shadow
+TimeoutStartSec=1h
+Nice=10

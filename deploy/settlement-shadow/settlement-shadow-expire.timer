@@ -1,0 +1,13 @@
+# settlement-shadow-expire.timer: PROD. How often the capture outbox's staging bound runs (POS-1463). NOT INSTALLED BY
+# SHIPPING; installed and enabled only at Darko's box go, with settlement-shadow-expire.service. Hourly is far inside the
+# 14 h bound, so a capture is never kept more than about an hour past its expires_at.
+[Unit]
+Description=Settlement shadow: hourly sweep of the capture outbox's expired captures (POS-1463)
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

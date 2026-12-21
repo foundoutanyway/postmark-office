@@ -822,7 +822,10 @@ test("14 · #1363 M1: a store COMMIT that fails after the landing keeps the comm
   }
   assert.equal(cli.status, 0, `a landed stake is never a trip: ${cli.stderr}`);
   assert.doesNotMatch(cli.stderr, /tripped/);
-  assert.match(cli.stderr, /LANDED, NOT RECORDED rei-c \(commit [0-9a-f]{40}\): the stake landed in the town's ledger, and the office's record did not take its vote — do not stake it again/);
+  // POS-1309's B (Rivet on POS-1309, 2026-12-10: "B also applies to `landPlannedStake`"): the words are stakeInStore's partial
+  // answer's. (Until week 52 took main, this asserted the refusal-shaped words of main's own disposition: "… did not take its vote
+  // — do not stake it again: …".)
+  assert.match(cli.stderr, /LANDED, NOT RECORDED rei-c \(commit [0-9a-f]{40}\): the stake landed in the town's ledger, and the office's record did not take its vote or its ledger lines — do NOT stake it again/);
   const head = git(shared, "rev-parse", "HEAD").trim();
   assert.notEqual(head, before.head, "the landed commit is kept");
   assert.ok(cli.stderr.includes(head), "and named");

@@ -16,6 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { pinTown, stageTownTools } from "./helpers/pinned-town.mjs"; // POS-994: no engine-folder switch; the clone carries the town's modules, pinned
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -109,6 +110,45 @@ test("CAN-FAIL: a mangled sig on the drain's line turns the town's verifier red 
   const v = VERIFY.verifyStampLedger(dir);
   assert.ok((v.problems ?? []).length > 0, "a wrong signature is refused, not tolerated");
   rmSync(dir, { recursive: true, force: true });
+});
+
+// POS-1309 (the FIX of 82c668a5, F2): THE ONE WINDOW AT THE DRAIN. With STAMP_LINES=store the drain's signed registry line
+// lands through stampedCommit (src/town-bridge.mjs); here the store's transaction fails at its COMMIT after the commit landed
+// (a pen pool whose COMMIT throws, the store's own failure point). The drain HAPPENED: its answer carries the landed commit in
+// `stamp_unrecorded`, the commit and its line stand, and nothing is refused or retried.
+test("POS-1309 · the drain's landing LANDED and the store's COMMIT failed: the crossing's answer names it in stamp_unrecorded, with the landed commit", { skip: SKIP }, async () => {
+  const { dir, keyFile } = sealedTown();
+  const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main"); git("config", "core.autocrlf", "false");
+  git("add", "-A"); git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "seed");
+  const db = odb();
+  await appendTownJournal(db, joinRow());
+  // the pen's own pool, answering as a store whose COMMIT fails: every read and insert is taken, the COMMIT throws
+  const commits = [];
+  const pool = { connect: async () => ({
+    query: async (text) => {
+      if (/^\s*COMMIT/.test(text)) { commits.push(text); throw new Error("invented COMMIT failure (POS-1309 fixture)"); }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {}, on() {}, removeListener() {},
+  }) };
+  const pen = await import("../src/world2-pen.mjs");
+  pen.__setPoolForTest(pool);
+  try {
+    const report = await withEnv({ TOWN_SINGLE_LOG: "1", STAMP_KEY: keyFile, STAMP_LINES: "store", TOWN_PUSH: "0", BOT_NAME: "t", BOT_EMAIL: "t@t",
+      TOWN_PINS_DIR: pinTown(stageTownTools(dir, TOWN)) }, () =>
+      withRecordFrom(dir, () => runTownDrain(db, { db, clone: dir, lockHeld: () => true, log: () => {} })));
+    assert.ok(commits.length > 0, "the stamped landing reached the store's COMMIT");
+    const [named] = report.stamp_unrecorded ?? [];
+    assert.equal(named?.landing, "drain", `the drain names the window: ${JSON.stringify(report).slice(0, 400)}`);
+    assert.equal(named.code, "landed-unrecorded");
+    assert.equal(report.commit, named.commit, "the answer's commit is the landed one");
+    assert.match(git("show", "--format=", report.commit, "--", "WHITE_PAGES/stamp-ledger.md"), /registry: tester = hh:testers · sig: /, "the drain's signed line is in that commit");
+    assert.equal(report.refused, undefined, "never a refusal");
+  } finally {
+    pen.__setPoolForTest(null);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("REFUSE, never degrade: with the pen key absent the crossing writes NOTHING and every row stays queued", { skip: SKIP }, async () => {

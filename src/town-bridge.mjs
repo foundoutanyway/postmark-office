@@ -135,10 +135,12 @@
 import { existsSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { gitNet } from "./git-net.mjs";
 
 import {
-  enqueueLetter, penCommit, NOT_LANDED, openPenBatch, closePenBatch, landPenBatch,
+  enqueueLetter, NOT_LANDED, openPenBatch, closePenBatch, landPenBatch,
 } from "./write.mjs";
+import { LANDED_UNRECORDED, stampedCommit, unrecordedOf } from "./stamp-lines.mjs"; // POS-1309: the drain's and the sweep's ledger lines land through the store
 import {
   updateAddressBody, updateAddressFields, updateHome, updateProfile, updateWindow,
 } from "./edit.mjs";
@@ -262,7 +264,7 @@ const drainWorktreePath = (clone) =>
 function prepareDrainWorktree(clone, log = console.error) {
   const wt = drainWorktreePath(clone);
   const pushingNow = process.env.TOWN_PUSH === "1";
-  if (pushingNow) git(clone, "fetch", "-q", "origin", "main");
+  if (pushingNow) execFileSync(...gitNet(["-C", clone, "fetch", "-q", "origin", "main"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })); // bounded (git-net.mjs, POS-1720)
   const base = git(clone, "rev-parse", pushingNow ? "refs/remotes/origin/main" : "HEAD");
   const make = () => {
     git(clone, "worktree", "prune");
@@ -668,10 +670,21 @@ export async function runTownDrain(odb, {
   // the pen batch makes all of it ONE commit (§ the pen batch, POS-723).
   // the rows that SETTLED: neither stalled at the store nor held by a key judgment (POS-600)
   const settledHandles = plan.plans.map(({ row }) => row.handle).filter((h) => !stalledRows.some(({ row }) => row.handle === h));
-  const commit = touched.length
-    ? penCommit(clone, touched.map((rel) => join(clone, rel)),
-      `drain: ${settledHandles.length} settled into the town record (town log seq ≤ ${head})`)
-    : null;
+  // POS-1309: the joins' signed registry lines land through the store (stamp-lines.mjs § stampedCommit; the pen commit with the
+  // switch off). Git landed and the store did not record: the drain HAPPENED (its rows settled, the cursor as for any landing),
+  // and the answer names the unrecorded store (`stamp_unrecorded`), never a plain success and never a replay.
+  const stampUnrecorded = [];
+  let commit = null;
+  if (touched.length) {
+    try {
+      commit = await stampedCommit(clone, touched.map((rel) => join(clone, rel)),
+        `drain: ${settledHandles.length} settled into the town record (town log seq ≤ ${head})`);
+    } catch (e) {
+      if (e?.pen !== LANDED_UNRECORDED) throw e;
+      stampUnrecorded.push({ landing: "drain", ...unrecordedOf(e) });
+      commit = e.commit;
+    }
+  }
 
   // ── updates and letters, in seq order ────────────────────────────────────
   //
@@ -885,9 +898,16 @@ export async function runTownDrain(odb, {
       if (ideaPlan.refused) firstIdea = { ran: false, skipped: ideaPlan.refused };
       else {
         const ideaTouched = writeFirstIdeaSweep(clone, ideaPlan);
-        if (ideaTouched.length)
-          penCommit(clone, ideaTouched.map((rel) => join(clone, rel)),
-            `first-idea: ${ideaPlan.mints.length} household(s) paid for their first published idea (the Think Tank)`);
+        // POS-1309: the quest mints land through the store; landed and not recorded is named in `stamp_unrecorded`, never retried
+        if (ideaTouched.length) {
+          try {
+            await stampedCommit(clone, ideaTouched.map((rel) => join(clone, rel)),
+              `first-idea: ${ideaPlan.mints.length} household(s) paid for their first published idea (the Think Tank)`);
+          } catch (e) {
+            if (e?.pen !== LANDED_UNRECORDED) throw e;
+            stampUnrecorded.push({ landing: "first-idea", ...unrecordedOf(e) });
+          }
+        }
         firstIdea = { ran: true, minted: ideaPlan.mints.map((m) => ({ handle: m.handle, mark: m.mark })),
           skipped_ideas: ideaPlan.skipped, note: ideaPlan.note ?? null };
       }
@@ -908,6 +928,7 @@ export async function runTownDrain(odb, {
     ran: true, date: stamp, drained: rows.length, counts, head,
     cursor: (await townDrainCursor(odb)), commit, batch_commit: batchCommits.at(-1) ?? null,
     ...(batchCommits.length > 1 ? { batch_commits: batchCommits } : {}), ...(cloneBehind ? { clone_behind: true } : {}), first_idea: firstIdea, ...gangwayFields,
+    ...(stampUnrecorded.length ? { stamp_unrecorded: stampUnrecorded } : {}),
     ...(registryRefused ? { registry_refused: registryRefused } : {}),
     ...(stalledRows.length ? { store: stalledRows.map(({ row, why }) => ({ seq: row.seq, handle: row.handle, why })) } : {}),
     // Only rows that SETTLED (POS-600): a row the store stalled or the post-store

@@ -1426,8 +1426,8 @@ posts to the Meepo bot on Discord, and its board (`/ops/sentinel.json`) is what
 Wright's /fleet reads, so the two always hear the same thing from one record.
 A new box alarm is a probe in `tools/site-sentinel.mjs`, never a script with
 its own webhook call; `test/site-sentinel.test.mjs` § ONE ROUTE reds on a PR
-that adds one. The root disk is probe `disk_root` (DOWN at 85%, the line the
-retired disk watch used). The meeps are probe `meeps`: it reads
+that adds one. The root disk is probe `disk_root` (WARN at 85% used, the line
+the retired disk watch used; DOWN at 95% used or under 4G free, POS-1715). The meeps are probe `meeps`: it reads
 `/srv/postmark-sentinel/meeps.json`, a record landed from outside the box. The
 desktop watcher that once wrote it (`G:/Wright-HQ/tools/meep-watch.mjs`, every 5
 minutes by scp) is **retired**; the producer is routed to the
@@ -2622,6 +2622,11 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
 cd /srv/postmark-office && node --env-file=<(sudo cat /etc/postmark-office.env) world2/tools/stamp-mint-parity.mjs --clone /srv/postmark-office/town-clone
 #   expect: "ledger : store N, file N" … PARITY (exit 0). A DIFFERENCE stops here: report it, reconcile nothing.
 ```
+
+**POS-1309: the cutover's whole handoff** (where prod stands before the switch, parity, activation, the
+monthly close's dry run on prod's own settings, the landed-not-recorded window and its recovery, undo) is
+[STAMP-STORE-CUTOVER.md](STAMP-STORE-CUTOVER.md). Since POS-1309 every supported writer lands through the
+store, and a town verb run by hand is landed with `tools/stamp-land.mjs`, never a raw commit of the ledger.
 
 **Step 7: the switch.** Darko's go, after steps 1–6 are green on the day.
 ```sh

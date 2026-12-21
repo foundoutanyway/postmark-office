@@ -1,0 +1,36 @@
+# settlement-shadow-send.service.example: TOWN-RIG. Sends each waiting verdict to prod's receiver and deletes it from the run's
+# outbox only on exit 0 (POS-1463, POS-1446). A TEMPLATE with placeholders; shipping installs nothing, and it is installed
+# (without `.example`, the placeholders filled in) only at Darko's box go.
+#
+# WHEN: after the shadow unit has written a verdict (settlement-shadow-uat.service), before the crossing; the pilot sizes
+# it. It is not ordered inside that unit, which has no network (PrivateNetwork=yes). One way is a path or timer unit the
+# box go chooses; another is ExecStartPost= from a drop-in that runs this one's command with `+` (outside the sandbox).
+#
+# THE KEY: the verdict key, made on town-rig at the box go and never copied off it, in /etc/seat-secrets (root, 0600). It is
+# a different key from the pull's, and this unit runs as root for the same reason the pull does.
+#
+# Exit 0 every verdict was installed, or none waited. 1 at least one stayed in the outbox: accept refused it (its reason
+# word is on stderr, in the journal), the lock was not got in 30 s (75), or the connection failed (255). A refused verdict
+# stays and is retried by the next send, so a verdict the receiver will never take (a replay, an older capture) stays in the
+# outbox until an operator names it for removal; sending oldest first keeps a newer one from stranding an older.
+[Unit]
+Description=Settlement shadow: send the verdict to prod's write-only receiver (POS-1463)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+LogNamespace=settlement-shadow
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/settlement-shadow/outbox
+ExecStart=/usr/bin/node /srv/postmark-shadow/office/deploy/settlement-shadow/settlement-shadow-send.mjs \
+  --host <PROD HOST> --user shadow-recv \
+  --key /etc/seat-secrets/<THE VERDICT KEY FILE> --known-hosts /etc/settlement-shadow/known_hosts \
+  --outbox /var/lib/settlement-shadow/outbox
+TimeoutStartSec=10min
+Nice=10

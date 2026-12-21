@@ -82,7 +82,8 @@ async function mergedSince(pen, since) {
 }
 
 /**
- * One pass. Answers `{ ran, settled, refused, skipped, cursor }` and writes the
+ * One pass. Answers `{ ran, settled, refused, skipped, cursor }` (and `unrecorded`, the settled handles the store did not
+ * record, POS-1309: settled, never retried, the store behind until its next sync) and writes the
  * cursor file when it moved. `settle` is the critical section, injected in test.
  */
 export async function settlePass({ town, cursorPath, pen, env = process.env, now = new Date(), log = console.log, settle = settleUnderLock }) {
@@ -104,7 +105,7 @@ export async function settlePass({ town, cursorPath, pen, env = process.env, now
   const pins = pinsFromRows(rows);
   const date = townDate(now);
 
-  const settled = [], refused = [], skipped = [];
+  const settled = [], refused = [], skipped = [], unrecorded = [];
   let hold = null;
   for (const pr of merged) {
     // The pen's own PR names its handle in its branch, so a pinned one costs no call.
@@ -141,7 +142,9 @@ export async function settlePass({ town, cursorPath, pen, env = process.env, now
     }
     if (out.already_settled) { skipped.push(found.handle); continue; }
     settled.push(found.handle);
-    log(`[settle-pass] #${pr.number} ${found.handle} settled (${found.road}) — ${out.note}`);
+    // POS-1309: settled AND not recorded by the store (stamp-lines.mjs § landedNotRecorded): said as its own outcome, never retried
+    if (out.unrecorded) { unrecorded.push(found.handle); log(`[settle-pass] #${pr.number} ${found.handle} settled (${found.road}), LANDED, NOT RECORDED — ${out.unrecorded.defect}; ${out.unrecorded.hint}`); }
+    else log(`[settle-pass] #${pr.number} ${found.handle} settled (${found.road}) — ${out.note}`);
   }
 
   // The cursor moves past everything answered, and stops at the first merge
@@ -149,8 +152,8 @@ export async function settlePass({ town, cursorPath, pen, env = process.env, now
   const last = merged.at(-1)?.merged_at;
   const cursor = hold ?? (last ? new Date(Date.parse(last) + 1000).toISOString() : since);
   if (cursor !== since) writeFileSync(cursorPath, cursor + "\n");
-  log(`[settle-pass] ${merged.length} merged since ${since}: ${settled.length} settled, ${refused.length} refused, ${skipped.length} already settled; cursor ${cursor}`);
-  return { ran: true, settled, refused, skipped, cursor };
+  log(`[settle-pass] ${merged.length} merged since ${since}: ${settled.length} settled${unrecorded.length ? ` (${unrecorded.length} of them LANDED, NOT RECORDED by the store)` : ""}, ${refused.length} refused, ${skipped.length} already settled; cursor ${cursor}`);
+  return { ran: true, settled, refused, skipped, cursor, ...(unrecorded.length ? { unrecorded } : {}) };
 }
 
 const arg = (name, argv) => { const i = argv.indexOf(name); return i === -1 ? null : argv[i + 1]; };

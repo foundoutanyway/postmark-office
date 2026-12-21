@@ -156,3 +156,26 @@ test("a comparison that compared nothing is RED: no pass, or no line", async () 
   assert.match(mintComparisonProblem({ passes: 3, lines: 0 }), /compared 3 runner pass\(es\) and no ledger line/);
   assert.equal(mintComparisonProblem({ passes: 3, lines: 41 }), null);
 });
+
+// POS-1309: the run starts in production's shape, and the store is held to its export after every step with no catch-up
+test("the store starts behind its export in prod's proportion: a valid prefix, never empty, never whole", async () => {
+  const { behindPrefix, PROD_BEHIND } = await import("../tools/stamp-sandbox.mjs");
+  assert.equal(behindPrefix(PROD_BEHIND.exported), PROD_BEHIND.held, "prod's own numbers give prod's prefix");
+  assert.equal(behindPrefix(36_075), Math.floor(36_075 * 44_110 / 47_204));
+  assert.equal(behindPrefix(2), 1, "at least one line behind");
+  assert.equal(behindPrefix(1), 0);
+  for (const n of [3, 10, 1000, 36_075]) assert.ok(behindPrefix(n) > 0 && behindPrefix(n) < n, `${n}: a prefix strictly behind`);
+});
+
+test("the store against its export: equal heads with the switch on, an unmoved store with it off, and every other shape named", async () => {
+  const { storeAgainstExport } = await import("../tools/stamp-sandbox.mjs");
+  const entries = [{ canonical: "a", sig: "s1" }, { canonical: "b", sig: "s2" }, { canonical: "c", sig: "s3" }];
+  const seals = ["x1", "x2", "x3"];
+  const row = (i) => ({ seq: i + 1, canonical: entries[i].canonical, sig: entries[i].sig, seal: seals[i] });
+  assert.deepEqual(storeAgainstExport({ on: true, head: row(2), entries, seals }), [], "the head IS the export's last line");
+  assert.match(storeAgainstExport({ on: true, head: row(1), entries, seals })[0], /went around the store, which is now 1 line\(s\) behind/);
+  assert.match(storeAgainstExport({ on: true, head: null, entries, seals })[0], /the store's head is empty and the export holds 3/);
+  assert.match(storeAgainstExport({ on: true, head: { ...row(2), seal: "forged" }, entries, seals })[0], /is not the export's line 3/);
+  assert.deepEqual(storeAgainstExport({ on: false, head: row(1), before: row(1), entries, seals }), [], "switch unset: the store held still");
+  assert.match(storeAgainstExport({ on: false, head: row(2), before: row(1), entries, seals })[0], /the store moved with the switch unset/);
+});

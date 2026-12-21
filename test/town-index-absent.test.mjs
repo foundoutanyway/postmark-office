@@ -26,6 +26,9 @@ import { overlayRegistry, overlayCard, overlayHomeImages, homeImagesOf, frontMat
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 import { currentCrossing } from "../src/crossings.mjs"; // the town clock the manifest serves
+import { ESCROW_NOTE, BOOKS_SETTLING } from "../src/household-stamps.mjs"; // POS-1659: the books' words, as the substitution below spells them
+// the escrow note as the twins recorded it (before POS-1659)
+const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
 
 // WLD-27's chest and candy doors ship dark (chests-candy.mjs), so these offices run dark, and the doorstep
 // answers whose record is read with its `holds` stripped are named here (helpers/twin-golden.mjs § withoutHolds).
@@ -135,9 +138,10 @@ const CHANGED = {
     ["your published MARKS and what stands behind each — the escrow on every one, which of them the next settlement would sweep (a commons mark holding ✦0) listed first with the stake that fixes it, and the settlement's time. Not the pot stake (do: \\\"stake\\\") and not your books (read: \\\"stamps\\\"); bare it is your whole house, handle: narrows to one resident", "your published MARKS and the escrow behind each, the ones the next settlement would sweep (a commons mark holding ✦0) first, with the stake that fixes it. Not the pot stake nor your books; bare it is your whole house, handle: narrows to one resident"],
     [`"posts":"the house's posts: what it put up, and others' it takes part in"`,
       `"posts":"the house's posts: what it put up, and others' it takes part in","closer":"who your house writes most, this fortnight","correspondents":"the same as closer","happened":"what your house did, newest first","waiting":"what waits on your word, grouped","marks":"your marks: by state, decided, at risk"`],
-    // POS-672: a creature's afforded actions are world writes, charged on the same ledger as one verb
-    ['"counted_verbs":["world_hold","world_describe"', '"counted_verbs":["world_hold","world_creature","world_describe"']],
-  'MCP household {"read":"standing","handle":"wright"}': [['"counted_verbs":["world_hold","world_describe"', '"counted_verbs":["world_hold","world_creature","world_describe"']],
+    // POS-672: a creature's afforded actions are world writes, charged on the same ledger as one verb; POS-1222/POS-1474: so is a spark in one call
+    // (a leave-mark underneath), listed after world_leave_mark in bouncer.mjs § WORLD_WRITE_VERBS
+    ['"counted_verbs":["world_hold","world_describe","world_leave_mark"', '"counted_verbs":["world_hold","world_creature","world_describe","world_leave_mark","world_spark"']],
+  'MCP household {"read":"standing","handle":"wright"}': [['"counted_verbs":["world_hold","world_describe","world_leave_mark"', '"counted_verbs":["world_hold","world_creature","world_describe","world_leave_mark","world_spark"']],
 };
 // AND MAIL PARITY (POS-666, Darko 2026-10-22): the send card says a letter SAILS
 // (a letter a mail block stops is never delivered, and the office never lies),
@@ -216,6 +220,12 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
     "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
+// AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): the escrow note names post stakes beside ballots and world marks, an event's
+// hosting stake among them, and the books carry `settling` (they are the index's copy, which an act does not update itself), just before
+// `public_read`. The words are household-stamps.mjs's own; every other byte of the answer, and its arithmetic, stands.
+CHANGED['MCP household {"read":"stamps"}'] = [
+  [JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)],
+  ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
 const RECORDED_AS = {
   'MCP household {"read":"house","args":{"full":true}}': 'MCP household {"read":"house"}',
 };

@@ -42,7 +42,8 @@
 // still stops by name (src/town-tool.mjs § TownPinMismatch).
 //
 //   1. THE SANDBOX. A temp directory holding a local `git clone` of the town
-//      checkout with its remotes REMOVED (nothing can push), SPARSE: the whole
+//      checkout with its remotes REMOVED (nothing can push; the monthly close's
+//      remote is a bare repository made inside the sandbox, ctx.townRemote), SPARSE: the whole
 //      town less the letters dated before the synthetic clock's first day, which
 //      no step writes (POS-652, test/helpers/clone-sparse.mjs § standinPatterns;
 //      a full checkout here was ~17,000 files, twice a run). So the residents'
@@ -92,6 +93,22 @@
 // the store's runner is run again by the town's own `--append` on the same
 // head, and the two must agree line for line. The script does not change.
 //
+// ── THE ROAD FROM PRODUCTION'S SHAPE (POS-1309) ─────────────────────────────
+//
+// Darko, 2026-12-08: "finish the store path". The run no longer starts store-enabled and current, which is the condition
+// that hid prod's failure. It starts as prod stood at the approved read: STAMP_LINES UNSET, and the store a valid prefix
+// of the chain BEHIND its export (in prod's proportion, PROD_BEHIND). Then, in the script's order:
+//   · the monthly close refuses `store-not-on`, and the keep tick's switch-off road lands in Git while the store holds still;
+//   · ACTIVATION, in the prod order (ctx.activate): --sync, --verify, the mint's parity over the populated copied town, and
+//     only then the switch;
+//   · every writer family through the landing the box runs (the door execs, the drain, settle-join, re-key, the ferry's
+//     mint and ballot passes and its guard, the keep tick's --prepare/--land, the operator's verbs through
+//     tools/stamp-land.mjs, a hand-run bug-stage pass, the award pass, the town's own close), and NOTHING catches the store
+//     up: after every step the store's head must BE the export's (storeAgainstExport), and ledger lines a step leaves on
+//     disk are red, never committed for it;
+//   · the office's monthly close (src/month-close.mjs) on the sandbox's own bare remote, with an invented Starforge
+//     attestation: its changed-input refusal, a stop after the first pot landed, and the restart that finishes the month.
+//
 // Node 22+. Runs anywhere the office suite runs (the embedded-postgres
 // devDependency). Prints no secrets; holds none.
 
@@ -119,13 +136,14 @@ const importFrom = (path) => import(pathToFileURL(path).href);
 /** The sandbox's environment for every child: the store and key are the sandbox's, nothing pushes, no real store is reachable. */
 export function childEnv(sb, extra = {}) {
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*URL|STAMP_KEY|TOWN_CLONE|TOWN_PUSH)$/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*URL|STAMP_KEY|TOWN_CLONE|TOWN_PUSH|STAMP_LINES)$/.test(k)) delete env[k];
   return {
     ...env, ...BOT,
     TOWN_CLONE: sb.town, STAMP_KEY: sb.keyPath, TOWN_PUSH: "0", TOWN_TZ: "America/New_York",
     WORLD2_PG: "1", WORLD2_PG_URL: sb.store.url("office_api", SANDBOX_DB),
-    // POS-341: the stamp pens record their lines in stamp_lines, as the box does once 066/067 are installed
-    STAMP_LINES: "store",
+    // POS-341: the stamp pens record their lines in stamp_lines, as the box does once 066/067 are installed. POS-1309: only
+    // once the run has ACTIVATED the store (ctx.activate, the prod order's steps 6 and 7); until then the switch is unset, as prod's is
+    ...(sb.storeOn ? { STAMP_LINES: "store" } : {}),
     // POS-1161: once the sandbox has pinned its own setup commit, every child reads THOSE pins, never the office's
     ...(sb.pinsDir ? { TOWN_PINS_DIR: sb.pinsDir } : {}),
     ...extra,
@@ -393,6 +411,50 @@ export const COMPARATORS = [
   ["the git mint against the store mint", compareMints],
 ];
 
+// ── the store against its export, after every step (POS-1309) ───────────────
+//
+// Darko, 2026-12-08 (POS-1309/b): "finish the store path". Once the switch is on, every supported successful landing leaves
+// the store's chain and its signed export at the same head: the run NEVER catches the store up (no stamp-lines --sync after
+// a step, no residue commit of the ledger), so a writer that lands around the store leaves it behind and the step is red.
+// Before the switch, the store does not move at all: a writer that recorded into it with the switch unset is red too.
+
+/** Prod's store at the approved read (Rivet, 2026-12-07): a valid prefix of 44,110 lines against 47,204 exported. */
+export const PROD_BEHIND = Object.freeze({ held: 44_110, exported: 47_204 });
+
+/** How many of `n` exported lines a store behind in prod's proportion holds: at least one line behind, never none held. */
+export function behindPrefix(n, { held, exported } = PROD_BEHIND) {
+  if (n < 2) return 0;
+  return Math.min(n - 1, Math.max(1, Math.floor((n * held) / exported)));
+}
+
+/** The switch, for this process's own office modules (children read it from childEnv). */
+export function setSwitch(sb, on) {
+  sb.storeOn = Boolean(on);
+  if (sb.storeOn) process.env.STAMP_LINES = "store";
+  else delete process.env.STAMP_LINES;
+}
+
+/**
+ * The store's head against the export, as sentences (none when they agree). `head` is stamp_lines' last row
+ * ({ seq, canonical, sig, seal }) or null; `entries` the export's parsed lines; `seals` their chain. With the switch on the
+ * head must BE the export's last line; with it off it must be `before`, the head the step started on (the store never moves
+ * with the switch unset).
+ */
+export function storeAgainstExport({ on, head, before = null, entries, seals }) {
+  const at = (h) => (h ? `${h.seq} (${String(h.seal).slice(0, 12)})` : "empty");
+  if (!on) {
+    if ((head?.seq ?? 0) !== (before?.seq ?? 0) || (head?.seal ?? null) !== (before?.seal ?? null))
+      return [`the store moved with the switch unset: its head was ${at(before)} and is ${at(head)}`];
+    return [];
+  }
+  const n = entries.length;
+  if ((head?.seq ?? 0) !== n) return [`the store's head is ${at(head)} and the export holds ${n} line(s): a landing went around the store, which is now ${n - (head?.seq ?? 0)} line(s) behind (or ahead)`];
+  const last = entries[n - 1];
+  if (n && (head.canonical !== last.canonical || head.sig !== last.sig || head.seal !== seals[n - 1]))
+    return [`the store's head ${at(head)} is not the export's line ${n}: the text, signature or seal differs`];
+  return [];
+}
+
 // ── the sandbox ──────────────────────────────────────────────────────────────
 
 /**
@@ -555,8 +617,9 @@ export async function openStore(sb, { log = () => {} } = {}) {
   for (const k of Object.keys(process.env)) if (/^(PG[A-Z]*|WORLD2_[A-Z_]*URL)$/.test(k)) delete process.env[k];
   Object.assign(process.env, {
     WORLD2_PG: env.WORLD2_PG, WORLD2_PG_URL: env.WORLD2_PG_URL, STAMP_KEY: sb.keyPath, TOWN_PUSH: "0",
-    TOWN_CLONE: sb.town, TOWN_TZ: env.TOWN_TZ, STAMP_LINES: env.STAMP_LINES, ...BOT,
+    TOWN_CLONE: sb.town, TOWN_TZ: env.TOWN_TZ, ...BOT,
   });
+  setSwitch(sb, Boolean(sb.storeOn));
   const u = new URL(process.env.WORLD2_PG_URL);
   if (u.hostname !== "127.0.0.1") throw new Error(`the sandbox store must be local, not ${u.hostname}`);
 
@@ -571,15 +634,19 @@ export async function openStore(sb, { log = () => {} } = {}) {
   sb.sha = git(sb.town, "rev-parse", "HEAD");
   await ingestStamps(sb);
 
-  // the chain recorded before the index is seeded, in the box's switch order
-  // (066/067, one ingest, one stamp-lines --sync, then STAMP_LINES=store): the
-  // seed under the switch folds its quest rows on the store's key base, which
-  // reads stamp_lines and refuses it empty (POS-341 part 4)
-  const { syncStampLinesVia } = await importFrom(join(OFFICE, "src/stamp-lines.mjs"));
+  // PRODUCTION'S SHAPE (POS-1309): the switch is unset and the store holds a VALID PREFIX of the chain, behind its export
+  // in the proportion prod's was at the approved read (44,110 of 47,204 lines, 2026-12-07). Every line is the real one,
+  // sealed and signature-checked by the store's own stampRowsPast; only the tail is left out, as a store whose sync stopped.
+  // The town index below is seeded with the switch unset, so it folds on the file's key base, as prod's did before the switch.
+  const { stampRowsPast, insertStampRowsVia, lockStampLinesVia } = await importFrom(join(OFFICE, "src/stamp-lines.mjs"));
+  const rows = stampRowsPast(sb.town, null, { engine: sb.engine });
+  const held = behindPrefix(rows.length);
   const pen = await sb.client("office_api");
   await pen.query("BEGIN");
-  try { const r = await syncStampLinesVia(pen, sb.town, { engine: sb.engine }); await pen.query("COMMIT"); log(`store: the chain recorded (${r.inserted} lines)`); }
+  try { await lockStampLinesVia(pen); await insertStampRowsVia(pen, rows.slice(0, held)); await pen.query("COMMIT"); }
   catch (e) { await pen.query("ROLLBACK").catch(() => {}); throw e; }
+  sb.storeStart = { held, exported: rows.length };
+  log(`store: the chain recorded BEHIND its export, as prod's: ${held} of ${rows.length} lines; the switch is unset`);
 
   // the town index: the whole history once, in a child, from a snapshot (the box seeded it once too)
   const snap = join(sb.dir, "town-at-setup");
@@ -708,11 +775,15 @@ export async function runSandbox({ townSource, townAt = null, keep = false, log 
     let prevText = readLedger(sb);
     let before = holdings(sb.engine, sb.engine.parseStampLedger(prevText));
 
+    const { stampHeadVia } = await importFrom(join(OFFICE, "src/stamp-lines.mjs"));
+    const storeHead = async () => stampHeadVia(await sb.client("office_api"));
+    report.store = { start: sb.storeStart, activated_at: null, checks: 0 };
     for (const step of steps) {
       const s0 = Date.now();
       const rec = { id: step.id, event: step.event, title: step.title, ok: false, problems: [], notes: [], findings: [] };
       report.steps.push(rec);
       log(`· ${step.id} [${step.event}] ${step.title}`);
+      const headBefore = await storeHead();
       let result;
       try { result = await step.run(ctx); }
       catch (e) { rec.problems.push(`the step threw: ${String(e?.stack ?? e).split("\n").slice(0, 4).join(" | ")}`); }
@@ -743,8 +814,22 @@ export async function runSandbox({ townSource, townAt = null, keep = false, log 
       }
       if (step.finding) rec.findings.push(step.finding);
 
-      // the store, at the commit the step left
+      // POS-1309: ledger lines left on disk are a landing that did not happen. The run never commits them for the writer: a
+      // raw commit of the ledger is exactly the bypass this run exists to catch. (Other files a step leaves are committed.)
+      if (git(sb.town, "status", "--porcelain", "--", LEDGER_REL))
+        rec.problems.push(`unlanded: the step left ${chain.appended.length} ledger line(s) on disk that no supported landing took (a raw commit of them would go around the store)`);
       if (git(sb.town, "status", "--porcelain")) { git(sb.town, "add", "-A"); git(sb.town, "commit", "-q", "-m", `sandbox: ${step.id} residue`); rec.notes.push("the step left uncommitted files; the sandbox committed them"); }
+
+      // POS-1309: the store against its export, with NO catch-up: equal heads with the switch on, an unmoved store with it off
+      try {
+        const head = await storeHead();
+        const seals = sb.engine.sealChain(entries.map((e) => e.canonical));
+        rec.problems.push(...storeAgainstExport({ on: sb.storeOn, head, before: headBefore, entries, seals }).map((p) => `store (its head against the export): ${p}`));
+        rec.store = `${sb.storeOn ? "switch on" : "switch unset"}; store head ${head?.seq ?? 0}, export ${entries.length}`;
+        rec.notes.push(`the store: ${rec.store}`);
+        report.store.checks++;
+        if (sb.storeOn && !report.store.activated_at) report.store.activated_at = step.id;
+      } catch (e) { rec.problems.push(`store (its head against the export): ${String(e?.message ?? e).slice(0, 300)}`); }
       const sha = git(sb.town, "rev-parse", "HEAD");
       try {
         await ingestStamps(sb);
@@ -767,6 +852,9 @@ export async function runSandbox({ townSource, townAt = null, keep = false, log 
       if (!rec.ok) break;
     }
 
+    // POS-1309: a run whose store never switched on rehearsed nothing of the store path: red, whatever its steps said
+    if (report.steps.length && report.steps.every((s) => s.ok) && !sb.storeOn)
+      report.steps.push({ id: "final", event: "activation", title: "the store was activated", ok: false, problems: ["the run ended with the switch unset: activation never went green"], notes: [] });
     if (report.steps.length && report.steps.every((s) => s.ok)) {
       const v = fullVerify(sb);
       report.verifies++;
@@ -830,15 +918,67 @@ async function makeContext(sb, { log }) {
       (sb.mintRuns ??= []).push({ before, after: git(sb.town, "rev-parse", "HEAD") });
       return run;
     },
-    /** stamp_lines brought up to the lines a shell committed (world2/tools/stamp-lines.mjs --sync). */
-    syncLines() { return ctx.officeTool("world2/tools/stamp-lines.mjs", ["--sync", "--clone", sb.town]); },
+    /**
+     * ACTIVATION, in the prod order (deploy/DEPLOY.md § the store mint at the crossing, steps 6 and 7; deploy/STAMP-STORE-CUTOVER.md):
+     * the chain recorded (stamp-lines --sync), proved (--verify), the mint's parity over the populated town (stamp-mint-parity),
+     * and only when all three are green, the switch. A red one leaves the switch unset. Answers each command's exit and output.
+     */
+    activate() {
+      const run = (rel, args) => ctx.officeTool(rel, args, { allowFail: true });
+      const before = run("world2/tools/stamp-lines.mjs", ["--verify", "--clone", sb.town]);
+      const sync = run("world2/tools/stamp-lines.mjs", ["--sync", "--clone", sb.town]);
+      const verify = sync.code === 0 ? run("world2/tools/stamp-lines.mjs", ["--verify", "--clone", sb.town]) : null;
+      const parity = verify?.code === 0 ? run("world2/tools/stamp-mint-parity.mjs", ["--clone", sb.town]) : null;
+      if (parity?.code === 0) setSwitch(sb, true);
+      return { before, sync, verify, parity, on: sb.storeOn };
+    },
 
-    /** Commit everything the step wrote, as the pen would. */
+    /**
+     * THE SUPPORTED LANDING FOR LINES A TOWN VERB WROTE (POS-1309): tools/stamp-land.mjs, as an operator runs it after a
+     * hand-run verb (the crossing no longer runs it: deploy/ferry-crossing.sh § ledger_landed). With the switch unset it is the plain pen
+     * commit and the store is not touched; with it on, the store's landing. Any other file the act wrote is committed after.
+     */
+    land(message) {
+      const r = ctx.officeTool("tools/stamp-land.mjs", ["--clone", sb.town, "--message", message, "--json"], { allowFail: true });
+      let out = null;
+      try { out = JSON.parse(r.out.trim().split("\n").filter((l) => l.startsWith("{")).at(-1)); } catch { /* named below */ }
+      if (r.code !== 0 || !out) throw new Error(`stamp-land did not land "${message}" (exit ${r.code}): ${r.out.trim().split("\n").slice(-2).join(" | ")}`);
+      ctx.commit(message);
+      return out;
+    },
+
+    /** Commit what a step wrote that is NOT the stamp ledger (a pot or ballot file, letters, posts). Never the ledger: that is a landing. */
     commit(message) {
       if (!git(sb.town, "status", "--porcelain")) return null;
+      if (git(sb.town, "status", "--porcelain", "--", LEDGER_REL))
+        throw new Error(`a raw commit ("${message}") would take the stamp ledger around the store: its lines land through a supported landing (the writer's own, or ctx.land)`);
       git(sb.town, "add", "-A");
       git(sb.town, "commit", "-q", "-m", message);
       return git(sb.town, "rev-parse", "HEAD");
+    },
+
+    /**
+     * THE KEEP TICK'S MINT AND WELCOME, as deploy/office-keep.sh runs them. Switch unset: the town's own --append, the welcome
+     * pass, one pen commit (the switch-off road). Switch on (POS-1166, POS-1309): --prepare decides what is owed from the store
+     * and appends it, the welcome pass writes its lines, and --land lands every line past the plan's head through the store,
+     * even when the mint owed nothing ("mint: tick pass (welcome, bug stages)").
+     */
+    keepTick() {
+      const date = ctx.clock.date;
+      const welcome = () => ctx.officeTool("deploy/welcome-pass.mjs", ["--town", sb.town, "--key", sb.keyPath, "--date", date], { allowFail: true });
+      if (!sb.storeOn) {
+        const mint = ctx.townTool("stamp-mint.mjs", ["--append", "--key", sb.keyPath, "--repo", sb.town]);
+        const wel = welcome();
+        const landed = ctx.land("mint: tick catch-up pass");
+        return { mint: mint.out, welcome: wel.out, welcomeCode: wel.code, landed };
+      }
+      const plan = join(sb.dir, "keep-mint-plan.json");
+      const prep = ctx.officeTool("world2/tools/stamp-mint-run.mjs", ["--prepare", plan, "--key", sb.keyPath, "--clone", sb.town]);
+      const wel = welcome();
+      const message = /"appended":0[,}]/.test(readFileSync(plan, "utf8")) ? "mint: tick pass (welcome, bug stages)" : "mint: tick catch-up pass";
+      const landed = ctx.officeTool("world2/tools/stamp-mint-run.mjs", ["--land", plan, "--clone", sb.town, "--message", message]);
+      ctx.commit("welcome: tick pass (files)");
+      return { mint: `${prep.out}${landed.out}`, welcome: wel.out, welcomeCode: wel.code, landed: landed.out };
     },
 
     /** A town tool, as the box runs it (cwd the clone). Throws on a non-zero exit unless `allowFail`. */
@@ -888,8 +1028,14 @@ async function makeContext(sb, { log }) {
      */
     // POS-341: the mint pass is the office's runner, deciding from the store, as
     // the ferry chain runs it: the town-index ingest reads the ferry's commit
-    // first, the runner commits its own lines, and the lines the shell commits
-    // (the ballot pass, the welcome pass) are recorded after (stamp-lines --sync).
+    // first, and the runner lands its own lines through the store. POS-1309: so
+    // does every other writer here. The ballot pass lands each ballot itself; a
+    // ledger line still on disk before the catch-all commit is, with the switch on,
+    // a suffix no landing carried, and the box's crossing REFUSES it
+    // (deploy/ferry-crossing.sh § ledger_landed, since week 52 took main: Rivet on
+    // POS-1309, 2026-12-10), so the sandbox stops on it too; with the switch off
+    // the box's catch-all commits it, as this lands it. The welcome is the keep
+    // tick's, which lands through the store. Nothing catches the store up afterwards.
     async crossing({ welcome = true } = {}) {
       const date = ctx.clock.date;
       const ferry = ctx.townTool("ferry.mjs", ["--no-git", "--date", date]);
@@ -897,15 +1043,50 @@ async function makeContext(sb, { log }) {
       await ctx.ingest();
       const mint = ctx.mintPass("mint: crossing pass");
       const ballot = ctx.officeTool("tools/ballot-pass-run.mjs", ["--town", sb.town, "--key", sb.keyPath, "--date", date]);
-      ctx.commit("ballot: crossing pass");
-      ctx.syncLines();
-      let wel = null;
-      if (welcome) {
-        wel = ctx.officeTool("deploy/welcome-pass.mjs", ["--town", sb.town, "--key", sb.keyPath, "--date", date], { allowFail: true });
-        ctx.commit("welcome: tick pass");
-        ctx.syncLines();
+      if (git(sb.town, "status", "--porcelain", "--", LEDGER_REL)) {
+        if (sb.storeOn) throw new Error("the crossing's ballot pass left ledger lines no landing carried, with STAMP_LINES=store: the box refuses them (deploy/ferry-crossing.sh § ledger_landed, POS-1309), and so does the sandbox");
+        ctx.land("ballot: crossing pass (ledger)");
       }
-      return { ferry: ferry.out, mint: mint.out, ballot: ballot.out, welcome: wel?.out ?? null, welcomeCode: wel?.code ?? null };
+      ctx.commit("ballot: crossing pass");
+      const keep = welcome ? ctx.keepTick() : null;
+      return { ferry: ferry.out, mint: mint.out, ballot: ballot.out, welcome: keep?.welcome ?? null, welcomeCode: keep?.welcomeCode ?? null, keep: keep?.mint ?? null };
+    },
+
+    /**
+     * THE DRAIN'S LANDING (src/town-bridge.mjs, POS-1309): the files the drain wrote, its signed registry lines among them,
+     * land as one stamped commit through the store (stamp-lines.mjs § stampedCommit). With the switch unset, the pen commit.
+     */
+    async landDrain(touched, message) {
+      const { stampedCommit } = await ctx.importOffice("src/stamp-lines.mjs");
+      return stampedCommit(sb.town, touched.map((rel) => join(sb.town, rel)), message);
+    },
+
+    /**
+     * THE TOWN'S REMOTE FOR THE MONTHLY CLOSE. src/month-close.mjs lands each pot only when TOWN_PUSH=1, and proves it by
+     * origin/main (it brings the clone to the town first, and refuses a landing it cannot see on the remote). The sandbox's
+     * remote is a bare repository INSIDE its own directory, made here and thrown away with it: nothing can reach a real
+     * remote. Every child still runs with TOWN_PUSH=0 (childEnv); only the close, in this process, pushes, and only there.
+     */
+    townRemote() {
+      if (sb.origin) return sb.origin;
+      const origin = join(sb.dir, "origin.git");
+      execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+      git(sb.town, "remote", "add", "origin", origin);
+      git(sb.town, "config", "push.default", "upstream");
+      git(sb.town, "push", "-q", "origin", "HEAD:main");
+      git(sb.town, "fetch", "-q", "origin", "main");
+      git(sb.town, "branch", "-q", "--set-upstream-to", "origin/main");
+      if (git(sb.town, "remote", "get-url", "origin") !== origin) throw new Error("the sandbox town's remote is not its own bare repository");
+      return (sb.origin = origin);
+    },
+
+    /** Run `fn` as the box's close runs: pushing to the sandbox's own remote, under a town lock inside the sandbox; restored after. */
+    async pushing(fn) {
+      ctx.townRemote();
+      const keep = { TOWN_PUSH: process.env.TOWN_PUSH, TOWN_LOCK: process.env.TOWN_LOCK };
+      Object.assign(process.env, { TOWN_PUSH: "1", TOWN_LOCK: join(sb.dir, "town.lock") });
+      try { return await fn(); }
+      finally { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
     },
   };
   return ctx;
@@ -920,6 +1101,7 @@ export function renderReport(r) {
   out.push(`office head ${r.office_head ?? "(unknown)"} · town ${r.town_sha ?? "(none)"} (${r.town_source ?? "?"}) · ${Math.round((r.ms ?? 0) / 1000)} s · ${r.verifies} full verifies`);
   if (r.pins) out.push(`pins: the sandbox's own ${r.pins.files} town files at its setup commit ${String(r.pins.setupCommit).slice(0, 9)}; the office's real pins untouched`);
   if (r.history) out.push(`history under the sandbox key: ${r.history}`);
+  if (r.store?.start) out.push(`the store at the start: ${r.store.start.held} of ${r.store.start.exported} lines, the switch unset (prod's shape); switched on at step ${r.store.activated_at ?? "(never)"}; its head held to the export after ${r.store.checks} step(s), with no catch-up`);
   if (r.error) out.push(`\nTHE SANDBOX ${r.setup_failed ? "COULD NOT BE BUILT" : "TRIPPED"}: ${r.error}`);
   out.push("");
   for (const s of r.steps) {

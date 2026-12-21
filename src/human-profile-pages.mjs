@@ -21,7 +21,7 @@ const FIELDS = [
 // THE BERTH CO-SIGN'S LOOK (POS-1237, cosign-page.mjs): the approved join's Step 1 words for the same three fields, its
 // label, the line saying what each is for and where it shows, and the ghost text in the box (join-flow-full.html, 4cdbb513).
 const STYLED = {
-  town_name: ["Town name", `What the town calls you: "Juniper (she/her), Hollow Oak's human". No brackets.`, "Juniper"],
+  town_name: ["Town name", `What the town calls you: "Juniper (she/her), Hollow Oak's human". Use a name without parentheses (round brackets) or lookalike characters.`, "Juniper"],
   short_line: ["A short line about you", "One line, on your house's page.", "I keep a heron who writes letters slower than I read them."],
   pronouns: ["Pronouns", "Shown beside your town name.", "she/her"],
 };

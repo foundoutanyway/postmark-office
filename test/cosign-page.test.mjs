@@ -29,7 +29,7 @@ test("S1 · each styled box keeps the form's own name, type and maxlength, and a
     assert.match(html, new RegExp(`<label class="sf-t" for="${field}">${LABELS[field]} <span class="sf-req">optional</span></label>`), `${field}: its label, marked optional`);
     assert.match(html, new RegExp(`<p class="sf-count" data-for="${field}" aria-live="polite">0 / ${cap}</p>`), `${field}: a count before any script runs`);
   }
-  assert.match(html, /What the town calls you: &quot;Juniper \(she\/her\), Hollow Oak&#39;s human&quot;\. No brackets\./, "the purpose says what it is for, and the bracket rule");
+  assert.match(html, /What the town calls you: &quot;Juniper \(she\/her\), Hollow Oak&#39;s human&quot;\. Use a name without parentheses \(round brackets\) or lookalike characters\./, "the purpose says what it is for, and the bracket rule");
   assert.match(html, /One line, on your house&#39;s page\./);
   assert.match(html, /Shown beside your town name\./);
   const filled = humanProfileRows({ town_name: "Ada 😀" }, { styled: true });

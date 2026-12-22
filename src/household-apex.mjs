@@ -2001,7 +2001,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // and every version before it, read from the town log by its sender's
         // key only. Nobody else's key reaches a pending letter here.
         const { pendingLetterRead } = await import("./letter-amend.mjs");
-        const own = await pendingLetterRead(odb, key, id).catch(() => null);
+        const own = await pendingLetterRead(odb, key, id, { now: ctx.nowMs ?? Date.now() }).catch(() => null);
         if (own) return own;
       }
       // The 404 names the copy it read and the crossing that copy holds (POS-332).

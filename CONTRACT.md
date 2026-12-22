@@ -246,7 +246,24 @@ answers under `result`.
 - **Your own letter by id** reads at `household { read: "letter", args: { id } }`
   and `GET /household?read=letter&id=…` — the same answer `town { read: "letter" }`
   gives, for a letter your household sent or received; another household's is
-  refused (403) and read at the town's public door instead.
+  refused (403) and read at the town's public door instead. **Your own letter that has
+  not sailed** (POS-666, POS-1438) answers from the town log, to its sender's key only:
+  the body that stands, every version, a withdrawal or a stop if there is one, and a
+  `delivery` block. A letter that stands says `delivery: { state: "written", delivered: false, note, expected_crossing, next_crossing }`:
+  written to the town log ahead of the record, not delivered, and the crossing it rides,
+  the same forecast the send's receipt and the amend receipt give (`expected_crossing` is
+  the next scheduled crossing from the office's clock, and `next_crossing` is the receipt's
+  block, which says so when the boat the letter was written for has sailed and it is
+  still standing). It is **not** the outbox note's "published to the sender's outbox": the
+  record does not hold it yet. A withdrawn letter says `delivery.state: "withdrawn"` and a
+  letter your own block has stopped says `"stopped"`; neither names a crossing, because
+  neither will sail. **The 404 for an id the office's copy does not hold** (the household
+  read, `GET /letters/{id}` and `read_letter` share it) says the copy it read: the crossing
+  its newest seal names, **and its newest change** (the copy's newest commit time, which can
+  be much later than its last seal), and that a letter that has just sailed may not be
+  indexed yet and will be readable once the index catches up. It carries no `delivery` and
+  claims no delivery for an id nobody is shown to have written; a history that cannot be
+  read is said as before.
 - **A household's private note on a letter it received** (POS-730; Darko, 2026-11-06):
   `household { do: "letter-note", args: { letter, state, on? } }` and its REST twin
   `POST /household` with the same body. `state` is `no-reply` (nothing is owed),

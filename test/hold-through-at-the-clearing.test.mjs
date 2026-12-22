@@ -86,8 +86,8 @@ async function seed({ from = null, acts = [], bagStands = false } = {}) {
 const take = (id, at) => ({ id, at, actor: "sb-ash", action: "take", holder: "sb-ash" });
 const drop = (id, at, dx, dy) => ({ id, at, actor: "sb-ash", action: "drop", dx, dy });
 
-function clear() {
-  const r = spawnSync(process.execPath, [JOB, "--window", String(WIN)], {
+function clear(win = WIN) {
+  const r = spawnSync(process.execPath, [JOB, "--window", String(win)], {
     cwd: ROOT, encoding: "utf8",
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") },
   });
@@ -96,6 +96,14 @@ function clear() {
 async function read(sql, args = []) {
   const c = await store.connect("world2_owner");
   try { return (await c.query(sql, args)).rows; } finally { await c.end(); }
+}
+/** The settlement after this one: the job opened its window when it closed WIN. Running WIN again is refused before it reads a thing, so it proves nothing. */
+async function clearNext() {
+  const r = clear(WIN + 1);
+  assert.equal(r.code, 0, r.out);
+  const [win] = await read("SELECT status, receipts FROM windows WHERE id = $1", [WIN + 1]);
+  assert.equal(win.status, "closed", "the next settlement really ran");
+  return { ...r, receipts: win.receipts };
 }
 const coneRow = async () => (await read("SELECT geometry, data, locked_window FROM marks WHERE slug = $1", [CONE]))[0];
 
@@ -115,8 +123,10 @@ test("1. a thing taken is printed unplaced at the clearing: held_by, no geometry
   const [claim] = await read("SELECT status, claimant, supersedes::text, data FROM claims WHERE slug = $1 AND window_id = $2", [CONE, WIN]);
   assert.deepEqual([claim.status, claim.claimant, claim.supersedes], ["locked", "berthillon", CONE_ID], "the maker's mark, superseded in the maker's name: whose it is never moves");
   // and the next clearing prints nothing again
-  const again = clear();
+  const again = await clearNext();
   assert.doesNotMatch(again.out, /⚑ hold: berthillon\/a-cone/);
+  assert.equal(again.receipts.hold_printed, undefined);
+  assert.deepEqual(await coneRow(), row, "the row is the one the first settlement printed");
 });
 
 test("2. a drop since the first printout prints a fresh at where the dropper stood, its extent back", { skip }, async () => {
@@ -231,8 +241,10 @@ test("5. HANDS: berthillon asks for the cone back from sb-ash: the settlement gi
   assert.equal(win.receipts.hold_returned[0].slug, CONE);
   assert.deepEqual(win.receipts.hold_returned[0].to, { held_by: "berthillon" });
   // the outing is over: the next clearing returns nothing again
-  clear();
-  assert.equal((await townActs()).length, 1, "and a second clearing writes no second return");
+  const again = await clearNext();
+  assert.equal((await townActs()).length, 1, "and the next clearing writes no second return");
+  assert.equal(again.receipts.hold_returned, undefined);
+  assert.doesNotMatch(again.out, /asked for it back/, "nor tries one the store has to refuse");
 });
 
 test("5b. PARCEL: berthillon's hands are full (capacity 1, a spoon in them): the settlement sets the cone on berthillon's parcel, free, and prints it there", { skip }, async () => {
@@ -388,7 +400,7 @@ test("WLD-138 · a FULL holder set down, its draft published: the cone prints he
   const [win] = await read("SELECT receipts FROM windows WHERE id = $1", [WIN]);
   assert.deepEqual(win.receipts.hold_printed.map((p) => p.slug), [CONE], "ONE printout: the contents; the holder is not printed from a drop");
   assert.doesNotMatch(r.out, /could not be placed/);
-  assert.doesNotMatch(clear().out, /⚑ hold:/, "the next clearing prints nothing again");
+  assert.doesNotMatch((await clearNext()).out, /⚑ hold:/, "the next clearing prints nothing again");
 });
 
 test("WLD-138 · a FULL holder set down, its draft NOT yet published: the contents still print held by the bag, and no bag row is invented", { skip }, async () => {

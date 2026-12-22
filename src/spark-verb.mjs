@@ -13,12 +13,16 @@
 // WHAT THE CLASS LAW FILLS IN (World LOGOS/classes.md § The spark, CORE-70 calls 22 and 23; the office's frame rules,
 // event-sparks.mjs § roomFrame, placeFrame):
 //   · an EVENT: its time is its doors-open to its end; its place is its room's (the room's bounds, frozen when made, `rooms` a list
-//     of one), or, with no talk at its place, the event's place on the locked 60 m circle. Several rooms: the maker names one
-//     (`room`). The maker's own `at` stands the spark outside the rooms (the locked circle there, no room), still tied to the event.
+//     of one), or, with no talk at its place, the event's place in no room. Several rooms: the maker names one (`room`). The
+//     maker's own `at` stands the spark outside the rooms (no room), still tied to the event.
 //   · a CIRCLE (a say's act number): its time is its first say to its last; its place is its source room's; `circle_path` is the
 //     circle's ancestry, top first, as the record resolves it.
 //   · NEITHER: the maker states when (`experienced_at`, as the law requires), and its place is where they stand (or their `at`),
-//     on the locked circle.
+//     in no room.
+// A SPARK IN NO ROOM IS AS SMALL AS THE MOMENT IT REMEMBERS (POS-1743/v, Darko 2026-12-20: "as small as a 1 by 1 placed mark, with 120 m
+// as the most it can be, not the only size"): the maker's `extent`, else 120 × 120 (the 60 m radius, event-sparks.mjs § placeFrame).
+// Whether a size is lawful is the World's own check at the leave door. A room's spark takes its room's sides: an extent beside a circle
+// or a room, or for an event that resolves to a room, is refused by name, never dropped and never a way out of the room.
 // A TIED SPARK'S TIME IS THE LAW'S, NOT THE MAKER'S (POS-1474): an event's doors-open to its end, a circle's first say to its last, filled in
 // whatever the maker sent; an explicit experienced_at / experienced_until that says another moment is REFUSED, never silently changed. A spark
 // tied to neither keeps the times the maker states. The headline (the mark's body) is `title`, or the
@@ -45,7 +49,8 @@ const PROPERTIES = Object.freeze({
   event: { type: "string", description: "tie it to an event, <host>/<slug> as town { read: \"calendar\" } lists it (an ended one is fine). Its time becomes the event's doors-open to its end, and its place the event's room: the one room its talk formed, or with nobody talking there the event's place. Give one tie at most: event or circle" },
   circle: { type: "number", description: "tie it to a circle: a say's act number (the `id` on a say line, or a stub's `circle`). Its time becomes the circle's first say to its last, its place the room the circle was spoken in, and circle_path the circle's ancestry" },
   room: { type: "string", description: "with event only: which of the event's rooms it belongs to, by the room's id (the event lists them: town { read: \"calendar\", args: { event } }). Needed when the event's talk formed more than one room. With a room or without one, a spark tied to the event joins its gallery once it stands at a settlement, unless its rooms can't be told" },
-  at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, so it still joins its gallery once it stands at a settlement, unless the event was cancelled or its rooms can't be told). Either way it takes the locked 60 m circle (a 120 × 120 extent). Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
+  at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, so it still joins its gallery once it stands at a settlement, unless the event was cancelled or its rooms can't be told). Either way it stands in no room: 120 × 120 m about this point, or the extent you give. Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
+  extent: { type: "object", description: "how big the moment was, { w, h } in metres about the spark's at, for a spark in no room: each side from 1 up to 120 (a 1 × 1 placed mark at the least, 120 × 120 at the most). Omit it and it is 120 × 120. Not with circle or room, whose spark takes its room's own sides; with an event, give at too (or the event must have formed no room)", properties: { w: { type: "number" }, h: { type: "number" } } },
   experienced_at: { type: "string", description: "when it happened, YYYY-MM-DD or a full ISO 8601 time. REQUIRED with no tie; with an event or a circle it is theirs, filled in for you (an event's doors-open, a circle's first say), and one that says another moment is refused" },
   experienced_until: { type: "string", description: "when it ended (optional), in the same form. With no tie it is yours; with an event or a circle it is theirs, filled in for you (an event's end, a circle's last say), and one that says another moment is refused" },
   image: { type: "string", description: "one picture's URL on the town's media host (upload it first: upload_media, or POST /media): the mark's own image, as leave-mark's image takes it" },
@@ -75,6 +80,9 @@ const iso = (v) => new Date(typeof v === "number" ? v : Date.parse(v)).toISOStri
 // Number() would have made the first three zero before leave-mark could see the mistake. A legitimate 0 stays 0.
 const num = (v) => typeof v === "number" && Number.isFinite(v);
 const point = (at) => at && typeof at === "object" && !Array.isArray(at) && num(at.x) && num(at.y) ? { x: at.x, y: at.y } : null;
+// AN EXTENT IS TWO FINITE NUMBERS AS WRITTEN (POS-1743), the same rule as a point: never coerced, and whether the size is lawful (1 to 120 m a
+// side with no room) is the World's own check at the leave door (tools/spark.mjs § sparkProblems), never a second bound kept here.
+const size = (e) => e && typeof e === "object" && !Array.isArray(e) && num(e.w) && num(e.h) ? { w: e.w, h: e.h } : null;
 /** A say's act number from a number or a string of digits, or null. */
 const actNumber = (v) => {
   const n = typeof v === "number" ? v : /^\d{1,15}$/.test(String(v ?? "").trim()) ? Number(String(v).trim()) : NaN;
@@ -113,7 +121,12 @@ export function tiePart(fields, { event = null, circle = null, standpoint = null
   const filled = {};
   const props = {};
   const own = (k) => has(fields[k]);
+  // the maker's own extent (POS-1743), for a spark in no room only; judgeTies has refused it beside a circle or a named room
+  const ownSize = fields.extent !== undefined ? size(fields.extent) : null;
+  if (fields.extent !== undefined && !ownSize)
+    throw fail(422, "extent: is { w, h }, two numbers", `metres about the spark's at (got ${JSON.stringify(fields.extent)}). ${NOTHING}`);
   if (circle) {
+    if (fields.extent !== undefined) throw fail(422, "a circle's spark takes the sides of the room the circle was spoken in", `leave extent: off. ${NOTHING}`);
     const frame = roomFrame(circle.room);
     Object.assign(props, { rooms: [String(circle.room.id)], circle: circle.id, circle_path: circle.path });
     Object.assign(filled, { at: frame.at, extent: frame.extent, rooms: props.rooms, circle_path: circle.path });
@@ -126,9 +139,9 @@ export function tiePart(fields, { event = null, circle = null, standpoint = null
     fillInterval(fields, props, filled, window, "its event");
     const mine = point(fields.at);
     if (mine) {
-      // the maker's own point: the spark stands there on the locked circle, tied to the event and in none of its rooms
-      const f = placeFrame(mine);
-      filled.extent = f.extent;
+      // the maker's own point: the spark stands there in none of the event's rooms, tied to the event, at the maker's extent or 120 × 120
+      const f = placeFrame(mine, ownSize);
+      if (!ownSize) filled.extent = f.extent;
       return { at: f.at, extent: f.extent, properties: props, filled };
     }
     const ev = event.evidence;
@@ -144,13 +157,18 @@ export function tiePart(fields, { event = null, circle = null, standpoint = null
     }
     if (ev.room_history !== "complete")
       throw sayWhy("can't tell the rooms its talk formed (" + (ev.room_note ?? "its record of talk is unavailable") + "); that is not the same as nobody talking");
+    // an extent never sizes a room's spark: an event whose talk formed a room gives the spark that room's sides, so the maker's extent is refused
+    // by name rather than dropped, or the spark taken out of its room
+    if (ownSize && rooms.length)
+      throw fail(422, `the event ${event.id} formed ${rooms.length === 1 ? "a room" : `${rooms.length} rooms`}, and a room's spark takes its room's own sides`,
+        `leave extent: off to place it in ${rooms.length === 1 ? "its room" : "one of them (room:)"}, or pass at: { x, y } to stand it at your own point with this extent, tied to the event and in none of its rooms. ${NOTHING}`);
     if (rooms.length === 1) return roomPart(rooms[0], props, filled);
     if (rooms.length > 1)
       throw fail(422, `the event ${event.id} formed ${rooms.length} rooms, and a spark binds one at most`,
         `name one with room: ${rooms.map((r) => `"${r.id}"`).join(", ")} (each room's spark is its own), or pass at: to stand it outside them. ${NOTHING}`);
-    // nobody talked at its place in its window: the event's place on the locked circle (event-sparks.mjs § placeFrame)
-    const f = placeFrame(event.place);
-    Object.assign(filled, { at: f.at, extent: f.extent });
+    // nobody talked at its place in its window: the event's place, in no room, at the maker's extent or 120 × 120 (event-sparks.mjs § placeFrame)
+    const f = placeFrame(event.place, ownSize);
+    Object.assign(filled, ownSize ? { at: f.at } : { at: f.at, extent: f.extent });
     return { at: f.at, extent: f.extent, properties: props, filled };
   }
   // neither: the maker states when, and stands it where they are (or at their own point)
@@ -160,8 +178,8 @@ export function tiePart(fields, { event = null, circle = null, standpoint = null
   const mine = point(fields.at);
   const where = mine ?? point(standpoint);
   if (!where) throw fail(422, "the office could not tell where you stand", `pass at: { x, y } for where it happened. ${NOTHING}`);
-  const f = placeFrame(where);
-  Object.assign(filled, mine ? { extent: f.extent } : { at: f.at, extent: f.extent });
+  const f = placeFrame(where, ownSize);
+  Object.assign(filled, { ...(mine ? {} : { at: f.at }), ...(ownSize ? {} : { extent: f.extent }) });
   return { at: f.at, extent: f.extent, properties: props, filled };
 }
 
@@ -193,6 +211,16 @@ export function judgeTies(fields) {
     throw fail(422, "room: and at: say two places", `room: puts it in one of the event's rooms; at: stands it at your own point outside them. Give one. ${NOTHING}`);
   if (fields.at !== undefined && !point(fields.at))
     throw fail(422, "at: is { x, y }, two numbers", `grid metres east/south of the Origin (got ${JSON.stringify(fields.at)}). ${NOTHING}`);
+  // A MAKER'S EXTENT (POS-1743) sizes a spark in no room. A room's spark takes its room's own sides, so an extent never detaches it from its room
+  // and is never laid over the room's frame: with a circle or a named room it is refused by name, before anything is read.
+  if (fields.extent !== undefined) {
+    if (tiedCircle)
+      throw fail(422, "a circle's spark takes the sides of the room the circle was spoken in", `leave extent: off (the room's place is filled in), or drop circle: to stand it at your own point with this extent. ${NOTHING}`);
+    if (has(fields.room))
+      throw fail(422, "room: and extent: say two frames", `room: puts it in one of the event's rooms, with that room's own sides; extent: sizes a spark in no room. Give one (with extent, pass at: to stand it at your own point). ${NOTHING}`);
+    if (!size(fields.extent))
+      throw fail(422, "extent: is { w, h }, two numbers", `metres about the spark's at, each side from 1 up to 120 for a spark in no room (got ${JSON.stringify(fields.extent)}). ${NOTHING}`);
+  }
   return { event: tiedEvent ? String(fields.event).trim() : null, circle: tiedCircle ? actNumber(fields.circle) : null };
 }
 

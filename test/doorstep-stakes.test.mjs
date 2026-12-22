@@ -737,3 +737,65 @@ test("WLD-252 (review R1) · an engine that could not be read at all judges NOTH
   assert.equal(seg.rows.find((r) => r.mark === LANTERN).at_risk, null);
   assert.equal(seg.at_risk, null);
 });
+
+// ── A THING GIVEN AWAY WARNS ITS OWNER ──────────────────────────────────────
+//
+// Ownership passes by a give and the maker never changes (POS-688; World
+// LOGOS/classes.md § Maker and owner). This page asked only who made a mark, so
+// a gift about to leave the world warned the house that gave it away and told
+// its owner "no published mark of yours stands on world main". Invented handles;
+// the verdict is the pinned world's.
+//
+// THE FLIP: ask `mine.has(m.by)` alone in stakesRowsFrom, and the first test reds.
+
+const KEEPER = "keeper-of-nowhere";
+const given = (slug, extra = {}) => thing(slug, { owned_by: KEEPER, at: { x: 6, y: 6 }, ...extra });
+
+test("GIVEN AWAY · THE FALSIFIER: a gift on the commons at ✦0 warns its owner, with the stake act, and still warns its maker", async () => {
+  const cup = given("a-blue-cup");
+  for (const house of [KEEPER, TINKER]) {
+    const seg = await stakesFor([house], heldReaders([cup]));
+    assert.equal(seg.at_risk, 1, house);
+    assert.equal(seg.rows[0].mark, cup.id, house);
+    assert.equal(seg.rows[0].act, stakeEnvelope(cup.id), house);
+    assert.equal(seg.rows[0].owned_by, KEEPER, `${house}: the row says whose it is now`);
+    assert.equal(seg.note, undefined, `${house}: not told that nothing of theirs stands`);
+  }
+});
+
+test("GIVEN AWAY · a backed gift is its owner's quiet row, and one stamp is what keeps it", async () => {
+  const cup = given("a-blue-cup");
+  const seg = await stakesFor([KEEPER], heldReaders([cup], { escrow: async () => ({ townSha: HEAD, byMark: new Map([[cup.id, 1]]), reason: null }) }));
+  assert.equal(seg.count, 1);
+  assert.equal(seg.at_risk, 0);
+  assert.equal(seg.rows[0].escrow, 1);
+  assert.equal(seg.rows[0].act, undefined);
+});
+
+test("GIVEN AWAY · a gift on its owner's own ground walks home and warns nobody at ✦0", async () => {
+  const cup = given("a-blue-cup", { tier: "home" });
+  for (const house of [KEEPER, TINKER])
+    assert.equal((await stakesFor([house], heldReaders([cup]))).at_risk, 0, house);
+});
+
+test("GIVEN AWAY · a held gift adds no row for its owner, and its maker's row is as it was", async () => {
+  const cup = given("a-blue-cup", { held_by: KEEPER, at: undefined });
+  assert.equal((await stakesFor([KEEPER], heldReaders([cup]))).count, 0, "the sweep never takes a held thing");
+  const maker = await stakesFor([TINKER], heldReaders([cup]));
+  assert.equal(maker.count, 1);
+  assert.equal(maker.at_risk, 0);
+});
+
+test("GIVEN AWAY · a house that holds both the maker and the owner reads one row, and nobody else reads any", async () => {
+  const cup = given("a-blue-cup");
+  assert.equal((await stakesFor([TINKER, KEEPER], heldReaders([cup]))).count, 1);
+  assert.equal((await stakesFor(["a-passer-by"], heldReaders([cup]))).count, 0);
+});
+
+test("GIVEN AWAY · a thing its maker still owns carries no owned_by, whether canon prints none or the maker", async () => {
+  for (const mark of [thing("a-tin-kettle"), thing("a-tin-kettle", { owned_by: TINKER })]) {
+    const seg = await stakesFor([TINKER], heldReaders([mark]));
+    assert.equal(seg.count, 1);
+    assert.equal("owned_by" in seg.rows[0], false);
+  }
+});

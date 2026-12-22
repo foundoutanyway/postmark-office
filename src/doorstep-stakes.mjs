@@ -44,6 +44,12 @@
 // second judgment: the class is the sweep's file, the number is the sweep's
 // number, and the rule is the sweep's function.
 //
+// THAT NUMBER IS A COPY, AND THE NEXT SETTLEMENT TAKES A NEW ONE FIRST. The
+// clearing ingests the ledger and then decides on what it just read, so the copy
+// here never shows a stake taken out before the settlement that acts on it. The
+// verdict is asked with the ledger as it stands now (§ liveEscrow); `escrow` stays
+// the copy, with its own clock beside it.
+//
 // ── THE TWO ABSENCES, KEPT APART (the-town/the-disclosure) ─────────────────
 //
 // The projection REFUSING (no town head ingested, migration 014 unapplied, the
@@ -77,6 +83,7 @@
 import { nextSettlement, SETTLEMENT_CLOCK } from "./world-forecast.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 import { heldBy } from "./held.mjs"; // POS-688: the printed `held_by`, the world's own spelling (pure, no I/O)
+import { ownedBy } from "./ownership.mjs"; // POS-688: the printed `owned_by`, null when the maker owns it (pure, no I/O)
 
 const defaultWorld = async () => {
   const [{ publishedState }, { WORLD_CLONE }] = await Promise.all([import("./world-branches.mjs"), import("./world.mjs")]);
@@ -104,8 +111,28 @@ const defaultEscrow = async () => {
   const { world2ServeEnabled, escrowAtTownHead } = await import("./world2-serve.mjs");
   if (!world2ServeEnabled())
     return { townSha: null, byMark: null, reason: "this office keeps no docket store, so the escrow behind your marks cannot be read here — unknown, not zero" };
-  return escrowAtTownHead();
+  return { ...await escrowAtTownHead(), live: await liveEscrow() };
 };
+
+/**
+ * WHAT STANDS BEHIND EACH MARK ON THE LEDGER NOW: `Map(mark id → open stamps)`, or
+ * null when the ledger cannot be read. The store's copy is taken by the clearing's
+ * first step, just before the same clearing decides what leaves the world, so a last
+ * stamp taken out between two settlements read as safe here until the settlement
+ * that took the mark. The positions are the stakes list's own (household-stakes.mjs
+ * § ledgerPositions), folded once per ledger state. That fold reads an absent
+ * ledger as an empty one, so a ledger with no position on any mark is null here:
+ * unread, never "nobody staked", which would warn every house at once.
+ */
+export async function liveEscrow({ positions = null } = {}) {
+  try {
+    const read = positions ?? (await import("./household-stakes.mjs")).ledgerPositions;
+    const byMark = new Map();
+    for (const p of (await read()).positions.values())
+      if (p.family === "mark") byMark.set(p.target, (byMark.get(p.target) ?? 0) + p.n);
+    return byMark.size ? byMark : null;
+  } catch (e) { plainReason(e, "files", "the stakes' live ledger"); return null; } // the raw error to the log; the page answers from the copy
+}
 
 export const REGISTRY_PATH = "WORLD/settlement-publications.json";
 // The rule in words: world unpublish-verdict.mjs § UNPUBLISH_RULE, verbatim (Darko's
@@ -138,6 +165,9 @@ export const SNAPSHOT_LIMIT = "This reads the world as of the last settlement. A
  */
 export const LATER_STAKES = 'a stake or unstake made after escrow_ingested_at shows here at catches_up_at, the next clearing; world { read: "stake", args: { mark } } shows it now. ' + SNAPSHOT_LIMIT;
 
+/** The same sentence when the ledger was read too: the verdict is the ledger's, and a row whose stamps have moved says both numbers. */
+export const LIVE_STAKES = "at_risk is judged on the stamp ledger as it stands now. escrow is the copy taken at escrow_ingested_at, and catches up at catches_up_at, the next clearing; a row whose stamps have moved since then says escrow_now. " + SNAPSHOT_LIMIT;
+
 /** The act that takes a mark off the at-risk list — the stake envelope, by name. */
 export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${mark}", stamps: 1 } }`;
 
@@ -163,15 +193,31 @@ export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${ma
  * at-risk row — the act. WLD-252: `unregisteredEntry` is the engine's (null =
  * the engine predates it, and its sweep never takes a mark with no row), and
  * `currentPathOf(id)` the engine's filing index at the ref (null = unread).
+ *
+ * WHOSE ROW IT IS (POS-688: "the owner, not the maker, is whose ground a thing
+ * is judged on"). A mark is its maker's row, and a thing given away that stands
+ * on the ground is its owner's row too: the owner has the say over it, and any
+ * resident's stake keeps it, so the owner is warned while there is still time.
+ * A given thing in someone's hands adds no row for its owner: the sweep never
+ * takes a held thing. A given thing's row names its owner in `owned_by`.
+ *
+ * WHICH NUMBER IT IS JUDGED ON. `byMark` is the store's copy and stays the row's
+ * `escrow`. `live` is the ledger now (§ liveEscrow), and when it was read it is
+ * what the rule is asked with, because the next settlement reads the ledger again
+ * before it decides. A row whose two numbers differ says the live one in
+ * `escrow_now`. With no `live` the copy is judged, as it always was.
  */
-export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark = null, rule = null, pathOnMain = () => null, unregisteredEntry = null, currentPathOf = () => null } = {}) {
+export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark = null, live = null, rule = null, pathOnMain = () => null, unregisteredEntry = null, currentPathOf = () => null } = {}) {
   const mine = new Set(handles.filter(Boolean));
   const rows = [];
   for (const m of marks ?? []) {
-    if (!m?.id || !mine.has(m.by)) continue;
+    if (!m?.id) continue;
+    const owner = ownedBy(m);
+    if (!mine.has(m.by) && !(owner != null && mine.has(owner) && heldBy(m) == null)) continue;
     const entry = registry?.[m.id] ?? null;
     const cls = entry?.class ?? null;
     const escrow = byMark instanceof Map ? (byMark.get(m.id) ?? 0) : null;
+    const now = escrow !== null && live instanceof Map ? (live.get(m.id) ?? 0) : escrow;
     // A row is the rule's to judge, with the mark's standing as the fold walked
     // it (`tier`), which the sweep asks too: a mark that walks home is never
     // taken (the safety half). And whether it is printed as held, which the
@@ -186,10 +232,12 @@ export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark
     const atRisk = escrow === null ? null
       : typeof rule !== "function" ? null
       : !entry && typeof unregisteredEntry !== "function" ? false
-      : !entry ? rule(unregisteredEntry(null), { escrow, standing: m.tier ?? null, held: heldBy(m) != null, currentPath: () => currentPathOf(m.id) }).unpublish
-      : rule(entry, { escrow, pathOnMain: () => pathOnMain(entry.path), standing: m.tier ?? null, held: heldBy(m) != null }).unpublish;
+      : !entry ? rule(unregisteredEntry(null), { escrow: now, standing: m.tier ?? null, held: heldBy(m) != null, currentPath: () => currentPathOf(m.id) }).unpublish
+      : rule(entry, { escrow: now, pathOnMain: () => pathOnMain(entry.path), standing: m.tier ?? null, held: heldBy(m) != null }).unpublish;
     rows.push({
       mark: m.id, kind: m.kind ?? null, body: m.body ?? null, class: cls, escrow, at_risk: atRisk,
+      ...(now !== escrow ? { escrow_now: now } : {}),
+      ...(owner != null && owner !== m.by ? { owned_by: owner } : {}),
       ...(atRisk ? { act: stakeEnvelope(m.id) } : {}),
     });
   }
@@ -290,10 +338,11 @@ export async function stakesFor(handles, {
   let currentPathOf = () => null;
   try { currentPathOf = (await filingAt(ref)) ?? currentPathOf; } catch { /* a mark with no row reads its filing unread: null, never safe */ }
 
-  const rows = stakesRowsFrom({ handles: scope, marks: state?.marks ?? [], registry: published, byMark: esc?.byMark ?? null, rule: verdict, pathOnMain, unregisteredEntry, currentPathOf });
+  const rows = stakesRowsFrom({ handles: scope, marks: state?.marks ?? [], registry: published, byMark: esc?.byMark ?? null, live: esc?.live ?? null, rule: verdict, pathOnMain, unregisteredEntry, currentPathOf });
   const dates = new Map((state?.marks ?? []).map((m) => [m?.id, m?.date]));
   const escrowRead = esc?.byMark instanceof Map;
   const measured = escrowRead && !ruleNote;
+  const judgedLive = escrowRead && esc?.live instanceof Map;
   const atRisk = measured ? rows.filter((r) => r.at_risk === true).length : null;
   const unjudged = rows.filter((r) => r.at_risk === null).length;
   // POS-1100: what the house has stamps behind, marks AND posts AND pots AND ballots, from the ledger. Never throws: an unread
@@ -310,12 +359,12 @@ export async function stakesFor(handles, {
     // clock above, because the clearing that takes the copy runs on it.
     escrow_ingested_at: esc?.ingestedAt ?? null,
     catches_up_at: at,
-    later_stakes: LATER_STAKES,
+    later_stakes: judgedLive ? LIVE_STAKES : LATER_STAKES,
     count: rows.length,
     at_risk: atRisk,
     ...page.meta,
     ...(measured && atRisk === 0 && unjudged === 0 && rows.length
-      ? { note: "nothing of yours is at risk as of the town head named above. " + SNAPSHOT_LIMIT } : {}),
+      ? { note: `nothing of yours is at risk ${judgedLive ? "by the stamp ledger as it stands now" : "as of the town head named above"}. ` + SNAPSHOT_LIMIT } : {}),
     ...(rows.length === 0 ? { note: "no published mark of yours stands on world main — drafts and the docket are at world { read: \"leave-mark\" }" } : {}),
     read_the_rest: 'world { read: "leave-mark" } is the whole portfolio — drafts, the docket, what you have backed; world { read: "stake", args: { mark: "<by>/<slug>" } } is one mark\'s escrow with its holders',
     ...(allocation ? { allocation } : {}),

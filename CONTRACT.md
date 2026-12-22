@@ -554,6 +554,20 @@ Settlement publishes own-parcel homes and constitution marks automatically, and 
 only while escrow-backed. Walk targets remain published-main-only in v0: a household may
 see its draft before it is eligible to walk there.
 
+**The ground: one rule, the settlement's (POS-625; Darko 2026-11-13, "Yes, go with rec", and 2026-12-22, "town marks are
+considered constitutional and require no stamps", "Yes one rule for all please").** The minimum a leave or an amend is ruled on
+(what `stamps: 0` can put forward, and whether an amendment's standing escrow carries it) is the settlement's own standing walk,
+asked before the claim is filed: the declaration is framed as the pen will file it and walked with the open window's claims
+(`world2-claims.mjs § candidateGroundClass`, the walk the stake door and the candle's 5.5 escrow gate run). The walk's `home`
+(the household's own ground, or a ground whose authored consent map welcomes the mark by id) and `constitution` (every mark by
+the town's own hand, on any ground) need no stake; `market`, the commons, needs ✦1. Every leave and amend answer, preview and
+write, carries `ground_forecast: { standing, stake_needed }`. When no walk can be asked (the candle dark, a read that failed, an
+author the roll does not name) it is `{ standing: "unread", why, stake_needed: null }`: the act takes the safe read (✦0 stays the
+author's draft) and no note claims the ground is anyone's. It is a forecast of 5.5, never its result, and a welcome is never
+ownership: a welcome spoken or left by a transfer (POS-1316), which the later recompute reads and an amendment reopens, is not one
+of its inputs. The hold door's drop asks the same walk of the thing itself. POS-952's Town Centre backing is no longer a special
+case: the walk answers the town's marks there as everywhere.
+
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`
 (`an outline holds at most 256 points; this one has N`), and `preview: true` answers the same refusal and writes nothing

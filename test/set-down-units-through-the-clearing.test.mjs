@@ -137,7 +137,7 @@ const seedClearing = () => owner(async (c) => {
 });
 const MO = keyOf("sbx-mo");
 
-test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and published by the real clearing: the same holder id holds them inside, a full 30 and a mixed 2 named + 28 counted; a reader takes one out; a second clearing doubles nothing", { skip }, async () => {
+test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and published by the real clearing: the same holder id holds them inside, a full 30 and a mixed 2 named + 28 counted; a reader takes one out; the next clearing doubles nothing", { skip }, async () => {
   await seedClearing();
   // the producer: the real leave-mark door makes counted units into a made holder in hand (the review's F2 probe, now a test)
   const full = await fullBag("full-bag", { who: "sbx-mo", slips: 0, units: 30 });
@@ -186,8 +186,9 @@ test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and publis
   assert.equal(await unitsIn(full.bag), 28, JSON.stringify(took).slice(0, 300));
   assert.equal(await unitsIn("sbx-mo"), 2, "two taken out of the published holder into hand");
 
-  // a second clearing of the same candle: nothing printed, nothing moved, no unit doubled
-  const r2 = clear();
+  // the next clearing: nothing printed, nothing moved, no unit doubled (300 again is refused before it reads a thing, so it proves nothing)
+  const r2 = clear(301);
+  assert.equal(r2.code, 0, r2.out);
   assert.doesNotMatch(r2.out, /⚑ hold:/, r2.out);
   assert.equal((await q("SELECT count(*)::int AS n FROM marks WHERE status = 'standing' AND slug = ANY($1)", [[full.bag, mixed.bag]]))[0].n, 2);
   assert.equal(await unitsIn(full.bag), 28);
@@ -212,7 +213,12 @@ const clearOpen = async () => {
   assert.equal(r.code, 0, r.out);
   return r;
 };
-const house = (who, ord) => owner((c) => c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1) ON CONFLICT DO NOTHING", [who, ord]));
+/** A house written to the register, and this process's copies of it dropped, as the join ceremony does. Each connection keeps a copy for
+ *  up to a minute; one read before this row looks for the house's draft under `solo:<handle>` and answers 404. */
+const house = async (who, ord) => {
+  await owner((c) => c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1) ON CONFLICT DO NOTHING", [who, ord]));
+  (await import("../src/household-deriver.mjs")).__clearHouseCache();
+};
 /** A full holder set down where its maker does not own the ground (sbx-mo's parcel, at the Origin), no stamp behind it. */
 async function setDownUnbacked(who, ord, slug, { slips = 1, units = 3 } = {}) {
   await seedClearing();

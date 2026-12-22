@@ -19,9 +19,13 @@ const CLONE = join(process.cwd(), "world-clone");
 const store = await startStore({ db: "town_signpost_amend" });
 const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
+// POS-625: the leave door's ground is the settlement's standing walk; it reads a store of its own here, so this record files exactly
+// what it filed before (the candle stays dark: the act, no claim)
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "town_signpost_amend_walk" });
 after(async () => {
   for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
   await store.stop();
+  await walk.stop();
 });
 Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "mark", W2_GUARDS: "1", WORLD_CLONE: CLONE });
 
@@ -54,12 +58,14 @@ test("dry run, the gate, and the write: nothing on the preview, one act as the t
   assert.equal(preview.parent, "the-town/the-town-centre", "declared sited, it nests where the record's placementParent already does");
   assert.equal(preview.dir, "the-town/how-ideas-enter", "at the same path");
   assert.deepEqual(await actsFor(), [], "the dry run wrote nothing");
-  // POS-952 (Wright 2026-11-09): the amend stands on the Town Centre, the town's own constitutional ground, and is
-  // judged by that ground's backing (the town clone's ledger holds escrow behind it), so the preview publishes and
-  // the tool's gate passes. Until POS-952 this asserted `put_forward: false` and the gate's refusal, which is what
-  // Jetto's prod dry run read on 11-08. test/town-centre-amend.test.mjs is the regression in full.
+  // POS-625 (Darko 2026-12-22: "town marks are considered constitutional and require no stamps"; "Yes one rule for all please"): the
+  // door asks the settlement's standing walk, which answers the town's own mark `constitution`, no stake on any ground, so the preview
+  // publishes and the tool's gate passes with nothing behind it. Under POS-952 (Wright 2026-11-09) it was carried by the Town Centre's
+  // backing; before that, `put_forward: false` and the gate's refusal (Jetto's prod dry run, 11-08). test/town-centre-amend.test.mjs is
+  // the regression in full. The walk reads a store of its own here (test/helpers/walk-store.mjs): the town needs no ground in it.
   assert.equal(preview.put_forward, true);
-  assert.equal(preview._verdict.backed_by, "the-town/the-town-centre");
+  assert.deepEqual(preview.ground_forecast, { standing: "constitution", stake_needed: 0 });
+  assert.equal(preview._verdict.backed_by, undefined, "no ground's backing: the Centre's is no special case");
   assert.equal(applyGate(preview), null);
 
   // the office's write itself, as the tool's apply makes it once the gate passes: one act, as the town

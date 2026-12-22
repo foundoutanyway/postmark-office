@@ -15,10 +15,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 
-const CLONE = join(process.cwd(), "world-clone");
+// the suite's own clone (CI sets WORLD_CLONE to it too); a run may name another World checkout the same way, the door's own variable (POS-1743 D5)
+const CLONE = process.env.WORLD_CLONE ? resolve(process.env.WORLD_CLONE) : join(process.cwd(), "world-clone");
 const SKIP = !existsSync(join(CLONE, "tools", "spark.mjs")) && "no pinned world clone with the spark class (World #391) in this tree";
 const store = await startStore({ db: "spark_verb_door" });
 const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG"];
@@ -126,6 +127,46 @@ test("D4 · a parent never reaches the door; a spark the World's rule refuses is
   // an experienced_until before its experienced_at: the World's sparkProblems, through the door (the verb adds no check of its own)
   await assert.rejects(verb(fields({ experienced_until: "2026-11-19T10:00:00.000Z" })), (e) => e?.code === 422 && /is before experienced_at/.test(e.defect));
   assert.equal(await actsCount(), before, "nothing was written");
+});
+
+// ── POS-1743 · THE OFFICE/WORLD BOUNDARY, through the real door ──────────────────────────────────────────────────────────────────────
+// The door pre-checks a spark with the World's own tools/spark.mjs § sparkProblems at the engine's blessing (world.mjs § sparkWorld), with the
+// class's radius read off the canon; nothing here stubs it. So what a maker's smaller extent does depends on the World the office reads:
+//   · a World WITHOUT POS-1743 (the lock, "extent locked at 60 radius") refuses anything but 120 × 120 in its own words, and nothing is written;
+//   · a World WITH it (tools/spark.mjs exports SPARK_MIN_SIDE_M) takes 1 × 1, an unequal pair and 120 × 120, and refuses below 1 and above 120.
+// The suite's pinned clone (test/clone-pins.json) holds the first until the pin moves past World's merge; the second runs with WORLD_CLONE naming a
+// World that carries it (the lane's record names the run). Either way the omitted extent is 120 × 120, the same call as before.
+test("POS-1743 D5 · THE BOUNDARY: the verb's sizes meet the World's own check at the real door; the lock refuses them in its words, the new law takes 1 to 120", { skip: SKIP }, async () => {
+  await sparkLaw();
+  const { pathToFileURL } = await import("node:url");
+  const { engineDirAt } = await import("../src/world-branches.mjs");
+  const engine = await import(pathToFileURL(join(engineDirAt(CLONE), "tools", "spark.mjs")).href);
+  const sized = typeof engine.SPARK_MIN_SIDE_M === "number";
+  const before = await actsCount();
+  const at = (extent) => verb(fields({ preview: true, ...(extent ? { extent } : {}) }));
+  // the default: no extent is 120 × 120 at either World, and the door takes it
+  const dflt = await at(null);
+  assert.equal(dflt.preview, true, `the default spark is taken: ${JSON.stringify(dflt).slice(0, 300)}`);
+  assert.deepEqual(dflt.spark.leave_mark.args.extent, { w: 120, h: 120 });
+  // the most, named: taken at either World
+  const most = await at({ w: 120, h: 120 });
+  assert.equal(most.preview, true, "120 × 120 named is taken");
+  const SMALL = [{ w: 1, h: 1 }, { w: 7.5, h: 40 }, { w: 1, h: 120 }];
+  const OUTSIDE = [{ w: 0.5, h: 1 }, { w: 121, h: 120 }, { w: 60, h: 0 }];
+  if (sized) {
+    for (const extent of SMALL) {
+      const out = await at(extent);
+      assert.equal(out.preview, true, `${JSON.stringify(extent)} is taken by the World's check: ${JSON.stringify(out).slice(0, 300)}`);
+      assert.deepEqual(out.spark.leave_mark.args.extent, extent, "as given");
+    }
+    for (const extent of OUTSIDE)
+      await assert.rejects(at(extent), (e) => e?.code === 422 && /a spark with no room is from 1 × 1 m up to 120 × 120 m about its at/.test(e.defect), `${JSON.stringify(extent)} refused in the World's words`);
+  } else {
+    // THE LOCK: the same calls refused by the old World in its own words; the office never writes a size the World it reads would refuse
+    for (const extent of [...SMALL, ...OUTSIDE])
+      await assert.rejects(at(extent), (e) => e?.code === 422 && /a spark with no room stands in the locked circle: extent \{w: 120, h: 120\}/.test(e.defect), `${JSON.stringify(extent)} refused by the lock`);
+  }
+  assert.equal(await actsCount(), before, "previews and refusals: nothing was written");
 });
 
 // ── THE FLAT ENTRY IS LEAVE-MARK (POS-1474; Jetto's authenticated condition on POS-1474, 9 December) ───────────────────────────────────

@@ -53,7 +53,9 @@ test("an amend with no stamps is unchanged: the escrow it found is the escrow it
   assert.equal(v.escrow_after, 3);
   assert.equal(amendmentPublishNote(v), "✦3 already stand in escrow behind it — the amendment publishes at the next settlement.");
   const own = putForwardVerdict({ staking: true, stamps: 0, amending: true, escrowBehind: 0, groundMin: OWN_GROUND });
-  assert.match(amendmentPublishNote(own), /own household's ground/, "stamps: 0 on own ground stakes nothing and says so as before");
+  // POS-625: the sentence names the settlement's walk, whose `home` is the household's own ground or a ground that welcomes the mark
+  assert.match(amendmentPublishNote(own), /reads its ground as home \(your household's own ground, or a ground that welcomes this mark\), where nothing needs buying/,
+    "stamps: 0 where the walk asks no stake stakes nothing and says so");
 });
 
 test("a held draft still gets no note, staked or not", () => {

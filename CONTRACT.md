@@ -511,11 +511,14 @@ refusal of the mark road are `leave-mark`'s own, unchanged (`src/spark-verb.mjs`
   (the house's own slug rule, with `-2`, `-3` when it names one of the maker's marks already), or is the one given.
 - **It fills in what the class law says the rest is.** A spark tied to an **event** takes the event's doors-open to its end
   as its time, and its place from the event's room (the one room its talk formed, or, with nobody talking there, the event's
-  place on the locked 60 m circle, a 120 × 120 extent); an event whose talk formed several rooms needs `room`, and `at`
-  stands the spark at a point of the maker's own, tied to the event and in none of its rooms. A spark tied to a **circle**
-  takes the circle's first say to its last as its time, its room as its place, and `circle_path` (the circle's ancestry, top
-  first, read to its real last say with no page cap). A spark tied to **neither** takes the times the maker states
-  (`experienced_at` is required) and stands where the maker stands, or at `at`, on the locked circle. **A tied spark's time is
+  place in no room); an event whose talk formed several rooms needs `room`, and `at` stands the spark at a point of the
+  maker's own, tied to the event and in none of its rooms. A spark tied to a **circle** takes the circle's first say to its
+  last as its time, its room as its place, and `circle_path` (the circle's ancestry, top first, read to its real last say with
+  no page cap). A spark tied to **neither** takes the times the maker states (`experienced_at` is required) and stands where
+  the maker stands, or at `at`, in no room. **A spark in no room is as small as the moment it remembers** (POS-1743/v): the
+  maker's `extent` `{ w, h }`, each side from 1 up to 120 m (judged by the World's own check at the leave door), or 120 × 120
+  (the 60 m radius) when none is given. A room's spark takes its room's sides: `extent` beside `circle` or `room`, or for an
+  event that resolves to a room, is refused by name, never dropped and never a way out of the room. **A tied spark's time is
   the law's, not the maker's:** an explicit `experienced_at` or `experienced_until` that says another moment is refused, never
   silently changed.
 - **It makes** `leave-mark`'s own answer, whole, plus one `spark` block: `id` (`<by>/<slug>`), `filled` (what the office filled
@@ -570,6 +573,20 @@ pipeline as commons.
 Settlement publishes own-parcel homes and constitution marks automatically, and commons
 only while escrow-backed. Walk targets remain published-main-only in v0: a household may
 see its draft before it is eligible to walk there.
+
+**The ground: one rule, the settlement's (POS-625; Darko 2026-11-13, "Yes, go with rec", and 2026-12-22, "town marks are
+considered constitutional and require no stamps", "Yes one rule for all please").** The minimum a leave or an amend is ruled on
+(what `stamps: 0` can put forward, and whether an amendment's standing escrow carries it) is the settlement's own standing walk,
+asked before the claim is filed: the declaration is framed as the pen will file it and walked with the open window's claims
+(`world2-claims.mjs § candidateGroundClass`, the walk the stake door and the candle's 5.5 escrow gate run). The walk's `home`
+(the household's own ground, or a ground whose authored consent map welcomes the mark by id) and `constitution` (every mark by
+the town's own hand, on any ground) need no stake; `market`, the commons, needs ✦1. Every leave and amend answer, preview and
+write, carries `ground_forecast: { standing, stake_needed }`. When no walk can be asked (the candle dark, a read that failed, an
+author the roll does not name) it is `{ standing: "unread", why, stake_needed: null }`: the act takes the safe read (✦0 stays the
+author's draft) and no note claims the ground is anyone's. It is a forecast of 5.5, never its result, and a welcome is never
+ownership: a welcome spoken or left by a transfer (POS-1316), which the later recompute reads and an amendment reopens, is not one
+of its inputs. The hold door's drop asks the same walk of the thing itself. POS-952's Town Centre backing is no longer a special
+case: the walk answers the town's marks there as everywhere.
 
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`

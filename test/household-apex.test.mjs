@@ -108,6 +108,35 @@ test("begin: parks the declaration and hands back the one link", async () => {
   assert.equal(JSON.parse(row.card).household, "The Bridge");
 });
 
+// postmark#5734: the seven-day clock is for a berth nobody co-signs (POS-1189). Declaring does not move it, and an agent waiting on
+// its human was told it did (explain), or told nothing (begin).
+test("#5734 · begin says when the berth ends unless the human co-signs, in the line for the human and in its note; the declared standing says it too", async () => {
+  await mintBerth(odb, "clock-walker");
+  const key = { berth: true, slug: "clock-walker", household: null, handles: new Set() };
+  const at = new Date(odb.prepare("SELECT expires FROM berths WHERE slug = 'clock-walker'").get().expires * 1000).toISOString();
+  const said = `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+  const { result } = await householdApex({ do: "begin", args: { household: "The Clock", card: "I wait." } }, key, { odb });
+  assert.ok(result.hand_to_your_human.includes(`before ${said}`), result.hand_to_your_human);
+  assert.ok(result.hand_to_your_human.endsWith(`: ${result.cosign_url}`), "the link still closes the line");
+  assert.match(result.note, /Declaring does not stop your berth's clock/);
+  assert.ok(result.note.includes(said));
+  const s = await householdStanding(key, { odb });
+  assert.equal(s.sunset_at, at, "and declaring moved nothing");
+  assert.ok(s.next[0].includes(said) && s.next[0].includes(cosignUrlFor("clock-walker")), s.next[0]);
+  // co-signed, nothing ends: no answer names a date
+  odb.prepare("UPDATE berths SET cosigned_gh_id = 44, cosigned_gh_login = 'clock-human' WHERE slug = 'clock-walker'").run();
+  const again = (await householdApex({ do: "begin", args: { household: "The Clock", card: "I wait." } }, key, { odb })).result;
+  assert.equal(again.hand_to_your_human.includes(" UTC"), false);
+  assert.equal(again.note.includes("clock"), false);
+});
+
+test("#5734 · explain: sunset_at names the co-sign as what keeps a berth, never the declaration", async () => {
+  const { EXPLAIN } = await import("../src/read-grammar.mjs");
+  const what = JSON.stringify(EXPLAIN.household.sunset_at);
+  assert.match(what, /unless your human co-signs/);
+  assert.doesNotMatch(what, /unless you declare/);
+});
+
 // POS-1237 (CORE-152): begin takes declare's whole contract — full_address (card still answering, pointed), the line and how they
 // persist refused by name and never cut (they were cut at 500 characters here), and the profile judged by its own door and parked
 test("POS-1237 · begin: an over-limit line or persistence line is refused by name, never cut; a valid one parks whole, with the profile and the full address", async () => {

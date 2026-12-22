@@ -24,7 +24,18 @@
 // hand it here, so the store lane and the git lane cannot carry by two different rules.
 
 import { createHash } from "node:crypto";
+import { HELD_BY } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
+import { OWNED_BY } from "./ownership.mjs";
+
+/**
+ * WHO HOLDS A THING AND WHOSE IT IS ARE THE SETTLEMENT'S TO PRINT (postmark#5732; POS-688): a maker never writes
+ * either, and the settlement prints both from the hold record at every clearing. Carried from an earlier version, an
+ * old `held_by` would tell the settlement that the maker's change came before the thing was set down, and a move the
+ * maker made afterwards would be printed back to where it was set down (hold-through.mjs § holdPrintout, "the author's
+ * word stands"). So neither is carried, and neither can be cleared.
+ */
+export const SETTLEMENT_PRINTED = Object.freeze([HELD_BY, OWNED_BY]);
 
 /**
  * Keys an amend never takes from the earlier version. Identity and the writer's own stamps (kind, by, date, tier)
@@ -35,6 +46,7 @@ import { authoredFields } from "./mark-record.mjs";
 export const NEVER_CARRIED = Object.freeze([
   "kind", "class", "by", "date", "tier", "body", "at", "extent", "points",
   "slug", "household", "amend", "stamps", "put_forward", "preview", "clear", "if_version",
+  ...SETTLEMENT_PRINTED,
 ]);
 const NEVER_CARRIED_SET = new Set(NEVER_CARRIED);
 
@@ -74,6 +86,8 @@ export function clearNames(clear, { protectedKeys = [] } = {}) {
     const name = spelled.startsWith("properties.") ? spelled.slice("properties.".length) : spelled;
     if (!name || name.includes(".") || name.startsWith("_"))
       return { refusal: { code: 422, defect: `"${spelled}" is not a field that can be cleared`, hint: "name one field at a time, as it reads on your mark" } };
+    if (SETTLEMENT_PRINTED.includes(name))
+      return { refusal: { code: 422, defect: `${name} cannot be cleared by its maker`, hint: "the town writes who holds a thing and whose it is, from the takes, gives and set-downs themselves: an amend never changes either" } };
     if (UNCLEARABLE.includes(name))
       return { refusal: { code: 422, defect: `${name} cannot be cleared`, hint: "a mark's identity, its body, its place and its shape stay on every amend: send a new value instead, or withdraw the mark" } };
     if (protectedKeys.includes(name))

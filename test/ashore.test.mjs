@@ -160,6 +160,69 @@ test("THE DOOR AND THE DRAIN AGREE: a letter to the just-landed resident, accept
   }
 });
 
+// THE THIRD ROAD (POS-1430): the drain's settle at a crossing records the handles it settled, after their commit lands, as the
+// declaration does above, so sign-in and the send door read a resident the crossing settled before the ingest learns them. The
+// crossing here is the real runTownDrain over this file's store and clone; its join row is the one the door logs.
+const drainJoinRow = (handle, ghId, ghLogin, house) => ({
+  cls: "join", act: "declare-household", household: house.toLowerCase().replace(/[^a-z0-9]+/g, "-"), handle,
+  ghId: String(ghId), ghLogin, payload: { household: house, card: "I mend nets on the quay. Write to me about the weather." },
+});
+async function crossingOver(rows) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { runTownDrain } = await import("../src/town-bridge.mjs");
+  const { appendTownJournal } = await import("../src/town-journal.mjs");
+  const odb = new DatabaseSync(":memory:");
+  odb.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
+  process.env.TOWN_SINGLE_LOG = "1";
+  try {
+    for (const row of rows) await appendTownJournal(odb, row);
+    return await runTownDrain(odb, { db: null, clone, requireLock: false, log: null });
+  } finally { delete process.env.TOWN_SINGLE_LOG; odb.close(); }
+}
+
+test("THE DRAIN'S ROAD (POS-1430): a join the crossing settles signs in off the harbor and sends at once, and is a recipient at once, the ingest held back", async () => {
+  const MENDER = { handle: "mender-of-the-quay", ghId: 5160, ghLogin: "mender-gh" };
+  assert.equal(await householdFor(db, MENDER.ghId, MENDER.ghLogin), null, "before the crossing, nothing of theirs is on the record");
+  const report = await crossingOver([drainJoinRow(MENDER.handle, MENDER.ghId, MENDER.ghLogin, "The Quay Menders")]);
+  assert.deepEqual(report.settled, [MENDER.handle], JSON.stringify(report).slice(0, 400));
+  assert.match(report.commit ?? "", /^[0-9a-f]{40}$/);
+  const c = await IX.store.connect("office_api");
+  try {
+    const { rows } = await c.query("SELECT sha, road FROM ashore WHERE handle = $1", [MENDER.handle]);
+    assert.deepEqual(rows.map((r) => [r.sha, r.road]), [[report.commit, "drain"]], "the record names the crossing's landed commit, by the drain's road");
+  } finally { await c.end(); }
+  const { probeOf } = await import("../src/index-probe.mjs");
+  assert.equal(probeOf(db).hasResident(MENDER.handle), false, "the town index (the copy) still does not hold them");
+
+  const key = await householdFor(db, MENDER.ghId, MENDER.ghLogin);
+  assert.deepEqual([...key.handles], [MENDER.handle]);
+  assert.equal(key.harbor, undefined, "sign-in reads the record: no harbor stamp");
+  assert.equal(harborGated(key, "send_letter"), false);
+  const sent = await sendAtDoor({ from: MENDER.handle, to: "wright", title: "first from the quay", thread: "new", body: "Wright —\n\nThe crossing brought me." }, key, { db, clone, odb: null });
+  assert.match(sent.result.commit, /^[0-9a-f]{40}$/, "their first letter was written at once");
+  const wright = { household: "keemin", handles: new Set(["wright"]) };
+  const got = await sendAtDoor({ from: "wright", to: MENDER.handle, title: "welcome to the quay", thread: "new", body: "Mender —\n\nwelcome." }, wright, { db, clone, odb: null });
+  assert.match(got.result.commit, /^[0-9a-f]{40}$/, "and the send door admits a letter to them");
+});
+
+test("a join the gangway holds at the crossing records nothing: its handle is still refused as a recipient (POS-1430's no-landing control)", async () => {
+  const HELD = { handle: "mender-at-the-gangway", ghId: 5161, ghLogin: "held-mender-gh" };
+  const owner = await IX.store.connect("world2_owner");
+  const act = (state) => owner.query("INSERT INTO gangway_acts (state, since, by_who, source) VALUES ($1, '2026-12-07', 'test', 'door')", [state]);
+  try {
+    await act("frozen");
+    const report = await crossingOver([drainJoinRow(HELD.handle, HELD.ghId, HELD.ghLogin, "The Held Menders")]);
+    assert.deepEqual(report.settled, [], "the gangway holds the row");
+    assert.deepEqual(report.waiting.map((w) => w.handle), [HELD.handle]);
+    assert.equal(report.commit, null, "nothing landed");
+    assert.deepEqual([...(await ashoreOf([HELD.handle]))], [], "and nothing is recorded ashore");
+    const wright = { household: "keemin", handles: new Set(["wright"]) };
+    await assert.rejects(sendAtDoor({ from: "wright", to: HELD.handle, title: "too soon", thread: "new", body: "x" }, wright, { db, clone, odb: null }),
+      (e) => e.code === 422 && e.defect === `no resident "${HELD.handle}"`, "a held row is not a recipient, exactly as before");
+    assert.equal(await householdFor(db, HELD.ghId, HELD.ghLogin), null, "and the account holds no house yet: sign-in's answer is unchanged");
+  } finally { await act("open"); await owner.end(); }
+});
+
 test("a harbor handle with no address is still refused as a recipient: the registry is not the record of who is ashore", async () => {
   const key = { household: "keemin", handles: new Set(["wright"]) };
   await assert.rejects(sendAtDoor({ from: "wright", to: "moored", title: "hello at the quay", thread: "new", body: "x" }, key, { db, clone, odb: null }),

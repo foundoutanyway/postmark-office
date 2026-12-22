@@ -92,7 +92,9 @@ jobs:
         id: cut
         run: |
           SUBJECT=$(git log -1 --format=%s)
-          WEEK=$(printf '%s' "$SUBJECT" | grep -oE 'train/2026-w[0-9]+' | head -1 | sed 's|train/||') || true
+          # Either form of a train's name (POS-1574): train/2026-w54, and from the train that opens on
+          # 27 December 2026, the town's age, train/y1-w31. Any ISO year, not only 2026 (POS-1786).
+          WEEK=$(printf '%s' "$SUBJECT" | grep -oE 'train/([0-9]{4}|y[0-9]{1,2})-w[0-9]+' | head -1 | sed 's|train/||') || true
           if [ -z "$WEEK" ]; then
             echo "no train name in merge subject — no tag cut, and nothing deploys"
             exit 0

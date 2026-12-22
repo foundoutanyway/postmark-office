@@ -22,6 +22,8 @@ import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
+import { carryAmendment, earlierVersion } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry
+import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
@@ -86,8 +88,8 @@ async function seed({ from = null, acts = [], bagStands = false } = {}) {
 const take = (id, at) => ({ id, at, actor: "sb-ash", action: "take", holder: "sb-ash" });
 const drop = (id, at, dx, dy) => ({ id, at, actor: "sb-ash", action: "drop", dx, dy });
 
-function clear() {
-  const r = spawnSync(process.execPath, [JOB, "--window", String(WIN)], {
+function clear(win = WIN) {
+  const r = spawnSync(process.execPath, [JOB, "--window", String(win)], {
     cwd: ROOT, encoding: "utf8",
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") },
   });
@@ -458,4 +460,87 @@ test("POS-1615 · THE SAME GIFT, THEN A REAL AMENDMENT: the maker's body change 
   const amended = await coneWelcomed(CONE_ID);
   assert.notEqual(amended.current, gift.id, "the amendment is the current version");
   assert.equal(amended.seeded, false, "a body change after the word reopens it, as every amendment does");
+});
+
+// ── postmark#5732 · CARRY, THROUGH THE REAL CLEARING ────────────────────────
+//
+// Two clearings each. The first prints who holds the cone (and whose it is) onto its standing row, as the town does.
+// Then the maker changes the cone the way the door files it: the earlier version is READ OFF THE STORE by the door's
+// own read, Carry composes the declaration, and that is the claim the second clearing locks and prints from.
+//
+// THE FLIP: take SETTLEMENT_PRINTED out of NEVER_CARRIED (amend-carry.mjs) and the first test reds. The carried
+// `held_by` tells the settlement the move came before the set-down, and the cone is printed back at sb-ash's spot.
+const NEXT = WIN + 1;
+const standing = async () => (await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]))[0];
+
+/** The first clearing, on a cone that has one word of its maker's own, so there is something for Carry to keep. */
+async function printedFirst(acts) {
+  await seed({ from: 100, acts });
+  await withLaw();
+  const c = await store.connect("world2_owner");
+  try { await c.query("UPDATE marks SET data = data || $2::jsonb WHERE slug = $1", [CONE, JSON.stringify({ flavour: "pistachio" })]); } finally { await c.end(); }
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  return standing();
+}
+
+/** The maker's change, composed by Carry from the version the store holds, filed as the docket pen files it. */
+async function carried({ body, at, act }) {
+  const c = await store.connect("world2_owner");
+  try {
+    const earlier = earlierVersion(await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] }), { hadSettled: true });
+    const sent = { kind: "thing", by: "berthillon", slug: "a-cone", date: "2026-10-19", body, at, extent: { w: 1, h: 1 } };
+    const { declaration, kept, refusal } = carryAmendment({ sent, earlier });
+    assert.equal(refusal, undefined);
+    const { slug: _s, at: place, extent, body: words, ...rest } = declaration;
+    const [{ id }] = (await c.query("SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing'", [CONE])).rows;
+    await c.query(
+      `INSERT INTO acts (id, at, crossing, actor, action, object, class, payload) OVERRIDING SYSTEM VALUE
+       VALUES ($1, '2026-10-19T14:00:00Z', $2, 'berthillon', 'amend', $3, 'mark', $4)`,
+      [act, NEXT + 0.2, CONE, JSON.stringify(declaration)]);
+    await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 1)", [TOWN_SHA, CONE]);
+    await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
+       VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', $2, $3, $4::box, 0, $5, $6, $7)`,
+      [NEXT, words, JSON.stringify({ slug: CONE, at: place, extent }), box(place, extent), JSON.stringify({ ...rest, _act_id: String(act) }), CONE, id]);
+    return { earlier, kept, filed: rest };
+  } finally { await c.end(); }
+}
+
+test("#5732 · THE MOVE STANDS: sb-ash sets the cone down, berthillon then moves it, and the clearing leaves it where berthillon put it", { skip }, async () => {
+  const held = await printedFirst([take(101, "2026-10-19T01:00:00Z")]);
+  assert.equal(held.data.held_by, "sb-ash", "the standing row names its holder: the version Carry reads");
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query(
+      `INSERT INTO acts (id, at, crossing, actor, action, object, at_dx, at_dy, class, payload) OVERRIDING SYSTEM VALUE
+       VALUES (1101, '2026-10-19T13:00:00Z', $1, 'sb-ash', 'drop', $2, 196, -352, 'holding', $3)`,
+      [NEXT + 0.1, CONE, JSON.stringify({ thing: CONE, holder: null, policy: "detach", made_by: "berthillon" })]);
+  } finally { await c.end(); }
+  const { earlier, kept } = await carried({ body: "a cone, moved.", at: { x: 223, y: 96 }, act: 1102 });
+  assert.equal(earlier.held_by, "sb-ash", "control: the earlier version does say who held it");
+  assert.ok(kept.includes("flavour"), "Carry keeps the maker's own word");
+  const r = clear(NEXT);
+  assert.equal(r.code, 0, r.out);
+  const row = await standing();
+  assert.equal(row.body, "a cone, moved.", "the change was locked");
+  assert.deepEqual([row.geometry?.at, row.geometry?.extent], [{ x: 223, y: 96 }, { w: 1, h: 1 }], "where berthillon put it, not where sb-ash set it down");
+  assert.equal(row.data.held_by, undefined, "and nobody is holding it");
+  assert.equal(row.data.flavour, "pistachio");
+});
+
+test("#5732 · THE TOWN STILL PRINTS BOTH: berthillon changes the words of a cone given to sb-ash, and the clearing writes held_by and owned_by again", { skip }, async () => {
+  const given = await printedFirst([give(101, "2026-10-19T01:00:00Z", "sb-ash")]);
+  assert.deepEqual([given.data.held_by, given.data.owned_by], ["sb-ash", "sb-ash"], "the first clearing printed both");
+  const { kept, filed } = await carried({ body: "a cone, mended.", at: { x: 221, y: 95.5 }, act: 1102 });
+  assert.ok(kept.includes("flavour"));
+  assert.deepEqual([filed.held_by, filed.owned_by], [undefined, undefined], "the maker's change says neither");
+  const r = clear(NEXT);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /⚑ hold: berthillon\/a-cone — held by sb-ash; owned by sb-ash/);
+  const row = await standing();
+  assert.equal(row.body, "a cone, mended.");
+  assert.equal(row.geometry, null, "held, so it stands nowhere");
+  assert.deepEqual([row.data.held_by, row.data.owned_by], ["sb-ash", "sb-ash"], "the town's own print, both");
+  assert.equal(row.data.flavour, "pistachio", "and the maker's word is kept beside it");
 });

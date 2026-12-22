@@ -5958,7 +5958,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
       if (!extent || !Number.isFinite(Number(extent.w)) || !Number.isFinite(Number(extent.h)) || Number(extent.w) < 0 || Number(extent.h) < 0)
-        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or 120×120 (the 60 m radius) with no conversation");
+        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or with no conversation from 1×1 up to 120×120 (the 60 m radius) about its at");
     } else if (kind === "sited" && (!extent || !(Number(extent.w) || Number(extent.h)))) throw bounce(422, "a sited mark needs an extent {w,h}", "its footprint in grid meters");
     // The parcel dial is the town's, not the claimant's (Keemin, 2026-07-31 —
     // the vermillion 200×200 class dies at the door, not in lint).
@@ -6277,7 +6277,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // still the stake verb's; this is the declaration saying what was asked for.
     ...(payload.stamps === undefined || payload.stamps === null ? {} : { stamps: stakeLands }) };
   // A SPARK IS PRE-CHECKED BY THE WORLD'S OWN RULE (World #391 tools/spark.mjs § sparkProblems: the required recounting and
-  // experienced_at, the frame, the circle spine, a standalone spark's locked radius read off the class), before anything is
+  // experienced_at, the frame, the circle spine, a standalone spark's size bounds read off the class's radius), before anything is
   // written. The record-line round trip stays this door's own check (properties, above): the World's lint is not serialization.
   if (isSpark) {
     const w = await sparkWorld();

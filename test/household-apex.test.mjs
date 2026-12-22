@@ -6,7 +6,7 @@
 //
 //   node --test test/household-apex.test.mjs
 
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -403,8 +403,12 @@ test("POS-1438 · household read: letter answers a standing own letter with deli
   const clone = tempClone();
   process.env.TOWN_SINGLE_LOG = "1";
   try {
-    const sent = await sendLetterAsRow({ from: "wright", to: "limen", title: "read before it sails", thread: "new", body: "Limen —\n\nBefore the boat." }, fixtureKey, town, clone, logDb);
+    // the wall clock is pinned for the send, so the receipt, the log row and the read share ONE instant (no crossing can fall between them)
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T06:30:00Z") });
+    let sent;
+    try { sent = await sendLetterAsRow({ from: "wright", to: "limen", title: "read before it sails", thread: "new", body: "Limen —\n\nBefore the boat." }, fixtureKey, town, clone, logDb); } finally { mock.timers.reset(); }
     const wrote = Date.parse((await readTownJournal(logDb, { sinceSeq: 0 }))[0].writtenAt);
+    assert.equal(wrote, Date.parse("2026-12-01T06:30:00Z"), "the row was written at the pinned instant");
     const ctx = (nowMs) => ({ odb: logDb, clone, asOf: "fixturesha", nowMs });
 
     const read = await householdApex({ read: "letter", id: sent.letter_id }, fixtureKey, ctx(wrote));

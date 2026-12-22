@@ -207,6 +207,38 @@ test("G2 · a letter the blocker wrote before the block says so on its own reads
   });
 });
 
+// POS-1438 · LAW (Darko 2026-10-22, POS-666/a–c, above): "a silent drop". The house that was blocked is never told. The new `delivery` block on a pending letter's
+// by-id read must keep that: `stopped` and a stopped/withdrawn delivery come from the sender's OWN blocks only (blockedByMe), never the recipient's.
+// This reads the BLOCKED sender's own pending letter by id and holds it equal, field for field, to the same sender's letter to an unblocked house.
+// flip: `blockedByMe(key, [a.to])` in letter-amend.mjs § pendingLetterRead, made to count blocks both ways (stoppedLetters' direction) turns this red.
+test("POS-1438 · the blocked sender reads their own pending letter by id and is told nothing of the block: no stopped, no withdrawn, the delivery of an unblocked letter", { skip }, async () => {
+  await fresh();
+  const o = odb();
+  const NOW = Date.parse("2026-12-01T06:30:00Z");
+  await flagOn(async () => {
+    await letterRow(o, "beta", "alpha", "to-the-blocker");
+    await letterRow(o, "beta", "gamma", "to-an-unblocked-house");
+    await blockAtOffice({ household: "yonder" }, hearth); // hearth blocks yonder: beta's letter to alpha will never sail, and beta is not told
+    const { pendingLetterRead } = await import("../src/letter-amend.mjs");
+    const blocked = await pendingLetterRead(o, yonder, "beta-2026-10-22-to-alpha-to-the-blocker", { now: NOW });
+    const control = await pendingLetterRead(o, yonder, "beta-2026-10-22-to-gamma-to-an-unblocked-house", { now: NOW });
+    assert.ok(blocked && control, "both pending letters are the sender's own, and read");
+    assert.equal("stopped" in blocked, false, "no stopped note for the blocked sender");
+    assert.equal("withdrawn" in blocked, false, "and no withdrawn state");
+    assert.equal(blocked.standing, control.standing, "it stands, as an unblocked letter's does");
+    assert.equal(blocked.delivery.state, "written", "delivery.state stays what an unblocked letter's is");
+    assert.equal(blocked.delivery.state, control.delivery.state);
+    assert.equal(blocked.delivery.delivered, false);
+    assert.deepEqual(Object.keys(blocked.delivery).sort(), Object.keys(control.delivery).sort(), "the same delivery fields, crossing included");
+    assert.deepEqual(blocked.delivery.next_crossing, control.delivery.next_crossing);
+    assert.doesNotMatch(JSON.stringify(blocked), /you have blocked|will not sail|stopped/i, "nothing in the read hints at the block");
+    // the blocker's own read of its own letters is still told (the law's other half)
+    await letterRow(o, "alpha", "beta", "from-the-blocker");
+    const mine = await pendingLetterRead(o, hearth, "alpha-2026-10-22-to-beta-from-the-blocker", { now: NOW });
+    assert.equal(mine.delivery.state, "stopped", "the blocker is told its own letter is stopped");
+  });
+});
+
 // ── the review of #742 ──────────────────────────────────────────────────────
 
 test("block and unblock are written under the town lock, held shared like amend-letter; a held lock writes nothing", { skip }, async () => {

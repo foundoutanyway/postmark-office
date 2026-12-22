@@ -14,7 +14,7 @@
 // THE FLIPS: each `flip:` line below names the source line that, removed, turns
 // its test red.
 
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -316,8 +316,12 @@ const atWrite = (o) => rowsOf(o).then((rows) => Date.parse(rows[0].writtenAt));
 test("POS-1438 · a standing pending letter's by-id read carries delivery (written, not delivered) and the SAME crossing the send receipt named", async () => {
   const o = odb();
   await flagOn(async () => {
-    const sent = await sendLetterAsRow({ ...letter, title: "ahead of the boat" }, fixtureKey, db, LF_CLONE, o);
+    // the wall clock is pinned for the send, so the receipt, the log row and the read share ONE instant (no crossing can fall between them)
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T06:30:00Z") });
+    let sent;
+    try { sent = await sendLetterAsRow({ ...letter, title: "ahead of the boat" }, fixtureKey, db, LF_CLONE, o); } finally { mock.timers.reset(); }
     const wrote = await atWrite(o);
+    assert.equal(wrote, Date.parse("2026-12-01T06:30:00Z"), "the row was written at the pinned instant");
     const read = await pendingLetterRead(o, fixtureKey, sent.letter_id, { now: wrote });
     // flip: the `delivery: pendingDelivery(…)` line in letter-amend.mjs § pendingLetterRead (red on the old code: no delivery at all)
     assert.ok(read.delivery, "the pre-sailing read has a delivery field");

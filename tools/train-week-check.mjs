@@ -29,6 +29,13 @@
 // `currentWeek(date)` = the release week the date is in; the OPEN train is
 // `currentWeek + 1`; a mid-week tag is `currentWeek.N`; on release day (Sunday)
 // the train `currentWeek` ships and its tag is `release/2026-w<currentWeek>`.
+//
+// THE YEAR'S END (POS-1786). The open train is one past the current week, so the
+// train that opens in a year's last release week is numbered one past that year's
+// ISO weeks (52 or 53): 2026 has 53, so its last train is `train/2026-w54`, and it
+// ships on Sunday 2027-01-03, the first day of release week 2027-w1. Through that
+// one week it is this week's train, and its tags keep its own year's numbering
+// (`release/2026-w54`, `release/2026-w54.N`). See `carriedWeek` below.
 
 const FLEXED = Object.freeze({
   // founder, 2026-09-03, on the early w37 merge + tag: "37 is fine for now."
@@ -51,6 +58,27 @@ export function releaseWeek(localDate) {
   return isoWeek(monday);
 }
 
+/** How many ISO weeks a year has, 52 or 53: 28 December always sits in its year's last ISO week. */
+export function isoWeeksInYear(year) {
+  return isoWeek(new Date(Date.UTC(year, 11, 28))).week;
+}
+
+/**
+ * THE YEAR'S LAST TRAIN SHIPS IN THE NEXT YEAR'S FIRST WEEK (POS-1786).
+ *
+ * During release week (Y+1)-w1, a name in year Y whose week is one past Y's last ISO week
+ * (`train/2026-w54` in the week of Sunday 2027-01-03) names the current release week, counted
+ * in Y's numbering. Returns that week as { year: Y, week }, or null for any other name or week.
+ *
+ * Only that one number, and only that one week. A name past it (`train/2026-w55`) or in the new
+ * year (`train/2027-*`) gets the rule as it stood: what the train after w54 is called is Darko's
+ * to name (POS-1574), not this clock's to guess.
+ */
+export function carriedWeek(year, week, cur) {
+  if (cur.week === 1 && year === cur.year - 1 && week === isoWeeksInYear(year) + 1) return { year, week };
+  return null;
+}
+
 export function judge(ref, { on = todayLocal(), flexed = FLEXED } = {}) {
   const name = String(ref).replace(/^refs\/(heads|tags)\//, "");
   const m = name.match(/^(train|release)\/(\d{4})-w(\d{1,2})(?:([a-z]))?(?:\.(\d+))?$/);
@@ -62,23 +90,25 @@ export function judge(ref, { on = todayLocal(), flexed = FLEXED } = {}) {
   const key = `${year}-w${week}`;
   const flex = flexed[key] ? `FLEXED (${flexed[key]})` : null;
   const refuse = (why, fix) => ({ ok: false, defect: `${name}: ${why}`, hint: fix, current: `${cur.year}-w${cur.week}`, flexed: flex });
-  if (Number(year) !== cur.year && !(week === 1 || cur.week >= 52)) return flex ? { ok: true, warn: flex } : refuse(`names year ${year}; today is in ${cur.year}-w${cur.week}`, "name the train for the release week it ships in");
+  const carried = carriedWeek(Number(year), week, cur);
+  const at = carried ?? cur; // the current release week, in the name's own year's numbering
+  if (!carried && Number(year) !== cur.year && !(week === 1 || cur.week >= 52)) return flex ? { ok: true, warn: flex } : refuse(`names year ${year}; today is in ${cur.year}-w${cur.week}`, "name the train for the release week it ships in");
   if (kind === "train") {
-    const open = cur.week + 1;
+    const open = at.week + 1;
     if (week === open) return { ok: true, note: `${name} is the open train (ships Sunday, release week ${open})` };
-    if (week === cur.week && isReleaseDay) return { ok: true, note: `${name} ships today` };
-    if (week === cur.week) return { ok: true, note: `${name} is this week's train, shipped or shipping — patch work rides release/${year}-w${week}.N` };
+    if (week === at.week && isReleaseDay) return { ok: true, note: `${name} ships today` };
+    if (week === at.week) return { ok: true, note: `${name} is this week's train, shipped or shipping — patch work rides release/${year}-w${week}.N` };
     if (flex) return { ok: true, warn: `${name}: ${flex}` };
-    if (week > open) return refuse(`is ${week - open} week(s) AHEAD of the open train (today is release week ${cur.week}; the open train is w${open})`,
+    if (week > open) return refuse(`is ${week - open} week(s) AHEAD of the open train (today is release week ${at.week}; the open train is w${open})`,
       `put this work on train/${year}-w${open} — "train/2026-w(NN+1) opens the same day" as w(NN) ships (SHIPPING.md § 2); a new train opens on release day, never before`);
-    return refuse(`is ${cur.week - week} week(s) behind (release week ${cur.week})`, "an old train does not reopen — cut a patch tag of the current week, or start the open train");
+    return refuse(`is ${at.week - week} week(s) behind (release week ${at.week})`, "an old train does not reopen — cut a patch tag of the current week, or start the open train");
   }
   // release/* tags
-  if (week === cur.week) return { ok: true, note: `${name} is a ${patch ? "patch" : "release"} tag of the current release week` };
-  if (week === cur.week + 1 && isReleaseDay) return { ok: true, note: `${name}: release day — the train ships` };
+  if (week === at.week) return { ok: true, note: `${name} is a ${patch ? "patch" : "release"} tag of the current release week` };
+  if (week === at.week + 1 && isReleaseDay) return { ok: true, note: `${name}: release day — the train ships` };
   if (flex) return { ok: true, warn: `${name}: ${flex}` };
-  if (week > cur.week) return refuse(`names release week ${week} on a day in release week ${cur.week}`,
-    `a ship cut mid-week is a patch of the CURRENT week — release/${year}-w${cur.week}.N; the w${week} tag is cut on its release day (Sunday)`);
+  if (week > at.week) return refuse(`names release week ${week} on a day in release week ${at.week}`,
+    `a ship cut mid-week is a patch of the CURRENT week — release/${year}-w${at.week}.N; the w${week} tag is cut on its release day (Sunday)`);
   return { ok: true, note: `${name}: an older release tag (re-deploy lane)` };
 }
 
@@ -114,11 +144,13 @@ export function tagBaseFor(trainRef, { on = todayLocal() } = {}) {
   const [, year, weekStr] = m;
   const week = Number(weekStr);
   const cur = releaseWeek(on);
-  if (Number(year) !== cur.year && !(week === 1 || cur.week >= 52)) return { ok: false, defect: `${name}: names year ${year}; today is in ${cur.year}-w${cur.week}` };
-  if (week === cur.week) return { ok: true, base: `release/${year}-w${cur.week}`, note: `${name} is this week's train — its tag is release/${year}-w${cur.week}[.N]` };
-  if (week === cur.week + 1) return { ok: true, base: `release/${year}-w${cur.week}`, note: `${name} is the open train shipped mid-week — a patch of the CURRENT week, release/${year}-w${cur.week}.N (its own tag is cut on its Sunday)` };
-  if (week > cur.week + 1) return { ok: false, defect: `${name}: is ${week - cur.week - 1} week(s) AHEAD of the open train (today is release week ${cur.week}; the open train is w${cur.week + 1})`, hint: `put this work on train/${year}-w${cur.week + 1}` };
-  return { ok: false, defect: `${name}: is ${cur.week - week} week(s) behind (release week ${cur.week})`, hint: "an old train does not reopen — cut a patch tag of the current week from the open train" };
+  const carried = carriedWeek(Number(year), week, cur);
+  const at = carried ?? cur; // the current release week, in the name's own year's numbering
+  if (!carried && Number(year) !== cur.year && !(week === 1 || cur.week >= 52)) return { ok: false, defect: `${name}: names year ${year}; today is in ${cur.year}-w${cur.week}` };
+  if (week === at.week) return { ok: true, base: `release/${year}-w${at.week}`, note: `${name} is this week's train — its tag is release/${year}-w${at.week}[.N]` };
+  if (week === at.week + 1) return { ok: true, base: `release/${year}-w${at.week}`, note: `${name} is the open train shipped mid-week — a patch of the CURRENT week, release/${year}-w${at.week}.N (its own tag is cut on its Sunday)` };
+  if (week > at.week + 1) return { ok: false, defect: `${name}: is ${week - at.week - 1} week(s) AHEAD of the open train (today is release week ${at.week}; the open train is w${at.week + 1})`, hint: `put this work on train/${year}-w${at.week + 1}` };
+  return { ok: false, defect: `${name}: is ${at.week - week} week(s) behind (release week ${at.week})`, hint: "an old train does not reopen — cut a patch tag of the current week from the open train" };
 }
 
 function selfTest() {
@@ -133,6 +165,18 @@ function selfTest() {
     ["release/2026-w37", "2026-09-06", true],   // release day
     ["release/2026-w37", "2026-09-03", true],   // flexed by the founder's word (WARN)
     ["wright/some-feature", "2026-09-03", true],
+    // POS-1786, the year's end: 2026 has 53 ISO weeks, so its last train is w54, shipping Sunday 2027-01-03
+    ["train/2026-w53", "2026-12-27", true],     // w53's Sunday: w53 ships
+    ["train/2026-w54", "2026-12-27", true],     // ... and w54 is the open train
+    ["train/2026-w54", "2027-01-02", true],     // the Saturday before: w54 still the open train
+    ["release/2026-w54", "2027-01-02", false],  // ... and its tag not yet
+    ["train/2026-w54", "2027-01-03", true],     // its Sunday, release week 2027-w1: w54 ships across the year
+    ["release/2026-w54", "2027-01-03", true],   // ... under its own year's tag
+    ["train/2026-w54", "2027-01-09", true],     // the Saturday after: still w54's week
+    ["release/2026-w54.2", "2027-01-09", true], // ... and its patch tags too
+    ["train/2026-w54", "2027-01-10", false],    // a week on: an old train does not reopen
+    ["train/2026-w55", "2026-12-27", false],    // not invented: two weeks ahead, as before
+    ["train/2026-w55", "2027-01-03", false],    // not invented: the next train's name is POS-1574's, refused as before
   ];
   let bad = 0;
   for (const [ref, day, want] of cases) {
@@ -149,6 +193,14 @@ function selfTest() {
     ["train/2026-w39", "2026-09-08", null],                 // two weeks ahead — no lawful tag
     ["train/2026-w36", "2026-09-08", null],                 // an old train does not reopen
     ["release/2026-w37", "2026-09-08", null],               // not a train name
+    // POS-1786, the year's end
+    ["train/2026-w53", "2026-12-27", "release/2026-w53"],  // w53 ships on its Sunday
+    ["train/2026-w54", "2026-12-29", "release/2026-w53"],  // the open w54 merged mid-week: a patch of w53
+    ["train/2026-w54", "2027-01-02", "release/2026-w53"],  // ... through the Saturday
+    ["train/2026-w54", "2027-01-03", "release/2026-w54"],  // its Sunday, release week 2027-w1: its own tag
+    ["train/2026-w54", "2027-01-09", "release/2026-w54"],  // patched all that week (the workflow adds .N)
+    ["train/2026-w54", "2027-01-10", null],                 // a week on: an old train does not reopen
+    ["train/2026-w55", "2027-01-03", null],                 // not invented (POS-1574 names the next train)
   ];
   for (const [ref, day, want] of tagCases) {
     const r = tagBaseFor(ref, { on: on(day) });
@@ -170,6 +222,33 @@ function selfTest() {
   const rw = releaseWeek(on("2026-09-06")); const rw2 = releaseWeek(on("2026-09-05"));
   console.log(`${rw.week === 37 && rw2.week === 36 ? "ok " : "RED"} release week arithmetic: Sat 09-05 → w${rw2.week}, Sun 09-06 → w${rw.week}`);
   if (!(rw.week === 37 && rw2.week === 36)) bad++;
+  const ry = releaseWeek(on("2027-01-03")); const ry2 = releaseWeek(on("2027-01-02"));
+  const ryOk = ry.year === 2027 && ry.week === 1 && ry2.year === 2026 && ry2.week === 53;
+  console.log(`${ryOk ? "ok " : "RED"} release week arithmetic across the year: Sat 2027-01-02 → ${ry2.year}-w${ry2.week}, Sun 2027-01-03 → ${ry.year}-w${ry.week}`);
+  if (!ryOk) bad++;
+  // POS-1786, the rule and not the one year: one year of 52 ISO weeks and one of 53. The train one past the
+  // year's last week is the open train through that week, ships on the Sunday before the next year's ISO week 1,
+  // tags in its own year's numbering through that week, and no further; the number after it is never carried.
+  const day = (d) => d.toISOString().slice(0, 10);
+  for (const [year, weeks] of [[2028, 52], [2032, 53]]) {
+    const last = isoWeeksInYear(year);
+    const jan4 = new Date(Date.UTC(year + 1, 0, 4));                          // always in ISO week 1
+    const monday = new Date(jan4); monday.setUTCDate(4 - ((jan4.getUTCDay() || 7) - 1));
+    const at = (n) => { const d = new Date(monday); d.setUTCDate(monday.getUTCDate() + n); return d; };
+    const sun = at(-1), sat = at(5), satBefore = at(-2), sunAfter = at(6);
+    const train = `train/${year}-w${last + 1}`, tag = `release/${year}-w${last + 1}`;
+    const checks = [
+      [`${year} has ${weeks} ISO weeks`, last === weeks],
+      [`${day(sun)} begins release week ${year + 1}-w1`, (({ year: y, week: w }) => y === year + 1 && w === 1)(releaseWeek(sun))],
+      [`--tag-for ${train} on ${day(satBefore)} → release/${year}-w${last} (the open train, a patch)`, tagBaseFor(train, { on: satBefore }).base === `release/${year}-w${last}`],
+      [`--tag-for ${train} on ${day(sun)} → ${tag}`, tagBaseFor(train, { on: sun }).base === tag],
+      [`--tag-for ${train} on ${day(sat)} → ${tag}`, tagBaseFor(train, { on: sat }).base === tag],
+      [`judge ${tag}.1 on ${day(sat)} → lawful`, judge(`${tag}.1`, { on: sat }).ok === true],
+      [`--tag-for ${train} on ${day(sunAfter)} → refused`, tagBaseFor(train, { on: sunAfter }).ok === false],
+      [`--tag-for train/${year}-w${last + 2} on ${day(sun)} → refused`, tagBaseFor(`train/${year}-w${last + 2}`, { on: sun }).ok === false],
+    ];
+    for (const [what, pass] of checks) { console.log(`${pass ? "ok " : "RED"} year's end ${year}: ${what}`); if (!pass) bad++; }
+  }
   process.exit(bad ? 1 : 0);
 }
 

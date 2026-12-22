@@ -3467,11 +3467,16 @@ async function apexDo(args, key, ctx = {}) {
     // walk to, because what is wrong is WHOSE ground it is, not which ground.
     // Telling a guest to go find another parcel would be a correct-shaped answer
     // to a question they did not ask.
+    //
+    // POS-1605: the reason is the resolver's own `refused` field — the same one
+    // the read's `not_yours` names as `because`. This line read `mine.because`,
+    // which no refusal ever carries, so a human's say beside their own resident
+    // was answered "undefined" (CrimsonLace, week 52 H6).
     if (!match) {
       const mine = refusedGrants.find((e) => e.action === action);
       if (mine)
         return bounce(403, `"${action}" is granted here, but not to you`,
-          `${mine.because}. This is not a place to walk to — it is a relation, and walking will not change it.`,
+          `${mine.refused}. This is not a place to walk to — it is a relation, and walking will not change it.`,
           { from: mine.from, ground: mine.ground ?? null, actor_kind: kind });
     }
 
@@ -3962,7 +3967,7 @@ export const WORLD_READ_FIELDS = Object.freeze({
   // exactly what it does today. So the room's cursor rides where a read's own
   // fields ride — in `args:` — and says what it is.
   say: { text: { type: "string", description: "refused — a read never performs; speak with do: \"say\"" },
-         since: { type: "number", description: "the `latest` stamp from your previous say-read, in milliseconds, goes in `args.since`; use top-level `since` for the opaque `cursor` from a World read. You hear only voices newer than the cutoff, with the counts and each list only when it changed (`unchanged` names the ones held back)." },
+         since: { type: "number", description: "the `latest` stamp from your previous say-read, in milliseconds, goes in `args.since`; use top-level `since` for the opaque `cursor` from a World read. You hear only voices newer than the cutoff, with the counts and each list only when it changed (`unchanged` names the ones held back). When a conversation record is returned, lines marked `heard: true` also appear in `voices`, and earlier parents included for new replies are marked `context: true`." },
          // POS-226: the backward cursor, the mirror of `since`.
          before: { type: "number", description: "the `older` stamp from your previous say-read — you hear the voices before it, within earshot of where you stand now, back as far as `hearable_since` (the last settlement, or earlier for a room that carried across it). Milliseconds, like since:." },
          // POS-265: world_say's retry key guards a voice; a read speaks none, so

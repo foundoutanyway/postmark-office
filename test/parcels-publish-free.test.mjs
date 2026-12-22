@@ -131,6 +131,11 @@ const claimsPen = await import("../src/world2-claims.mjs");
 const pen = installActsPen();
 claimsPen.__setPoolForTest(pen);
 after(() => { uninstallActsPen(); claimsPen.__setPoolForTest(null); delete process.env.WORLD2_PG; delete process.env.WORLD2_PG_URL; });
+// POS-625: the leave door's ground is the settlement's standing walk over the store, so this canon and its houses stand in a real
+// store of its own for it (test/helpers/walk-store.mjs); the record stays the in-memory pen above
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "parcels_publish_free_walk",
+  houses: { "ana-house": ["solace"], readerhouse: ["reader"], strangerhouse: ["stranger"] }, marks: PUBLISHED });
+after(() => walk.stop());
 
 const keyFor = (household, ...handles) => ({ household, handles: new Set(handles) });
 const SOLACE = keyFor("Ana-Login", "solace");

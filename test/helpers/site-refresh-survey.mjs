@@ -7,7 +7,7 @@
 //
 //   git      a bash function answering the survey's five calls from files in the test's scratch folder. `fetch` of the town copies town-remote to town-fetched
 //            and `rev-parse origin/main` reads town-fetched, so a test can move the town BETWEEN two fetches the way a commit landing mid-survey does.
-//   office   this process: a real HTTP server on 127.0.0.1. The functions that ask it (index_as_of, store_as_of) are the shipped ones, over
+//   office   this process: a real HTTP server on 127.0.0.1. The functions that ask it (index_as_of, store_as_of, events_as_of) are the shipped ones, over
 //            real curl. `/__ingest` is the stand-in ingest's doorbell: the stub ingest script rings it, and the test decides what the index says afterwards.
 //
 // Nothing here re-implements a decision the script makes: the key line, the level-or-not rule and the unknown-keeps-the-last rule are all the script's own text.
@@ -87,12 +87,15 @@ export function surveyDir(town) {
 /**
  * Run the shipped survey() once. `vars` are the script's own variables as the run should find them (LEVEL_INDEX, INDEX_KEYED, STORE_KEYED, …); `functions` the
  * shipped functions it needs, in order; `env` reaches the stand-in ingest (STUB_EXIT, STUB_SLEEP, STUB_TOWN_MOVES_TO). Answers the exit status, what it printed,
- * and the KEY, TOWN_SHA, INDEX_AS_OF and STORE_AS_OF it ended with.
+ * and the KEY, TOWN_SHA, INDEX_AS_OF, STORE_AS_OF and EVENTS_AS_OF it ended with.
  */
-export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "level_index", "survey"], env = {}, prelude = "", then = "" }) {
+export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "index_as_of", "store_as_of", "events_as_of", "level_index", "survey"], env = {}, prelude = "", then = "" }) {
   const d = posix(dir);
+  // EVENTS_KEYED (POS-1654, met here at week 53's take of main): survey() asks GET /calendar too; a local office that does not answer it adds no events term,
+  // so every key below is spelled as it was
   const set = { API: api, TOWN: "town", SITE: "site", DATA_BRANCH: "main", CODE_BRANCH: "", WORLD_REMOTE: "world",
     LEVEL_INDEX: "0", LEVEL_INDEX_SECS: "120", INDEX_INGEST: `${d}/stub-ingest.sh`, INDEX_KEYED: "", INDEX_AS_OF: "", STORE_KEYED: "", STORE_KEY: "1",
+    EVENTS_KEYED: "", EVENTS_AS_OF: "",
     // the run's clock, as the script sets it: a run that has just begun, with its whole time budget ahead of it
     MAX_MINUTES: "40", RUN_START: String(Math.floor(Date.now() / 1000)),
     // the trigger (POS-1522, slice 1e): off, as on a box where nobody made a poke directory
@@ -117,7 +120,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     ...functions.map(fn),
     prelude,   // shipped text a test wants run between the functions and the survey (the trigger's gap, say)
     "survey",
-    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\"",
+    "printf 'KEY=%s\\nTOWN_SHA=%s\\nINDEX_AS_OF=%s\\nSTORE_AS_OF=%s\\nEVENTS_AS_OF=%s\\n' \"$KEY\" \"$TOWN_SHA\" \"$INDEX_AS_OF\" \"$STORE_AS_OF\" \"${EVENTS_AS_OF:-}\"",
     then,      // shipped text a test wants run after the first survey (the decision and the convergence loop, say)
   ].join("\n");
   // Run from a file, never as `bash -c <program>`: with every shipped function in it the program is longer than a Windows command line may be
@@ -129,7 +132,7 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     p.stdout.on("data", (c) => { out += c; }); p.stderr.on("data", (c) => { err += c; });
     p.on("close", (status) => {
       const field = (k) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1] ?? null;
-      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"), store: field("STORE_AS_OF"),
+      ok({ status, out, err, key: field("KEY"), town: field("TOWN_SHA"), index: field("INDEX_AS_OF"), store: field("STORE_AS_OF"), events: field("EVENTS_AS_OF"),
         said: out.split("\n").filter((l) => l.startsWith("[site-refresh] ")) });
     });
   });

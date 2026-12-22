@@ -445,7 +445,7 @@ const moveTown = (dir, to) => writeFileSync(join(dir, "town-remote"), to);
 function run(b, dir, { env = BY_PATH, gap = "1800", passes = "2", minutes = "40" } = {}) {
   const d = posix(dir);
   return runSurvey({ api: office.api, dir, env,
-    functions: ["key_term", "moved_terms", "take_pokes", "index_as_of", "store_as_of", "level_index", "survey"],
+    functions: ["key_term", "moved_terms", "take_pokes", "index_as_of", "store_as_of", "events_as_of", "level_index", "survey"],
     vars: { POKE_DIR: posix(b.dir), TRIGGER_MIN_GAP: gap, PASS_STAMP: `${posix(b.root)}/last-pass.stamp`, STATE: `${d}/state.json`, OUT: `${d}/board.json`,
       STARTED: "2026-12-11T00:00:00Z", MAX_PASSES: passes, MAX_MINUTES: minutes, RUN_START: String(Math.floor(Date.now() / 1000) - 60), PASSES: "0", PUBLISHED: "", SITE_MAIN: "", TAG: "" },
     prelude: `${REPORT()}${fn("by_trigger")}${GAP()}${stubPass()}\n`,

@@ -469,6 +469,28 @@ test("CLEAR is refused by name: a field also sent, identity/body/place/shape, a 
   assert.equal(plain.code, 422); assert.match(plain.message, /clear is for an amend/);
 });
 
+test("THE CARD NAMES WHAT EVERY AMEND SENDS AGAIN: the door refuses an amend without each, and the card says so beside what is kept", { skip }, async () => {
+  const { WORLD_TOOLS } = await import("../src/world.mjs");
+  const fields = WORLD_TOOLS.find((t) => t.name === "world_leave_mark").inputSchema.properties;
+  const said = /except the few this door asks for every time: (.*?)\. Beyond those, send only what changes/.exec(fields.amend.description)?.[1];
+  assert.ok(said, "the card's sentence");
+  const every = { slug: "the-lantern", amend: true, body: "new words" };
+  const shapes = [
+    [{ ...LANTERN }, ["kind", "body", "at", "extent"]],
+    [{ ...every, kind: "parcel", at: { x: 118, y: 112 } }, ["at"]],
+    [{ ...every, kind: "predicated", parent_id: "alpha/alpha-parcel", slot: "color", value: "red" }, ["parent_id", "slot", "value"]],
+    [{ ...every, kind: "naming", parent_id: "alpha/alpha-parcel", value: "Lamp" }, ["parent_id", "value"]],
+  ];
+  for (const [whole, asked] of shapes) for (const k of asked) {
+    const r = await amend({ ...without(whole, k), preview: true }).catch((e) => e);
+    assert.equal(r.code, 422, `a ${whole.kind} amend without ${k} is refused`);
+    assert.match(said, new RegExp(`\\b${k}\\b`), `and the card names ${k}`);
+  }
+  // the outline is the one field an amend may leave out and lose (LOST, above), and both cards say it
+  assert.match(said, /an outline left out is dropped/);
+  assert.match(fields.clear.description, /except an outline \(points\), which is sent again or dropped/);
+});
+
 test("NULL and an empty value never delete: the door refuses the empty value by name, and nothing is written", { skip }, async () => {
   // The leave door judges a sent field before the carry (an image must be on the town's media host), so an empty one
   // is refused rather than kept; either way it never deletes (POS-1322). amend-carry.test.mjs holds the kept half.

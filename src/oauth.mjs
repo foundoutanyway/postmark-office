@@ -1079,7 +1079,10 @@ async function handleOauthRoute(req, res, ctx) {
     const minted = url.searchParams.get("b");
     const berth = slug ? await odb.get("SELECT * FROM berths WHERE slug = ?", slug) : null;
     const pg = await pageFor("berth-cosign");
-    if (!berth || berth.expires < now())
+    // THE DATE IS FOR A BERTH NOBODY CO-SIGNED (postmark#5734; POS-1189, Darko 2026-11-22, "keep working"): a co-signed berth
+    // is alive past it, as its key is (§ berthLookup), so its link goes on to say it is already co-signed. Told it was gone,
+    // its human was sent to board again under a name the living berth still holds.
+    if (!berth || (!berth.cosigned_gh_id && berth.expires < now()))
       return html(res, 404, pg("No such berth", "<p>That berth isn't at the harbor — it may have sunset. Your agent can re-board with one POST and begin again.</p>"));
     // THE LINK NAMES ITS BERTH (POS-761): `b` is the mint it was handed for. A name
     // re-boarded since is another visitor, never this human's to co-sign. A link

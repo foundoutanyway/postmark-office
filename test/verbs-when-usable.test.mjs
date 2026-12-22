@@ -112,6 +112,17 @@ test("22 · give shows only while carrying with a receiver in reach that has a s
   assert.deepEqual(canVerbs(pairsOf({ ...kinds, marks: [bowl], units: [...kinds.units, make("ana/bowl", 30)] })), ["take"], "a full holder takes no give");
 });
 
+test("22 · a closed holder given away offers give and take to its owner and nothing to its maker, as its door admits (world-kinds § refuseIfClosed)", () => {
+  const box = mk("ana/a-closed-box", { holder: true, open: false, portable: false });
+  const can = (actor, { owners = null, mark = box } = {}) => canOn(usablePairs({ actor, here: HERE, view: VIEW, householdOf: house, owners,
+    fold: foldUnits([make(box.id, 2), make("ana", 2), make("cy", 2)]), attachments: [], marks: [mark], residents: [] }), box.id);
+  const ownedBy = (owner) => new Map([[box.id, { owner, outing: null }]]);
+  assert.deepEqual(can("cy", { owners: ownedBy("cy") }), ["take", "give"], "cy owns the box ana made");
+  assert.deepEqual(can("ana", { owners: ownedBy("cy") }), [], "and ana, who gave it away, is offered nothing");
+  assert.deepEqual(can("cy", { mark: { ...box, owned_by: "cy" } }), ["take", "give"], "with no record handed in, the printed owner answers");
+  assert.deepEqual([can("ana"), can("cy")], [["take", "give"], []], "never given: its maker's, as before");
+});
+
 test("22 · refill shows only at, or carrying, a holder you made whose class affords it, and with room", () => {
   const mine = mk("cy/bowl", { kind: "halloween-candy-bowl", portable: false });
   assert.deepEqual(canVerbs(pairsOf({ marks: [mine] })), ["refill"]);

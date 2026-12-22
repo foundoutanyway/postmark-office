@@ -134,6 +134,9 @@ const CHANGED = {
     ['"/world2/my-marks"]', '"/world2/my-marks","/households/{slug}/settings"]']],
   "MCP household {}": [["every resident of a house in one answer, each under the doorstep's own names — household: <slug>",
     "a house's members, a row each, paged; full: true is the whole house — household: <slug>"],
+    // Town #5601: disclose the host's creation stake before the act.
+    ["Host an event — a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \\\"<id>\\\" it amends one you host, and every amendment stays visible. Read the calendar at town { read: \\\"calendar\\\" }.",
+      "Hosting a new event automatically stakes 20 of your own stamps until the event ends or is cancelled. Cancellation returns all 20. When the event ends, one stamp per spark stays staked and the rest comes back to you. Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \\\"<id>\\\" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: \\\"calendar\\\" }."],
     // POS-633 part 2: the stakes line shortened to make room, and the two deep reads on the menu
     ["your published MARKS and what stands behind each — the escrow on every one, which of them the next settlement would sweep (a commons mark holding ✦0) listed first with the stake that fixes it, and the settlement's time. Not the pot stake (do: \\\"stake\\\") and not your books (read: \\\"stamps\\\"); bare it is your whole house, handle: narrows to one resident", "your published MARKS and the escrow behind each, the ones the next settlement would sweep (a commons mark holding ✦0) first, with the stake that fixes it. Not the pot stake nor your books; bare it is your whole house, handle: narrows to one resident"],
     [`"posts":"the house's posts: what it put up, and others' it takes part in"`,

@@ -636,7 +636,28 @@ fi
 SUITE_TMP="$WORK/tmp"; mkdir -p "$SUITE_TMP"
 SUITE_JSON="$WORK/suite.json"
 SUITE_WORD="suite not run"
-if [ "$PRINT_KIND" = "printed" ]; then
+# OFF THE BOX FIRST, WHEN SWITCHED ON (POS-1732; Darko 2026-12-22, "1 and 2 are yeses"). With SETTLEMENT_CANDLE_REMOTE=1 the
+# same candle runs on a GitHub runner, started by the push above on exactly $WORLD_TO, and its PUBLIC result is read back by
+# deploy/settlement-candle-remote.mjs: green only for the intended workflow, push event, this repository, this commit, its
+# newest run and attempt, the named job, and its profile and candle steps both run and passed. Anything else, a red included
+# (its log needs a signed-in read), falls through to the local candle below, unchanged, which keeps its own log. A dry run and
+# an unpublished frame never ask: they stay on the local road. Unset, this block does nothing and the suite is today's.
+SUITE_REMOTE_JSON=""
+SUITE_REMOTE_OK=0
+if [ "$PRINT_KIND" = "printed" ] && [ "$DRY" != "1" ] && [ "${SETTLEMENT_CANDLE_REMOTE:-0}" = "1" ]; then
+  SUITE_REMOTE_JSON="$WORK/suite-remote.json"
+  if node "$OFFICE/deploy/settlement-candle-remote.mjs" --repo "${SETTLEMENT_CANDLE_REPO:-postmark-town/postmark-world}" --sha "$WORLD_TO" \
+       --api "${SETTLEMENT_CANDLE_API:-https://api.github.com}" --wait-min "${SETTLEMENT_CANDLE_WAIT_MIN:-45}" \
+       --poll-s "${SETTLEMENT_CANDLE_POLL_S:-120}" > "$SUITE_REMOTE_JSON" 2>"$WORK/suite-remote.err"; then
+    SUITE_REMOTE_OK=1
+  else
+    echo "[settlement-auto] the candle's Actions result did not come back right ($(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.reason))' "$SUITE_REMOTE_JSON" 2>/dev/null || echo 'no verdict')) — the box runs the whole candle itself" >&2
+  fi
+fi
+if [ "$PRINT_KIND" = "printed" ] && [ "$SUITE_REMOTE_OK" = "1" ]; then
+  node -e 'const fs=require("node:fs");const v=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null,where:"actions",remote:v},null,1)+"\n")' "$SUITE_JSON" "$SUITE_REMOTE_JSON" 2>/dev/null || SUITE_JSON=""
+  SUITE_WORD="suite green (on Actions, $(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.run&&r.run.html_url||r.run&&r.run.id))' "$SUITE_REMOTE_JSON" 2>/dev/null))"
+elif [ "$PRINT_KIND" = "printed" ]; then
   if (cd "$CLONE" && TMPDIR="$SUITE_TMP" TMP="$SUITE_TMP" TEMP="$SUITE_TMP" npm run test:candle --silent) > "$WORK/suite.log" 2>&1; then
     node -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null},null,1)+"\n")' "$SUITE_JSON" 2>/dev/null || SUITE_JSON=""
     SUITE_WORD="suite green"

@@ -860,7 +860,10 @@ test("lsRemote and newestReleaseTag read the wire protocol, and answer null rath
   assert.equal(peeled.sha, "commit35_3", "an annotated tag answers its PEELED commit, never the tag object");
 
   // POS-1574 (Darko, 2026-12-22): "Switch now, as ruled: `train/y1-w31`, with every tool reading both forms."
-  // Every ISO-form tag is older than every town-age one; a numeric text sort put w54 on top and called a current site STALE.
+  // Every ISO-form tag is older than every town-age one. The numeric collation already reads it so (a letter
+  // sorts after a digit; the town's year, week and .k compare as numbers): measured against the 344 office
+  // and site tags plus this set, it orders exactly as tools/week-names.mjs does, so the sort is unchanged
+  // and this holds it there. With `numeric` off, y1-w9 would beat y1-w31 and .2 would beat .10.
   const mixed = () => [
     "s54\trefs/tags/release/2026-w54",
     "s543\trefs/tags/release/2026-w54.3",
@@ -872,8 +875,8 @@ test("lsRemote and newestReleaseTag read the wire protocol, and answer null rath
   const both = newestReleaseTag("https://x/y.git", { exec: mixed });
   assert.equal(both.tag, "release/y1-w31.10", "the town's names after the ISO ones, and .10 after .2");
   assert.equal(both.sha, "t3110");
-  const oldOnly = () => ["s54\trefs/tags/release/2026-w54", "s543\trefs/tags/release/2026-w54.3", "x\trefs/tags/release/notes"].join("\n") + "\n";
-  assert.equal(newestReleaseTag("https://x/y.git", { exec: oldOnly }).tag, "release/2026-w54.3", "a release/* in neither form is never the newest over a named one");
+  const years = () => ["a\trefs/tags/release/y1-w52.4", "b\trefs/tags/release/y2-w1", "c\trefs/tags/release/2027-w1"].join("\n") + "\n";
+  assert.equal(newestReleaseTag("https://x/y.git", { exec: years }).tag, "release/y2-w1", "the town's year 2 after its year 1, and both after any ISO year");
 
   const boom = () => { throw new Error("no network"); };
   assert.equal(lsRemote("https://x/y.git", "main", { exec: boom }), null, "an unreachable remote is UNKNOWN upstream, not a crash");

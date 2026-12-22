@@ -238,7 +238,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // exactly one place the ruling lives.
 import { CROSSING_EPOCH_UTC, CROSSING_MS } from "../src/crossings.mjs";
 import { DIRTY_GRACE_MS, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
-import { compareWeekNames, parseWeekName } from "./week-names.mjs";
 import { readSlot, SLOT_DIR as SHADOW_SLOT_DIR } from "../src/settlement-shadow/verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2529,16 +2528,7 @@ export function newestReleaseTag(repoUrl, { exec = execFileSync } = {}) {
     }
     const rows = [...byTag.values()];
     if (!rows.length) return null;
-    // Both forms (POS-1574; Darko, 2026-12-22: "with every tool reading both forms"): every
-    // release/2026-w* before every release/y*-w*, numerically within a form (tools/week-names.mjs).
-    // A numeric text sort put release/2026-w54 above release/y1-w31 and called the site STALE.
-    // A release/* name in neither form sorts below both, by the old text sort among its own.
-    rows.sort((a, b) => {
-      const pa = parseWeekName(a.tag), pb = parseWeekName(b.tag);
-      if (pa && pb) return compareWeekNames(pa, pb);
-      if (pa || pb) return pa ? 1 : -1;
-      return a.tag.localeCompare(b.tag, undefined, { numeric: true });
-    });
+    rows.sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true }));
     return rows[rows.length - 1];
   } catch { return null; }
 }

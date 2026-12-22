@@ -31,14 +31,16 @@ import {
   appendTownJournal, ensureTownJournal, pendingRows, townDrainCursor,
   TOWN_CLASSES, TOWN_DRAIN_CURSOR,
 } from "../src/town-journal.mjs";
-import { openOauthDb } from "../src/oauth.mjs";
+import { openOauthDb, householdFor } from "../src/oauth.mjs";
+import { harborGated } from "../src/harbor-gate.mjs";
+import { __setPoolForTest } from "../src/world2-acts.mjs";
 import { PAPER_ACTS } from "../src/town-updates.mjs";
 import { MAIL_ACT, MAIL_DOOR } from "../src/town-mail.mjs";
-import { letterDate, outboxRelPath, penCommit, penTransaction } from "../src/write.mjs";
+import { letterDate, outboxRelPath, penCommit, penTransaction, NOT_LANDED } from "../src/write.mjs";
 import { declareStanceViaOffice } from "../src/world-stance.mjs";
 import { worldFreezeBounce } from "../src/freeze.mjs";
 import { TOOLS } from "../src/mcp.mjs";
-import { withRecordFrom } from "./registry-pool-stub.mjs";
+import { withRecordFrom, poolFromClone, RECORD_ON } from "./registry-pool-stub.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 
 // The town index this file's offices read: a store seeded from each fixture
@@ -1460,6 +1462,224 @@ test("POS-666 · M5 · a later word whose letter is not pending changes nothing 
       assert.match(r.letters.find((l) => l.seq === w).passed, /not pending/);
       assert.deepEqual(outboxFiles(clone, "wright"), []);
       assert.deepEqual(await pendingRows(o), []);
+    });
+  } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// POS-1430 · THE DRAIN RECORDS WHO CAME ASHORE, AFTER THE LANDING
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// The Truey review of #1356: "`src/town-drain.mjs` calls only `berthAshore`.
+// … A resident settled by the drain at a crossing still reads 404 until the
+// index catches up." The drain is the third road that lands an ADDRESS, and
+// it now writes the row the other two write. The record here is the stub's own
+// `ashore` table (registry-pool-stub.mjs), so each case reads exactly what the
+// crossing wrote; the same row also opens sign-in's harbor stamp (oauth.mjs §
+// householdFor) and mail admission (ashore.mjs § recipientsProbe), so those
+// are read too. The resident read, over a real store and the ferry's real
+// entrypoint, is test/pos-1409-admitted-resident-read.test.mjs.
+
+// src/ashore.mjs § recordAshore
+const ASHORE_LAW = "AFTER the address's commit has landed";
+
+/** A join row as the declaration door logs it, anchored, into a house of its own. */
+const joinFor = (handle, ghId) => ({
+  cls: "join", act: "declare-household", household: `${handle}-house`, handle,
+  ghId: String(ghId), ghLogin: `${handle}-gh`,
+  payload: { household: `${handle} House`, card: `${handle}'s card.` },
+});
+const commitTimeOf = (clone, sha) =>
+  new Date(execFileSync("git", ["-C", clone, "show", "-s", "--format=%cI", sha], { encoding: "utf8" }).trim()).toISOString();
+
+/** The record for one crossing, seeded from the clone; `stall` names a handle whose membership write the store refuses. */
+async function withRecordRefusing(clone, stall, fn) {
+  const seeded = poolFromClone(clone);
+  const pool = {
+    ...seeded,
+    async query(text, params) {
+      if (stall && /INSERT INTO households\b/i.test(text) && JSON.stringify(params ?? []).includes(`"${stall}"`))
+        throw new Error("permission denied for table households");
+      return seeded.query(text, params);
+    },
+  };
+  const keep = { pg: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  Object.assign(process.env, RECORD_ON);
+  __setPoolForTest(pool);
+  try { return await fn(seeded.state); } finally {
+    __setPoolForTest(null);
+    if (keep.pg === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = keep.pg;
+    if (keep.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = keep.url;
+  }
+}
+const crossing = (o, clone, over = {}) =>
+  runTownDrain(o, { db, doors: TOWN_DOORS, lockHeld: HELD, log: silent, stopsFor: NO_BLOCKS, clone, date: "2026-12-22", ...over });
+
+test("POS-1430 · A1 · the join that landed is recorded ashore at the landed commit by the drain's road, and signs in off the harbor; the join the store stalled is not recorded", async () => {
+  const clone = townClone();
+  const o = liveShapeOdb();
+  try {
+    await flagOn(async () => {
+      await appendTownJournal(o, joinFor("lands-here", 801));
+      await appendTownJournal(o, joinFor("stalls-here", 802));
+      await withRecordRefusing(clone, "stalls-here", async (state) => {
+        const r = await crossing(o, clone);
+        assert.equal(r.ran, true, JSON.stringify(r).slice(0, 400));
+        assert.deepEqual(r.settled, ["lands-here"]);
+        assert.deepEqual((r.store ?? []).map((s) => s.handle), ["stalls-here"], "the stalled row is named, still pending");
+        assert.match(r.commit ?? "", /^[0-9a-f]{40}$/);
+        assert.deepEqual(state.ashore.map((a) => [a.handle, a.sha, a.road]), [["lands-here", r.commit, "drain"]],
+          `LAW (src/ashore.mjs): "${ASHORE_LAW}": the landed join, at its commit, and the stalled one not at all`);
+        assert.equal(state.ashore[0].at, commitTimeOf(clone, r.commit), "the time is the landed commit's");
+        assert.equal(existsSync(join(clone, "WHITE_PAGES", "stalls-here")), false, "no address for the stalled row");
+        assert.equal(await townDrainCursor(o), 0, "the stall holds the cursor, as before");
+
+        const key = await householdFor(db, 801, "lands-here-gh");
+        assert.deepEqual([...(key?.handles ?? [])], ["lands-here"], JSON.stringify(key));
+        assert.equal(key.harbor, undefined, "sign-in reads the record: off the harbor at once, the town index held back");
+        assert.equal(harborGated(key, "send_letter"), false);
+      });
+    });
+  } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("POS-1430 · A2 · a crossing the house-key judgment holds whole, after the store took the membership and the pin, records nobody ashore: sign-in keeps the harbor stamp", async () => {
+  const clone = townClone();
+  const o = liveShapeOdb();
+  try {
+    await flagOn(async () => {
+      await appendTownJournal(o, joinFor("held-by-key", 803));
+      await withRecordRefusing(clone, null, async (state) => {
+        const r = await crossing(o, clone, { storeJudge: () => { throw new Error("an injected trip"); } });
+        assert.equal(r.ran, true, JSON.stringify(r).slice(0, 400));
+        assert.deepEqual(r.settled, [], "nothing settled");
+        assert.match(Object.fromEntries((r.store ?? []).map((s) => [s.handle, s.why]))["held-by-key"] ?? "", /house-key judgment/, "held by the post-store judgment");
+        assert.equal(existsSync(join(clone, "WHITE_PAGES", "held-by-key")), false, "no address");
+        assert.ok(state.pins.some((p) => p.handle === "held-by-key"),
+          "the store took the pin: the harbor stamp is all that stands between this account and the town's writing lanes");
+        assert.deepEqual(state.ashore, [], `LAW (src/ashore.mjs): "${ASHORE_LAW}": no address, no record`);
+        assert.equal(await townDrainCursor(o), 0, "still pending: the cursor holds, as before");
+
+        const key = await householdFor(db, 803, "held-by-key-gh");
+        assert.deepEqual([...(key?.handles ?? [])], ["held-by-key"], JSON.stringify(key));
+        assert.equal(key.harbor, true, "no address and no record: still at the harbor");
+        assert.equal(harborGated(key, "send_letter"), true);
+      });
+    });
+  } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+// A3 needs a ledger the store-mode landing can verify, so it takes drain-signs.test.mjs's sealed town: the town's own engine
+// (from the town clone, as that file imports it), a signed opening line and the town's public key. No town clone, no A3: skipped
+// by name, as there.
+const REAL_TOWN = await import("./fixture-paths.mjs");
+const TOWN_REPO = REAL_TOWN.townClone();
+const NO_REAL_TOWN = !TOWN_REPO && REAL_TOWN.NO_TOWN;
+async function sealedTownClone() {
+  const { pinTown, stageTownTools } = await import("./helpers/pinned-town.mjs");
+  const ENGINE = await import(REAL_TOWN.townModuleUrl("tools", "stamp-mint.mjs"));
+  const { generateKeyPairSync, createPrivateKey, sign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const dir = tempDir("pm-bridge-sealed-");
+  mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
+  mkdirSync(join(dir, "tools"), { recursive: true });
+  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ schema_version: 1, households: {} }, null, 2) + "\n");
+  const opening = "- 2026-06-12 · rules: stamps-v1";
+  const sig = sign(null, Buffer.from(ENGINE.sealChain([opening])[0], "utf8"),
+    createPrivateKey(privateKey.export({ type: "pkcs8", format: "pem" }))).toString("base64url");
+  writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), `# the ledger\n\n${opening} · sig: ${sig}\n`);
+  writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), publicKey.export({ type: "spki", format: "pem" }));
+  const keyDir = tempDir("pm-bridge-sealed-key-");
+  const keyFile = join(keyDir, "stamp-key.pem");
+  writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+  const g = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main"); g("config", "core.autocrlf", "false");
+  g("add", "-A"); g("-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "a sealed town");
+  return { dir, keyDir, env: { STAMP_KEY: keyFile, TOWN_PINS_DIR: pinTown(stageTownTools(dir, TOWN_REPO)) } };
+}
+
+test("POS-1430 · A3 · a landing the store did not record (POS-1309's window) is still a landing: its join is recorded ashore at that commit", { skip: NO_REAL_TOWN }, async () => {
+  const town = await sealedTownClone();
+  const clone = town.dir;
+  const o = liveShapeOdb();
+  const envWas = Object.fromEntries(Object.keys(town.env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, town.env);
+  // the pen's own pool, answering as a store whose COMMIT fails after the git landing (drain-signs.test.mjs's fixture)
+  const commits = [];
+  const pen = await import("../src/world2-pen.mjs");
+  pen.__setPoolForTest({ connect: async () => ({
+    query: async (text) => {
+      if (/^\s*COMMIT/.test(text)) { commits.push(text); throw new Error("invented COMMIT failure (POS-1430 fixture)"); }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {}, on() {}, removeListener() {},
+  }) });
+  const was = process.env.STAMP_LINES;
+  process.env.STAMP_LINES = "store";
+  try {
+    await flagOn(async () => {
+      await appendTownJournal(o, joinFor("lands-unrecorded", 804));
+      await withRecordRefusing(clone, null, async (state) => {
+        const r = await crossing(o, clone);
+        assert.ok(commits.length > 0, "the stamped landing reached the store's COMMIT");
+        const [named] = r.stamp_unrecorded ?? [];
+        assert.equal(named?.landing, "drain", `the drain names the window: ${JSON.stringify(r).slice(0, 400)}`);
+        assert.equal(r.commit, named.commit, "the answer's commit is the landed one");
+        assert.deepEqual(r.settled, ["lands-unrecorded"]);
+        assert.deepEqual(state.ashore.map((a) => [a.handle, a.sha, a.road]), [["lands-unrecorded", r.commit, "drain"]],
+          `LAW (src/ashore.mjs): "${ASHORE_LAW}": the address landed, so the record follows it`);
+      });
+    });
+  } finally {
+    pen.__setPoolForTest(null);
+    if (was === undefined) delete process.env.STAMP_LINES; else process.env.STAMP_LINES = was;
+    for (const [k, v] of Object.entries(envWas)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    o.close(); dropOdbHomes();
+    for (const d of [clone, town.keyDir]) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("POS-1430 · A4 · a crossing whose join commit cannot land throws as before and records nobody ashore", async () => {
+  const clone = townClone();
+  const o = liveShapeOdb();
+  const bare = `${clone}-origin.git`;
+  const g = (...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8" }).trim();
+  try {
+    g("branch", "-M", "main");
+    execFileSync("git", ["clone", "-q", "--bare", clone, bare]);
+    g("remote", "add", "origin", bare);
+    g("fetch", "-q", "origin");
+    g("branch", "-q", "--set-upstream-to=origin/main", "main");
+    g("remote", "set-url", "--push", "origin", `${clone}-nowhere.git`);
+    await pushingOn(() => flagOn(async () => {
+      await appendTownJournal(o, joinFor("never-landed", 805));
+      await withRecordRefusing(clone, null, async (state) => {
+        await assert.rejects(crossing(o, clone), (e) => e?.pen === NOT_LANDED, "the join commit did not land, and the crossing says so by throwing");
+        assert.deepEqual(state.ashore, [], `LAW (src/ashore.mjs): "${ASHORE_LAW}": nothing landed, so nothing is recorded`);
+        assert.equal(await townDrainCursor(o), 0, "the cursor did not move");
+      });
+    }));
+  } finally { o.close(); dropOdbHomes(); for (const d of [clone, bare]) rmSync(d, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test("POS-1430 · A5 · a letter in the same crossing to the resident it settles is checked against the record the crossing just wrote, as the door checks it", async () => {
+  // Unreachable from today's doors (the door refuses a letter to a handle not yet ashore), so this pins the order, not a road:
+  // the record is written before the letters replay, so the crossing's recipient check reads what the door reads from then on.
+  const clone = townClone();
+  const o = liveShapeOdb();
+  try {
+    await flagOn(async () => {
+      await appendTownJournal(o, joinFor("newly-ashore", 806));
+      const seq = await seedLetter(o, { to: "newly-ashore", title: "welcome ashore", slug: "welcome-ashore" });
+      await withRecordRefusing(clone, null, async (state) => {
+        const r = await crossing(o, clone);
+        assert.deepEqual(r.settled, ["newly-ashore"]);
+        assert.deepEqual(state.ashore.map((a) => a.handle), ["newly-ashore"]);
+        const l = r.letters.find((x) => x.seq === seq);
+        assert.equal(l?.bounced, undefined, `not bounced: ${l?.bounced}`);
+        assert.equal(r.bounced, 0);
+        assert.equal(outboxFiles(clone, "wright").length, 1, "the letter sails to the resident whose address landed in this crossing");
+      });
     });
   } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }
 });

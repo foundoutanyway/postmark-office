@@ -157,7 +157,7 @@ import { replayPaperAct } from "./town-updates.mjs";
 import { replayLetter } from "./town-mail.mjs";
 import { foldLetters } from "./letter-fold.mjs"; // POS-666: a letter's amendments and withdrawal, folded as its sender reads them
 import { stoppedLetters } from "./mail-blocks.mjs"; // POS-666: the blocks that stand when the boat sails
-import { recipientsProbe } from "./ashore.mjs"; // the recipient check's wrap, the door's own (POS-444)
+import { recipientsProbe, recordAshore } from "./ashore.mjs"; // the recipient check's wrap, the door's own (POS-444); the record that the settled came ashore (POS-1430)
 import { townLockPath, useFlock } from "./town-lock.mjs";
 
 /**
@@ -685,6 +685,30 @@ export async function runTownDrain(odb, {
       commit = e.commit;
     }
   }
+
+  // ── ASHORE, AFTER THE LANDING (POS-1430; POS-444, 071) ───────────────────
+  //
+  // The drain is the third road that lands an ADDRESS (src/ashore.mjs §
+  // recordAshore; the declaration and the bound join are the other two), so it
+  // records the handles it settled the same way: each row that SETTLED has its
+  // address on the record as of `commit`, and the store records it ashore now.
+  //   · AFTER THE COMMIT LANDED, never before it: a row ahead of its address
+  //     would open sign-in's harbor stamp, mail admission and the resident read
+  //     for a house that is not ashore. A commit that did not land threw above
+  //     and records nothing.
+  //   · ONLY THE ROWS THAT SETTLED: a row the store stalled, the key judgment
+  //     held or the gangway kept waiting wrote no address and records nothing.
+  //   · A LANDING THE STORE DID NOT RECORD (POS-1309, `stamp_unrecorded`) is
+  //     still a landing: its address is on the town, so it records too.
+  //   · BEFORE THE LETTERS, so this crossing's own recipient check (§ the
+  //     letters, recipientsProbe) already reads what the door reads.
+  // A miss refuses nothing and holds no cursor: recordAshore never throws, logs
+  // the miss, and the town index takes the handle at its next ingest. A replay
+  // finds these rows "already stands in the white pages" and settles nothing,
+  // so it records nothing again; the table keeps the first row besides.
+  if (commit)
+    for (const handle of settledHandles)
+      await recordAshore({ handle, sha: commit, road: "drain", clone, log: { error: (l) => log?.(l) } });
 
   // ── updates and letters, in seq order ────────────────────────────────────
   //

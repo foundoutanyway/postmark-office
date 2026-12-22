@@ -110,6 +110,19 @@ test("#4559 · the reported case at the real door: a plain thing made in hand is
     (e) => e.code === 404 && /no mark/.test(e.defect) && e.hint.includes("a thing you made in hand and still hold"));
 });
 
+test("a thing made in hand at the real door is in its maker's list from the act that made it, in hands or in a bag, and gone once it is withdrawn (POS-766/d)", { skip }, async () => {
+  const { marksRead } = await import("../src/town-marks.mjs");
+  const who = "sbx-ro", key = keyOf(who);
+  const list = async () => { const a = await marksRead(who, { repo, key }); return [a.counts.published, a.counts.made_in_hand, a.made_in_hand.rows.map((m) => [m.id, m.held_by])]; };
+  assert.deepEqual(await list(), [0, 0, []]);
+  await make(who, "bag", { holder: true, capacity: 5 });
+  await make(who, "ticket", {}, `${who}/bag`);
+  await make(who, "pebble");
+  assert.deepEqual(await list(), [0, 3, [[`${who}/bag`, who], [`${who}/pebble`, who], [`${who}/ticket`, `${who}/bag`]]]);
+  await withdrawMarkViaOffice(repo, { mark: `${who}/pebble` }, key);
+  assert.deepEqual(await list(), [0, 2, [[`${who}/bag`, who], [`${who}/ticket`, `${who}/bag`]]]);
+});
+
 test("the attachment reads after a mixed record: a legacy attachment (class legacy), a mark's withdraw, a creature's withdraw and a hold-lane withdraw; the holder reads still answer, the legacy row is read, and the mark and creature withdrawals are not", { skip }, async () => {
   const who = "sbx-lu", held = `${who}/kept`, gone = `${who}/let-go`;
   await make(who, "kept");

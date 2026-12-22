@@ -100,6 +100,46 @@ test("A HELD THING SAYS WHO HOLDS IT (POS-688): a row in somebody's hands names 
   assert.deepEqual(await heldRows([{ id: artifacts, at: null, held_by: "argos" }], { view }), [{ id: artifacts, at: { x: 30, y: 40 } }]);
 });
 
+test("WHAT A RESIDENT MADE IN HAND HAS A LIST OF ITS OWN (POS-766/d, \"every reader sees it\"): under its maker, whoever holds it; gone when it is eaten or set down; the printed count unmoved", async () => {
+  const { liveMadeFor, heldRows } = await import("../src/town-marks.mjs");
+  const { viewOf } = await import("../src/held.mjs");
+  const { foldMade } = await import("../src/named-making.mjs");
+  const make = (id, n) => ({ seq: n, action: "make", object: id, payload: { thing: id, made: { id, by: id.split("/")[0], slug: id.split("/")[1], kind: "thing", body: `the ${id}`, date: `2026-12-0${n}` } } });
+  const hold = (target, entity, n) => ({ target, entity, policy: entity ? "cascade" : "detach", act_id: String(n), born_at: new Date(n * 1000).toISOString() });
+  const [ticket, ribbon, crumb, stool] = ["errant/a-ticket", "errant/a-ribbon", "errant/a-crumb", "errant/a-stool"];
+  // the ticket is in errant's hands, the ribbon in argos's bag, the crumb eaten, the stool set down (its maker's draft now)
+  const view = viewOf({ record: {
+    attachments: [hold(ticket, "errant", 1), hold(ribbon, "argos/a-bag", 2), hold(crumb, "errant", 3), hold(crumb, null, 5), hold(stool, "errant", 4), hold(stool, null, 6), hold("argos/a-cup", "errant", 7)],
+    made: foldMade([make(ticket, 1), make(ribbon, 2), make(crumb, 3), make(stool, 4), { seq: 6, action: "set-down", object: stool }, make("argos/a-cup", 7)]),
+    places: new Map(), drops: new Map() } });
+  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), held: (rows) => heldRows(rows, { view }), madeFor: (h, o) => liveMadeFor(h, { ...o, view }) };
+
+  const mine = await marksRead("errant", seams);
+  assert.deepEqual(mine.made_in_hand.rows, [
+    { id: ribbon, kind: "thing", body: `the ${ribbon}`, date: "2026-12-02", held_by: "argos/a-bag" },
+    { id: ticket, kind: "thing", body: `the ${ticket}`, date: "2026-12-01", held_by: "errant" }]);
+  assert.deepEqual([mine.counts.published, mine.counts.made_in_hand, mine.published.length], [3, 2, 3], "two counts, and the printed one is what it was");
+  assert.match(mine.teach, /made_in_hand is what was made straight into hands or a holder/);
+  // argos made the cup that errant is holding
+  assert.deepEqual((await marksRead("argos", seams)).made_in_hand.rows.map((m) => [m.id, m.held_by]), [["argos/a-cup", "errant"]]);
+  // its own pages, walked by the same offset
+  const [one, two] = [await marksRead("errant", { ...seams, limit: 1 }), await marksRead("errant", { ...seams, limit: 1, offset: 1 })];
+  assert.deepEqual([one.made_in_hand.total, one.made_in_hand.complete, one.made_in_hand.next_offset, two.made_in_hand.complete], [2, false, 1, true]);
+  assert.deepEqual([...one.made_in_hand.rows, ...two.made_in_hand.rows], mine.made_in_hand.rows, "the two pages rejoin whole");
+  // the town ranked by stake is the printed marks alone
+  assert.equal((await marksRead(null, { ...seams, sort: "weight" })).counts.published, MARKS.length);
+  // one that canon carries already is said once
+  assert.deepEqual((await liveMadeFor("errant", { canon: [{ id: ticket }], view })).rows.map((m) => m.id), [ribbon]);
+});
+
+test("A HOLD RECORD NOBODY COULD READ ANSWERS null WITH A REASON — never none made", async () => {
+  const { liveMadeFor } = await import("../src/town-marks.mjs");
+  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), madeFor: (h, o) => liveMadeFor(h, { ...o, view: null }) };
+  const a = await marksRead("errant", seams);
+  assert.deepEqual([a.counts.published, a.counts.made_in_hand, a.made_in_hand], [3, null, null], "the printed ones still answer");
+  assert.match(a.made_in_hand_unreadable, /never a claim that there is nothing/);
+});
+
 test("COUNT FIRST, SLICE AFTER — a page never becomes the total", async () => {
   const a = await marksRead("errant", { repo, limit: 2, docketFor: docketWith([]), draftsFor: draftsWith([]) });
   assert.equal(a.counts.published, 3, "the count is the whole set");

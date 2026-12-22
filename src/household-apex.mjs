@@ -671,7 +671,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
               since: { type: "string", description: "the cursor your last answer handed you: only what happened after it (without one, the last 12 hours)" },
               before: { type: "string", description: "the `next_before` a cut answer handed you: the acts below it" } },
   waiting: {},
-  marks: { state: { type: "string", enum: ["drafts", "pending", "standing"], description: "one list only; omit for all three" },
+  marks: { state: { type: "string", enum: ["drafts", "pending", "standing", "made_in_hand"], description: "one list only; omit for all four" },
            limit: { type: "number", description: "rows per list (default 20, cap 100)" },
            offset: { type: "number", description: "walk past the first rows of each list" } },
   blocks: { limit: { type: "number", description: "how many blocks a page carries (default 20, at most 200)" },
@@ -1736,8 +1736,8 @@ async function householdWaiting(key, ctx) {
 /**
  * `read: "marks"` (POS-633 round 4): the house's own building, composed from
  * the reads that already answer each part and no new derivation:
- *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor and publishedMarksOf,
- *              the three tenses marksCountsFor counts, per resident; newest first,
+ *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor, publishedMarksOf and liveMadeFor,
+ *              the three tenses marksCountsFor counts and the things made in hand, per resident; newest first,
  *              each list paged by limit/offset; `state` narrows to one
  *   decided    claim-effects.mjs § readClaimEffects, the outcomes read's derivation,
  *              the house's own marks over its same two crossings
@@ -1757,7 +1757,7 @@ export async function householdMarks(f, key, ctx) {
   const only = f.state == null || f.state === "" ? null : String(f.state);
   const tm = ctx.readers?.marks ?? await import("./town-marks.mjs");
   const docket = ashore.length ? await tm.liveDocket() : null;
-  const lists = { drafts: [], pending: [], standing: [] };
+  const lists = { drafts: [], pending: [], standing: [], made_in_hand: [] };
   const unread = {};
   for (const h of ashore) {
     const d = await tm.liveDraftsFor(h, { key });
@@ -1766,6 +1766,9 @@ export async function householdMarks(f, key, ctx) {
     if (p.readable) lists.pending.push(...p.rows); else unread.pending = p.reason;
     try { lists.standing.push(...tm.publishedMarksOf(h).map((r) => ({ ...r, by: h }))); }
     catch { unread.standing = "the world checkout could not be read"; }
+    // POS-766/d: published from the act that made it, and no settlement prints it while it is held, so "standing" never has it
+    const m = await tm.liveMadeFor(h, { canon: lists.standing });
+    if (m.readable) lists.made_in_hand.push(...m.rows.map((r) => ({ ...r, by: h }))); else unread.made_in_hand = m.reason;
   }
   lists.standing = await (ctx.readers?.heldRows ?? (await import("./town-marks.mjs")).heldRows)(lists.standing); // POS-688: a held thing says who holds it
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
@@ -1783,13 +1786,13 @@ export async function householdMarks(f, key, ctx) {
   const stakes = ashore.length ? await (ctx.readers?.stakesFor ?? stakesFor)(ashore, { now: new Date(nowMs) }) : { rows: [] };
   return holdByLimit((n) => ({
     read: "marks", residents: ashore,
-    ...Object.fromEntries(["drafts", "pending", "standing"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
+    ...Object.fromEntries(["drafts", "pending", "standing", "made_in_hand"].filter((k) => !only || k === only).map((k) => [k, page(k, n)])),
     decided: effects.readable === false ? { unavailable: effects.reason ?? "the docket store could not be read" }
       : { since_crossing: Math.max(0, nowCrossing - RULINGS_SINCE_CROSSINGS), rows: (effects.events ?? []).filter((e) => e.yours && (e.kind === "claim-locked" || e.kind === "claim-refused" || e.kind === "mark-withdrawn")) },
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }
 

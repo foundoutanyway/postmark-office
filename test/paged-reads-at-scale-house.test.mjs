@@ -165,23 +165,29 @@ async function walkLists(name, read, lists, idOf, expect) {
   return largest;
 }
 
-// ── household { read: "marks" } · household-apex.mjs § householdMarks, its three readers in ctx.readers ──────────────────────────
+// ── household { read: "marks" } · household-apex.mjs § householdMarks, its readers in ctx.readers ──────────────────────────
 // ESTIMATED: Starforge's ten residents hold 30 drafts, 20 marks on the public docket and 300 published, each with a body of a
-// paragraph; ten times each at 10×. Rows in town-marks.mjs § publicRow's shape (drafts and published) and the docket's claim rows.
+// paragraph; ten times each at 10×. Made in hand: 280, the most one maker held on 2026-12-22 (279), each with a body of the
+// make's own 150 characters. Rows in town-marks.mjs § publicRow's shape (drafts and published) and the docket's claim rows.
 const markRow = (h, i, tag) => ({ id: `${h}/the-${tag}-mark-on-the-long-terrace-number-${String(i).padStart(5, "0")}`, kind: "mark", tier: "market",
   body: body(i, 400), date: new Date(NOW - i * 3_600_000).toISOString().slice(0, 10), at: { x: -1234.5 + i, y: 678.9 }, stamps: i % 7, weight: i % 5 });
-const marksReaders = ({ drafts, pending, standing }) => ({
+const marksReaders = ({ drafts, pending, standing, made_in_hand: made }) => ({
   marks: {
     liveDocket: async () => ({ readable: true, rows: Array.from({ length: pending }, (_, i) => ({ ...markRow(member(i), i, "docket"), claimant: member(i), submitted_at: new Date(NOW - i * 60_000).toISOString() })) }),
     liveDocketFor: async (h, { docket }) => ({ readable: true, rows: docket.rows.filter((c) => c.claimant === h) }),
     liveDraftsFor: async (h) => ({ readable: true, rows: Array.from({ length: drafts }, (_, i) => i).filter((i) => member(i) === h).map((i) => markRow(h, i, "draft")) }),
     publishedMarksOf: (h) => Array.from({ length: standing }, (_, i) => i).filter((i) => member(i) === h).map((i) => markRow(h, i, "standing")),
+    liveMadeFor: async (h) => ({ readable: true, rows: Array.from({ length: made }, (_, i) => i).filter((i) => member(i) === h).map((i) => {
+      const { id, kind, date } = markRow(h, i, "candy");
+      return { id, kind, body: body(i, 150), date, held_by: member(i + 1) };
+    }) }),
   },
+  heldRows: async (rows) => rows.map((r) => ({ ...r, held_by: member(1) })), // every row held: the widest a standing row gets
   claimEffects: async () => ({ readable: true, events: [] }),
   stakesFor: async () => ({ next_settlement: { at: "2026-12-11T18:00:00.000Z" }, rows: [] }),
 });
 for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
-  const expect = { drafts: 30 * k, pending: 20 * k, standing: 300 * k };
+  const expect = { drafts: 30 * k, pending: 20 * k, standing: 300 * k, made_in_hand: 280 * k };
   test(`household { read: "marks" } at ${label} (${JSON.stringify(expect)}): the default page fits ${PAGE_BYTES} bytes, and walking each list ends complete`, async (t) => {
     const ctx = { ...ctxOf(indexOf({})), readers: marksReaders(expect) };
     const { householdMarks } = await import("../src/household-apex.mjs");
@@ -189,7 +195,7 @@ for (const [label, k] of [["Starforge's scale", 1], ["10×", 10]]) {
     const first = await read({});
     assert.equal(first.read, "marks", JSON.stringify(first).slice(0, 300));
     t.diagnostic(`first page: ${textBytes(first)} bytes`);
-    const largest = await walkLists('household { read: "marks" }', read, ["drafts", "pending", "standing"], (r) => r.id, expect);
+    const largest = await walkLists('household { read: "marks" }', read, ["drafts", "pending", "standing", "made_in_hand"], (r) => r.id, expect);
     t.diagnostic(`the largest page walking each list: ${JSON.stringify(largest)}`);
   });
 }

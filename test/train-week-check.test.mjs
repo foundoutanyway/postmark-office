@@ -17,6 +17,14 @@ test("--self-test: every case answers as its law says, the year's end included (
   const lines = r.stdout.split(/\r?\n/);
   assert.deepEqual(lines.filter((l) => l.startsWith("RED")), [], "no case is RED");
   assert.ok(lines.includes("ok  train/2026-w54 on 2027-01-03 → lawful"), "the year's-end cases ran: train/2026-w54 ships on 2027-01-03");
+  // The rule is general, not 2026's: a year of 52 ISO weeks and one of 53 each carry their own last train.
+  // Without these, deleting those cases (or hard-coding 54 and deleting them) stays green.
+  for (const line of [
+    "ok  year's end 2028: 2028 has 52 ISO weeks",
+    "ok  year's end 2028: --tag-for train/2028-w53 on 2028-12-31 → release/2028-w53",
+    "ok  year's end 2032: 2032 has 53 ISO weeks",
+    "ok  year's end 2032: --tag-for train/2032-w54 on 2033-01-02 → release/2032-w54",
+  ]) assert.ok(lines.includes(line), `the general year-end case ran and passed: ${line}`);
   assert.equal(r.status, 0, r.stderr);
 });
 

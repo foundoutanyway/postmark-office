@@ -5583,6 +5583,16 @@ async function placingOnBehalf(by, payload, key, bounce) {
 // hold a parcel (POS-364, R11): the settlement opposes a second one, citing
 // the-town/one-per-resident, as it does for a parcel the resident files themself.
 
+/** Where a thing now in hands last stood, off the hold record and its standing row, or null: not held, or not readable (postmark#5732). */
+async function lastPlaceForAmend(id, { household, actor }) {
+  try {
+    const [{ heldView }, { lastPlaceOfHeld }] = await Promise.all([import("./held-view.mjs"), import("./held.mjs")]);
+    const view = await heldView();
+    if (!view) return null;
+    return lastPlaceOfHeld(id, view, (await amendmentBeforeRecord(id, { household, actor }))?.settled ?? null);
+  } catch { return null; }
+}
+
 // ── the write verb (credentialed) ────────────────────────────────────────────
 // world_leave_mark — leave a mark on the world. by/date are server-derived (never
 // the client's). A DRAFT COSTS NOTHING (Keemin-ruled 2026-08-22): this door's own
@@ -5848,6 +5858,21 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     const door = await (await import("./door-class.mjs")).doorWriteRefusal({ payload, before, klass, kind, id: `${by}/${slug}`, by, town: operator?.asTown === true });
     if (door.refusal) throw bounce(door.refusal.code, door.refusal.defect, door.refusal.hint);
     doorAmend = door.doorAmend;
+  }
+
+  // ── A HELD THING'S MAKER IS NOT ASKED WHERE IT STANDS (postmark#5732) ─────
+  //
+  // "A held thing is published but unplaced" (POS-688) and "words, amends and withdrawal stay the maker's", so an
+  // amend of a thing in somebody's hands that names no place is filed with the one the town keeps for it: where it
+  // last stood (held.mjs § lastPlaceOfHeld). The ground is judged there, and the settlement prints the thing held
+  // and unplaced as before. A place the maker does send is taken as it always was. A thing in nobody's hands, and a
+  // hold record or a last place that cannot be read, falls through to the door's own ask below.
+  if (payload.amend === true && kind === "sited" && at == null && points === undefined && !setDown) {
+    const last = await lastPlaceForAmend(`${by}/${slug}`, { household, actor: by });
+    if (last) {
+      at = last.at;
+      if (extent === undefined) { extent = last.extent; points = last.points; }
+    }
   }
 
   // ── THE RING IS THE TRUTH OF THE SHAPE (POS-322, Keemin 2026-10-02) ───────
@@ -8165,7 +8190,7 @@ export const WORLD_TOOLS = [
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
-      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry): send only what changes — new words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped. An amend may change the words or MOVE the mark, draft or published: a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
+      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry): send only what changes — new words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped. An amend may change the words or MOVE the mark, draft or published (a thing somebody is holding stands nowhere: leave at and extent off to change its words): a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
       clear: { type: "array", items: { type: "string" }, description: "with amend: true only: the fields this amend REMOVES on purpose, one name each, e.g. [\"image\"] or [\"properties.event\"] (a class's properties are the mark's own fields). A cleared field falls back to its class's default and is named in fields_dropped. A mark's identity, body, place and shape, and a door's entry, into, lands_at and requires, cannot be cleared; naming a field you also send is refused. Everything you neither send nor clear is kept." },
       if_version: { type: "string", description: "with amend: true only, and only if you want it: the declaration_version an earlier answer gave you. The amend is refused, and nothing is written, if the mark has changed since that version; leave it off to apply your change to the mark as it stands." },
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word

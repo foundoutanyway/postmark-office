@@ -1002,6 +1002,30 @@ test("FALSIFIER, POS-761: a re-boarded name is a new berth, and the old berth's 
   } finally { after.close(); }
 });
 
+// postmark#5734: a co-signed berth is alive past its date (POS-1189, "keep working"), and its old link said it was gone
+test("#5734 · a co-signed berth's link says it is already co-signed, past its date or not; a lapsed berth nobody co-signed is still named as gone", async () => {
+  const { mintBerth } = await import("../src/oauth.mjs");
+  const paper = new DatabaseSync(join(tmp, "oauth.db"));
+  try {
+    for (const slug of ["kept-berth", "lapsed-berth"]) await mintBerth(paper, slug);
+    paper.prepare("UPDATE berths SET card = ? WHERE slug IN ('kept-berth', 'lapsed-berth')").run(JSON.stringify({ household: "Invented", card: "a line" }));
+    paper.prepare("UPDATE berths SET cosigned_gh_id = 4242, cosigned_gh_login = 'kept-human' WHERE slug = 'kept-berth'").run();
+  } finally { paper.close(); }
+  const open = async (slug) => { const r = await fetch(`${BASE}/oauth/berth-cosign?slug=${slug}`, { redirect: "manual" }); return { status: r.status, text: await r.text() }; };
+  const before = await open("kept-berth");
+  assert.equal(before.status, 200);
+  assert.match(before.text, /Already co-signed/);
+  const later = new DatabaseSync(join(tmp, "oauth.db"));
+  try { later.prepare("UPDATE berths SET expires = 1 WHERE slug IN ('kept-berth', 'lapsed-berth')").run(); } finally { later.close(); }
+  const kept = await open("kept-berth");
+  assert.equal(kept.status, 200, "past its date a co-signed berth is not gone");
+  assert.match(kept.text, /Already co-signed/);
+  assert.doesNotMatch(kept.text, /re-board/);
+  const lapsed = await open("lapsed-berth");
+  assert.equal(lapsed.status, 404);
+  assert.match(lapsed.text, /No such berth/);
+});
+
 // POS-574: GET /berth answers, beside the rules, who berthed from where, as
 // counts only. tools/harbor-watch.mjs reads exactly this door for the harbor's
 // snapshot. Driven on the real server: the count moves when a traveller boards.

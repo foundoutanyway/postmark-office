@@ -26,33 +26,33 @@
 // without its steps. The baseline is dev's carried commit (release.json's sha), or, while a
 // PR holds dev, the commit dev ran before the preview (holder.prior.sha).
 
+import { compareWeekNames, parseWeekName } from "../../tools/week-names.mjs";
+
 export const LABEL = "dev-preview";
 export const DEV_ROOT = "/srv/postmark-office-dev";
 export const DEV_SERVICE = "postmark-office-dev";
 export const DEV_PORT = 4381;
 
 // ── the open train ──────────────────────────────────────────────────────────
-// The open train is the newest train/<year>-w<week>[suffix]: the next train opens from the frozen
-// tip the night of the freeze (SHIPPING § 2.1), so the frozen release's train is always an
-// older one. A branch that is not named like a train is not one (train/anything-else).
-const TRAIN = /^train\/(\d{4})-w(\d{1,2})([a-z]?)$/;
-
+// The open train is the newest train/<year>-w<week>[suffix] or train/y<year>-w<week>[suffix]: the
+// next train opens from the frozen tip the night of the freeze (SHIPPING § 2.1), so the frozen
+// release's train is always an older one. Both forms are read (POS-1574; Darko, 2026-12-22: "with
+// every tool reading both forms"), and every ISO-form train is older than every town-age one, so
+// train/y1-w31 is newer than train/2026-w54 (tools/week-names.mjs). A branch that is not named like
+// a train is not one (train/anything-else), and neither is a full ref (refs/heads/train/…).
 export function parseTrain(name) {
-  const m = TRAIN.exec(String(name ?? ""));
-  return m ? { year: Number(m[1]), week: Number(m[2]), suffix: m[3] } : null;
+  if (/^refs\//.test(String(name ?? ""))) return null;
+  const p = parseWeekName(name, { letter: true });
+  return p && p.kind === "train" && p.k == null ? { year: p.year, week: p.week, suffix: p.suffix, form: p.form } : null;
 }
-
-const trainOrder = (a, b) => a.year - b.year || a.week - b.week || (a.suffix < b.suffix ? -1 : a.suffix > b.suffix ? 1 : 0);
 
 /** The newest train among branch names, or null when none is named like one. */
 export function newestTrain(names) {
   let best = null;
-  let bestName = null;
   for (const name of names ?? []) {
-    const t = parseTrain(name);
-    if (t && (!best || trainOrder(t, best) > 0)) { best = t; bestName = name; }
+    if (parseTrain(name) && (best === null || compareWeekNames(name, best) > 0)) best = name;
   }
-  return bestName;
+  return best;
 }
 
 export const isOpenTrain = (branch, names) => newestTrain(names) === branch;

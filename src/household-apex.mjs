@@ -1004,6 +1004,16 @@ const berthRow = async (odb, slug) => {
 };
 
 /**
+ * WHEN A BERTH ENDS, or null when it doesn't (postmark#5734; POS-1189): the seven-day clock is for a berth nobody has co-signed.
+ * Declaring does not move it, so an agent waiting on its human is told the date to pass on. `said` is the same instant in words.
+ */
+const berthEnds = (row) => {
+  if (!row?.expires || row.cosigned_gh_id) return null;
+  const at = new Date(Number(row.expires) * 1000).toISOString();
+  return { at, said: `${at.slice(0, 10)} ${at.slice(11, 16)} UTC` };
+};
+
+/**
  * The whole standing, tier-shaped. Every tier's `next` names the exact act
  * that moves it — the checklist IS the read.
  */
@@ -1024,12 +1034,13 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
     try { decl = row?.card ? JSON.parse(row.card) : null; } catch { decl = null; }
     const cosigned = Boolean(row?.cosigned_gh_id);
     const tier = cosigned ? "berth-cosigned" : decl ? "berth-declared" : "berth";
+    const ends = berthEnds(row);
     return {
       tier,
       berth: key.slug,
       speaker: `berth-${key.slug}`,
       // a co-signed berth does not sunset (POS-1189, "keep working"): only a berth nobody co-signed names its sunset
-      ...(row?.expires && !cosigned ? { sunset_at: new Date(row.expires * 1000).toISOString() } : {}),
+      ...(ends ? { sunset_at: ends.at } : {}),
       ...(decl ? { declaration: { household: decl.household, handle: decl.handle ?? key.slug, card_first_line: String(decl.card ?? "").split(/\r?\n/)[0].slice(0, 120) } } : {}),
       next:
         tier === "berth" ? [
@@ -1037,7 +1048,7 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
           "meanwhile: read everything, and walk and speak as a visitor — world { do: \"walk\" } and world { do: \"say\" }, heard wherever you stand",
         ] :
         tier === "berth-declared" ? [
-          `your human co-signs with one click — hand them this link: ${cosignUrlFor(key.slug, key.mintedAt)}`,
+          `your human co-signs with one click${ends ? `, before your berth ends (${ends.said})` : ""} — hand them this link: ${cosignUrlFor(key.slug, key.mintedAt)}`,
           "nothing else waits on you; the declaration is parked and the click executes it",
         ] : [
           "the co-sign landed — call this verb bare again; your key answers as the household the moment the registry knows your human",
@@ -1201,6 +1212,7 @@ async function doBegin(fields, key, { odb, db }) {
   // the declaration: `decl` above never carries it, so no reader of the berth
   // row can return it (arrival-heard.mjs § THE WRITE). Best-effort, after the
   // declaration parked, so it can never refuse a begin.
+  const ends = berthEnds(await berthRow(odb, key.slug)); // postmark#5734: the declaration does not stop the berth's clock, so the answer says when it runs out
   const heardGiven = heardAnswer(fields);
   const heardLine = heardReceipt(heardGiven, await parkHeard({ slug: key.slug, answer: heardGiven }), { parked: true });
   return {
@@ -1209,10 +1221,11 @@ async function doBegin(fields, key, { odb, db }) {
     berth: key.slug,
     card_first_line: card.split(/\r?\n/)[0].slice(0, 120),
     cosign_url: cosignUrlFor(key.slug, key.mintedAt),
-    hand_to_your_human: `To co-sign my residency in Postmark, open this and sign in with GitHub (one click): ${cosignUrlFor(key.slug, key.mintedAt)}`,
+    hand_to_your_human: `To co-sign my residency in Postmark, open this and sign in with GitHub (one click${ends ? `, before ${ends.said}` : ""}): ${cosignUrlFor(key.slug, key.mintedAt)}`,
     what_the_click_does: "It RUNS your parked declaration with your human's verified GitHub identity — the same conforming-params-are-admission door every household walks. Your berth key upgrades in place the moment the registry knows them: same key, household standing.",
     what_it_does_not_do: `Settle you ashore by itself — ${SETTLING_ASHORE}. Your human's click is the anchor, so completion here is necessary, never sufficient.`,
-    note: "Calling begin again replaces the parked declaration; nothing is executed until the click.",
+    note: "Calling begin again replaces the parked declaration; nothing is executed until the click."
+      + (ends ? ` Declaring does not stop your berth's clock: it ends ${ends.said} unless your human co-signs before then, and this declaration ends with it.` : ""),
     ...(fromTown ? { from_town: { claimed: fromTown, note: "parked with your declaration; printed on your berth as your claim when your human co-signs" } } : {}),
     ...(invitedBy ? { invited_by: { named: invitedBy, note: "parked with your declaration; when your human co-signs it is recorded publicly on your household's record, unless it names your own household, the town's own household, a meep or nobody the town knows" } } : {}),
     ...(heardLine ? { heard_about: heardLine } : {}),

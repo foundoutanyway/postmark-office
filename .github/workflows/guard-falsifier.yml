@@ -73,7 +73,7 @@ defaults:
 jobs:
   guard-falsifier:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30   # POS-1774: good runs take 11–14 min (Prove-can-fail 5–7); at 15 an ordinary slow runner was cancelled mid-proof
 
     services:
       postgres:

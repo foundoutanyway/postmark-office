@@ -46,7 +46,11 @@ const BENCH = { id: "reader/a-bench", by: "reader", kind: "sited", household: "r
 const BOARD = { id: "the-town/the-noticeboard", by: "the-town", kind: "sited", household: "the-town", at: { x: 60, y: 60 }, extent: { w: 2, h: 2 }, body: "the town's noticeboard" };
 const MILL = { id: "solace/the-old-mill", by: "solace", kind: "sited", household: "solace", at: { x: -700, y: 790 }, extent: { w: 4, h: 4 }, body: "the old mill by the porch" };
 const LAW = { id: "the-town/let-there-be-light", by: "the-town", kind: "sited", tier: "constitution", at: { x: 0, y: 0 }, extent: { w: 4000, h: 4000 }, body: "the world frame" };
-const PUBLISHED = [LAW, FLAT, PORCH, BENCH, BOARD, MILL];
+// two marks wearing a picture, on the reader's own parcel (free ground, so a ✦0 repair publishes)
+const PICTURE = "https://media.postmark.town/reader/a-picture.png";
+const LAMP = { id: "reader/a-lamp", by: "reader", kind: "sited", household: "reader", at: { x: 297, y: 300 }, extent: { w: 1, h: 1 }, body: "a lamp by the door", image: PICTURE };
+const VASE = { id: "reader/a-vase", by: "reader", kind: "sited", household: "reader", at: { x: 303, y: 300 }, extent: { w: 1, h: 1 }, body: "a vase on the sill", image: PICTURE };
+const PUBLISHED = [LAW, FLAT, PORCH, BENCH, BOARD, MILL, LAMP, VASE];
 const record = (m) =>
   `---\nkind: ${m.kind}\nby: ${m.by}\ndate: 2026-08-01\nat: { x: ${m.at.x}, y: ${m.at.y} }\nextent: { w: ${m.extent.w}, h: ${m.extent.h} }\n---\n\n${m.body}\n`;
 
@@ -237,6 +241,31 @@ test("a repair that would not publish (a commons mark with no escrow behind it) 
   assert.equal(out.code, 409);
   assert.match(out.hint, /a repair moves no stamp/);
   assert.deepEqual({ claims: pen.state.claims.length, acts: pen.state.acts.length }, before, "nothing was written");
+});
+
+test("a repair takes a picture off a mark by naming it in clear, through the door itself, and the answer says what went (Carry, postmark#5105)", async () => {
+  const out = await householdApex({ do: "repair-mark", args: { mark: LAMP.id, act: "amend", reason: "the picture is not the reader's to show",
+    kind: "sited", at: { ...LAMP.at }, extent: { ...LAMP.extent }, body: LAMP.body, clear: ["image"] } }, WRIGHT, {});
+  assert.equal(out.error, undefined, JSON.stringify(out));
+  const claim = claimsFor(LAMP.id).at(-1);
+  assert.equal(claim?.claimant, "reader");
+  assert.equal(claim.status, "pending", "put forward: the clearing rules on it");
+  assert.equal("image" in dataOf(claim), false, `the picture is gone from what is filed: ${JSON.stringify(dataOf(claim))}`);
+  assert.equal("clear" in dataOf(claim), false, "and the list itself is never written");
+  assert.match(JSON.stringify(out), /"fields_dropped":\["image"\]/);
+});
+
+test("a repair that leaves the picture out keeps it and says so; clear is an amend's, and the leave door judges the list as a resident's", async () => {
+  const say = { mark: VASE.id, act: "amend", reason: REASON, kind: "sited", at: { ...VASE.at }, extent: { ...VASE.extent }, body: "a vase on the sill, mended" };
+  const before = claimsFor(VASE.id).length;
+  const place = await repair({ ...say, clear: ["body"] });
+  assert.match(JSON.stringify(place), /body cannot be cleared/);
+  assert.throws(() => repairPlan({ mark: VASE.id, act: "withdraw", reason: REASON, clear: ["image"] }, VASE), (e) => /withdrawal carries no clear/.test(e.defect));
+  assert.equal(claimsFor(VASE.id).length, before, "nothing was written by any of them");
+  const kept = await repair(say);
+  assert.equal(kept.ok, true, JSON.stringify(kept));
+  assert.equal(dataOf(claimsFor(VASE.id).at(-1)).image, PICTURE);
+  assert.deepEqual(kept.result.fields_kept, ["image"]);
 });
 
 test("the town's mark is repaired as the town when as: \"town\" says so: its household the town's, its hand the operator's", async () => {

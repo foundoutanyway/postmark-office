@@ -16,7 +16,8 @@
 //
 // The dev office's trains may carry one letter after the week (`train/2026-w35b`); a reader that
 // took that letter before this module still takes it, by asking `{ letter: true }`, and no other
-// reader does. The same file, byte for byte, is in postmark-site; neither repo imports the other.
+// reader does. postmark-office and postmark-site each carry this file, byte for byte the same, with
+// the same table test (test/week-names.test.mjs); neither repo imports the other.
 
 /** The old form, exactly as POS-1574's spec gives it. */
 export const OLD_FORM = /^(train|release)\/(\d{4})-w(\d{1,2})(?:\.(\d+))?$/;

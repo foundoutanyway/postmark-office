@@ -6,7 +6,7 @@
 // 13 December 2026 closes week 27, the release launching on 20 December is week 28, and 27 December is
 // week 29. After 52 weeks it rolls to year 2, week 1."
 //
-// One table, the same in postmark-site's copy of this test (neither repo imports the other): both
+// One table, byte for byte the same in postmark-office and postmark-site (neither imports the other): both
 // forms, `.k`, the dev letter, the refusals, the cross-form sort, and the town clock's four dates.
 
 import test from "node:test";

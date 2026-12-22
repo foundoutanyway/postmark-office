@@ -191,7 +191,11 @@ test("flag-on · the town-log receipt says so too, and the row is logged", async
 // sailed after it. The defect names the copy and its crossing in the doorstep's
 // own words (crossings.mjs § copyHoldsWords), so the two cannot disagree.
 
-const NOT_IN_COPY = `no letter by that id in the office's copy of the town record, which has caught up to crossing ${CROSSING}, sealed ${SEAL}; a letter that sailed after that crossing is not in it yet`;
+// POS-1438: until 2026-12-22 this asserted only the seal ("...; a letter that sailed after that crossing is not in it yet"). The copy's NEWEST change
+// (NEWEST, a non-seal commit a day after SEAL: the fixture's own newest commit) is named too, and the answer says the letter may have sailed and will be readable once
+// the index catches up. LAW (the issue): "The not-yet-indexed 404 says so plainly ... and names the copy's newest change, not only its last seal."
+const CATCH_UP = "If that letter has just sailed, it may not be indexed yet and will be readable once the index catches up: read it again shortly";
+const NOT_IN_COPY = `no letter by that id in the office's copy of the town record, which has caught up to crossing ${CROSSING}, sealed ${SEAL}; its newest change was recorded at ${NEWEST}. ${CATCH_UP}`;
 
 test("THE 404 TELLS THE TRUTH: read_letter and household { read: \"letter\" } name the copy and its crossing", async () => {
   const { callTool } = await import("../src/mcp.mjs");
@@ -210,6 +214,8 @@ test("THE 404 TELLS THE TRUTH: read_letter and household { read: \"letter\" } na
   const d = await doorstepBundle("wright", { key: null, asOf: AS_OF, canWrite: false, clone: null, odb: null, ix: storeIx(), nowMs: AFTER_NEXT });
   const words = NOT_IN_COPY.slice(NOT_IN_COPY.indexOf("has caught up"), NOT_IN_COPY.indexOf(";"));
   assert.ok(d.copy.sentence.includes(words), "the doorstep says the same crossing words");
+  const newestWords = `its newest change was recorded at ${NEWEST}`;
+  assert.ok(d.copy.sentence.includes(newestWords) && NOT_IN_COPY.includes(newestWords), "and the same newest-change words");
   // a letter the copy holds still opens
   const held = await callTool("read_letter", { id: "limen-2026-07-01-to-wright-the-gap" }, {});
   assert.equal(held.id, "limen-2026-07-01-to-wright-the-gap");
@@ -246,6 +252,40 @@ test("GET /letters/{id}: the same truthful 404, from a running office", async ()
     for (const { child } of offices) if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
+});
+
+test("POS-1438 · the 404 names the copy's NEWEST change, which is newer than its last seal, on every caller (household, REST helper, MCP), and claims no delivery for an unknown id", async () => {
+  const { callTool } = await import("../src/mcp.mjs");
+  const { householdApex } = await import("../src/household-apex.mjs");
+  // the fixed-clock fixture: the old seal (SEAL, 07-11T12:04Z) and a newer non-seal commit (NEWEST, 07-12T09:00Z) in the one copy
+  assert.ok(Date.parse(NEWEST) > Date.parse(SEAL), "the copy holds a change newer than its newest seal");
+  const copy = await storeIx().copy();
+  assert.deepEqual(copy, { newest: NEWEST, seal: { sha: "s1sha", at: SEAL } });
+  const answers = {
+    household: (await householdApex({ read: "letter", id: "no-such-letter-at-all" }, fixtureKey, { asOf: AS_OF, clone: null })).defect,
+    mcp: await callTool("read_letter", { id: "no-such-letter-at-all" }, {}).then((a) => (a?.body ?? a)?.defect),
+    helper: await tis.letterNotInCopy(),
+  };
+  for (const [name, defect] of Object.entries(answers)) {
+    // red on the old code: it named SEAL and stopped
+    assert.equal(defect, NOT_IN_COPY, `${name}: the old seal, the newer change, and the catch-up window`);
+    assert.ok(defect.includes(NEWEST), `${name}: the newest change is named`);
+    assert.doesNotMatch(defect, /was delivered|has sailed on|delivered at|expected_crossing|crossing \d+ sails/, `${name}: no delivery evidence for an id nobody has shown to exist`);
+  }
+});
+
+test("POS-1438 · a copy with no seal still names its newest change; a copy with no dated change says so; an unreadable history keeps its old honest words", async () => {
+  const { notInCopyDefect } = await import("../src/crossings.mjs");
+  // the seal-less store's own history, read as the 404 reads it (town-index-store.mjs § indexCopy), put through the 404's words
+  const c = await NO_SEAL.store.connect("office_api");
+  let copy;
+  try { copy = await tis.indexCopy(c); } finally { await c.end(); }
+  const { copyCrossing } = await import("../src/crossings.mjs");
+  assert.equal(notInCopyDefect(copyCrossing(copy.seal), copy.newest),
+    `no letter by that id in the office's copy of the town record, which holds no crossing's seal, so it cannot name a crossing it has caught up to; its newest change was recorded at ${NEWEST}. ${CATCH_UP}`);
+  assert.match(notInCopyDefect(null, null), /; it holds no dated change\. If that letter has just sailed/);
+  assert.equal(notInCopyDefect(undefined, NEWEST), "no letter by that id in the office's copy of the town record, which could not say what it has caught up to just now",
+    "no history: nothing about a newest change or a catch-up is invented");
 });
 
 test("a copy whose history cannot be read still answers the 404, and says it could not read it", async () => {

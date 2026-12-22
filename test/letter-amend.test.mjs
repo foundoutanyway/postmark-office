@@ -31,6 +31,7 @@ import { readTownJournal } from "../src/town-journal.mjs";
 import {
   amendLetterAtOffice, withdrawLetterAtOffice, pendingLetterRead, TOWN_BUSY,
 } from "../src/letter-amend.mjs";
+import { currentCrossing, nextCrossingAt } from "../src/crossings.mjs";
 import { foldLetters, standingLetters, AMEND_ACT, WITHDRAW_ACT, SEND_ACT } from "../src/letter-fold.mjs";
 import { heldLockArgv, withTownLockHeld, LOCK_BUSY, LOCK_UNLOCKABLE, LOCK_HELD_TOO_LONG } from "../src/town-lock.mjs";
 
@@ -299,5 +300,73 @@ test("ONE LATER WORD AT A TIME, PER LETTER: two amends at once get versions 2 an
     assert.equal(c.value.version, 4);
     assert.equal(d.value.withdrawn, true, "the withdrawal follows the amendment, never beside it");
     assert.deepEqual(await hotLetters(o, fixtureKey), []);
+  });
+});
+
+// ── POS-1438 · the by-id read says delivery and the next crossing ────────────
+//
+// The Mirror Shard House, week 50, their G2: "before the crossing, the read had no `delivery` field and didn't name the crossing ...
+// (The send's own receipt did name it)". pendingLetterRead is what household { read: "letter", id } answers for the sender's own letter
+// while it has not sailed. LAW (CONTRACT.md § GET /letters/{id}): "written and NOT delivered ... the crossing it is expected to sail on".
+// Fixed clock: `now` is threaded in (the apex passes ctx.nowMs), never read from the wall inside the assertion.
+
+const FAR_AHEAD = 40 * 3600e3; // past the boat the letter was written for, so the receipt's "this crossing has sailed" arm is the one read
+const atWrite = (o) => rowsOf(o).then((rows) => Date.parse(rows[0].writtenAt));
+
+test("POS-1438 · a standing pending letter's by-id read carries delivery (written, not delivered) and the SAME crossing the send receipt named", async () => {
+  const o = odb();
+  await flagOn(async () => {
+    const sent = await sendLetterAsRow({ ...letter, title: "ahead of the boat" }, fixtureKey, db, LF_CLONE, o);
+    const wrote = await atWrite(o);
+    const read = await pendingLetterRead(o, fixtureKey, sent.letter_id, { now: wrote });
+    // flip: the `delivery: pendingDelivery(…)` line in letter-amend.mjs § pendingLetterRead (red on the old code: no delivery at all)
+    assert.ok(read.delivery, "the pre-sailing read has a delivery field");
+    assert.equal(read.delivery.state, "written");
+    assert.equal(read.delivery.delivered, false, "and says NOT delivered");
+    assert.equal(read.delivery.next_crossing.crossing, sent.next_crossing.crossing, "the crossing the receipt named");
+    assert.equal(read.delivery.next_crossing.at, sent.next_crossing.at);
+    assert.equal(read.delivery.expected_crossing, sent.expected_crossing, "and the receipt's own expected_crossing instant");
+    assert.doesNotMatch(read.delivery.note, /published|outbox/, "the town log is ahead of the record: nothing here says it is already published");
+    // what it had before is untouched
+    assert.equal(read.standing, "written and standing ahead of the record — it sails at the next crossing");
+    assert.deepEqual(read.versions.map((v) => v.body), [letter.body]);
+    assert.equal(read.body, letter.body);
+  });
+});
+
+test("POS-1438 · the crossing follows the clock: a letter still standing after its own boat sailed is told the boat it goes on now", async () => {
+  const o = odb();
+  await flagOn(async () => {
+    const sent = await sendLetterAsRow({ ...letter, title: "missed its boat" }, fixtureKey, db, LF_CLONE, o);
+    const now = (await atWrite(o)) + FAR_AHEAD;
+    const read = await pendingLetterRead(o, fixtureKey, sent.letter_id, { now });
+    assert.equal(read.delivery.next_crossing.crossing, currentCrossing(now) + 1, "the next crossing from the injected clock, by the timetable");
+    assert.equal(read.delivery.expected_crossing, nextCrossingAt(now));
+    assert.equal(read.delivery.next_crossing.at, nextCrossingAt(now));
+    assert.match(read.delivery.next_crossing.sentence, /^this crossing has sailed/, "the receipt's own sailed-already sentence");
+    assert.equal(read.delivery.delivered, false, "still not delivered: nothing here says it sailed");
+  });
+});
+
+test("POS-1438 · amended keeps its versions and its delivery; withdrawn and stopped never promise a boat", async () => {
+  const o = odb();
+  await flagOn(async () => {
+    const sent = await sendLetterAsRow({ ...letter, title: "three drafts then gone" }, fixtureKey, db, LF_CLONE, o);
+    await amendLetterAtOffice({ id: sent.letter_id, body: "Limen —\n\nThe second draft." }, fixtureKey, { db, clone: LF_CLONE, odb: o, lock });
+    const now = await atWrite(o);
+    const amended = await pendingLetterRead(o, fixtureKey, sent.letter_id, { now });
+    assert.equal(amended.versions.length, 2, "versions preserved");
+    assert.equal(amended.delivery.state, "written");
+    assert.ok(amended.delivery.next_crossing.crossing, "an amended letter that stands still names its boat");
+
+    await withdrawLetterAtOffice({ id: sent.letter_id }, fixtureKey, { odb: o, lock });
+    const gone = await pendingLetterRead(o, fixtureKey, sent.letter_id, { now });
+    // flip: the `if (l.withdrawn) return …` line in letter-amend.mjs § pendingDelivery
+    assert.equal(gone.delivery.state, "withdrawn");
+    assert.equal(gone.delivery.delivered, false);
+    assert.doesNotMatch(JSON.stringify(gone.delivery), /expected_crossing|next_crossing|sails at|next crossing, as long/, "a withdrawn letter is promised no boat");
+    assert.equal(gone.standing, null, "and its own standing is still null");
+    assert.ok(gone.withdrawn.seq, "its withdrawal is still told");
+    assert.equal(await pendingLetterRead(o, limenKey, sent.letter_id, { now }), null, "ownership: nobody else's key reads it");
   });
 });

@@ -108,7 +108,7 @@ export async function letterNotInCopy({ env = process.env } = {}) {
     const r = await storeAnswer((c) => indexCopy(c), { env });
     copy = r.refused ? undefined : r.out;
   } catch { copy = undefined; }
-  return notInCopyDefect(copy === undefined ? undefined : copyCrossing(copy.seal));
+  return notInCopyDefect(copy === undefined ? undefined : copyCrossing(copy.seal), copy === undefined ? undefined : copy.newest); // POS-1438: the newest change too, not only the last seal
 }
 
 /** The repo log, newest commit first: filtered by path prefix, author, since and until, paged, with the total (the commit and page shapes are queries.mjs § repoLogCommit and repoLogPage). */

@@ -196,7 +196,12 @@ test("G2 · a letter the blocker wrote before the block says so on its own reads
     const theirs = await hotMailBlock(o, yonder);
     assert.equal("stopped" in theirs.standing[0], false, "the blocked sender is not told");
     const { amendLetterAtOffice, pendingLetterRead } = await import("../src/letter-amend.mjs");
-    assert.match((await pendingLetterRead(o, hearth, "alpha-2026-10-22-to-beta-before-the-block")).stopped, /will not sail/);
+    const stoppedRead = await pendingLetterRead(o, hearth, "alpha-2026-10-22-to-beta-before-the-block");
+    assert.match(stoppedRead.stopped, /will not sail/);
+    // POS-1438: a stopped letter's delivery says it will not sail, and names no crossing
+    assert.equal(stoppedRead.delivery.state, "stopped");
+    assert.equal(stoppedRead.delivery.delivered, false);
+    assert.equal("next_crossing" in stoppedRead.delivery || "expected_crossing" in stoppedRead.delivery, false, "no boat is promised a stopped letter");
     await assert.rejects(() => amendLetterAtOffice({ id: "alpha-2026-10-22-to-beta-before-the-block", body: "changed" }, hearth, { odb: o, lock: async (fn) => fn() }),
       (e) => e.code === 403 && e.defect === "you have blocked this household; unblock to write");
   });

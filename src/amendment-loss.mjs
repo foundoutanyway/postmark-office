@@ -16,10 +16,18 @@
 //
 // THE ONE DEVIATION is `tier`: the store derives a standing tier onto its rows, and the replacement never
 // carries one from a door, so comparing it would name a derived field as a loss on every town amendment.
+//
+// AND TWO THE SETTLEMENT PRINTS (postmark#5732; POS-688): `held_by`, who holds the thing, and `owned_by`, whose it is
+// when that is not its maker. No maker writes either, the door takes neither, and the settlement prints both again
+// from the hold record in the clearing that locks the change (world2/tools/hold-through.mjs), so an amend never
+// loses them. They are kept out here and not in mark-record.mjs § DERIVED, because the settlement's own print is
+// written through that list and must carry them.
 
+import { HELD_BY } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
+import { OWNED_BY } from "./ownership.mjs";
 
-const NEVER_COMPARED = new Set(["tier"]);
+const NEVER_COMPARED = new Set(["tier", HELD_BY, OWNED_BY]);
 
 const authoredKeys = (record) => {
   const { named, passed } = authoredFields(record ?? {});

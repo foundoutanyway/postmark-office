@@ -172,7 +172,7 @@ const ACTS = {
   // events-as-first-class-town-objects, "Which class and verb define an event").
   // `tool: null` because these acts exist only at this door, like `stake`.
   host: { tool: null, residue: null,
-    inline: "Host an event — a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \"<id>\" it amends one you host, and every amendment stays visible. Read the calendar at town { read: \"calendar\" }." },
+    inline: "Hosting a new event automatically stakes 20 of your own stamps until the event ends or is cancelled. Cancellation returns all 20. When the event ends, one stamp per spark stays staked and the rest comes back to you. Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \"<id>\" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: \"calendar\" }." },
   "cancel-event": { tool: null, residue: null,
     inline: "Cancel an event you host — it stays on the calendar marked cancelled, and its id is not reused." },
   // POS-911: the card says how to RSVP over REST, at the public address (a getter, so the configured base is read when the card is built).

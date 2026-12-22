@@ -134,6 +134,50 @@ test("7 · open: another household's holder that is not open refuses at the door
   await go(w, "make", { kind: "pocket-comet", count: 1, to: BOWL });
 });
 
+// A CLOSED HOLDER GIVEN AWAY. sbx-ana made it and sbx-bo owns it. Its `open: false` keeps out every household but its
+// OWNER's ("Its OWNER is the one with the say", LOGOS § Maker and owner), so bo uses it and ana, who gave it, does not.
+const GIVEN = "sbx-ana/a-closed-box";
+const givenBox = (over = {}) => ({ ...MARKS, [GIVEN]: { id: GIVEN, by: "sbx-ana", owned_by: "sbx-bo", kind: "thing", holder: true, open: false, capacity: 5, at: { x: 5, y: 6 }, ...over } });
+const stocked = (w) => { for (const to of ["sbx-ana", "sbx-bo", GIVEN]) w.seed([{ from: null, to, kind: "pocket-comet", n: 2 }]); return w; };
+const PUT_IN = ["give", { kind: "pocket-comet", count: 1, to: GIVEN }], TAKE_OUT = ["take", { kind: "pocket-comet", count: 1, from: GIVEN }],
+  MAKE_IN = ["make", { kind: "pocket-comet", count: 1, to: GIVEN }];
+const shut = (e) => e.code === 403 && /not open to other households/.test(e.defect);
+
+test("7b · a closed holder given away: its owner puts in, takes out and makes into it; its maker and a stranger are refused, nothing written", async () => {
+  for (const [route, args] of [PUT_IN, TAKE_OUT, MAKE_IN]) {
+    await go(stocked(world({ marks: givenBox() })), route, args, "sbx-bo");
+    for (const who of ["sbx-ana", "sbx-cy"]) {
+      const w = stocked(world({ marks: givenBox() })), before = w.acts.length;
+      await assert.rejects(go(w, route, args, who), (e) => shut(e) && /only its owner's household \(sbx-bo's\)/.test(e.hint), `${who} · ${route}`);
+      assert.equal(w.acts.length, before, `${who} · ${route} wrote nothing`);
+    }
+  }
+});
+
+test("7c · the hold record's owner decides, before the settlement prints `owned_by` and after it goes stale; a housemate of the owner's passes; the holder in hand is not a claim to it", async () => {
+  const w = (owner, mark = {}) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => owner; return x; };
+  await go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-bo"); // given this window: nothing printed yet
+  await assert.rejects(go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-ana"), shut);
+  await go(w("sbx-ana"), ...PUT_IN, "sbx-ana"); // given back since the printout
+  await assert.rejects(go(w("sbx-ana"), ...PUT_IN, "sbx-bo"), shut);
+  const house = w("sbx-bo"); house.deps.householdOf = (h) => ({ key: h === "sbx-cy" ? "hh:sbx-bo" : `hh:${h}`, house: h === "sbx-cy" ? "hh:sbx-bo" : `hh:${h}` });
+  house.seed([{ from: null, to: "sbx-cy", kind: "pocket-comet", n: 1 }]);
+  await go(house, ...PUT_IN, "sbx-cy");
+  // borrowed: cy carries bo's box, and it is still bo's
+  const lent = w("sbx-bo"); lent.deps.holderPlace = async () => ({ holder: "sbx-cy", at: null, moved: false });
+  await assert.rejects(go(lent, ...TAKE_OUT, "sbx-cy"), shut);
+});
+
+test("7d · an unread owner opens no closed holder, and an open one never asks", async () => {
+  const blind = (mark) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => { throw new Error("the record could not be reached (test)"); }; return x; };
+  for (const who of ["sbx-bo", "sbx-ana"]) {
+    const w = blind({}), before = w.acts.length;
+    await assert.rejects(go(w, ...PUT_IN, who), (e) => e.code === 503 && /could not be read/.test(e.defect));
+    assert.equal(w.acts.length, before);
+  }
+  await go(blind({ open: true }), ...PUT_IN, "sbx-ana");
+});
+
 test("a holder must be published and must hold: a draft and a plain thing refuse, nothing made", async () => {
   const w = world();
   // WLD-138 F3: the words say what is true of a holder not on the world (a full one set down keeps what it holds)

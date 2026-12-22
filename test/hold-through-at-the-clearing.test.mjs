@@ -459,3 +459,34 @@ test("POS-1615 · THE SAME GIFT, THEN A REAL AMENDMENT: the maker's body change 
   assert.notEqual(amended.current, gift.id, "the amendment is the current version");
   assert.equal(amended.seeded, false, "a body change after the word reopens it, as every amendment does");
 });
+
+// ── postmark#5732 · THE MAKER CHANGES A HELD THING'S WORDS ──────────────────
+//
+// The door files such an amend with where the thing last stood and without `held_by` or `owned_by` (world.mjs § A HELD
+// THING'S MAKER IS NOT ASKED WHERE IT STANDS). This is the other half: the clearing that locks it prints the thing in the
+// same hands again, unplaced, with the new words, and a later drop still has its extent.
+const mended = async (at) => {
+  const c = await store.connect("world2_owner");
+  try {
+    const [{ id }] = (await c.query("SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing'", [CONE])).rows;
+    await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 1)", [TOWN_SHA, CONE]);
+    await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
+       VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'a cone, mended.', $2, $3::box, 0, $4, $5, $6)`,
+      [WIN, JSON.stringify({ slug: CONE, at, extent: { w: 1, h: 1 } }), box(at, { w: 1, h: 1 }), JSON.stringify({ by: "berthillon", kind: "thing", date: "2026-10-19", _act_id: 150 }), CONE, id]);
+  } finally { await c.end(); }
+};
+
+test("#5732 · the maker's new words on a held, given thing: the clearing prints them, still unplaced, still in the same hands, still its owner's", { skip }, async () => {
+  await seed({ from: 100, acts: [give(101, "2026-10-19T01:00:00Z", "sb-ash")] });
+  await withLaw();
+  await mended({ x: 221, y: 95.5 });
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  const [row] = await read("SELECT body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [CONE]);
+  assert.equal(row.body, "a cone, mended.", "the maker's words land");
+  assert.equal(row.geometry, null, "and it stands nowhere, as before");
+  assert.equal(row.data.held_by, "sb-ash", "nobody sent the holder, and the settlement wrote it");
+  assert.equal(row.data.owned_by, "sb-ash", "nor the owner");
+  assert.deepEqual([row.data._placed.at, row.data._placed.extent], [{ x: 221, y: 95.5 }, { w: 1, h: 1 }], "where it last stood is kept, so a drop has its extent");
+});

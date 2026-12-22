@@ -105,6 +105,21 @@ export function placeOf(id, view, mark = null) {
   return { at, ...(extent ? { extent } : {}), source: "set-down", ...(legacy ? { before_printout: true } : {}) };
 }
 
+/**
+ * WHERE A THING NOW IN HANDS LAST STOOD, for its maker's amend (postmark#5732): `{ at, extent, points? }`, or null
+ * when it is in nobody's hands, or no last place is on record. `settled` is the store's standing row as
+ * world2-guards.mjs § amendmentBeforeRecord reads it: its own geometry while the take is not printed yet, else the
+ * place the settlement kept (§ PLACED). A held thing has no place to be asked for (POS-688), and its words stay its
+ * maker's; the settlement prints it unplaced again whatever the amend is filed with (hold-through.mjs). PURE.
+ */
+export function lastPlaceOfHeld(id, view, settled) {
+  if (placeOf(id, view, settled)?.[HELD_BY] == null) return null;
+  const last = pointOf(settled?.at) ? settled : settled?.[PLACED];
+  const at = pointOf(last?.at);
+  if (!at || !last.extent) return null;
+  return { at, extent: last.extent, ...(Array.isArray(last.points) ? { points: last.points } : {}) };
+}
+
 const cutoff = (n) => (n != null && Number.isFinite(Number(n)) ? Number(n) : null);
 /**
  * The view `placeOf` reads: the kept hold record, the first and the last

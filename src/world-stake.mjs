@@ -21,6 +21,7 @@
 //      stake append can never race a crossing's mint pass.
 
 import { tendingBefore, TENDING_DEFECT } from "./clone-fresh.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { worldFreezeBounce } from "./freeze.mjs";
 import { existsSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -627,7 +628,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     // of the record, asked before anything is promoted or charged. It is the
     // early answer only; the exec asks again under the mark's lock, which is
     // the one that decides (mark-stake-lock.mjs).
-    left = async (mark) => (await import("./world2-pen.mjs")).officeRead(async (c) => {
+    left = async (mark) => (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.worldStake).officeRead(async (c) => {
       const { exitOf } = await import("./mark-stake-lock.mjs");
       const exit = await exitOf(c, mark);
       return exit ? { left: "exit", ...exit } : null;

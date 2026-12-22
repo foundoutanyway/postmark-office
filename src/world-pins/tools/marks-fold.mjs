@@ -24,7 +24,9 @@
 // (The header used to document a `stake:mark:<id>` grammar the mint could never
 // produce — a read-side orphan, flagged 2026-07-23, closed by this pass.)
 
-import { readFileSync, writeFileSync, readdirSync, lstatSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, lstatSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { dirname, join, basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markStanding } from "./mark-standing.mjs";   // the ONE standing rule (see § what the rank is READ FROM)
@@ -60,12 +62,54 @@ const DIALS = {
 export const MARK_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/;
 export const isValidMarkDate = (s) => MARK_DATE_RE.test(String(s ?? ""));
 
+// ---------- a quoted text, read whole (WLD-281; decided by Platform, Jetto with Bevel, 2026-12-18) ----------
+// A text one bare line cannot carry is written as one JSON string, and read
+// back whole:
+//   recounting: "First paragraph.\n\nSecond, see https://example.org/x#y"
+// It is decoded ONLY when its decoded text needs it, which is either:
+//   1. it holds a line break (CR, LF, or U+2028/U+2029, which the bare line
+//      matcher below does not read across), a `#` or spaces at an edge; or
+//   2. it would itself be decoded if written bare: it is, whole, a quoted
+//      JSON string this rule decodes. So the six characters "a\nb" (quotes and
+//      a real backslash) are written wrapped once more, "\"a\\nb\"", and read
+//      back exactly.
+// Every other value reads exactly as it always did, a quoted one with its
+// quotes and escapes kept (the town already holds whole JSON strings that read
+// that way, in `derived_from:` lines). So two values that look alike in a file
+// can read differently, by what is inside the quotes: that is the cost of
+// adding no marker. The writer's side chooses a TEXT's encoding in one line:
+// write JSON.stringify(text) when needsQuoting(text), else the text bare. That
+// is all it promises: a bare text still meets the rules below (a number-shaped
+// text reads as a number, a `{`/`[`-led one as a structure), and the writer's
+// own refusals for those, and for numbers, booleans and structures, still
+// apply. It is not a codec for every value. A `#` after the closing quote is
+// the grammar's comment, as anywhere else. Returns undefined when the value is
+// not such a text, and the line reads by the rules below.
+const LS = String.fromCharCode(0x2028), PS = String.fromCharCode(0x2029);
+export const needsQuoting = (s) => /[\r\n#]/.test(s) || s.includes(LS) || s.includes(PS) || s !== s.trim() || quotedText(s) !== undefined;
+function quotedText(valRaw) {
+  const v = valRaw.trim();
+  if (!v.startsWith('"')) return undefined;
+  let end = -1;
+  for (let i = 1; i < v.length; i++) {
+    if (v[i] === "\\") { i++; continue; }
+    if (v[i] === '"') { end = i + 1; break; }
+  }
+  if (end < 0 || !/^\s*(#.*)?$/.test(v.slice(end))) return undefined; // unclosed, or text after it: not one string
+  let s;
+  try { s = JSON.parse(v.slice(0, end)); } catch { return undefined; } // not a valid JSON string (a bad escape)
+  return needsQuoting(s) ? s : undefined; // clause 2 recurses on a shorter text, so it ends
+}
+
 // ---------- tiny frontmatter parser (records are simple; keep it dependency-free) ----------
 export function parseRecord(text, file) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!m) throw new Error(`${file}: no frontmatter block`);
   const fm = {}; const body = m[2].trim();
   for (const raw of m[1].split(/\r?\n/)) {
+    const quoted = raw.match(/^([A-Za-z_][\w-]*):\s*(".*)$/s); // `s`: U+2028/U+2029 are text inside a JSON string
+    const text = quoted ? quotedText(quoted[2]) : undefined;
+    if (text !== undefined) { fm[quoted[1]] = text; continue; } // a quoted text, whole and as written: never trimmed or made a number
     const line = raw.replace(/#.*$/, "").trimEnd();
     if (!line.trim()) continue;
     const kv = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
@@ -109,7 +153,9 @@ export function parseRecord(text, file) {
 // Two spellings lose words that way, and both read back as if nothing happened:
 //   - a `{…}` that is not strict JSON goes to the number scan, which keeps only
 //     `word: number` pairs: `dials: { stolen: true, clue: "…" }` reads as {}.
-//   - a `#` cuts the line as a comment, even inside a quoted value.
+//   - a `#` cuts the line as a comment, even inside a quoted value (unless
+//     the value is a quoted text read whole, § a quoted text: then nothing is
+//     lost, and this names nothing).
 // This names each one from the raw text, for the lint. It is a guard, not a
 // grammar change: parseRecord reads exactly as it did, and every caller of it
 // is untouched. The rule reads the raw file because the parsed record has
@@ -147,6 +193,7 @@ export function lossyValues(text) {
     const kv = raw.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
     if (!kv) continue;
     const [, key, valRaw] = kv;
+    if (quotedText(valRaw) !== undefined) continue; // parseRecord reads it whole (WLD-281)
     const value = valRaw.trim();
     const hashAt = quotedHashAt(value);
     if (hashAt >= 0) { out.push({ key, value, why: "hash", kept: value.slice(0, hashAt).trimEnd() }); continue; }
@@ -457,6 +504,21 @@ export function snapshotFromTree(dir, meta = {}) {
   return { format: SNAPSHOT_FORMAT, ...meta, marks: JSON.parse(JSON.stringify(loadTreeMarks(dir))) };
 }
 
+/**
+ * The tree loader's records at a commit, read from a scratch extraction of its WORLD/ (snapshot-export.mjs § exportSnapshot's
+ * discipline: the working tree is never touched), as JSON records. The CLI's committed read takes its frame's records from here.
+ */
+export function treeMarksAt(repo, commit) {
+  const dir = mkdtempSync(join(tmpdir(), "postmark-frame-"));
+  try {
+    execFileSync("git", ["-C", repo, "archive", "--format=tar", `--output=${join(dir, "world.tar")}`, commit, "--", "WORLD"], { stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync("tar", ["-xf", "world.tar"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    return JSON.parse(JSON.stringify(loadTreeMarks(join(dir, "WORLD", "marks"))));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** The tree's marks, read from disk (the loader before the seam, unchanged). */
 export function loadTreeMarks(dir) {
   const out = [];
@@ -568,6 +630,7 @@ function parcelRect(mk, dials) {
 import { deriveOutsiders, outsidersJson, outsidersMarkdown } from "./region-outsiders.mjs";
 import { carve } from "./determination.mjs";
 import { resolveConsent, consentMap, CONSENT_FIELD } from "./consent.mjs";
+import { overlayGroundWelcomes, loadGroundWelcomes, printoutFrameAt, GROUND_WELCOMES_REL } from "./ground-welcomes.mjs"; // POS-1628: the settlement's ground welcomes, read by the fold
 
 // placementParent(claim, marks) — the geometry-decides-the-parent primitive the
 // world-write path (world_leave_mark) calls to DECIDE the directory a new mark
@@ -1135,7 +1198,29 @@ export function householdKeyGrain(households) {
   return "mixed";
 }
 
-export function fold({ marks, terrain, stakes, prev = null, tick = 0, dials = DIALS, households = null, houseFacts = null, fanup = "legacy", townWords = null, townLaws = null }) {
+/**
+ * THE FOLD, with the settlement's ground welcomes when it has them (POS-1628). `welcomes` is `{ pairs, source }`: the complete
+ * effective welcome relation of a sealed printed frame (tools/ground-welcomes.mjs: WORLD/ground-welcomes.json, `[{ thing, ground }]`)
+ * and that frame's own records and household registry (`{ marks, households }`), which the binding is read from and never re-bound
+ * to these records. Absent, the fold is exactly what it was. Present, each ground's effective map sits beside its own consent map for
+ * this fold only (§ overlayGroundWelcomes), so the standing walk, consent and fan-up read the ground as the settlement did, and nothing
+ * is written into any record. What bound, what was resolved away and what did not bind ride the state as `groundWelcomes`, a
+ * non-enumerable receipt: world-state.json's bytes do not change.
+ */
+export function fold(args) {
+  const welcomes = args?.welcomes ?? null;
+  if (!welcomes) return foldInner(args);
+  const view = overlayGroundWelcomes(args.marks, welcomes, { households: args.households ?? null });
+  try {
+    const state = foldInner(args);
+    Object.defineProperty(state, "groundWelcomes", { value: { applied: view.applied, removed: view.removed, unbound: view.unbound }, enumerable: false });
+    return state;
+  } finally {
+    view.lift();
+  }
+}
+
+function foldInner({ marks, terrain, stakes, prev = null, tick = 0, dials = DIALS, households = null, houseFacts = null, fanup = "legacy", townWords = null, townLaws = null }) {
   const errors = [];
   const terrainIds = new Set((terrain?.features ?? []).map(f => "terrain:" + f.id));
   const byId = new Map();
@@ -2007,19 +2092,63 @@ if (isMain || basename(process.argv[1] ?? "") === "marks-fold.mjs") {
   );
   if (staleRegistry) { console.error(`REFUSING TO FOLD — ${staleRegistry}`); process.exit(1); }
   const households = registryFile?.households ?? null;
+  // THE SETTLEMENT'S GROUND WELCOMES (POS-1628): WORLD/ground-welcomes.json, the complete effective welcome relation the printout writes
+  // beside the marks it prints, before this fold. Which frame it binds against is named, never assumed (tools/ground-welcomes.mjs §
+  // WHERE THE FRAME IS READ):
+  //   --printout-frame        THE FRESH PRINTOUT'S OWN ROAD (office world2/tools/settlement-printout.mjs, which runs this fold before its
+  //                           commit exists): the frame is this working tree as printed, its records and registry loaded above and the
+  //                           relation beside them. Refused beside a committed source (below: the suite's pretest always passes one),
+  //                           on a tree that is not a git work tree (the pretest's scratch copy), and on a tree with no relation (a
+  //                           fresh printout writes one, [] for none). The rehearsal's tools refuse it outright. A direct hand-run call
+  //                           with it, outside those two entrypoints, is a trusted caller's assertion, not proof of who produced the
+  //                           frame (Wright, POS-1628, 2026-12-15).
+  //   a tree carrying it      A COMMITTED READ: P, the latest printout reachable from the source (`--welcomes-repo <repo>`, default the
+  //                           repository this tree is in; `--welcomes-at <ref>`, default HEAD), with the pairs, records and households
+  //                           all read at P and bound against the tree being folded. A scratch copy with no history of its own (the
+  //                           suite's pretest, settlement-test-world.mjs) names the repository and commit it was copied from. No
+  //                           printout, one with no relation, or no history to look in, refuses.
+  //   no relation, no flag    the fold as before POS-1628.
+  // Present and malformed: the fold refuses, rather than print a World without them.
+  const welcomesPath = join(MARKS_DIR, "..", "ground-welcomes.json");
+  const sourceRepo = opt("--welcomes-repo", null), sourceRef = opt("--welcomes-at", null);
+  let welcomes = null, welcomesFrame = null;
+  try {
+    const worldRoot = resolve(MARKS_DIR, "..", "..");
+    if (has("--printout-frame")) {
+      if (sourceRepo != null || sourceRef != null) throw new Error("--printout-frame is the fresh printout's own frame, and --welcomes-repo/--welcomes-at name a committed one: a committed tree is read at its printout, never as a fresh frame");
+      let inWorkTree = false;
+      try { inWorkTree = execFileSync("git", ["-C", worldRoot, "rev-parse", "--is-inside-work-tree"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "true"; } catch { inWorkTree = false; }
+      if (!inWorkTree) throw new Error(`--printout-frame: ${worldRoot} is not a git work tree, so it is no printout about to be committed (a scratch copy of a committed tree is read at its printout, through --welcomes-repo/--welcomes-at)`);
+      const pairs = loadGroundWelcomes(welcomesPath);
+      if (!pairs) throw new Error(`--printout-frame: this tree carries no ${GROUND_WELCOMES_REL}; a fresh printout writes its relation before its fold, [] when it has no welcome`);
+      welcomes = { pairs, source: { marks, households } };
+      welcomesFrame = "the fresh printout, this working tree";
+    } else if (existsSync(welcomesPath)) {
+      loadGroundWelcomes(welcomesPath);   // a malformed carrier in the tree refuses even here, though the pairs read are P's
+      const repo = resolve(sourceRepo ?? worldRoot), ref = sourceRef ?? "HEAD";
+      const frame = printoutFrameAt(repo, ref, { marksAt: (commit) => treeMarksAt(repo, commit) });
+      welcomes = { pairs: frame.pairs, source: frame.source };
+      welcomesFrame = `S${frame.settlement}'s printout ${frame.commit.slice(0, 9)}`;
+    }
+  } catch (e) { console.error(`REFUSING TO FOLD — ${e.message}`); process.exit(1); }
   // fanup: legacy is the published default through the SHADOW CYCLE (step-1
   // promotion, 2026-08-18); pass --fanup flow to publish the conserved flow.
   // The flip to flow-as-default is the founder's word after the shadow diffs
   // read clean in the settlement journal.
   const FANUP = opt("--fanup", "legacy");
-  const state = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: FANUP });
+  const state = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: FANUP, welcomes });
+  if (state.groundWelcomes) {
+    const { applied, removed, unbound } = state.groundWelcomes;
+    console.error(`[ground-welcomes] ${GROUND_WELCOMES_REL} of ${welcomesFrame}: ${applied.length} welcome(s) bound, ${removed.length} authored welcome(s) resolved away, ${unbound.length} not bound`
+      + unbound.slice(0, 5).map(({ pair, why }) => `\n    ${pair.thing} on ${pair.ground}: ${why}`).join("") + (unbound.length > 5 ? `\n    … and ${unbound.length - 5} more` : ""));
+  }
   // THE SHADOW: while legacy publishes, the flow fold runs beside it and says
   // its redistribution OUT LOUD — the settlement journal is the reader. Loud,
   // bounded, zero canon writes. (R9 conservation + R11 skip; gold plan
   // postmark-world-view-system.)
   if (FANUP === "legacy") {
     try {
-      const shadow = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: "flow" });
+      const shadow = fold({ marks, terrain, stakes, prev, tick: TICK, households, fanup: "flow", welcomes });
       const wL = new Map(state.marks.map((m) => [m.id, m.weight ?? 0]));
       const movers = shadow.marks
         .map((m) => ({ id: m.id, legacy: wL.get(m.id) ?? 0, flow: +(m.weight ?? 0).toFixed(2) }))

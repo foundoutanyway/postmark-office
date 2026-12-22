@@ -60,7 +60,23 @@ import { currentCrossing } from "./crossings.mjs";
 import { sessionKeysVia, sessionKeyString } from "./household-deriver.mjs";
 import { nonceForActRow } from "./act-nonce.mjs";
 import { noteActWritten } from "./act-watch.mjs";
-import { storePoolOptions, watchPoolErrors, onPenClient, refuseNested } from "./store-pool.mjs"; // POS-370: the acquire timeout, the server's idle-transaction limit, one pen connection per call chain
+import { pokeRefresh, refreshPokeDir } from "./refresh-poke.mjs"; // POS-1522: a committed act in a baked class says "survey now" to the site refresh
+import { storePoolOptions, watchPoolErrors, onPenClient, refuseNested, penBorrowNamed, labelledQueryable } from "./store-pool.mjs"; // POS-370: the acquire timeout, the server's idle-transaction limit, one pen connection per call chain
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: every borrow from this pool names its fixed caller
+import * as self from "./world2-pen.mjs";
+
+/**
+ * THE PEN, AS ONE CALLER BORROWS FROM IT (POS-1697). → this module's exports with `officeRead` and `officeWrite` naming `caller`
+ * (pen-caller-labels.mjs § PEN_CALLERS) on every borrow, unless a call names another. Each borrowing module takes its pen through
+ * this, once, with its own name, so a call site cannot forget it and no call site's arguments change.
+ */
+export function penFor(caller) {
+  return Object.freeze({
+    ...self,
+    officeRead: (fn, opts = {}) => officeRead(fn, { ...opts, caller: opts.caller ?? caller }),
+    officeWrite: (fn, opts = {}) => officeWrite(fn, { ...opts, caller: opts.caller ?? caller }),
+  });
+}
 
 // ── A LATE ROW MAY NOT ENTER A CERTIFIED WINDOW (the act-4171 class, 2026-09-04) ─
 //
@@ -254,12 +270,17 @@ export function laneFlipped(lane, env = process.env) {
  * stated reason one paragraph down in `penWrite`: "a resolver running inside
  * would be a query on a second connection while this one holds the transaction
  * open." `sessionKeysVia` reads the registry, so it runs here.
+ *
+ * `caller` (POS-1697) is the writer's fixed name (pen-caller-labels.mjs §
+ * PEN_CALLERS), carried in `application_name` while its connection is out. The
+ * resolver's own borrows are named `session-keys` (§ labelledQueryable: one
+ * queryable per pool, so its registry cache is kept exactly as over the pool).
  */
-export async function officeWrite(fn, { household = null, env = process.env } = {}) {
+export async function officeWrite(fn, { household = null, env = process.env, caller = null } = {}) {
   // Refused before the resolver too: it asks the same pool (POS-370).
   refuseNested("officeWrite");
   const p = await pool(env);
-  const keys = household == null ? [] : await sessionKeysVia(p, household);
+  const keys = household == null ? [] : await sessionKeysVia(labelledQueryable(p, PEN_CALLERS.sessionKeys), household);
   return onPenClient(p, "officeWrite", async (client, discard) => {
     try {
       await client.query("BEGIN");
@@ -270,15 +291,25 @@ export async function officeWrite(fn, { household = null, env = process.env } = 
       }
       const out = await fn(client);
       await client.query("COMMIT");
+      // AFTER THE COMMIT, AND ONLY THEN (POS-1522, slice 1e): the act is where the site refresh's read can see it, so the
+      // poke is never ahead of it. `bakedActOn` is empty unless the trigger is on (§ insertAct), so this is one failed
+      // lookup on every other office. The poke is made and forgotten: no wait, no throw (refresh-poke.mjs).
+      if (bakedActOn.delete(client)) pokeRefresh("act");
       return out;
     } catch (err) {
+      bakedActOn.delete(client);   // what was rolled back is no reason to survey, and the connection goes back to the pool unmarked
       // A ROLLBACK that fails may leave the connection inside the transaction:
       // it is discarded, never handed back to the next caller (POS-370).
       try { await client.query("ROLLBACK"); } catch { discard(); }
       throw err;
     }
-  });
+  }, { caller });
 }
+
+// The pen connections whose OPEN transaction has written an act of a class the baked site is made from (POS-1522, slice 1e;
+// the list is baked-store-as-of.mjs's own, the one the site refresh's key is made from). insertAct marks, officeWrite's commit
+// pokes and unmarks, its rollback unmarks. A WeakSet, so a connection the pool lets go takes its mark with it.
+const bakedActOn = new WeakSet();
 
 /**
  * A connection of the pen's pool for a SESSION-scoped advisory lock (WLD-27,
@@ -286,9 +317,14 @@ export async function officeWrite(fn, { household = null, env = process.env } = 
  * every path. It is deliberately not marked as held for the call chain: the
  * work done under the lock reads the store on its own connections, and the
  * lock's connection runs no transaction while it waits.
+ *
+ * It carries its caller's fixed name (POS-1697; `mark-lock` by default) from
+ * before the lock until its `release`, which sets the pool's prefix back and
+ * discards the connection when it is broken or the name cannot be set back
+ * (store-pool.mjs § penBorrowNamed). Still untracked, still session-scoped.
  */
-export async function penLockConnection(env = process.env) {
-  return (await pool(env)).connect();
+export async function penLockConnection(env = process.env, { caller = PEN_CALLERS.markLock } = {}) {
+  return penBorrowNamed(await pool(env), caller);
 }
 
 /**
@@ -312,7 +348,7 @@ export async function penLockConnection(env = process.env) {
  * KEY through world2-claims.mjs's one resolver and declares it inside `fn`, so
  * there is exactly one place the two spellings meet.
  */
-export async function officeRead(fn, { env = process.env, pool: given = null, by = "officeRead", statementTimeoutMs = null } = {}) {
+export async function officeRead(fn, { env = process.env, pool: given = null, by = "officeRead", statementTimeoutMs = null, caller = null } = {}) {
   refuseNested(by);
   return onPenClient(given ?? await pool(env), by, async (client, discard) => {
     try {
@@ -332,8 +368,10 @@ export async function officeRead(fn, { env = process.env, pool: given = null, by
       try { await client.query("ROLLBACK"); } catch { discard(); }
       throw err;
     }
-  });
+  }, { caller });
 }
+// `caller` (POS-1697) is the reader's fixed name, carried while its connection
+// is out, as on officeWrite; `by` stays the free-text diagnostic it was.
 // `pool` is the town index's test seam (town-index-store.mjs § readTownIndex):
 // its reads run in exactly this shape, the guard below included.
 //
@@ -384,6 +422,13 @@ export async function insertAct(client, rowIn, seq = null, { lateArrival = null 
   // Inside an act door, the creatures are told what reached the record (POS-637
   // PR-B; act-watch.mjs § perceived). Outside one, this is nothing.
   noteActWritten(row, r.id);
+  // POS-1522, slice 1e: an act the baked site is made from will be worth a survey once its transaction commits (§ officeWrite,
+  // which is where the poke is left: never here, before the commit). Asked only where the trigger is on, so an office without
+  // SITE_REFRESH_POKE_DIR does nothing here at all; the list is read where it lives, lazily, as this function reads its resolver.
+  if (refreshPokeDir() && client && typeof client === "object") {
+    const { BAKED_ACT_CLASSES } = await import("./baked-store-as-of.mjs");
+    if (BAKED_ACT_CLASSES.includes(String(row.class ?? ""))) bakedActOn.add(client);
+  }
   return r.id;
 }
 
@@ -487,7 +532,7 @@ export async function penWrite(row, { claimFn = null, household = null, act = tr
       if (claimFn) await claimFn(client, actId, hh);
       state.written += 1;
       return { actId };
-    }, { household: hh, env });
+    }, { household: hh, env, caller: PEN_CALLERS.penWrite });
   } catch (err) {
     if (err?.name === "LateCrossingError") throw err; // the pen REFUSED, it was not unreachable — the door says which
     if (guard && err?.defect) throw err;              // the guard refused, under its lock — a door's own answer

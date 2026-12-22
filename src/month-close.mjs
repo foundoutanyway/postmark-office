@@ -55,7 +55,9 @@ import { join } from "node:path";
 import { gitNet } from "./git-net.mjs";
 
 import { engineOf, stampLinesOn, stampHeadVia, verifyStampLinesVia, planStampedCommit, landPlannedVia } from "./stamp-lines.mjs";
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.monthClose); // POS-1697: this module's pen borrows say whose they are
 import { penTransaction } from "./write.mjs";
 import { withTownLockHeld, LOCK_HELD_TOO_LONG } from "./town-lock.mjs";
 import { cloneDirt, freshenClone } from "./clone-fresh.mjs";

@@ -204,6 +204,29 @@ test("BOUNDED: the town's quest and vote rows are capped, and `open` still count
   assert.equal(t.votes.rows.length, TOWN_ROWS);
 });
 
+// POS-732 (truey-2's delta review at fd48abef; Rivet's FIX): the votes read pages (votes.mjs § topicsPage, 20 a page), so `open` must
+// be counted over every page. Here the town answers votes through that same pager over 250 ballots (209 open, every sixth closed),
+// more than one page even of the walk's largest page (200), so the default page alone would hold 20 ballots and say 17 open; the
+// house's town part must say all 209, list the first TOWN_ROWS open rows in the board's order, and count the rest in `more`. A later
+// page that fails makes the count unavailable, never a short number.
+test("PAGED VOTES: `open` counts every open ballot over every page of the votes read, with the first TOWN_ROWS rows and the true `more`", async () => {
+  const { topicsPage } = await import("../src/votes.mjs");
+  const board = { topics: Array.from({ length: 250 }, (_, i) => ({ topic: `ballot-${String(i).padStart(3, "0")}`, title: `Ballot ${i}`, status: i % 6 === 5 ? "closed" : "open" })) };
+  const openAll = board.topics.filter((t) => t.status === "open");
+  assert.equal(openAll.length, 209);
+  const other = (f) => (f.read === "posts" ? { rows: [] } : { now: [], coming: [], entries: [] });
+  const pages = [];
+  const t = await townFacts({ call: async (tool, f) => { if (f.read === "votes") { pages.push(f.args?.offset ?? 0); return topicsPage(board, f.args); } return other(f); } });
+  assert.ok(pages.length > 1, `the votes read was walked over more than one page (offsets ${pages})`);
+  assert.equal(t.votes.open, 209, "every open ballot, over every page (the default page alone would say 17)");
+  assert.deepEqual(t.votes.rows.map((r) => r.topic), openAll.slice(0, TOWN_ROWS).map((x) => x.topic), "the first TOWN_ROWS open ballots, in the board's order");
+  assert.equal(t.votes.more, 209 - TOWN_ROWS, "and the rest counted");
+  // a page after the first that does not answer: unavailable, never the first page's count dressed as the whole
+  const broken = await townFacts({ call: async (tool, f) => (f.read === "votes"
+    ? ((f.args?.offset ?? 0) > 0 ? { error: "bounce", defect: "ballots unreadable" } : topicsPage(board, f.args)) : other(f)) });
+  assert.ok(broken.votes.unavailable && !("open" in broken.votes), `a failed page is unavailable, not a short count: ${JSON.stringify(broken.votes)}`);
+});
+
 test("THE CARRIER: `doorstep` is an additive, declared field; the Hearth's parts never ask for it", () => {
   assert.equal(HOUSEHOLD_READ_FIELDS.house.doorstep.type, "boolean", "declared on the house read, so the connector's strict fields take it");
   assert.deepEqual(HEARTH_PARTS.house(SLUG).args, { household: SLUG, full: true }, "the public Hearth's house part is the keyless full house, with no projection asked");

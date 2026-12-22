@@ -43,7 +43,9 @@
 // line, and a public file must not carry a guessed one. The save refuses by
 // name and writes nothing, as it does for an unreachable register.
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.saveEmissions); // POS-1697: this module's pen borrows say whose they are
 import { composeAnchor } from "./world-journal.mjs";
 
 export const SOUND = "sound";

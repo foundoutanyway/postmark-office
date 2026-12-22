@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
 import * as store from "../src/town-index-store.mjs";
 
 const TWINS = twinGolden("town-index-reads");
@@ -104,8 +104,11 @@ test("regionList and regionOne answer as their office.db twins did", async (t) =
 test("bulletinList, bulletinTeaser and bulletinEntry answer as their office.db twins did", async (t) => {
   if (skip) return t.skip(skip);
   await same("bulletinList", store.bulletinList(api));
-  for (const a of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { offset: 3 }, { limit: 0 }, { limit: "x", offset: -2 }])
-    await same(`bulletinTeaser ${JSON.stringify(a)}`, store.bulletinTeaser(api, a));
+  // POS-732 (2026-12-10): the teaser carries `limit` and `offset` now (twin-golden.mjs § withoutTeaserPager); every other byte is the record's
+  for (const a of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { offset: 3 }, { limit: 0 }, { limit: "x", offset: -2 }]) {
+    const label = `bulletinTeaser ${JSON.stringify(a)}`;
+    assert.equal(withoutTeaserPager(label, steady(JSON.stringify(await store.bulletinTeaser(api, a)))), TWINS.of(label), label);
+  }
   for (const slug of ["settling-in", "2026-07-21-a-human-please", "README", "nope"])
     await same(`bulletinEntry ${slug}`, store.bulletinEntry(api, slug));
 });

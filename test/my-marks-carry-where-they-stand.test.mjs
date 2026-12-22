@@ -66,10 +66,18 @@ test("FALSIFIER — every placed row the door lists carries its mark's own posit
 
   const answer = await worldMyMarks({ handles: new Set(["wright"]), household: "keeminlee" });
   assert.ok(!answer?.error, `the door bounced: ${JSON.stringify(answer?.defect ?? answer)}`);
+  // POS-732 (Darko, 2026-12-10, POS-1524/a): the five shelves page in step and the page is held under the budget, so one page can
+  // carry fewer rows than this falsifier needs; it walks next_offset (up to ten pages) and checks every row it was handed
+  const handed = { published: [...answer.published], backed: [...answer.backed] };
+  for (let page = answer, n = 0; Number.isInteger(page.next_offset) && n < 10; n++) {
+    page = await worldMyMarks({ handles: new Set(["wright"]), household: "keeminlee" }, { offset: page.next_offset });
+    assert.ok(!page?.error, `the door bounced at offset: ${JSON.stringify(page?.defect ?? page)}`);
+    for (const list of ["published", "backed"]) handed[list].push(...page[list]);
+  }
 
   let checked = 0, placed = 0;
   for (const list of ["published", "backed"]) {
-    const rows = answer[list];
+    const rows = handed[list];
     assert.ok(Array.isArray(rows) && rows.length, `${list} is empty — this falsifier would be vacuous`);
     for (const row of rows) {
       const mark = record.get(row.id);

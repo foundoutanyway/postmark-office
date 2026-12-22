@@ -60,6 +60,7 @@
 // one function that changes.
 
 import { wholeNumber } from "./whole-number.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { worldFreezeBounce } from "./freeze.mjs";
 import { readAttachments, declareAttachment } from "./dynamic-entities.mjs";
 import { holdEdgeOnActs } from "./hold-edge.mjs";
@@ -1970,7 +1971,7 @@ async function carryForThings({ who, attachments, thing = null, actor = null }) 
   if (!Number.isInteger(cap)) return;
   const [{ storeHoldingRows }, { foldUnits, totalOf, isUnitRow, refuseOverCarry }] = await Promise.all([import("./world2-guards.mjs"), import("./world-stacks.mjs")]);
   const { inFlightFor } = await import("./world-units.mjs");
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.worldHold);
   const dropsOut = async (h) => officeRead(async (c) => (await import("./drop-recovery.mjs")).dropsStillOut(c, h), { by: "dropsOut" });
   const inFlight = await inFlightFor(who, { dropsOut });   // BEFORE the held rows (world-units.mjs § inFlightFor)
   const units = totalOf(foldUnits((await storeHoldingRows()).filter(isUnitRow)), who) + inFlight;

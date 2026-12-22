@@ -9,6 +9,8 @@
 // PART 1 is the REAL office: server.mjs spawned on a free port, its dispatch, its paper (the same `clients` table authorize reads), over HTTP.
 // PART 2 is the store's outage on a REAL Postgres (oauth-store-outage.test.mjs's own fixture): the lookup cannot be made, and the answer is a 503,
 // never `valid: false`.
+// POS-1589 adds registration's refusal: THE ELEVENTH STALE BROWSER and its counting control on the real office (PART 1), and PART 3, the
+// refusal's Retry-After on fixture time in this process, so the rolling hour is walked without waiting it.
 //
 //   node --test test/oauth-client-check.test.mjs
 
@@ -187,6 +189,69 @@ test("THE BUDGETS ARE SEPARATE: sixty checks a caller an hour, malformed ones co
   assert.equal((await check(pair(first, CB_A), callerIp())).status, 200);
 });
 
+// ── THE ELEVENTH STALE BROWSER (POS-1589) ───────────────────────────────────
+// Town #5084's kept requirement: when the store under the cached ids changes, every browser in a household goes stale at once, and each registers
+// once behind the one address. What the eleventh sees: its check completes with a confirmed miss, its registration is refused, and the refusal
+// names the limit (ten attempts per address per rolling hour) and gives the wait in Retry-After, readable by a cross-origin page.
+
+const SITE_ORIGIN = "https://site.example";
+const LIMIT_WORDS = /registration is limited to 10 attempts per address per rolling hour, refused ones included; try again in (\d+)s$/;
+
+test("THE ELEVENTH STALE BROWSER: eleven browsers behind one address each confirm a miss; ten register, the eleventh is refused with the limit named and the wait given", async () => {
+  const ip = callerIp();
+  const rows = counts().clients;
+  const ids = [];
+  for (let b = 1; b <= 11; b++) {
+    // the browser's cached id is one the office no longer knows: the check completes, and says so
+    const miss = await check(pair(`p_stale-browser-${b}-of-eleven`, CB_A), ip, { headers: { origin: SITE_ORIGIN } });
+    assert.equal(miss.status, 200, `browser ${b}: its check completes`);
+    assert.deepEqual(await miss.json(), { valid: false }, `browser ${b}: a confirmed miss`);
+    const r = await fetch(`${BASE}/oauth/register`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": ip, origin: SITE_ORIGIN },
+      body: JSON.stringify({ client_name: `stale browser ${b}`, redirect_uris: [CB_A] }) });
+    if (b <= 10) {
+      assert.equal(r.status, 201, `browser ${b} of ten registers once`);
+      ids.push((await r.json()).client_id);
+      continue;
+    }
+    // the eleventh
+    assert.equal(r.status, 429, "the eleventh registration is refused");
+    assert.match(r.headers.get("content-type"), /^application\/json/);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+    const body = await r.json();
+    assert.equal(body.error, "slow_down", "the refusal is still slow_down");
+    const named = LIMIT_WORDS.exec(body.error_description);
+    assert.ok(named, `the refusal names the limit: ${JSON.stringify(body.error_description)}`);
+    const wait = Number(r.headers.get("retry-after"));
+    assert.ok(Number.isInteger(wait) && wait >= 1 && wait <= 3600, `Retry-After is a whole, positive wait within the hour: ${r.headers.get("retry-after")}`);
+    assert.ok(wait > 3600 - 300, `the ten were spent moments ago, so the wait is nearly the hour: ${wait}`);
+    assert.equal(Number(named[1]), wait, "the words and the header give the same wait");
+    // a cross-origin page reads only the headers it is allowed to: Retry-After is not a CORS-safelisted header, so it must be exposed
+    assert.equal(r.headers.get("access-control-allow-origin"), "*");
+    assert.ok((r.headers.get("access-control-expose-headers") ?? "").split(",").map((h) => h.trim().toLowerCase()).includes("retry-after"),
+      `Retry-After is exposed to the page: ${r.headers.get("access-control-expose-headers")}`);
+  }
+  assert.equal(new Set(ids).size, 10, "ten distinct clients");
+  assert.equal(counts().clients, rows + 10, "ten rows, not eleven: the refused browser created nothing");
+  for (const id of ids) assert.deepEqual(await (await check(pair(id, CB_A), ip)).json(), { valid: true }, "each of the ten is registered for its callback");
+});
+
+test("THE COUNTING CONTROL: refused and malformed registrations spend the ten too, so the refusal comes sooner and still names the limit and the wait", async () => {
+  const ip = callerIp();
+  const reg = (body) => fetch(`${BASE}/oauth/register`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": ip }, body: JSON.stringify(body) });
+  const rows = counts().clients;
+  // four malformed (no redirect list) and three refused for their metadata (a plain-http callback that is not loopback): seven of the ten
+  for (let i = 0; i < 4; i++) assert.equal((await reg({ client_name: "no redirects" })).status, 400, `malformed ${i + 1}`);
+  for (let i = 0; i < 3; i++) assert.equal((await reg({ client_name: "bad callback", redirect_uris: ["http://not-loopback.example/cb"] })).status, 400, `refused metadata ${i + 1}`);
+  for (let i = 0; i < 3; i++) assert.equal((await reg({ client_name: "good", redirect_uris: [CB_A] })).status, 201, `good ${i + 1}: only three are left`);
+  const r = await reg({ client_name: "good", redirect_uris: [CB_A] });
+  assert.equal(r.status, 429, "the eighth valid request, the eleventh attempt, is refused");
+  const body = await r.json();
+  assert.equal(body.error, "slow_down");
+  assert.match(body.error_description, LIMIT_WORDS);
+  assert.ok(Number(r.headers.get("retry-after")) >= 1, "with its wait");
+  assert.equal(counts().clients, rows + 3, "only the three admitted registrations created rows");
+});
+
 test("the lookup cannot be made on the real server: 503 with Retry-After, JSON, never valid:false; and the pair answers again once the record is back", async () => {
   const ip = callerIp();
   const id = (await (await register(ip)).json()).client_id;
@@ -245,5 +310,63 @@ test("PART 2 · the store is down (the office's own provider, a real Postgres): 
   } finally {
     server.closeAllConnections(); await new Promise((ok) => server.close(ok));
     await pool.end().catch(() => {}); await store.stop();
+  }
+});
+
+// ── PART 3 · registration's wait on fixture time (POS-1589) ─────────────────
+// The office's own handler in this process, on a paper of its own, with the clock mocked (node:test's Date), so an hour passes without waiting
+// one. Retry-After is the exact wait for a slot, honouring it is admitted, and every refused attempt is counted, so clicks during the lockout
+// keep it rolling (the existing rule, under test, not changed).
+
+test("PART 3 · registration's Retry-After is the exact wait on fixture time, honouring it is admitted, and refused clicks keep the lockout rolling", async (t) => {
+  const odb = new DatabaseSync(seedStaticKeys(join(tmp, "oauth-registration-wait.db"), "statickey=keemin:wright"));
+  const server = createServer((req, res) => {
+    handleOauth(req, res, { odb, db: null, clone: "" }).catch((e) => { if (!res.headersSent) { res.writeHead(500); res.end(String(e?.message ?? e)); } });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const T0 = Date.UTC(2026, 11, 14, 4, 0, 0);
+  t.mock.timers.enable({ apis: ["Date"], now: T0 });
+  const at = (s) => t.mock.timers.setTime(T0 + s * 1000);
+  const reg = (ip) => fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": ip },
+    body: JSON.stringify({ client_name: "fixture-time browser", redirect_uris: [CB_A] }) });
+  const refusedWait = async (r, what) => {
+    assert.equal(r.status, 429, what);
+    assert.match((await r.json()).error_description, LIMIT_WORDS, what);
+    return Number(r.headers.get("retry-after"));
+  };
+  try {
+    // A: ten a minute apart, the eleventh at ten minutes. The refusal is itself counted, so a slot opens when the SECOND of the ten leaves the hour
+    const a = "198.51.100.71";
+    for (let i = 0; i < 10; i++) { at(i * 60); assert.equal((await reg(a)).status, 201, `A ${i + 1} of ten`); }
+    at(600);
+    const wait = await refusedWait(await reg(a), "A: the eleventh is refused");
+    assert.equal(wait, 60 + 3600 - 600, "the wait runs until the second registration leaves the rolling hour");
+    at(600 + wait - 1);
+    assert.equal((await reg(a)).status, 429, "A: a second early is still refused");
+    // that early attempt was counted too, so honouring the FIRST wait is no longer enough: the second refusal's own wait is the truth
+    at(600 + wait);
+    assert.equal((await reg(a)).status, 429, "A: the early click was counted, so the first wait no longer opens a slot");
+    // B: the plain case, honoured exactly
+    const b = "198.51.100.72";
+    for (let i = 0; i < 10; i++) { at(i * 60); assert.equal((await reg(b)).status, 201, `B ${i + 1} of ten`); }
+    at(600);
+    const waitB = await refusedWait(await reg(b), "B: the eleventh is refused");
+    at(600 + waitB);
+    assert.equal((await reg(b)).status, 201, "B: asked again after exactly Retry-After seconds, it is admitted");
+    // C: ten at once, then ten refused clicks over the next quarter-hour; when the ten registrations have left the hour, the clicks have not
+    const c = "198.51.100.73";
+    at(0);
+    for (let i = 0; i < 10; i++) assert.equal((await reg(c)).status, 201, `C ${i + 1} of ten`);
+    for (let k = 1; k <= 10; k++) { at(k * 100); await refusedWait(await reg(c), `C: click ${k} during the lockout is refused`); }
+    at(3601);
+    const rolled = await refusedWait(await reg(c), "C: an hour after the ten, the ten refused clicks still fill the hour");
+    assert.equal(rolled, 200 + 3600 - 3601, "the wait runs until the second click leaves the hour");
+    at(3601 + rolled);
+    assert.equal((await reg(c)).status, 201, "C: after that wait, admitted");
+  } finally {
+    t.mock.timers.reset();
+    server.closeAllConnections(); await new Promise((ok) => server.close(ok));
+    odb.close();
   }
 });

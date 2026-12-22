@@ -480,13 +480,15 @@ test("THE PAGE: counts.locked is the whole, the page is cut like the other lists
   assert.equal(a.locked.length, 20, "the page is the other lists' page (20)");
   assert.equal(a.shown.locked, 20);
   assert.equal(a.complete, false);
-  assert.equal(a.withheld.locked.length, 5, "the five it did not show are named, by id");
-  assert.deepEqual([...a.locked.map((r) => r.id), ...a.withheld.locked].sort(), rows.map((r) => r.slug).sort(), "shown and named are exactly the 25");
+  // POS-732 (Darko, POS-1524/a): what a page holds back is counted, no longer named by id; `next_offset` walks every shelf together
+  assert.equal(a.withheld, 5, "the five it did not show are counted");
+  assert.equal(a.next_offset, 20);
   assert.match(a.withheld_note, /5 of your marks/, "and the total in the note counts the locked shelf");
   // The offset is wired to this shelf as to the rest: the second page is the tail.
   const second = (await door(rows, { offset: 20 })).answer;
   assert.equal(second.locked.length, 5, "offset 20 shows the last five");
-  assert.equal(second.withheld.locked.length, 20, "and names the twenty before them");
+  assert.deepEqual([...a.locked.map((r) => r.id), ...second.locked.map((r) => r.id)].sort(), rows.map((r) => r.slug).sort(), "the two pages are exactly the 25");
+  assert.equal(second.withheld, 20, "and counts the twenty before them");
   assert.equal(second.counts.locked, 25);
 });
 

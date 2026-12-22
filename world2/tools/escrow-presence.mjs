@@ -146,7 +146,52 @@ export function escrowAbsentAmong(candidates, { tiers, escrowByMark, townSha } =
 }
 
 /**
- * The two operator lines a crossing prints about this gate.
+ * Which of the gate's refusals are a stake still landing, carried to the next
+ * window instead of refused (postmark#5406).
+ *
+ * THE RACE. The clearing pins `town_sha` in its first step (the stamp ingest),
+ * and takes the candle's lock only after that step has finished. The door keeps
+ * filing into the window until the lock, so a claim can join the docket after
+ * the pin. Its stake is written to the town's ledger a few seconds after the
+ * claim (world.mjs § the inline stake runs AFTER the mark stands), so that stake
+ * is in no pinned sha this clearing can read, and the gate above saw "nothing
+ * staked". Window 367 refused two claims that way on 2026-12-12: pinned at town
+ * de659dd3 (committed 17:58:16Z), stakes committed 18:00:24Z and 18:00:37Z,
+ * refused 18:00:50Z.
+ *
+ * THE RULE. A refused claim is carried, still pending, into the window this
+ * clearing opens when BOTH hold:
+ *   · it asked for stamps (`stake > 0`): a claim that staked nothing has nothing
+ *     in flight, and its refusal stands;
+ *   · it was filed after its window's `closes_at`: it reached the docket after
+ *     the window's own time, with its clearing due or already running
+ *     (candle-lock.mjs: "A door that arrives during a clearing waits, and
+ *     its window read ... sees the window the clearing opened").
+ * The next window judges it at its own pin, which is later than its filing, so a
+ * claim is carried at most once: a stake that never lands is refused there.
+ *
+ * PURE, and decided from the claim row and the window row alone, so the outcome
+ * stays reproducible from (claims, law_sha, town_sha).
+ *
+ * @param refused   `escrowAbsentAmong`'s `refused` rows.
+ * @param claimOf   id → the pending claim row (`stake`, `submitted_at`).
+ * @param closesAt  the window's own `closes_at`.
+ */
+export function carriedPastTheClose(refused = [], { claimOf, closesAt } = {}) {
+  const close = closesAt == null ? NaN : new Date(closesAt).getTime();
+  const out = { refused: [], carried: [] };
+  for (const r of refused) {
+    const c = claimOf?.(r.id) ?? null;
+    const filed = c?.submitted_at == null ? NaN : new Date(c.submitted_at).getTime();
+    if (Number(c?.stake ?? 0) > 0 && Number.isFinite(close) && filed > close)
+      out.carried.push({ ...r, submitted_at: new Date(filed).toISOString() });
+    else out.refused.push(r);
+  }
+  return out;
+}
+
+/**
+ * The operator lines a crossing prints about this gate.
  *
  * ── WHY THE COMPOSITION LIVES HERE AND NOT AT THE CALL SITE ─────────────────
  *
@@ -171,12 +216,15 @@ export function escrowAbsentAmong(candidates, { tiers, escrowByMark, townSha } =
  * STRINGS. A line nobody can assert on is a line that will say `[object Object]`
  * eventually.
  */
-export function escrowLines({ refused = [], unchecked = [] } = {}, townSha) {
+export function escrowLines({ refused = [], unchecked = [], carried = [] } = {}, townSha) {
   const at = `town ${String(townSha ?? "?").slice(0, 8)}`;
   const lines = [];
   if (refused.length)
     lines.push(`escrow: refused ${refused.length} commons claim(s) with nothing staked at ${at}: ` +
       refused.map((r) => r.slug).join(", "));
+  if (carried.length)
+    lines.push(`escrow: carried ${carried.length} staked commons claim(s) filed after the window's close, their stakes not in ${at}, ` +
+      `pending into the next window: ` + carried.map((r) => r.slug).join(", "));
   if (unchecked.length)
     lines.push(`escrow: ${unchecked.length} commons claim(s) LOCKED UNCHECKED — escrow_projection cannot answer at ${at} ` +
       `(migration 014 not applied, or this sha not ingested): ` +

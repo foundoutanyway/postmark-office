@@ -82,7 +82,7 @@ test("0 · ONE hydration writes the store, as the law pen, and no world.db", { s
   const r = hydrate(fx, { STUB_WORLD_EXIT: "0" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.calls.trim().split("\n").length, 1, "one world hydration, not two");
-  assert.match(r.calls, /--ref blessed --to-store as=law_ingester/, "the store write is asked for, and connects as the law pen");
+  assert.match(r.calls, /--ref blessed --to-store --seal world-graph\.seal\.json as=law_ingester/, "the store write is asked for, and connects as the law pen");
   assert.doesNotMatch(r.calls, /--db/, "world.db is retired; the tick must not ask for one");
   assert.equal(r.worldDb, false);
   assert.match(r.stdout, /\[office-keep\] the world graph snapshot written to the store/);
@@ -103,4 +103,27 @@ test("no credentials · no hydration is attempted, and the journal names the mis
   assert.equal(r.calls.includes("world-hydrate"), false, "a hydration ran with no credential to write what it built");
   assert.match(r.stderr, /WORLD STORE NOT WRITTEN \(non-fatal\) — the law pen's credential is unreadable/);
   assert.equal(r.worldDb, false);
+});
+
+// ── POS-1522: an unchanged world is left alone ──────────────────────────────
+// The tick hands the hydration a seal, so it can ask the store first and write
+// nothing when the snapshot it would write is already there (src/world-hydrate.mjs
+// § THE UNCHANGED WORLD IS LEFT ALONE; its own proof is
+// test/world-hydrate-skip-unchanged.test.mjs, on a real Postgres). What the
+// shell owes is the seal's place and the switch.
+test("POS-1522 · the tick hands the hydration its seal, beside the .gexf files, and no --force", { skip }, () => {
+  const fx = fixture();
+  const r = hydrate(fx, { STUB_WORLD_EXIT: "0" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.calls, / --to-store --seal world-graph\.seal\.json as=law_ingester/, "the seal is a path in the office's root, the unit's working directory, where the hydration writes the .gexf files it vouches for");
+  assert.doesNotMatch(r.calls, /--force/);
+  // exit 0 is the tick's `world ok` whether the hydration wrote or found the snapshot already there, and the line says so
+  assert.match(r.stdout, /written to the store, or already there unchanged/);
+});
+
+test("POS-1522 · WORLD_HYDRATE_FORCE=1 hydrates in full without asking; any other value does not", { skip }, () => {
+  const forced = hydrate(fixture(), { STUB_WORLD_EXIT: "0", WORLD_HYDRATE_FORCE: "1" });
+  assert.match(forced.calls, / --to-store --seal world-graph\.seal\.json --force as=law_ingester/);
+  const off = hydrate(fixture(), { STUB_WORLD_EXIT: "0", WORLD_HYDRATE_FORCE: "0" });
+  assert.doesNotMatch(off.calls, /--force/);
 });

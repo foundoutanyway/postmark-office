@@ -84,11 +84,13 @@
 // and answers stamps_paid null, rather than calling every stage unpaid.
 
 import { wholeNumber } from "./whole-number.mjs";
-import { pageRows } from "./page-rows.mjs";
+import { pageRows, keepOrder } from "./page-rows.mjs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.townPosts); // POS-1697: this module's pen borrows say whose they are
 import { postRowsOf, postOrder, TERMINAL_STATES, FIELDS, BODY } from "./household-posts.mjs";
 import { BALLOT_CLASS, BALLOT_STATES, STATE_CLOSED as BALLOT_CLOSED, choicesOf } from "./ballots.mjs";
 import { EVENT_CLASS, refuse } from "./events.mjs";
@@ -272,7 +274,7 @@ export { NO_CHAIN };
 
 /**
  * `town { read: "posts", args: { class, post?, limit?, offset? } }`: limit and offset page every class (POS-732; the bug class
- * keeps its own default of 50). `whole` answers the plain REST list in one piece when it names no page; `hold: false` lifts the
+ * kept its own default of 50 until 2026-12-10; it is 20 at the agent's doors now, and 50 on the plain REST list). `whole` answers the plain REST list in one piece when it names no page; `hold: false` lifts the
  * connector's cap from a page (an internal reader that wants every post).
  * @param {{ now?: number, env?: object, townClone?: string, whole?: boolean, hold?: boolean }} ctx
  */
@@ -391,8 +393,15 @@ export async function postsAtOffice(fields = {}, { now = Date.now(), env = proce
     return { ...head, post: hit };
   }
   if (cls === BUG_CLASS) {
-    const { posts: page, ...paging } = bugPageOf(posts, fields);
-    return { ...listHead, ...paging, catchers: bugCatchersOf(wholeClass, { unavailable: Boolean(history?.unavailable) }), posts: page };
+    const catchers = bugCatchersOf(wholeClass, { unavailable: Boolean(history?.unavailable) });
+    // the plain REST list keeps the bug class's own page (default 50, unheld), as the snapshot readers have always read it
+    if (whole) {
+      const { posts: page, ...paging } = bugPageOf(posts, fields);
+      return { ...listHead, ...paging, catchers, posts: page };
+    }
+    // POS-732 (Rivet's Settled, 2026-12-10): at the agent's doors the bug class pages as every class does, default 20, held under the cap
+    const page = pageRows(posts, fields, { noun: "bug", key: "posts", around: { ...listHead, catchers }, hold });
+    return keepOrder({ ...listHead, total: 0, shown: 0, limit: 0, offset: 0, complete: 0, next_offset: 0, more_note: 0, catchers: 0, posts: 0 }, page);
   }
   const tail = cls === IDEA_CLASS && pointer ? { think_tank: thinkTankPointer(await Promise.resolve().then(tank).catch(() => null)) } : {};
   // POS-732: every other class pages as the bug class does (limit default 20, offset), held under the connector's cap.

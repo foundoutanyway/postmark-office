@@ -525,7 +525,9 @@ test("THE PAGE (POS-720): stances and stakes are counts with their reads named; 
   assert.deepEqual([p.stakes.published, p.stakes.at_risk], [2, 1]);
   assert.match(p.stakes.read, /household \{ read: "stakes" \}/);
   assert.ok(p.stakes.read.endsWith(` ${FRAME_LIMIT}`), `the house page's at_risk count states its frame: ${p.stakes.read}`); // WLD-51
-  assert.deepEqual(Object.keys(p.stakes), ["serves", "scope", "published", "at_risk", "next_settlement", "read"], "no new field: the frame rides the existing `read` prose");
+  // POS-732 (Darko, 2026-12-10, POS-1524/a): `scope` left out, as it only repeated `ashore`; the shape line says it once
+  assert.deepEqual(Object.keys(p.stakes), ["serves", "published", "at_risk", "next_settlement", "read"], "no new field: the frame rides the existing `read` prose");
+  assert.ok(!["stances", "outcomes", "stakes"].some((b) => "scope" in p[b]) && /each over every member in `ashore`/.test(p.shape), "scope is said once, in the shape line");
   assert.ok(!("rows" in p.stakes));
   assert.deepEqual(calls.stances, [["r000", "r001", "r002"]], "asked once, for the whole house");
   assert.deepEqual(calls.stakesFor, [["r000", "r001", "r002"]]);

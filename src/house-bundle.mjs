@@ -59,6 +59,7 @@ import { houseCompanions } from "./house-companions.mjs"; // POS-1070: each decl
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bundle call, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states (pure; its readers load late)
+import { holdPage } from "./page-rows.mjs"; // POS-732: the house page, held under the cap
 
 /** The doorstep keys that are the same on every resident's page: carried once, at the top. */
 export const HOUSE_ONCE = Object.freeze(["clocks", "psa", "town", "bulletin", "town_pulse"]);
@@ -388,7 +389,7 @@ async function houseBundleOf({ household = null } = {}, ctx = {}) {
 // composed here at all: they ride every doorstep and the full answer.
 
 /** How many members a page carries when no limit is named, and the most it may. */
-export const HOUSE_PAGE = 10;
+export const HOUSE_PAGE = 20; // POS-732: the one default (Darko, 2026-11-16: "limit (default 20)"); was 10, with no ruling of its own
 export const HOUSE_PAGE_MAX = 50;
 
 /** Each member's whole read: the resident's doorstep, which is public. */
@@ -503,34 +504,36 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
     ({ handle, at, ...(moving ? { moving } : {}), last_active, last_active_crossing, ...rest }));
 
   const whole = `household { read: "house", args: { household: "${house.slug}", full: true } }`;
-  return {
+  const answer = {
     read: "house", household: house.slug,
     name: house.rec.name ?? null, // never `human` (POS-394): the house's display name only
     members_from: house.from,
     as_of: asOf, next_crossing: nextCrossingForDoorstep(nowMs),
     ashore,
     ...(notAshore.length ? { not_ashore: notAshore, not_ashore_note: "declared members of this house the office index holds no resident for — at the harbor, or not yet hydrated. They have no page to bundle." } : {}),
-    shape: `the house's members, one typed row each, paged; each row names its resident's whole read. The house's stances, outcomes and stakes are counts with their reads named. The whole house, every resident's segments and the town-wide blocks: ${whole}`,
+    // POS-732 (Darko, POS-1524/a: "a field that only repeats another part of the same answer is left out"): the three blocks' scope is
+    // every member ashore, which `ashore` already lists, so it is said here once and not carried on each block
+    shape: `the house's members, one typed row each, paged; each row names its resident's whole read. The house's stances, outcomes and stakes are counts with their reads named, each over every member in \`ashore\`. The whole house, every resident's segments and the town-wide blocks: ${whole}`,
     total: ashore.length, shown: rows.length, limit: bounds.limit, offset: bounds.offset, complete,
     ...(bounds.limit_note ? { limit_note: bounds.limit_note } : {}),
     ...(ashore.length && bounds.offset >= ashore.length ? { offset_note: `offset ${bounds.offset} is past the last member (${ashore.length} in all): offset 0 starts the house again` } : {}),
     ...(complete ? {} : { next_offset: next, more_note: `${ashore.length - next} further member${ashore.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
     stances: {
-      serves: "household.stances", scope: ashore,
+      serves: "household.stances",
       awaiting: stances.stances_awaiting ?? (stances.awaiting ?? []).length,
       set_downs_awaiting: (stances.set_downs_awaiting ?? []).length,
       ...(stances.unavailable ? { unavailable: stances.unavailable } : {}),
       read: 'household { read: "stances" } for your own house; handle: narrows to one resident',
     },
     outcomes: {
-      serves: "household.outcomes", scope: ashore,
+      serves: "household.outcomes",
       count: outcomes.count, since_crossing: outcomes.since_crossing, through_crossing: outcomes.through_crossing,
       ...(outcomes.unavailable ? { unavailable: outcomes.unavailable } : {}),
       ...(outcomes.note ? { note: outcomes.note } : {}),
       read: 'household { read: "outcomes" } for your own house; handle: narrows to one resident',
     },
     stakes: {
-      serves: "household.stakes", scope: ashore,
+      serves: "household.stakes",
       published: stakes.count ?? (stakes.rows ?? []).length,
       at_risk: stakes.at_risk ?? null, // the stakes read's own: null while escrow is unmeasured or the world unread
       // POS-1100: everything the house has stamps behind (marks, ideas, bounties, pots, votes), as the aggregate; the list is the read below
@@ -547,6 +550,8 @@ async function housePageOf({ household = null, limit = null, offset = null } = {
     ...(lastActiveUnavailable ? { last_active_unavailable: lastActiveUnavailable } : {}),
     members: rows,
   };
+  // POS-732: the page is held under the cap (members from its end), its walk-on sentence as it was
+  return holdPage(answer, "members", { moreNote: (left, n) => `${left} further member${left === 1 ? "" : "s"} — call again with offset: ${n}` });
 }
 
 // ── household { read: "needs-you" } ──────────────────────────────────────────

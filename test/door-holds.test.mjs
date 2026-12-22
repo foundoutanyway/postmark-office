@@ -157,20 +157,28 @@ const HAVE = !!ENGINE && existsSync(join(ENGINE, "tools", "portals.mjs"))
   && readFileSync(join(ENGINE, "tools", "portals.mjs"), "utf8").includes("export function requiresHolderOf");
 const SKIP = !HAVE && (CLONE ? `the newest blessing in the world clone at ${CLONE} predates WLD-5 B (no requiresHolderOf)` : NO_WORLD);
 
+// LAW (World tools/door-law.mjs § DOOR_LAW, WLD-253, ruled 2026-11-25): "into, lands_at and requires are door's alone, and door answers
+// makers: false for making and for amending: a door is the town's, or one of the 44 the town re-kinded". So the door that asks is a door,
+// the town's, that holds (as the World's own door-requires.test.mjs has it) and writes into and requires flat; the way out is the town's
+// door too; and the keep names no way in of its own. POS-1401: until the suite's World pin crossed WLD-253 (S214), the door that asks was
+// tw's holder thing carrying into and requires inside entry, the way out a sited mark, and the keep wrote into and lands_at in its entry;
+// that World refuses each by name (a thing has no way in).
+const TOWN = "the-town";
 const KEEP = "tw/the-keep";
 const GATE = "tw/inner-door";
 const ASKS = ["tw/token-a", "tw/token-b"];
 const marks = () => [
-  { id: KEEP, kind: "sited", by: "tw", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The keep.",
-    entry: { into: "tw/hall", lands_at: "tw/front-inside" } },
+  { id: KEEP, kind: "sited", by: "tw", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The keep." },
   { id: "tw/hall", kind: "sited", by: "tw", at: { x: 950, y: 1000 }, extent: { w: 100, h: 100 }, body: "The hall." },
   { id: "tw/inner-room", kind: "sited", by: "tw", at: { x: 1060, y: 1000 }, extent: { w: 20, h: 20 }, body: "The inner room." },
-  { id: "tw/front-inside", kind: "sited", by: "tw", at: { x: 905, y: 1000 }, extent: { w: 2, h: 2 }, body: "Out.", entry: { word: "neutral", into: "tw/yard" } },
+  { id: "tw/front-inside", kind: "door", by: TOWN, at: { x: 905, y: 1000 }, extent: { w: 2, h: 2 }, body: "Out.", entry: { word: "neutral" }, into: "tw/yard" },
   { id: "tw/yard", kind: "sited", by: "tw", at: { x: 700, y: 1000 }, extent: { w: 100, h: 100 }, body: "The yard." },
-  { id: GATE, kind: "thing", by: "tw", holder: true, capacity: 2, at: { x: 999, y: 1000 }, extent: { w: 2, h: 2 }, body: "A door.",
-    entry: { word: "neutral", into: "tw/inner-room", requires: { holds: ASKS, says: "Two marks hold the door. {held} of {asks} are in place." } } },
+  { id: GATE, kind: "door", by: TOWN, holder: true, capacity: 2, at: { x: 999, y: 1000 }, extent: { w: 2, h: 2 }, body: "A door.",
+    entry: { word: "neutral" }, into: "tw/inner-room", requires: { holds: ASKS, says: "Two marks hold the door. {held} of {asks} are in place." } },
   ...ASKS.map((id) => ({ id, kind: "thing", by: "the-town", body: "A token." })),
 ];
+/** the door that asks, as `fn` rewrites it; every other mark as it is */
+const withGate = (list, fn) => list.map((m) => (m.id === GATE ? fn(m) : m));
 const row = (who, mark) => `- 2026-10-21T12:00:00.000Z · ${who} · enters ${mark} · ferry 255.0000 · word neutral`;
 const inTheHall = (who) => [row(who, KEEP), row(who, "tw/hall")].join("\n") + "\n";
 
@@ -228,7 +236,8 @@ test("AN UNREADABLE RECORD IS A 503, never an open door", { skip: SKIP }, async 
 });
 
 test("NO DOOR ASKS: the record is never asked", { skip: SKIP }, async () => {
-  const plain = marks().map((m) => (m.id === GATE ? { ...m, entry: { word: "neutral", into: "tw/inner-room" } } : m));
+  const plain = withGate(marks(), ({ requires, ...door }) => door);
+  assert.ok(!("requires" in plain.find((m) => m.id === GATE)), "the plain door asks nothing");
   const o = await officeWith({ world: { marks: plain } });
   await enterViaOffice(CLONE, { mark: GATE }, KEY("ann"), o.deps);
   assert.deepEqual(o.asked, []);
@@ -306,9 +315,7 @@ const ASKS3 = [...ASKS, "tw/token-c"];
 const lockMarks = (printed = []) => {
   const by = new Map(printed);
   return [
-    ...marks().map((m) => m.id === GATE
-      ? { ...m, entry: { word: "neutral", into: "tw/inner-room", requires: { holds: ASKS3, in: LOCK, at: "settlement" } } }
-      : m),
+    ...withGate(marks(), (m) => ({ ...m, requires: { holds: ASKS3, in: LOCK, at: "settlement" } })),
     { id: "tw/token-c", kind: "thing", by: "the-town", body: "A token." },
     ...LOCK.map((id, i) => ({ id, kind: "thing", by: "tw", holder: true, capacity: 1, at: { x: 990 + i, y: 1000 }, extent: { w: 1, h: 1 }, body: "A holder." })),
   ].map((m) => by.has(m.id) ? { ...m, held_by: by.get(m.id) } : m);
@@ -345,8 +352,8 @@ test("TWO PUT IN: the door stays sealed, settlement after settlement", { skip: S
 });
 
 test("NOT SHOWN, AT THE ENTER DOOR: the door's line and the count, and no id of a mark or a holder anywhere in the answer", { skip: SKIP_G }, async () => {
-  const hidden = (printedPairs) => lockMarks(printedPairs).map((m) => (m.id === GATE
-    ? { ...m, entry: { ...m.entry, requires: { ...m.entry.requires, shown: false, says: "The doors hold fast. At the last settlement, {held} of {asks} were in place." } } } : m));
+  const hidden = (printedPairs) => withGate(lockMarks(printedPairs),
+    (m) => ({ ...m, requires: { ...m.requires, shown: false, says: "The doors hold fast. At the last settlement, {held} of {asks} were in place." } }));
   const o = await officeWith({ holdings: ALL_LIVE, world: { marks: hidden([[ASKS3[0], LOCK[0]], [ASKS3[1], LOCK[1]]]) } });
   await assert.rejects(enterViaOffice(CLONE, { mark: GATE }, KEY("ann"), o.deps), (e) => {
     assert.equal(e.code, 403);

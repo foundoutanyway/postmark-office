@@ -72,6 +72,67 @@ export function withoutHolds(label, text) {
   return out;
 }
 
+// ── THE PAGING ENVELOPE, OWNED BY POS-732 (2026-12-10) ─────────────────────────────────────────────────────────────────────
+// POS-732 gave the agent's doors one paging envelope (Rivet's Settled): the five fields on every page, the default page 20, and the
+// page held under the cap. The record was made before, so a twin of a conformed read differs from it in that envelope and in
+// nothing else. `unpaged` takes the envelope out of every object that carries one (an object with `complete`), on both sides, and
+// what is left (every row, every count of its own, every note) must still be the record's, byte for byte. A strip that finds no
+// envelope on either side is a strip on a read POS-732 did not touch, and fails by name.
+export const PAGING_ENVELOPE = Object.freeze(["total", "shown", "limit", "offset", "complete", "next_offset", "more_note", "more"]);
+export function unpaged(label, text) {
+  let found = false;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const paged = Object.hasOwn(v, "complete");
+    if (paged) found = true;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !(paged && PAGING_ENVELOPE.includes(k))).map(([k, x]) => [k, walk(x)]));
+  };
+  const out = JSON.stringify(walk(JSON.parse(text)));
+  return { out, found };
+}
+
+// A POT'S STAKERS, CAPPED WITH A COUNT (POS-732; Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"). The
+// board's escrow (queries.mjs § potBoardOf), and the fund read's pot rows, now carry `stakers_total` (and `stakers_shown`, and
+// `stakers_note` when cut) beside `stakers`, and the escrow's teach sentence says the list is the biggest 20. The record's pots have
+// fewer than 20 stakers, so the list itself is unchanged; this takes the count keys out of every object with a `stakers` list on the
+// LIVE side, and words the teach sentence back to the record's. Every other key and word stays to be compared. A strip that finds
+// no staker list is stale.
+export const ESCROW_TEACH_RECORDED = "(biggest first; the sum of the list IS `staked`, and a resident";
+export const ESCROW_TEACH_NOW = "(biggest first, the biggest 20, with `stakers_total` counting every one; `staked` is the sum of every staker, listed or not, and a resident";
+export function withoutStakerCount(label, text) {
+  let found = 0;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v === "string") return v.split(ESCROW_TEACH_NOW).join(ESCROW_TEACH_RECORDED);
+    if (!v || typeof v !== "object") return v;
+    const listed = Array.isArray(v.stakers);
+    if (listed) found++;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !(listed && ["stakers_total", "stakers_shown", "stakers_note"].includes(k))).map(([k, x]) => [k, walk(x)]));
+  };
+  return { out: JSON.stringify(walk(JSON.parse(text))), found };
+}
+
+// THE BULLETIN TEASER'S TWO NEW KEYS (POS-732, 2026-12-10). The teaser (queries.mjs § bulletinTeaserOf), and so the doorstep's
+// bulletin segment, which IS that read at limit 3, now carries `limit` always and `offset` always; the record carried no `limit`, and
+// `offset` only past the first page. This takes exactly those out of every teaser on the LIVE side (an object with `entries` and
+// `complete`): `limit`, and `offset` where it is 0. Every other key stays to be compared. A strip that finds no teaser is stale.
+export function withoutTeaserPager(label, text) {
+  let found = 0;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const teaser = Array.isArray(v.entries) && Object.hasOwn(v, "complete") && Object.hasOwn(v, "limit");
+    if (teaser) found++;
+    return Object.fromEntries(Object.entries(v)
+      .filter(([k, x]) => !(teaser && (k === "limit" || (k === "offset" && x === 0))))
+      .map(([k, x]) => [k, walk(x)]));
+  };
+  const out = JSON.stringify(walk(JSON.parse(text)));
+  if (!found) throw new Error(`${label}: the live answer carries no bulletin teaser with a limit, so this strip is stale`);
+  return out;
+}
+
 export function twinGolden(suite) {
   const recording = process.env.TWIN_GOLDEN_RECORD;
   const taken = {};
@@ -103,6 +164,12 @@ export function twinGolden(suite) {
     of,
     /** This answer is the twin's, as recorded. */
     equal(label, value, message = label) { assert.equal(steady(value), of(label), message); },
+    /** This answer is the twin's but for POS-732's paging envelope (unpaged, above), which the live side must carry. */
+    equalUnpaged(label, value, message = label) {
+      const live = unpaged(label, steady(value));
+      assert.ok(live.found, `${label}: the live answer carries no paging envelope, so this strip is stale`);
+      assert.equal(live.out, unpaged(label, of(label)).out, message);
+    },
     /** This door's answer is the twin's: the same status and the same bytes. */
     async equalResponse(label, response, message = label) {
       const body = await response.text();

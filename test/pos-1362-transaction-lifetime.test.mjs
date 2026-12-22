@@ -42,9 +42,10 @@ const act = (n, log, over = {}) => {
 /** A pen pool of one: its client records the transaction's statements in the same log the rows record their reads in. */
 function recordingPool(rows, log, { failSelect = false } = {}) {
   const client = {
-    async query(sql) {
+    async query(sql, params = []) {
       const head = String(sql).trim().split(/\s+/).slice(0, 3).join(" ");
-      log.push(head);
+      // The lease's caller name (POS-1697) is logged as the name it set, so the order below says WHO held the transaction.
+      log.push(/^SELECT set_config\('application_name', \$1, false\)$/.test(String(sql).trim()) ? `name ${params[0]}` : head);
       if (/^SELECT id, at, actor, action, payload FROM acts/i.test(String(sql).trim())) { if (failSelect) throw new Error("the store dropped the read"); return { rows }; }
       return { rows: [], rowCount: 0 };
     },
@@ -53,6 +54,9 @@ function recordingPool(rows, log, { failSelect = false } = {}) {
   return { connect: async () => client, query: client.query, end: async () => {} };
 }
 
+// The guard's lease names its caller before BEGIN and sets the pool's own name back after COMMIT/ROLLBACK, before the release (POS-1697).
+const NAMED = "name postmark-office:pen:guards", UNNAMED = "name postmark-office:pen";
+
 const between = (log, from, to) => log.slice(log.indexOf(from) + 1, log.indexOf(to));
 
 test("THE REAL CALLER OVER THE REAL TRANSACTION: the holding record is hydrated AFTER the pen's connection is back, not inside BEGIN..COMMIT", async () => {
@@ -60,7 +64,7 @@ test("THE REAL CALLER OVER THE REAL TRANSACTION: the holding record is hydrated 
   pen.__setPoolForTest(recordingPool([1, 2, 3].map((n) => act(n, log)), log));
   const rows = await guardedAttachments();
   const tx = log.filter((e) => e !== "hydrate");
-  assert.deepEqual(tx, ["BEGIN READ ONLY", "SELECT id, at,", "COMMIT", "release"], `one read-only transaction around the one SELECT, then the connection goes home: ${log.join(" | ")}`);
+  assert.deepEqual(tx, [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "COMMIT", UNNAMED, "release"], `one read-only transaction around the one SELECT, then the connection goes home: ${log.join(" | ")}`);
   assert.ok(log.includes("hydrate"), "the probe is live: the thread did read the rows");
   assert.deepEqual(between(log, "BEGIN READ ONLY", "COMMIT").filter((e) => e === "hydrate"), [],
     `no row was worked on while the transaction was open: ${log.join(" | ")}`);
@@ -84,7 +88,7 @@ test("`until` and the strict refusal are unchanged, and a refusal is still the g
   pen.__setPoolForTest(recordingPool([act(1, log), act(2, log, { thing: undefined })], log));
   await assert.rejects(guardedAttachments(), (e) => e.name === "GuardsUnreachableError" && e.code === 503 && e.which === "holder",
     "a holding act that matches no era refuses the read, as the strict port always did");
-  assert.deepEqual(log.filter((e) => e !== "hydrate"), ["BEGIN READ ONLY", "SELECT id, at,", "COMMIT", "release"], "and the connection was already home when it threw");
+  assert.deepEqual(log.filter((e) => e !== "hydrate"), [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "COMMIT", UNNAMED, "release"], "and the connection was already home when it threw");
   const log2 = [];
   pen.__setPoolForTest(recordingPool([act(1, log2), act(2, log2)], log2));
   assert.deepEqual((await guardedAttachments({ until: Date.UTC(2026, 10, 1, 0, 0, 1) })).map((r) => r.target), ["sable/thing-1"], "`until` still cuts the record");
@@ -94,7 +98,7 @@ test("a failed read still rolls back and releases the connection (nothing about 
   const log = [];
   pen.__setPoolForTest(recordingPool([], log, { failSelect: true }));
   await assert.rejects(guardedAttachments(), (e) => e.name === "GuardsUnreachableError" && /holder/.test(e.which));
-  assert.deepEqual(log, ["BEGIN READ ONLY", "SELECT id, at,", "ROLLBACK", "release"]);
+  assert.deepEqual(log, [NAMED, "BEGIN READ ONLY", "SELECT id, at,", "ROLLBACK", UNNAMED, "release"]);
 });
 
 test("the whole record is still read in ONE statement (the lease did not become several), via pgAttachmentRows then attachmentsFromRows", () => {

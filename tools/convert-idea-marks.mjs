@@ -39,6 +39,7 @@ import { readIdeaMarks, planConversion, manifestSha, SOURCE_NOTE } from "../src/
 import { ledgerEntriesOf, carryApply, CONVERSION_VIA } from "../src/post-stake-engine.mjs";
 import { IDEA_CLASS } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,7 +89,7 @@ export async function townFacts(town) {
 /** The idea posts the store already holds: `{ posts: Map(origin.mark → id), held: Set(every idea post id) }`, or null when no store is configured (said in the printout). */
 export async function storePosts({ env = process.env } = {}) {
   if (!env.WORLD2_PG_URL && !env.PGHOST && !env.PGDATABASE) return null;
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.convertIdeaMarks);
   return officeRead(async (client) => {
     const { rows } = await client.query("SELECT id, fields->'origin'->>'mark' AS origin FROM posts WHERE class = $1 ORDER BY id", [IDEA_CLASS]);
     const { rows: all } = await client.query("SELECT id FROM posts");

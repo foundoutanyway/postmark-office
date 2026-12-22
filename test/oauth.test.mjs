@@ -125,7 +125,7 @@ const REDIRECT = "https://mock-client.example/callback";
 const s256 = (v) => createHash("sha256").update(v).digest("base64url");
 
 // REGISTERED ONCE, SHARED. The office rate-limits /oauth/register to ten per
-// IP per hour (oauth.mjs § regLimited, in-memory), and this file spent seven of
+// IP per hour (oauth.mjs § regWait, in-memory), and this file spent seven of
 // them registering a fresh client per test before the manual-finish tests
 // (#2764, below) needed three more and hit the eleventh: a 429 that reads
 // exactly like a defect in the door. A client is a redirect set, not a session;

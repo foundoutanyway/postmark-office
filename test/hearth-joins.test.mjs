@@ -97,8 +97,16 @@ async function town({ window = WINDOW, status = "staking", entries = [], onBallo
   // the fixture's town opens the Hearth quest (the live town did at its ship); every other word of its engine is the pinned town's own
   const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
   const closed = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: null, until: null })";
-  assert.equal(mint.split(closed).length, 2, "the pinned town names the hearth-entry quest once, closed");
-  writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  // POS-1401: until the pin moved to World S214's town (3cce44ba) the pinned town named the quest once, closed (from: null), and this fixture opened it
+  // from 2026-11-01. That town has opened it itself (from 2026-11-15, postmark's own mint), so the fixture keeps the town's own row: a town that
+  // still names it closed is patched as before, and one that names it open must name it once, open, or the fixture says so.
+  const open = "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-15', until: null })";
+  if (mint.includes(closed)) {
+    assert.equal(mint.split(closed).length, 2, "an older pinned town names the hearth-entry quest once, closed");
+    writeFileSync(join(dir, "tools", "stamp-mint.mjs"), mint.replace(closed, () => "'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-01', until: null })"));
+  } else {
+    assert.equal(mint.split(open).length, 2, "the pinned town names the hearth-entry quest once, open from 2026-11-15");
+  }
   writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), PUB);
   writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify(pins));
   writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ households: roll }));

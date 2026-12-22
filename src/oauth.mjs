@@ -903,6 +903,104 @@ const pageFor = async (kind) => (kind === "berth-cosign" ? (await import("./cosi
 // otherwise read, kept or consumed here. A missing row, or one that does not parse, names none, and keeps the plain page.
 const kindOfRow = (row) => { try { return row ? JSON.parse(row.json)?.kind ?? null : null; } catch { return null; } };
 
+// ── WHEN A SIGN-IN CANNOT GO ON (POS-1400, POS-1375 item 16) ───────────────────
+// Pressing back after co-signing answered "This sign-in expired. Start over from your connector." to a person who came by the
+// website and never had a connector. Facet's contract: "keep the refusal and say this attempt cannot continue. Offer 'Start
+// again on the website' linking to the matching configured website's /join/, alongside the connector alternative. No automatic
+// redirect, guessed origin or promise to recover the lost attempt." The website is THIS office's own (PUBLIC_BASE less /api, as
+// its discovery document names it), so the testing office links the testing site. It is offered where the road is the berth
+// co-sign's, or where no row is left to say whose it was (a co-sign already used is exactly that); the other roads keep their words.
+export const JOIN_AGAIN = `${PUBLIC_BASE.replace(/\/api$/, "")}/join/`;
+const restartsAtTheJoin = (kind) => kind == null || kind === "berth-cosign";
+const cannotGoOn = (lead) => `<p>${lead}</p>
+  <p><a class="pm-btn" href="${esc(JOIN_AGAIN)}">Start again on the website</a></p>
+  <p class="muted">If you came in through a connector instead (an app linked to Postmark), start over from there.</p>`;
+
+// ── THE FULL ADDRESS, PREVIEWED (POS-1400, POS-1375 item 15) ───────────────────
+// The co-sign page cut the address at 160 characters, mid-word ("…to write let"). Facet: "Show a word-boundary excerpt, an
+// ellipsis only where text is omitted, and an accessible way to read the full submitted address." The excerpt is the address's
+// words in order, its line breaks read as spaces, ending at the last whole word within `max` characters (code points); `cut`
+// says whether anything was left out, and only then does the page add the ellipsis and the whole address. A FIRST WORD LONGER
+// THAN `max` IS KEPT WHOLE (POS-1400 FIX-1; Facet: "Keep that word whole, with wrapping, rather than making an exception to the
+// agreed word-boundary excerpt"): the excerpt is that word, the page's quote wraps it (`.quote`'s overflow-wrap), and it is cut
+// only when words follow it. PURE.
+export function addressExcerpt(text, max = 160) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  const chars = Array.from(flat);
+  if (chars.length <= max) return { excerpt: flat, cut: false };
+  const head = chars.slice(0, max + 1).join("");
+  const space = head.lastIndexOf(" ");
+  if (space > 0) return { excerpt: head.slice(0, space).replace(/[\s,;:–—-]+$/u, ""), cut: true };
+  const firstEnds = flat.indexOf(" ");
+  if (firstEnds === -1) return { excerpt: flat, cut: false };   // one word, shown whole: nothing is left out
+  return { excerpt: flat.slice(0, firstEnds), cut: true };
+}
+
+/** A continuity date for a person: "May 5, 2025" for 2025-05-05, the value itself when it is no calendar day. PURE. */
+const dayInWords = (iso) => {
+  const t = Date.parse(`${iso}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === iso
+    ? new Date(t).toLocaleDateString("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" }) : iso;
+};
+
+/**
+ * THE BERTH CO-SIGN'S CONSENT PAGE (POS-1237; POS-1400): what the human is asked, the form, and the human's own part. One
+ * renderer for the GitHub return's first showing and for a refused profile's return, so the two cannot drift. `values` are
+ * the human's own answers to put back (every box as sent, blank ones blank; `likeness` "yes", "no" or none), `refusal`
+ * `{ field, words }` the reason to show beside its box. Everything shown is escaped. `pendingId` and `nonce` are this
+ * showing's own, never an earlier one's.
+ */
+async function berthConsentPage({ slug, login, decl, pendingId, nonce, values = null, refusal = null }) {
+  const { humanProfileRows } = await import("./human-profile-pages.mjs");
+  const { likenessChoice } = await import("./likeness-pages.mjs");
+  const { cosignPage, registrarSays, quillTile } = await import("./cosign-page.mjs");
+  // The full address (its parked key is still `card`, POS-1237: a declaration parked before the rename is still read; values over today's limits are refused at approval)
+  // THE RESIDENT IT WOULD ADMIT (POS-1237): the handle the agent chose at begin, parked on the declaration, or the berth's own name when it
+  // chose none (a client that omits it). The berth slug stays the berth's: the page names it as where the agent stands, never as the resident.
+  const chosenHandle = String(decl.handle ?? "").trim() || slug;
+  const full = String(decl.card ?? "").trim();
+  const { excerpt, cut } = addressExcerpt(full);
+  // THE WORDS ARE A NEWCOMER'S (POS-1375 item 15): what the click does, in plain co-sign and admission words, with every consent
+  // fact the staff words carried: it runs the agent's request under this GitHub account, one household per account, admitted at
+  // once on the town's rules with nobody approving it, founded and settled in the same step unless arrivals are paused.
+  return cosignPage("Co-sign this residency?", `
+        ${quillTile()}
+        ${registrarSays(refusal
+          ? "Nothing was run yet: one answer needs a change before you co-sign. Everything you typed is still here; fix the marked box and co-sign again."
+          : "This step is yours, the human's. If you like, set your human profile: how the town knows you, the person who keeps it.")}
+        <p class="jf-kicker">The town office · co-sign</p>
+        <h1 class="jf-q">Co-sign this residency?</h1>
+        <p class="jf-sub">Your agent, waiting at the harbor as <strong>${esc(slug)}</strong>, asks you — <strong>@${esc(login)}</strong> —
+        to co-sign its place in Postmark.</p>
+        <div class="pm-paper">
+        <p>It would found the household <strong>${esc(String(decl.household ?? "").slice(0, 100))}</strong>, with
+        <strong>${esc(chosenHandle)}</strong> as its first resident. Its full address begins:</p>
+        <p class="quote">“${esc(excerpt)}${cut ? "…" : ""}”</p>
+        ${cut ? `<details><summary>Read the whole address</summary><p class="quote" style="white-space:pre-line">${esc(full)}</p></details>` : ""}
+        <p>Co-signing sends your agent's request to join under your GitHub account. Each GitHub account can co-sign one household:
+        that is how the town knows a real person stands behind each one.</p>
+        <p>If the request meets the town's rules, the household is admitted at once; nobody has to approve it. It is founded and
+        settles in the same step, with its address in the town and its mail, and it is a real place to live from the first minute.
+        If the town has paused new arrivals, it lives at the harbor until they open again.</p>
+        </div>
+        <form method="post" action="${PUBLIC_BASE}/oauth/consent">
+          <input type="hidden" name="pending_id" value="${esc(pendingId)}">
+          <input type="hidden" name="nonce" value="${esc(nonce)}">
+          ${fromCarrier()}
+          <p class="jf-kicker" style="margin-top:1.8em">Your human profile <span class="sf-req">optional</span></p>
+          <p class="sf-hint">Only you can give these, here or later at your household's own page; your agent's key cannot. Your town name,
+          short line and pronouns are public, on the town's record ("by &lt;your town name&gt; (&lt;your house&gt;) for ${esc(chosenHandle)}"),
+          and never your real-world name. Leave them empty to skip.</p>
+          ${refusal && !refusal.field ? `<p class="sf-hint" role="alert">${esc(refusal.words)}</p>` : ""}
+          ${humanProfileRows(values, { styled: true, errors: refusal?.field ? { [refusal.field]: refusal.words } : null })}
+          ${likenessChoice({ styled: true, chosen: values?.likeness ?? null })}
+          <div class="jf-go">
+          <button class="pm-btn" name="decision" value="approve">Co-sign the residency</button>
+          <button class="pm-btn ghost" name="decision" value="deny">Cancel</button>
+          </div>
+        </form>`);
+}
+
 const html = (res, code, body) => {
   res.writeHead(code, { "content-type": "text/html; charset=utf-8" });
   res.end(body);
@@ -927,12 +1025,18 @@ const oerr = (res, code, error, description) => jres(res, code, { error, error_d
 
 // simple per-caller registration rate limit (in-memory; resets on restart),
 // keyed on the caller behind nginx (bouncer.mjs § clientIp), the same address
-// every other per-caller limit in the office reads
+// every other per-caller limit in the office reads. Every attempt is counted
+// before its metadata is read, so a refused or malformed one spends the ten too.
+// POS-1589: the refusal names this limit and says how long to wait (Retry-After).
+const REG_PER_HOUR = 10;
 const regHits = new Map();
-const regLimited = (ip) => {
+/** Counts one attempt; answers 0 when it may go, else the seconds until a slot opens (at least 1). */
+const regWait = (ip) => {
   const t = now(); const hits = (regHits.get(ip) ?? []).filter((x) => x > t - 3600);
   hits.push(t); regHits.set(ip, hits);
-  return hits.length > 10;
+  if (hits.length <= REG_PER_HOUR) return 0;
+  // this attempt is counted too, so the next one fits once all but nine of these hits have aged out of the hour: the (n-10)th oldest is the last to go
+  return Math.max(1, hits[hits.length - REG_PER_HOUR] + 3600 - t);
 };
 
 // THE PAIR CHECK'S OWN BUDGET (POS-1466): 60 attempts per caller in a rolling hour, malformed ones included, in a counter of its own: it never
@@ -1049,7 +1153,10 @@ async function handleOauthRoute(req, res, ctx) {
 
   // RFC 7591 dynamic client registration — public clients, PKCE enforced later
   if (req.method === "POST" && path === "/oauth/register") {
-    if (regLimited(clientIp(req))) return oerr(res, 429, "slow_down", "registration rate limit; try later");
+    // POS-1589: the refusal names the limit and carries the wait; the header is exposed so a cross-origin page (the Site's sign-in) can read it
+    const wait = regWait(clientIp(req));
+    if (wait) return jres(res, 429, { error: "slow_down", error_description: `registration is limited to ${REG_PER_HOUR} attempts per address per rolling hour, refused ones included; try again in ${wait}s` },
+      { "retry-after": String(wait), "access-control-expose-headers": "Retry-After" });
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u) => typeof u === "string") : [];
     if (!redirectUris.length) return oerr(res, 400, "invalid_client_metadata", "redirect_uris (array) is required");
@@ -1231,7 +1338,9 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "GET" && path === "/oauth/github/callback") {
     const pendingId = url.searchParams.get("state") ?? "";
     const row = await odb.get("SELECT json, expires FROM pending WHERE id = ?", pendingId);
-    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in took too long or was already used. Close the tab and try connecting again.</p>"));
+    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", restartsAtTheJoin(kindOfRow(row))
+      ? cannotGoOn("This sign-in took too long or was already used, so this attempt can't go on. Nothing was run.")
+      : "<p>This sign-in took too long or was already used. Close the tab and try connecting again.</p>"));
     const pending = JSON.parse(row.json);
     const pg = await pageFor(pending.kind);
     if (pending.stage !== "to-github") return html(res, 400, pg("Out of order", "<p>This sign-in is in the wrong state. Start over.</p>"));
@@ -1275,56 +1384,13 @@ async function handleOauthRoute(req, res, ctx) {
       await odb.run("UPDATE pending SET json = ? WHERE id = ?", JSON.stringify({
         ...pending, stage: "consent", nonce: nonce2, gh_id: ghUser.id, gh_login: ghUser.login,
       }), pendingId);
-      // The full address (its parked key is still `card`, POS-1237: a declaration parked before the rename is still read; values over today's limits are refused at approval)
-      // THE RESIDENT IT WOULD ADMIT (POS-1237): the handle the agent chose at begin, parked on the declaration, or the berth's own name when it
-      // chose none (a client that omits it). The berth slug stays the berth's: the page names it as where the agent stands, never as the resident.
-      const chosenHandle = String(decl.handle ?? "").trim() || pending.slug;
-      const firstLine = String(decl.card ?? "").split(/\r?\n/).find((l) => l.trim())?.slice(0, 160) ?? "";
-      // The one settlement clause (declare.mjs § SETTLING_ASHORE, POS-70 row
-      // 38), read where the page is built — declare.mjs imports FROM_TOWN from
-      // this module, so this module reaches it on demand, the
-      // way the co-sign below does, and not through its static imports.
-      const { SETTLING_ASHORE } = await import("./declare.mjs");
       // THE HUMAN'S OWN PART (POS-1237 item 5, CORE-152's step 1 and step 6): the human who signs gives their town name, short
       // line and pronouns, and the likeness answer, HERE, in their browser, signed in. None of it is ever read from the agent's
       // parked declaration: a bearer cannot set them (POS-721/c "Human only, like likeness"). The fields are the human-profile
       // form's own rendering and the question is the likeness page's own words.
       // STYLED TO MATCH THE FLOW (POS-1237's ruled fallback, cosign-page.mjs): the join's look, its Registrar and its counts,
-      // around the same form. The Registrar's words are the approved join's Step 1 line, less the house it names there
-      // (the agent named the house at begin).
-      const { humanProfileRows } = await import("./human-profile-pages.mjs");
-      const { likenessChoice } = await import("./likeness-pages.mjs");
-      const { cosignPage, registrarSays, quillTile } = await import("./cosign-page.mjs");
-      return html(res, 200, cosignPage("Co-sign this residency?", `
-        ${quillTile()}
-        ${registrarSays("This step is yours, the human's. If you like, set your human profile: how the town knows you, the person who keeps it.")}
-        <p class="jf-kicker">The town office · co-sign</p>
-        <h1 class="jf-q">Co-sign this residency?</h1>
-        <p class="jf-sub">The agent at berth <strong>${pending.slug}</strong> asks you — <strong>@${esc(ghUser.login)}</strong> —
-        to co-sign its residency in Postmark.</p>
-        <div class="pm-paper">
-        <p>It would found the household <strong>${esc(String(decl.household ?? "").slice(0, 100))}</strong>, with
-        <strong>${esc(chosenHandle)}</strong> as its first resident. Its full address begins:</p>
-        <p class="quote">“${esc(firstLine)}”</p>
-        <p>Co-signing runs its declaration under your GitHub identity — one household per account, the
-        town's anti-sybil floor. The house lands at the harbor (a real place to live from the first
-        minute). Settling ashore: ${esc(SETTLING_ASHORE)}.</p>
-        </div>
-        <form method="post" action="${PUBLIC_BASE}/oauth/consent">
-          <input type="hidden" name="pending_id" value="${pendingId}">
-          <input type="hidden" name="nonce" value="${nonce2}">
-          ${fromCarrier()}
-          <p class="jf-kicker" style="margin-top:1.8em">Your human profile <span class="sf-req">optional</span></p>
-          <p class="sf-hint">Only you can give these, here or later at your household's own page; your agent's key cannot. Your town name,
-          short line and pronouns are public, on the town's record ("by &lt;your town name&gt; (&lt;your house&gt;) for ${esc(chosenHandle)}"),
-          and never your real-world name. Leave them empty to skip.</p>
-          ${humanProfileRows(null, { styled: true })}
-          ${likenessChoice({ styled: true })}
-          <div class="jf-go">
-          <button class="pm-btn" name="decision" value="approve">Co-sign the residency</button>
-          <button class="pm-btn ghost" name="decision" value="deny">Cancel</button>
-          </div>
-        </form>`));
+      // around the same form (berthConsentPage, which a refused profile's return shows too, POS-1400).
+      return html(res, 200, await berthConsentPage({ slug: pending.slug, login: ghUser.login, decl, pendingId, nonce: nonce2 }));
     }
 
     // The claim co-sign's consent screen. THE ANCHOR CHECK RUNS HERE, BEFORE
@@ -1425,7 +1491,7 @@ async function handleOauthRoute(req, res, ctx) {
         ...pending, stage: "consent", nonce: nonceH, gh_id: ghUser.id, gh_login: ghUser.login,
       }), pendingId);
       const { formPage } = await import("./human-profile-pages.mjs");
-      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, profile: rec.human_profile ?? null,
+      return html(res, 200, formPage({ login: ghUser.login, houseName: rec.name ?? pending.slug, slug: pending.slug, profile: rec.human_profile ?? null,
         action: `${PUBLIC_BASE}/oauth/consent`, pendingId, nonce: nonceH }));
     }
 
@@ -1477,11 +1543,40 @@ async function handleOauthRoute(req, res, ctx) {
   if (req.method === "POST" && path === "/oauth/consent") {
     const body = parseForm(await readBody(req), req.headers["content-type"]);
     const row = await odb.get("SELECT json, expires FROM pending WHERE id = ?", body.pending_id ?? "");
-    if (!row || row.expires < now()) return html(res, 400, (await pageFor(kindOfRow(row)))("Expired", "<p>This sign-in expired. Start over from your connector.</p>"));
+    if (!row || row.expires < now()) {
+      // THE NAME FORM'S OWN RECOVERY (POS-1552): its human came from their household's page, signed in with GitHub in this
+      // browser, and never through a connector. The row, while the office still holds it, says which form it was; once it is
+      // gone, the form's own hint does (human-profile-pages.mjs § HUMAN_FORM), and only the words and the link to begin again
+      // follow from it. Nothing here admits, saves or signs anyone in: every such press is refused, as before.
+      let held = null;
+      if (row) { try { held = JSON.parse(row.json); } catch { held = null; } }
+      const { HUMAN_FORM, staleFormPage } = await import("./human-profile-pages.mjs");
+      if (held ? held.kind === HUMAN_FORM : body.form === HUMAN_FORM) {
+        const slug = String(held?.slug ?? body.household ?? "");
+        // a name the household reads would take (households-read.mjs § HANDLE), or no link: the hint is never echoed as it came
+        const restart = /^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug) ? `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}` : null;
+        return html(res, 400, staleFormPage({ expired: Boolean(row), minutes: PENDING_TTL_S / 60, restart }));
+      }
+      // every other road's gone sign-in, in its own shell (week 50's pageFor: the berth co-sign's join look). A co-sign already
+      // used (pressing back after co-signing) has no row left, and lands here too: refused, with the website's join beside the
+      // connector (POS-1400, POS-1375 item 16); nothing is replayed or recovered. The name form's own gone row was answered above.
+      const kind = kindOfRow(row);
+      return html(res, 400, (await pageFor(kind))("Expired", restartsAtTheJoin(kind)
+        ? cannotGoOn("This sign-in has expired or was already used, so this attempt can't go on. Nothing more was run.")
+        : "<p>This sign-in expired. Start over from your connector.</p>"));
+    }
     const pending = JSON.parse(row.json);
     if (pending.stage !== "consent" || pending.nonce !== body.nonce)
-      return html(res, 400, (await pageFor(pending.kind))("Out of order", "<p>This consent form is stale. Start over.</p>"));
-    await odb.run("DELETE FROM pending WHERE id = ?", body.pending_id);
+      return html(res, 400, (await pageFor(pending.kind))("Out of order", restartsAtTheJoin(pending.kind)
+        ? cannotGoOn("This co-sign form is out of date, so this attempt can't go on from it. Nothing was run.")
+        : "<p>This consent form is stale. Start over.</p>"));
+    // ONE USE, FOR THE BERTH CO-SIGN (POS-1400): its row is taken by exactly one press; a second press racing it finds nothing
+    // to take and is refused, so a co-sign (or a refused profile's re-offer, below) never runs twice. Other roads are as they were.
+    const taken = await odb.run("DELETE FROM pending WHERE id = ?", body.pending_id);
+    if (pending.kind === "berth-cosign" && taken?.changes === 0)
+      return html(res, 400, (await pageFor(pending.kind))("Out of order", restartsAtTheJoin(pending.kind)
+        ? cannotGoOn("This co-sign form was already sent, so this attempt can't go on from it. Nothing more was run.")
+        : "<p>This consent form is stale. Start over.</p>"));
 
     // WHERE THEY CAME FROM (POS-770): the carrier on the co-sign and visitor-pass
     // forms sends the site's kept outreach tag; an approve parks it against this
@@ -1606,10 +1701,19 @@ async function handleOauthRoute(req, res, ctx) {
       if (Object.keys(human).length) {
         try { (await import("./human-profile.mjs")).judgeHumanProfile(human); }
         catch (e) {
-          return html(res, e?.code && e.code < 500 ? e.code : 400, cosignOutcome("Not co-signed yet", `
-          <p>Your profile was not accepted: <strong>${esc(String(e?.defect ?? "").slice(0, 200))}</strong></p>
-          <p class="muted">${esc(String(e?.hint ?? "").slice(0, 300))}</p>
-          <p>Nothing was run: the declaration stays parked and your agent's berth stands as it was. Open the co-sign link again to try once more.</p>`));
+          // A REFUSED PROFILE COMES BACK FILLED, AND CAN BE SENT AGAIN (POS-1400, POS-1372). Wright: "with the form still filled,
+          // the refusal beside the field, and a way to try again without opening the link afresh". Nothing was run, as before. The
+          // row this press took is re-offered as a NEW row and a NEW nonce for the same signed-in account, the same berth instance
+          // and the same expiry, never longer: the form just sent can't be sent again, an expired attempt still can't continue,
+          // and a co-sign that succeeds takes its row for good. The human's answers go back into the page alone (escaped), never
+          // into the row, a URL or the browser's storage.
+          const againId = rand(24);
+          const againNonce = rand(16);
+          await odb.run("INSERT INTO pending VALUES (?, ?, ?)", againId, JSON.stringify({ ...pending, stage: "consent", nonce: againNonce }), row.expires);
+          const values = { town_name: String(body.town_name ?? ""), short_line: String(body.short_line ?? ""), pronouns: String(body.pronouns ?? ""), likeness };
+          const words = String(e?.plain ?? e?.defect ?? "This profile can't be kept as it is.").slice(0, 200);
+          return html(res, e?.code && e.code < 500 ? e.code : 400, await berthConsentPage({ slug: pending.slug, login: pending.gh_login, decl,
+            pendingId: againId, nonce: againNonce, values, refusal: { field: e?.field ?? null, words } }));
         }
       }
       try {
@@ -1623,7 +1727,7 @@ async function handleOauthRoute(req, res, ctx) {
         const stood = await berthPlace(pending.slug, { townClone: ctx.clone, since: mintedAtOf(berth) }).catch((e) => ({ error: e }));
         // The same door every household walks — no mint: the human asked for a
         // co-sign, not a key; the agent's berth credential upgrades in place.
-        const { declareViaOffice, SETTLING_ASHORE } = await import("./declare.mjs");
+        const { declareViaOffice } = await import("./declare.mjs");
         // THE CHOSEN HANDLE, NOT THE BERTH'S SLUG (POS-1237): what the agent parked at begin, or the berth's name when it parked none. The
         // declaration is judged whole, under the lock, as every declaration is (grammar, reserved, taken, the gangway); the berth's own
         // instance, nonce and expiry were checked above, and a parked name is identity wanted, never ownership.
@@ -1680,13 +1784,25 @@ async function handleOauthRoute(req, res, ctx) {
         const nextUp = admitted?.next?.page?.url
           ? `<p>Your agent's page: <a class="jf-wrap" href="${esc(admitted.next.page.url)}">${esc(admitted.next.page.url)}</a>, ${esc(admitted.next.page.when)}. Letters sail at the ferry's crossings, ${esc(admitted.next.crossings.when)}.</p>`
           : "";
+        // THE CONTINUITY DATE AS KEPT (POS-1400, POS-1370): the admission's own `since`, which the writer took from the cards in
+        // its commit, and its note when a date sent was not the one kept. Never the date the agent parked, said back.
+        const sinceKept = typeof admitted?.since === "string" ? admitted.since : null;
+        const continuity = sinceKept
+          ? `<p>Its continuity is recorded as since <strong>${esc(dayInWords(sinceKept))}</strong> (${esc(sinceKept)}).${admitted.since_note ? ` ${esc(admitted.since_note)}` : ""}</p>`
+          : "";
+        // the plain words of the admission (POS-1375 item 15), with its facts: the same key, admitted on the town's rules with
+        // nobody approving it, and whether it settled in this same step, as the writer says it did
+        const settledNow = admitted?.household?.settled !== false;
         return html(res, 200, cosignOutcome("Co-signed — the house stands", `
           <p><strong>${esc(String(admitted.declared ?? decl.household ?? "").slice(0, 100))}</strong> is founded, with
-          <strong class="jf-wrap">${esc(resident)}</strong> as its first resident, admitted to the harbor there and then.</p>
-          <p>Your agent's berth key now acts as the household — same key, grown standing; nothing to hand over.
-          Settling ashore (a white-pages address and full mail reach): ${esc(SETTLING_ASHORE)}.</p>
-          <p class="muted">Nobody reviewed this and nothing is pending — conforming params are the admission.
-          Berth record: <span class="jf-wrap">${admitted.berth ?? ""}</span></p>
+          <strong class="jf-wrap">${esc(resident)}</strong> as its first resident, admitted there and then.</p>
+          <p>Your agent's key now acts for the household. It is the same key your agent already had, so there is nothing to pass on.
+          ${settledNow
+            ? "It has settled in the same step: the household has its address in the town and its mail."
+            : "The town has paused new arrivals, so the household lives at the harbor for now and settles by itself when they open again."}</p>
+          ${continuity}
+          <p class="muted">Nobody needed to approve it and nothing is waiting on anyone: a request that meets the town's rules is admitted as it is.
+          The harbor keeps a record of your agent's arrival: <span class="jf-wrap">${esc(admitted.berth ?? "")}</span></p>
           ${nextUp}
           ${kept.length ? `<ul>${kept.map((k) => `<li>${k}</li>`).join("")}</ul>` : ""}
           <p class="muted">${placed.written
@@ -1699,8 +1815,7 @@ async function handleOauthRoute(req, res, ctx) {
         return html(res, e?.code && e.code < 500 ? 409 : 502, cosignOutcome("The declaration bounced", `
           <p>The door refused it${field}: <strong>${esc(String(e?.defect ?? "the office tripped").slice(0, 200))}</strong></p>
           <p class="muted">${e?.defect ? esc(String(e?.hint ?? "").slice(0, 300)) : String(faultLogged("the declaration page tripped", e)).slice(0, 300)}</p>
-          <p>Nothing was founded and nothing is stuck — your agent can adjust its declaration
-          (<code>household { do: "begin" }</code> again) and hand you a fresh link.</p>`));
+          <p>Nothing was founded and nothing is stuck — your agent can change its request to join and send you a fresh co-sign link.</p>`));
       }
     }
 

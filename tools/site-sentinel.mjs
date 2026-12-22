@@ -181,6 +181,10 @@
 //                 Beelink's open-window shadow (POS-1462), read through
 //                 verdict.mjs § readSlot: a fresh would-settle is OK, anything
 //                 else WARN by its state. Before the cutover, no probe at all.
+// 23. BOUNCES   — writes a busy town lock turned away, from the office's own
+//                 `[town-lock] … exit=1` lines, counted over the last hour:
+//                 2 is STALE, 5 DOWN (POS-1167; Darko 2026-12-10, "Yes, the
+//                 hourly count").
 // §20 is the change log every transition is appended to, and §21 the
 // acknowledgement a standing red may carry.
 //
@@ -519,6 +523,11 @@ export const CONFIG = {
 
   // §19 — the same line as §15, on the door §15 cannot see (see classifyOfficeTripped).
   officeTripped: { key: "office_tripped", label: "the office's tripped doors", threshold: 5 },
+
+  // §23 — the writes a busy town lock turned away (POS-1167). The ruled count is
+  // hourly ("amber at 2 in an hour, red at 5"), so its lookback is an hour, not
+  // §14–§19's 25 minutes; the one journal read reaches back to the longer.
+  writeBounces: { key: "write_bounces", label: "the office's bounced writes", lookbackMs: HOUR, staleAt: 2, downAt: 5 },
 
   requestTimeoutMs: 20_000,
   // One reminder every twelve hours while a probe stays bad. Not per tick —
@@ -1241,7 +1250,10 @@ export function classifyLawPen({ raw = null, readError = null, nowMs, staleAfter
   if (age > staleAfterMs) {
     return { verdict: "STALE", reason: `the law pen last wrote ${humanDuration(age)} ago (${st.at}; stale after ${humanDuration(staleAfterMs)}) — the store's law stops advancing and nothing says so`, detail };
   }
-  if (st.status === "ok") return { verdict: "OK", reason: `ingested the law at ${String(st.law?.sha ?? "?").slice(0, 9)} (${st.at})`, detail };
+  // An `ok` run that found the newest settlement's law already in the store wrote
+  // nothing (POS-1522; `law.unchanged`, deploy/world2-ingest.sh), and says so: `at`
+  // is still when the pen last ran and looked, which is what the 45 minutes measure.
+  if (st.status === "ok") return { verdict: "OK", reason: `${st.law?.unchanged === true ? "the store already holds the law at" : "ingested the law at"} ${String(st.law?.sha ?? "?").slice(0, 9)} (${st.at})`, detail };
   if (typeof st.refusal === "string" && st.refusal.trim()) {
     const [first, ...rest] = st.refusal.trim().split("\n");
     const marks = rest.filter((l) => l.startsWith("  ")).map((l) => l.trim());
@@ -2170,6 +2182,64 @@ export function classifyOfficeTripped({ trips = null, journalWhy = null, nowMs, 
   return { verdict: "WARN", reason: `the office tripped ${plural(trips.length, "time")} in the last ${lookback}: ${listSome(doors.map(said))}`, finding: `warn ${doors.map((d) => d.door).sort().join(", ")}`, detail };
 }
 
+// ── §23 the writes a busy town lock turned away (POS-1167) ──────────────────
+//
+// Why it was filed (Darko, 2026-11-21, after Rei's walks bounced twice): "also
+// why the sentinel stil hasn't barked about it". That week 80 writes bounced
+// and nothing here read the line they left. The ruling (Darko, 2026-12-10,
+// POS-1536/b): "Yes, the hourly count: Jetto adds a read-only count to the
+// sentinel (amber at 2 in an hour, red at 5, or his thresholds)". Amber is
+// STALE and red is DOWN, in the issue's own words.
+//
+// THE INSTRUMENT is the write path's own: every write the office runs under the
+// town lock logs `[town-lock] <exec> total=<ms>[ <note>][ exit=<code>]` when it
+// ends (src/town-lock.mjs, execUnderTownLock). A bounce is flock giving up its
+// wait: exit 1 after at least the whole wait. An exec that crashes exits 1 too,
+// but without the wait, and that is not a bounce (it is a trip, §19's to see),
+// so a line that exited 1 sooner than the wait is not counted. One that crashed
+// after a 30-second wait would be, and nothing in the line can tell the two apart.
+//
+// WHAT IT CANNOT SAY. The line names the exec that was turned away, never what
+// held the lock (the keep tick, the ferry, a funding watcher or another write):
+// flock does not say, and no line this reads does. A door that holds the lock
+// in its own process (withTownLockHeld: a letter's amendment) writes no such
+// line and is not counted.
+//
+// A NEW RED ON A RED BOARD barks as new: each probe has its own edge in
+// transition(), so this probe's onset is said whatever else is already red
+// (the 11-21 shape: the settlement was DOWN all that day).
+
+/** flock's wait in every write the office runs under the town lock (`-w 30`, src/town-lock.mjs lockArgv); the test reads it there. */
+export const BOUNCE_WAIT_MS = 30_000;
+const TOWN_LOCK_LINE = /^\[town-lock\] (\S+) total=(\d+)ms\b.*? exit=(\S+)\s*$/;
+
+/** One journal line as a bounce, { exec, totalMs }, or null: exit 1 after at least the whole wait. PURE. */
+export function townLockBounce(message, { waitMs = BOUNCE_WAIT_MS } = {}) {
+  const m = TOWN_LOCK_LINE.exec(String(message ?? ""));
+  if (!m || m[3] !== "1" || Number(m[2]) < waitMs) return null;
+  return { exec: m[1].slice(0, 80), totalMs: Number(m[2]) };
+}
+
+/** `bounces` is [{ atMs, exec }] inside [sinceMs, nowMs], or null when the journal was unread. PURE. */
+export function classifyWriteBounces({ bounces = null, journalWhy = null, nowMs, sinceMs, staleAt = 2, downAt = 5 } = {}) {
+  const lookback = humanDuration(nowMs - sinceMs);
+  if (bounces == null) return { verdict: "STALE", reason: `the office's journal could not be read for writes a busy town lock turned away (${journalWhy ?? "no reason given"})`, finding: "unread" };
+  if (!bounces.length) return { verdict: "OK", reason: `no write was turned away by a busy town lock in the last ${lookback}`, finding: "ok" };
+  const byExec = new Map();
+  for (const b of bounces) byExec.set(b.exec, [...(byExec.get(b.exec) ?? []), b.atMs]);
+  const execs = [...byExec.entries()].map(([exec, times]) => ({ exec, count: times.length, times: [...times].sort((a, b) => a - b) }))
+    .sort((a, b) => b.count - a.count || a.exec.localeCompare(b.exec));
+  const said = (e) => `${e.exec} ×${e.count} (${listSome(e.times.map(hhmmssZ), 4)})`;
+  const n = bounces.length;
+  const head = `${plural(n, "write")} ${n === 1 ? "was" : "were"} turned away by a busy town lock in the last ${lookback}`;
+  const named = listSome(execs.map(said));
+  const names = execs.map((e) => e.exec).sort().join(", ");
+  const detail = { lookback_ms: nowMs - sinceMs, count: n, execs: execs.map((e) => ({ exec: e.exec, count: e.count, at: e.times.map((t) => new Date(t).toISOString()) })) };
+  if (n >= downAt) return { verdict: "DOWN", reason: `${head}: ${named}`, finding: `down ${names}`, detail };
+  if (n >= staleAt) return { verdict: "STALE", reason: `${head}: ${named}`, finding: `stale ${names}`, detail };
+  return { verdict: "OK", reason: `${head}, under the line of ${staleAt}: ${named}`, finding: "ok", detail };
+}
+
 // ── §21 the acknowledgement a standing red may carry (POS-968, call 4) ──────
 //
 // THE RULING (the sitting's call 4, option (b), ruled as recommended): a
@@ -2980,12 +3050,20 @@ export async function tick({
   // The board's probe objects never carry either; it is public.
   const inner = new Map();
   const keep = (key, r, more = {}) => inner.set(key, { said: r.said ?? r.reason, finding: r.finding, ...more });
-  let journal = null, journalWhy = "no office journal is configured";
-  if (config.officeJournal && (config.storeHealth || config.officeTripped)) {
-    const j = readOfficeJournal(config.officeJournal.unit, sinceMs, { exec });
+  // §23 counts over its own hour, so the one read reaches back to the longer
+  // lookback; `journal` stays §14's and §19's 25 minutes.
+  const wb = config.writeBounces ?? null;
+  const bounceSinceMs = wb ? nowMs - wb.lookbackMs : sinceMs;
+  let journal = null, journalHour = null, journalWhy = "no office journal is configured";
+  if (config.officeJournal && (config.storeHealth || config.officeTripped || wb)) {
+    const j = readOfficeJournal(config.officeJournal.unit, Math.min(sinceMs, bounceSinceMs), { exec });
     if (j.error) journalWhy = j.error;
     else if (!j.seen) journalWhy = `journalctl shows no line of ${config.officeJournal.unit} at all, so this user cannot see its journal`;
-    else { journalWhy = null; journal = j.entries.filter((e) => e.atMs >= sinceMs && e.atMs <= nowMs); }
+    else {
+      journalWhy = null;
+      journal = j.entries.filter((e) => e.atMs >= sinceMs && e.atMs <= nowMs);
+      journalHour = j.entries.filter((e) => e.atMs >= bounceSinceMs && e.atMs <= nowMs);
+    }
   }
   const access = config.accessLog && (config.resident5xx || config.storeHealth) ? readAccessErrors(config.accessLog.dir, { sinceMs, nowMs }) : null;
 
@@ -3047,6 +3125,13 @@ export async function tick({
     const r = classifyOfficeTripped({ trips, journalWhy, nowMs, sinceMs, windowMs: ev.windowMs, threshold: ot.threshold });
     probes.push({ key: ot.key, label: ot.label, kind: "trips", verdict: r.verdict, reason: r.reason, ...(r.detail ? { detail: r.detail } : {}) });
     keep(ot.key, r);
+  }
+
+  if (wb) {
+    const bounces = journalHour ? journalHour.flatMap((e) => { const b = townLockBounce(e.message); return b ? [{ atMs: e.atMs, exec: b.exec }] : []; }) : null;
+    const r = classifyWriteBounces({ bounces, journalWhy, nowMs, sinceMs: bounceSinceMs, staleAt: wb.staleAt, downAt: wb.downAt });
+    probes.push({ key: wb.key, label: wb.label, kind: "writes", verdict: r.verdict, reason: r.reason, ...(r.detail ? { detail: r.detail } : {}) });
+    keep(wb.key, r);
   }
 
   // the edges. An acknowledgement (§21) may shape what a probe says, a probe

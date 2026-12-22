@@ -13,7 +13,7 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -21,11 +21,12 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady } from "./helpers/twin-golden.mjs";
-import { overlayRegistry, overlayCard, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager } from "./helpers/twin-golden.mjs";
+import { overlayRegistry, overlayCard, overlayCardBody, cardBodyOf, overlayProfile, frontMatterScalars, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 import { currentCrossing } from "../src/crossings.mjs"; // the town clock the manifest serves
+import { readAllInStep } from "../src/page-rows.mjs"; // POS-732: a read paged in step, read over every page
 import { ESCROW_NOTE, BOOKS_SETTLING } from "../src/household-stamps.mjs"; // POS-1659: the books' words, as the substitution below spells them
 // the escrow note as the twins recorded it (before POS-1659)
 const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
@@ -260,12 +261,25 @@ const pristine = (was) => {
   const fields = { architecture: frontMatterScalar(card, "architecture"), note: frontMatterScalar(card, "note") };
   // and the card's `homeImages` are the image files under wright's HOME/ in the pinned town (POS-1031: wright-at-la-cave.jpg arrived after the recorded town)
   const images = homeImagesOf("wright", readdirSync(join(TOWN, "WHITE_PAGES", "wright", "HOME")));
-  return overlayHomeImages(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", images });
+  // and the card's prose is the pinned town's own too (POS-1401: wright's ADDRESS.md body moved in the town at 3cce44ba, "the one who wakes reads them" where the record has "someone wakes")
+  const body = cardBodyOf(card);
+  // and so is the profile bubble: the whole front matter of wright's PROFILE.md (POS-1401: the town at 3cce44ba has `avatar_url` where the record has `avatar: avatar.jpg`)
+  // (every resident's, each from its own file: the record's other profiles moved the same way)
+  const profileOf = (h) => { const f = join(TOWN, "WHITE_PAGES", h, "PROFILE.md"); return existsSync(f) ? frontMatterScalars(readFileSync(f, "utf8")) : null; };
+  return overlayProfile(overlayHomeImages(overlayCardBody(overlayCard(overlayRegistry(was, { rawQuests, fixturePotIds: [] }), { handle: "wright", fields }), { handle: "wright", body }), { handle: "wright", images }), { profileOf });
 };
 // the twin's recorded answer under `label` (helpers/twin-golden.mjs), against this one;
 // `asked` is the town clock's crossing read just before the ask
-const same = (what, label, answer, asked = null) => {
-  const got = steady(answer);
+const same = (what, label, answer, asked = null, { paged = false, entriesOnly = false } = {}) => {
+  let got = steady(answer);
+  // POS-732 (2026-12-10): the bare bulletin was the whole listing, and is the listing's first page now: its entries are the record's rows
+  if (entriesOnly) {
+    const doc = JSON.parse(got);
+    const text = doc?.body?.["<json>"]?.result?.content?.[0]?.text;
+    assert.ok(text?.["<json>"]?.entries, `${label}: the live bare bulletin is not a page, so this unwrap is stale`);
+    text["<json>"] = text["<json>"].entries;
+    got = JSON.stringify(doc);
+  }
   let was = TWINS.of(RECORDED_AS[label] ?? label, { dark: DARK.has(label) });
   for (const [then, now] of CHANGED[label] ?? []) {
     assert.ok(was.includes(then), `${label}: the record no longer says "${then}", so this substitution is stale`);
@@ -283,6 +297,16 @@ const same = (what, label, answer, asked = null) => {
     was = JSON.stringify(rec);
   }
   was = pristine(was);
+  // POS-732 (2026-12-10): a doorstep's bulletin segment is the teaser, which carries `limit` and `offset` now (twin-golden.mjs §
+  // withoutTeaserPager), taken out where the live doorstep carries one
+  if (/doorstep/.test(label) && got.includes('"entries"')) got = withoutTeaserPager(label, got);
+  // POS-732 (2026-12-10): a list read it conformed answers the record but for its paging envelope (twin-golden.mjs § unpaged)
+  if (paged) {
+    const live = unpaged(label, got);
+    assert.ok(live.found, `${label}: the live answer carries no paging envelope, so this strip is stale`);
+    got = live.out;
+    was = unpaged(label, was).out;
+  }
   if (got === was) return;
   const d = firstDiff(was, got);
   assert.fail(`${what}: the answers part at ${d?.at}
@@ -340,6 +364,28 @@ async function mcp(name, tool, args) {
   return { status: r.status, body: await r.text() };
 }
 
+// POS-732 (Darko, 2026-12-10, POS-1524/a): the quest board's quests and pots.list page in step at the agent's doors, and the pinned
+// registry's board passes the page budget, so a quest read is walked over every page through the same door (page-rows.mjs §
+// readAllInStep) and answered as one body in the first page's envelope, the pager's own fields gone, for the record to compare.
+const IN_STEP = { read_quests: ["quests", "pots.list"], household: ["quests", "pots.list"] };
+async function mcpWhole(name, tool, args) {
+  const lists = IN_STEP[tool];
+  if (!lists || (tool === "household" && args.read !== "quests")) return mcp(name, tool, args);
+  let first = null;
+  const page = async (asked) => {
+    const r = await mcp(name, tool, tool === "household" ? { ...args, args: { ...(args.args ?? {}), ...asked } } : { ...args, ...asked });
+    first ??= r;
+    const doc = JSON.parse(r.body);
+    const text = doc?.result?.content?.[0]?.text;
+    return r.status === 200 && typeof text === "string" ? JSON.parse(text) : { error: "not a page", status: r.status };
+  };
+  const whole = await readAllInStep(page, lists);
+  if (whole?.error) return first;
+  const doc = JSON.parse(first.body);
+  doc.result.content[0].text = JSON.stringify(whole);
+  return { status: first.status, body: JSON.stringify(doc) };
+}
+
 test("every index door answers as the unswitched office did: status, body and as-of", async (t) => {
   if (skip) return t.skip(skip);
   for (const [door, headers] of REST) {
@@ -363,9 +409,15 @@ test("every index door answers as the unswitched office did: status, body and as
 
 test("every MCP index read answers as the unswitched office did", async (t) => {
   if (skip) return t.skip(skip);
+  // POS-732 (2026-12-10): the list reads it conformed, by tool and args; the bare bulletin by its entries. The town door is not
+  // served by this office (its record is `unknown tool "town"`), so no town ask carries a page to strip.
+  const FLAT = new Set(["list_residents", "list_mail", "list_letters", "search_town", "list_commits", "list_regions"]);
+  const pagedOf = (tool, args) => FLAT.has(tool) || (tool === "read_stamps" && !args.handle)
+    || (tool === "household" && (args.read === "fund" || args.read === "mail"));
+  const bareBulletin = (tool, args) => tool === "read_bulletin" && !args.slug && args.limit == null;
   for (const [tool, args] of MCP) {
-    const b = await mcp("absent", tool, args);
-    same(`${tool} ${JSON.stringify(args)}`, `MCP ${tool} ${JSON.stringify(args)}`, b);
+    const b = await mcpWhole("absent", tool, args);   // POS-732: a quest read over every page (§ mcpWhole); every other read as asked
+    same(`${tool} ${JSON.stringify(args)}`, `MCP ${tool} ${JSON.stringify(args)}`, b, null, { paged: pagedOf(tool, args), entriesOnly: bareBulletin(tool, args) });
   }
 });
 

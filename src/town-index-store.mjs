@@ -27,6 +27,7 @@
 // inside `officeRead`'s READ ONLY transaction and a test runs it on its own.
 
 import { dayListSince, utcDayBound } from "./date-filter.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: the index's pen borrows (both pools below) say they are the index's
 import { wholeNumber } from "./whole-number.mjs";
 import { deepFreeze, sameScalars } from "./hoist.mjs"; // POS-1086: the doorstep's town-wide halves, kept once per input
 import { publicActSql } from "./hearth-public.mjs"; // POS-1027: which acts a public read may name
@@ -51,6 +52,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
   NOT_INSTALLED, NOT_BUILT, noResident, resetNote } from "./town-discovery.mjs"; // POS-497: discovery's bounds, cursor and words
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
+import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -1032,7 +1034,8 @@ export async function residentSegmentsFromRows(rows, handle, fresh, standing = n
   const { residentSegmentsOf } = await import("./house-bundle.mjs");
   return residentSegmentsOf({
     mail: mailListOf(handle, "inbox", mailPageOf(rows.mail)),
-    awaiting: mailAwaitingFrom(rows.awaiting, handle, { offset: 0, standing }),
+    // POS-732: held as household { read: "mail", view: "awaiting" } holds it, so the segment stays that read
+    awaiting: holdByLimit((limit) => mailAwaitingFrom(rows.awaiting, handle, { offset: 0, standing, limit }), PAGE_DEFAULT),
     stamps: stampsDetailOf(rows.stamps.row, { holoRows: rows.stamps.holoRows, keepingRows: rows.stamps.keepingRows }),
     window: windowOfRow(rows.window, handle, fresh, rows.asOf),
     pendingOutbox: rows.pendingOutbox,
@@ -1266,7 +1269,8 @@ export function doorstepFromRows(rows, handle, opts = {}) {
   const parts = {
     // POS-1240: "the latest arrivals" a doorstep shows are the PUBLIC residents (the Pen is not one; only the Pen: the twin's arrivals are every card, as they were)
     arrivals: rosterOf(rows.arrivals).filter((e) => e.handle !== PEN_HANDLE).map((e) => ({ handle: e.handle, joined: e.joined, is_office: e.is_office })),
-    awaiting: mailAwaitingFrom(rows.awaiting, handle, { offset, standing: opts.standing ?? null }),
+    // POS-732: held as household { read: "mail", view: "awaiting" } holds it, so the segment stays that read
+    awaiting: holdByLimit((limit) => mailAwaitingFrom(rows.awaiting, handle, { offset, standing: opts.standing ?? null, limit }), PAGE_DEFAULT),
     mail: mailListOf(handle, "inbox", mailPageOf(rows.mail)),
     stamps: stampsDetailOf(rows.stamps.row, { holoRows: rows.stamps.holoRows, keepingRows: rows.stamps.keepingRows }),
     bulletin: bulletinTeaserOf(bulletinListingsKept(rows.bulletin), { limit: DOORSTEP_SIZES.bulletin }),
@@ -1661,7 +1665,7 @@ export async function home(q, handle, fresh = null) {
  */
 export async function readTownIndex(fn, { env = process.env, statementTimeoutMs = null } = {}) {
   const read = async (client) => ({ out: await fn(client), asOf: await townIndexAsOf(client) });
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.townIndex);
   // the test seam's pool takes the pen's own shape, its one-connection-per-chain
   // guard included, so a suite on it sees what the office would
   if (_indexPoolForTest) return officeRead(read, { pool: _indexPoolForTest, by: "readTownIndex", statementTimeoutMs });

@@ -21,7 +21,9 @@
 // pen's one resolver, so the pen and the read cannot spell one house two ways.
 // The CALLER owns the ownership question (only a handle its key holds).
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.notes); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 
 /** Where the note is kept, in the words the receipt uses. */

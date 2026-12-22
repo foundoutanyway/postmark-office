@@ -50,6 +50,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this pass's fixed pen caller name (POS-1697)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -117,7 +118,7 @@ export const PLAN_KIND = "event-sparks-plan";
 
 /** The due events at `now`: the store's rows, as every caller reads them. */
 async function dueRows(now, draftsFrom, env) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.eventSparksPass);
   const { rowOf } = await import("../src/events-store.mjs");
   return (await officeRead((q) => q.query(DUE_EVENTS_SQL, [new Date(now).toISOString(), draftsFrom == null ? null : new Date(draftsFrom).toISOString()]), { env })).rows.map(rowOf);
 }

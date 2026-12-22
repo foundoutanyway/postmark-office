@@ -44,6 +44,7 @@ import { markClassOf } from "./world-grants.mjs";
 import { restoredClass } from "./restored-classes.mjs"; // a taken class given back by the town's own act (WLD-25/j)
 import { holdingOf } from "./holding-law.mjs"; // holder, capacity, open: read from the class tree (LOGOS v2, O1)
 import { snapProperty } from "./law-classes.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // this module's fixed pen caller name (POS-1697)
 import { chestsCandyOn, chestsCandyOffError } from "./chests-candy.mjs"; // WLD-27 ships dark until LOGOS v2's doors replace it
 
 // ── SLOTS HELD FOR AN ACT STILL IN FLIGHT (Bevel's review, finding 3) ───────
@@ -136,10 +137,11 @@ export function classViewOf(snap, { restored = restoredClass } = {}) {
 
 /** The live collaborators. Every one is injectable; a falsifier hands in its own. */
 export async function liveUnitDeps() {
-  const [{ lawSnapshot }, world, guards, journal, pen, hold, stake, branches, crossings] = await Promise.all([
+  const [{ lawSnapshot }, world, guards, journal, penModule, hold, stake, branches, crossings] = await Promise.all([
     import("./law-snapshot.mjs"), import("./world.mjs"), import("./world2-guards.mjs"), import("./world-journal.mjs"),
     import("./world2-pen.mjs"), import("./world-hold.mjs"), import("./world-stake.mjs"), import("./world-branches.mjs"), import("./crossings.mjs"),
   ]);
+  const pen = penModule.penFor(PEN_CALLERS.worldUnits);
   const { WORLD_CLONE } = await import("./world-store.mjs");
   return {
     classes: () => classViewOf(lawSnapshot()),

@@ -23,6 +23,7 @@
 
 import { youPart, herePart, townPart, firstLive } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
+import { readAllPages } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
 
 /** The most open quests (and open votes) the town part lists whole; `open` always counts them all. */
 export const TOWN_ROWS = 20;
@@ -37,7 +38,9 @@ export async function townFacts(ctx) {
   const safe = async (fn) => { try { return await fn(); } catch { return null; } };
   const posts = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
   const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
-  const votes = await safe(() => ctx.call("town", { read: "votes" }));
+  // POS-732: the votes read pages (20 a page), and `open` below is every open ballot, so it is read over every page, as the
+  // doorstep's own town part reads it (doorstep-apex.mjs § readAllPages); a page that does not answer is the read's refusal, never a zero
+  const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics"));
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 
   const ev = failed(calendar) ? null : (firstLive(calendar.now) ?? firstLive(calendar.coming));

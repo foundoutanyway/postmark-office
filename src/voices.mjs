@@ -60,6 +60,10 @@ import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
 import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once
+import { PAGE_BYTES } from "./household-read-page.mjs"; // POS-732: the page budget a hear's reply is held under
+// POS-732 (Darko, 2026-12-10, POS-1524/a): a reply's people lists (listeners, a conversation's participants) carry this many, with a count
+const LIST_CAP = 20;
+const SNAP = Symbol("snapshot"), PRESENT = Symbol("present");   // a build's own reads, handed to a rebuild (reply § voicesMax)
 
 // The class the dials hang on. Named once, beside the reader, for the same
 // reason STRIDE_CLASS_NAME is: the slow-walk bug was a lookup asking for a
@@ -187,7 +191,7 @@ export const LOG_MAX_BYTES = 8 * 1024 * 1024;
 // (`hearing_disclosed`). It is not raised for the window, measured: clustering
 // the memory runs on every say, ~70 ms at 2,000 voices and ~1.1 s at 8,000
 // (docs/2026-09-28/rail/pos-226/REPORT.md).
-const MEMORY_MAX_VOICES = 2000;
+export const MEMORY_MAX_VOICES = 2000;   // exported for the size-at-scale test (POS-732), which walks back to it
 
 export const voicesLogPath = () => process.env.VOICES_LOG ?? join(ROOT, "voices-log.jsonl");
 
@@ -459,6 +463,10 @@ export function createVoices({
   const spentNonces = new Map(); // "<handle> <nonce>" -> the instant that voice was spoken (THE RETRY KEY, below)
   const nonceInFlight = new Map(); // "<handle> <nonce>" -> the say still being spoken under it
   const landedListeners = new Set(); // THE PUSH's ear (say-push.mjs): told, after the log line, that a voice landed
+  // THE PAGE'S REVISION (conversationsStamp, below; the conversations page's cheap question). A count of the times the voices the KEYLESS page can
+  // show changed in this memory: a voice spoken in the open landed, the memory cap dropped one, or the log was read again. A voice spoken inside a
+  // dungeon room is not on the page (WLD-74) and does not count, so the page's question never says that a room it cannot read just spoke.
+  let pageRev = 0;
   // What a room costs, counted where it is spent: `rooms` is every snapshot
   // built (one derivation of what the town can hear at an instant), and the
   // three beneath it are the expensive reads a snapshot makes. The push's
@@ -527,6 +535,7 @@ export function createVoices({
     voices = [];
     loadedFrom = file;
     bytes = 0;
+    pageRev += 1; // the memory is read again: whatever the page was shown may not be what it holds now
     if (!existsSync(file)) return voices;
     let raw = "";
     try { raw = readFileSync(file, "utf8"); bytes = Buffer.byteLength(raw); }
@@ -557,8 +566,11 @@ export function createVoices({
     // without a name founds its own room, so no line is ever written without one.
     if (!isRoomId(voice.root)) voice.root = roomIdOf(voice);
     pending.delete(voice);
+    const oldest = voices[0];
     voices.push(voice);
     voices = trimmed(voices);
+    // the page's revision moves with what the page can show: this voice, unless it was spoken inside a room, or the open voice the cap just dropped for it
+    if (!voice.room || (oldest && voices[0] !== oldest && !oldest.room)) pageRev += 1;
     const file = pathOf();
     const line = `${JSON.stringify({
       at: new Date(voice.at).toISOString(),
@@ -893,7 +905,9 @@ export function createVoices({
       ...(boundaries.length ? {} : { settlement_disclosed: "settlements not yet read: until this office has read the last settlement from the world repo, every conversation here reads as open" }),
       started: agoWords(t - voices[0].at).replace(/^just now$/, "moments ago") + " (" + new Date(voices[0].at).toISOString() + ")",
       ...(rootPlaceOf(mine) ? { place_mark: rootPlaceOf(mine) } : {}), // POS-1152: where this room's conversation started, as recorded
-      participants,
+      // POS-732 (Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the first LIST_CAP to speak, and the count of all
+      participants: participants.slice(0, LIST_CAP),
+      ...(participants.length > LIST_CAP ? { participants_total: participants.length } : {}),
       voice_count: voices.length,
       latest_ms: voices.at(-1).at,
       // POS-1035: the room's own voices, for the circle views `reply` builds; never served as they are (reply removes it)
@@ -945,14 +959,29 @@ export function createVoices({
   // someone's talk. `spokenSay` is the say this reply is the receipt of: its id, the say it answers and how that was resolved.
   // `doorExtra(out)` (POS-1035) answers the fields the door will add to this reply after it returns, so the circle budget counts
   // the final text; `trailing` are fields this module adds after the reply (a nonce receipt's), placed last as they always were.
-  async function reply(handle, here, t, spoke, since = null, { snap = null, presentIn, before = null, standAs = null, counted = true, circleAsk = null, spokenSay = null, doorExtra = null, trailing = {} } = {}) {
+  // POS-732 (Darko, 2026-12-10, POS-1524/a): a reply that runs past the page budget (PAGE_BYTES, measured as the caller reads it) is
+  // built again with fewer voices, the newest kept, so every marker and cursor is this reply's own: `older` names the oldest voice it
+  // carried, and `before: older` reads on from there, so every voice stays reachable. `voicesMax` is the number this build takes.
+  async function reply(handle, here, t, spoke, since = null, opts = {}) {
+    const { voicesMax = hearMax, ...rest } = opts;
+    const priorSent = sent.get(handle);   // delta's memory of the caller's last reply, which a rebuild must compare against, not this build's
+    const out = await replyOf(handle, here, t, spoke, since, { ...rest, voicesMax });
+    const carried = out.voices?.length ?? 0;
+    if (carried > 1 && mcpBytes(out) > PAGE_BYTES) {
+      if (priorSent === undefined) sent.delete(handle); else sent.set(handle, priorSent);
+      return reply(handle, here, t, spoke, since, { ...rest, snap: out[SNAP], presentIn: out[PRESENT], voicesMax: Math.max(1, Math.floor((carried * 3) / 4)) });
+    }
+    delete out[SNAP]; delete out[PRESENT];
+    return out;
+  }
+  async function replyOf(handle, here, t, spoke, since = null, { snap = null, presentIn, before = null, standAs = null, counted = true, circleAsk = null, spokenSay = null, doorExtra = null, trailing = {}, voicesMax = hearMax } = {}) {
     const fresh = (v) => !(Number.isFinite(since) && v.at <= since);
     await speakerBook(); // POS-1132: the book the sync line shapers below read
     snap ??= await snapshot(t);
     const everHeard = heardBy(here, snap);
     const heard = everHeard.filter(fresh);
     const page = Number.isFinite(before) ? heard.filter((v) => v.at < before) : heard;
-    const within = page.slice(-hearMax); // newest last
+    const within = page.slice(-voicesMax); // newest last
 
     // WHO IS HERE vs WHO HAS BEEN TALKING (issue #5 §2).
     //
@@ -989,7 +1018,9 @@ export function createVoices({
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
       // caller, and you are not your own audience. The conversations page
       // stays third-person and keeps everyone.
-      listeners: here_,
+      // POS-732 (Darko, 2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the first LIST_CAP, and the count of all
+      listeners: here_.slice(0, LIST_CAP),
+      ...(here_.length > LIST_CAP ? { listeners_total: here_.length } : {}),
       voices: within.map((v) => ({
         handle: v.handle,
         // the speaker's standing (POS-739): "visitor" for a berth, "resident" otherwise
@@ -1069,7 +1100,7 @@ export function createVoices({
         note: "you are not within earshot of a conversation, so there is no room here to find them talking in — walk to where they are, or read the town's conversations page" };
     if (circleAsk?.circle != null) circleSized = (measure) => readCircle(circleAsk, here, snap, measure);
     // THE SPEAKING RECEIPT NAMES THE SAY (POS-1035, call 3): its id (the act number — absent only when the record returned none,
-    // and then nothing can reply to it), the say it answers, and whether a NAME linked it rather than an explicit reply_to.
+    // and then nothing can reply to it), the say it answers, and how the explicit reply_to resolved.
     if (spokenSay) out.said = spokenSay;
     // the cursor: echo this back as `since` on your next call to receive only
     // what is new — the counts always ride, the lists when they changed
@@ -1118,7 +1149,8 @@ export function createVoices({
     }
     Object.assign(out, trailing);
     const done = delta(handle, out, { since, t, convo, present: Boolean(present) });
-    return Object.assign(done, next);
+    // the snapshot and presence this build read, handed to a rebuild with fewer voices (reply, above) so it reads neither twice; symbols, never serialized
+    return Object.assign(done, next, { [SNAP]: snap, [PRESENT]: present });
   }
 
   // ── THE DELTA (POS-265, the Snug night) ─────────────────────────────────────
@@ -1166,7 +1198,7 @@ export function createVoices({
 
     const same = (k) => prior?.latest === since && prior.lists[k] !== undefined && prior.lists[k] === lists[k];
     const unchanged = [];
-    const listenerCount = out.listeners.length;
+    const listenerCount = out.listeners_total ?? out.listeners.length;   // POS-732: the whole count, the list capped at LIST_CAP
     if (same("listeners")) { delete out.listeners; unchanged.push("listeners"); }
     if (present && same("at_the_door")) { delete out.at_the_door; unchanged.push("at_the_door"); }
     if (out.conversation) {
@@ -1294,20 +1326,6 @@ export function createVoices({
     return speak(handle, text, { standAs, since, before, household, nonce: key, replyTo, doorExtra, roll });
   }
 
-  // A cheap first look before the room is clustered for a name link: does the text contain the handle of anyone with a say id
-  // who spoke in the live settlement? Most says name nobody, and they pay nothing extra. resolveReplyTo makes the real decision.
-  function mightName(body, speaker, t) {
-    const lower = body.toLowerCase();
-    const since = liveSince(boundariesAt(t));
-    const seen = new Set();
-    for (const v of hydrate()) {
-      if (v.at < since || v.id == null || v.handle === speaker || seen.has(v.handle)) continue;
-      seen.add(v.handle);
-      if (lower.includes(v.handle.toLowerCase())) return true;
-    }
-    return false;
-  }
-
   async function speak(handle, text, { standAs, since, before = null, household, nonce = null, replyTo = null, doorExtra = null, roll = null }) {
     const t = now();
     const body = String(text ?? "").trim();
@@ -1326,7 +1344,7 @@ export function createVoices({
     const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with
     // THE PARENT, RESOLVED BEFORE THE PEN WRITES (POS-1035, calls 3, 21, 25). An explicit `reply_to` (an id, or a handle plus a
-    // time) or — with none — a name in the words resolves against the ROOM the speaker is speaking into, and nowhere else: a
+    // time) resolves only against open conversations within earshot. Words alone never choose a parent. A
     // say outside it is refused, never linked (call 21's earshot rule; the room is POS-779's, carried over a settlement by
     // CORE-97, and never decided here). The parent persists ONCE, on this say's own act (`payload.reply_to`), and the receipt
     // says how it was resolved. With no pen there is no act number to point at, so a reply is refused rather than promised.
@@ -1334,10 +1352,10 @@ export function createVoices({
     if (replyTo != null && replyTo !== "" && !beforeSpoke)
       return refused("this office is not keeping say ids, so a reply has nothing to point at",
         "say ids are the act numbers of the town's say record, written only where the say lane writes acts; speak without reply_to");
-    if ((replyTo != null && replyTo !== "") || mightName(body, handle, t)) {
+    if (replyTo != null && replyTo !== "") {
       // POS-1185: a reply may answer a say in ANY open room the speaker can hear (rooms no longer fuse, so two can be in earshot),
       // and it joins that say's room (`nameRoom` below)
-      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo, speaker: handle, text: body });
+      link = resolveReplyTo(heardRoomVoices(here, t, clusterByRoom(hydrate(), boundariesAt(t))), { replyTo });
       if (link?.refused) {
         // WHY it is refused decides what the caller can do: a say whose conversation has CLOSED cannot be reached by walking back
         // (WLD-242: such a reply is refused, and nothing reopens the room), so it gets its own words; one that is open but out of
@@ -1376,9 +1394,6 @@ export function createVoices({
     const spokenSay = {
       id: voice.id ?? null,
       ...(link ? { reply_to: link.id, to: link.handle, linked: link.how } : {}),
-      ...(link?.how === "name"
-        ? { note: `linked by name: your words named ${link.handle}, so this say replies to their latest say in this room (${link.id}). A name links only when you pass no reply_to; pass one to answer a different say` }
-        : {}),
       ...(voice.id == null ? { id_note: "the record returned no act number for this say, so nothing can reply to it by id" } : {}),
     };
     if (!nonce) return reply(handle, here, t, true, since, { before, standAs, spokenSay, doorExtra });
@@ -1457,6 +1472,33 @@ export function createVoices({
     };
   }
 
+  // WHAT THE PAGE'S READ IS MADE OF, IN ONE SHORT STRING (the conversations page's cheap question; world.mjs § worldConversationsVersion).
+  //
+  // `conversations()` above walks and clusters the whole memory, and the page used to ask for it every seven seconds to learn that nothing had
+  // been said. This answers "would `conversations()` say anything different now?" without building it: two stamps taken at two instants are EQUAL
+  // only if the two `conversations()` answers would be the same but for their `now`. Everything that read takes from this store is in it:
+  //   - the voices it clusters        `pageRev`: the open voices held, counted at the one place they change (append, the cap, a re-read of the log);
+  //   - where a conversation splits   every settlement known at `t` (`boundariesAt`, the read's own list);
+  //   - which rooms are still live    a room closes on the clock, an hour after the settlement that followed its last say (hearing-window.mjs §
+  //                                   roomOpen), with no voice to announce it; so the stamp counts the settlements whose hour has run out, asked of
+  //                                   `roomOpen` itself, and moves at that instant;
+  //   - `hearable_since`              the ear's window.
+  // The dials (`earshot_m`, `fade_minutes`, the memory cap) are fixed when the office boots. `fade_minutes` is a number the page fades by on its
+  // own clock; no voice leaves this read on a fade.
+  //
+  // It may move when the answer's bytes would not (the cap dropping a voice from a closed thread beyond the page; a settlement that split nothing):
+  // that costs one list read. It must NEVER stand still across a change, and it must never walk the voices: its cost is the settlements this
+  // office keeps (about sixty numbers), whatever the town has said. It is a STAMP, not a token: it is readable and guessable, and world.mjs
+  // hashes it before a caller sees it.
+  function conversationsStamp() {
+    const t = now();
+    hydrate();
+    const marks = boundariesAt(t);
+    let lapsed = 0;
+    for (const m of marks) if (!roomOpen(m - 1, t, marks)) lapsed += 1; // a room silent since just before settlement `m`: has its hour run out?
+    return `${pageRev}:${marks.join(",")}:${lapsed}:${windowOf(t).since ?? ""}`;
+  }
+
   // Which of these handles is most recently ALIVE in the world — spoke or
   // listened, whichever is later. `presence` already tracks exactly that (touch
   // fires on both), and it expires on its own after presenceMs, so an idle
@@ -1505,5 +1547,5 @@ export function createVoices({
     now,
   };
 
-  return { say, hear, heardAt, earshotSnapshot, conversations, lastPresent, room, log: pathOf, _voices: () => hydrate(), _presence: presence };
+  return { say, hear, heardAt, earshotSnapshot, conversations, conversationsStamp, lastPresent, room, log: pathOf, _voices: () => hydrate(), _presence: presence };
 }

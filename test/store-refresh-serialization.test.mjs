@@ -16,8 +16,9 @@
 // interval's.
 //
 // THE INSTRUMENT IS THE REAL OFFICE. A spawned src/server.mjs on a store of this
-// file's own, with no read worker (so its pen is thread 0's, `postmark-office:pen:t0`)
-// and a short test-only poll interval. A separate session holds town_residents,
+// file's own, with no read worker (so its pen is thread 0's, `postmark-office:pen:t0`,
+// and a refresh read's lease is named `postmark-office:pen:t0:town-index` while it is
+// out, POS-1697) and a short test-only poll interval. A separate session holds town_residents,
 // which both readers' first statement over the residents waits on, so every refresh
 // statement the office has started sits in pg_stat_activity blocked by that session.
 // Each blocked session is named by its own statement: the probe's (`json::jsonb`)
@@ -57,6 +58,8 @@ const AS_OF_A = "aaaaaaaaaaaa0000000000000000000000000001";
 const AS_OF_B = "bbbbbbbbbbbb0000000000000000000000000002";
 const POLL_MS = 200;
 const PEN_T0 = "postmark-office:pen:t0";
+// The refresh's reads are town-index-store.mjs § readTownIndex's, so each lease carries that caller (POS-1697).
+const PEN_T0_REFRESH = `${PEN_T0}:town-index`;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 // The probe's statement names the casts (`json::jsonb`) or, once 100 landed, the two stored columns it reads in their place (`github_top`, POS-1095): the same read, either way.
 const kindOf = (sql) => (/json::jsonb|github_top/.test(sql) ? "probe" : /^SELECT handle, json FROM town_residents/.test(sql.trim()) ? "roll" : "other");
@@ -77,7 +80,7 @@ test("POS-815 · the index refresh reads the probe, then the roll, one pen conne
   const blockedBy = async (locker) => (await su.query(
     `SELECT pid, query FROM pg_stat_activity
       WHERE datname = $1 AND application_name = $2 AND $3 = ANY(pg_blocking_pids(pid))`,
-    [store.database, PEN_T0, locker.pid])).rows.map((r) => ({ pid: r.pid, kind: kindOf(r.query) }));
+    [store.database, PEN_T0_REFRESH, locker.pid])).rows.map((r) => ({ pid: r.pid, kind: kindOf(r.query) }));
   const BOUND_WAIT = 15_000; // past the office's 10 s boot race and its 10 s statement bound, both unchanged
   const until = async (what, fn, ms = 8_000) => {
     const end = Date.now() + ms;
@@ -195,7 +198,8 @@ test("POS-815 · the index refresh reads the probe, then the roll, one pen conne
   await t.test("every refused read gave its connection back: no pen session is left inside a transaction", async () => {
     await sleep(3 * POLL_MS);
     const { rows } = await su.query(
-      "SELECT state, count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND application_name = $2 GROUP BY state",
+      // every thread-0 pen session, at the pool's name or a caller's (POS-1697), so a leak at either name is counted
+      "SELECT state, count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND (application_name = $2 OR application_name LIKE $2 || ':%') GROUP BY state",
       [store.database, PEN_T0]);
     const by = Object.fromEntries(rows.map((r) => [r.state, r.n]));
     assert.equal((by["idle in transaction"] ?? 0) + (by["idle in transaction (aborted)"] ?? 0), 0, `pen sessions: ${JSON.stringify(by)}`);

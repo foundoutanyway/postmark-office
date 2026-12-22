@@ -373,8 +373,38 @@ async function main() {
     try { law = await import(pathToFileURL(join(CLONE, "tools", "door-law.mjs")).href); } catch { law = null; }
     kept = keptDoorFields(p, priorRec, { law });
   }
+  // CARRY (postmark#5105; Darko 2026-12-02; the clear shape, POS-1322; amend-carry.mjs is the rule, shared with the
+  // journal door): an amend keeps every authored field of the prior mark.md it does not send, and drops a field only
+  // when `clear` names it. A prior file that cannot be read refuses: applied anyway, it is the whole-mark replace.
+  let carriedWords = {};
+  const { _holder_law: holderLaw = null, ...sentDecl } = p; // the door's holder word, handed over, never written
+  let declared = { ...sentDecl };
+  const carry = await import("./amend-carry.mjs");
+  if (amending) {
+    const carried = carry.carryAmendment({ sent: declared, earlier: recordTextOf(oldRecord), clear: p.clear, protectedKeys: carry.DOOR_PROTECTED });
+    if (carried.refusal) return err(carried.refusal.code, carried.refusal.defect, carried.refusal.hint);
+    declared = carried.declaration;
+    carriedWords = carry.keptAnswer(carried.kept);
+    // the rules a whole declaration answers to, on the KEPT record, as the journal door judges them (#1354's first
+    // read): the holder rule, from the class's holder word the door handed over, and a notice's grammar
+    if (holderLaw?.thing) {
+      const { holderRecordRefusal } = await import("./kind-holding.mjs");
+      const r = holderRecordRefusal({ record: declared, klass: carry.classOfRecord(declared),
+        classProperty: (_c, prop) => (prop === "holder" ? holderLaw.holder ?? null : null) });
+      if (r) return err(r.code, r.defect, r.hint);
+    }
+    const b = carry.bountyRefusal(declared);
+    if (b) return err(b.code, b.defect, b.hint);
+  } else if (p.clear !== undefined) {
+    return err(422, "clear is for an amend", "clear removes a field from a mark you are amending: send it with amend: true, or leave it off");
+  } else if (p.if_version !== undefined) {
+    return err(422, "if_version is for an amend", "it names the version of a mark you are amending: send it with amend: true, or leave it off");
+  }
+  delete declared.if_version; // request metadata, never authored (#1354)
   // a new description writes `kind: predicate` (W2's rename, WLD-73 G10); the parent check above reads either form
-  const fileRec = { ...p, ...kept, kind: recordKindOf(p.kind) };
+  // Carry's declaration wins; POS-1238's kept entry and door fields fill only what Carry did not carry (the journal door
+  // runs Carry first and the keep after it, so both lanes write the same record).
+  const fileRec = { ...kept, ...declared, kind: recordKindOf(p.kind) };
   if (relativeTree) {
     const origin = frameOrigin();
     if (origin) {
@@ -401,7 +431,7 @@ async function main() {
   // mark.md's authored frontmatter and body against what `record` keeps. Unreadable prior text is `null`, not [].
   const priorRecord = amending ? recordTextOf(oldRecord) : null;
   const lossWords = amending
-    ? amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null)
+    ? { ...amendmentLossAnswer(priorRecord ? lossOf([priorRecord], { ...fileRec, body: p.body }) : null), ...carriedWords }
     : {};
 
   // ── PREVIEW (founder-ruled 2026-09-14, postmark#2692): every guard above has
@@ -472,6 +502,7 @@ async function main() {
   // (issue #5 §1), and a resident reading the answer learns the same thing.
   answer({ id, dir: relative(MARKS_DIR, dir).replace(/\\/g, "/"), parent: parentId, ...(relations ?? {}), kind: p.kind,
            at: p.at ?? null, extent: p.extent ?? null, branch, commit, pushed, push_error,
+           ...carry.versionWords({ ...fileRec, body: p.body }), // the version an amend may name as if_version (#1354)
            ...(amending ? { amended: true, moved: amendMoves, ...lossWords,
              superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement" } : {}) });
 }

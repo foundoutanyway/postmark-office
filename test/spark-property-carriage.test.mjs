@@ -76,23 +76,25 @@ test("values that LOOK risky but read back whole are carried: opaque ids, expone
   assert.deepEqual(S.carriedProperties("spark", { picture: "" }, SPARK_PROPS), { fields: {} }, "an empty text writes nothing, as null does (the record writes no empty line)");
 });
 
+// The office's PINNED reader (src/world-pins/, World e9ef3604 since POS-1710), the one its writer quotes for: the clone's reader above
+// sits at test/clone-pins.json's older World, which does not read a quoted text whole
+const pinnedFold = await import(pathToFileURL(join(ROOT, "src", "world-pins", "tools", "marks-fold.mjs")));
+
 test("the round trip's EXACT INCOMPATIBILITIES are refused at the door, by field, never written to be lost", () => {
+  // Until 2026-12-18 (POS-1710, WLD-281) this table also refused a `#` ("we sang #3 twice", two addresses with a fragment), a line
+  // break ("line one\nline two") and edge spaces (" padded "): the World's reader could not give them back. They are carried now,
+  // each read back whole by the pinned reader (the test after this one, and test/pos-1710-quoted-values.test.mjs).
   const cases = [
-    ["recounting", "we sang #3 twice", /a # is read as the start of a comment/],
-    ["picture", "https://example.invalid/clip#t=30", /a # is read as the start of a comment/],
-    ["recounting", "line one\nline two", /a line break ends the field/],
     ["image_prompt", "2026", /a number-shaped text is read back as a number/],
     ["rooms", ["t1794686460000-pica#2"], /a # inside it/],
     ["recounting", "{the toast}", /starts with \{/],
     ["recounting", "[an aside]", /read back as a list, or refused by the World's lint/],
-    ["recounting", " padded ", /trimmed/],
     ["present", ["pica#house"], /a # inside it/],
     // Bevel 16:32:27Z: numeric and JSON coercion, opaque ids, URL fragments
     ["event", "007", /number-shaped/],
     ["image_prompt", "-12.5", /number-shaped/],
     ["recounting", "{\"toast\": 1}", /starts with \{/],
     ["recounting", "[1, 2]", /read back as a list/],
-    ["picture", "https://example.invalid/a.jpg#frag", /a # is read/],
     ["circle", 1e21, /is not read back as the same number/],
     ["circle", Number.NaN, /is not read back as the same number/],
     ["acts", true, /a true\/false is read back as text/],
@@ -108,39 +110,49 @@ test("the round trip's EXACT INCOMPATIBILITIES are refused at the door, by field
   }
 });
 
-// POS-1583 part 3. LAW (World LOGOS/classes.md § The spark): "No length, age or span cap is ruled beyond the headline's". The one-line
-// limit is the store's, not the law's, and the World's reader cannot yet give a paragraph back in any spelling (part 1 waits on it),
-// so the refusal says what to do in a resident's words, and still names the field.
-test("POS-1583: a recounting the record's one line cannot keep is refused by field, with what to do in a resident's words", () => {
+test("POS-1710 (WLD-281): what the table above refused until 2026-12-18 for a #, a line break or edge spaces is carried, and read back whole", () => {
+  for (const [k, v] of [["recounting", "we sang #3 twice"], ["picture", "https://example.invalid/clip#t=30"], ["recounting", "line one\nline two"],
+    ["recounting", " padded "], ["picture", "https://example.invalid/a.jpg#frag"]]) {
+    const c = S.carriedProperties("spark", { [k]: v }, SPARK_PROPS);
+    assert.deepEqual(c, { fields: { [k]: v } }, `${k}: ${JSON.stringify(v)} is carried`);
+    const text = markRecord({ kind: "spark", by: "a", date: "2026-11-14", ...c.fields }, "b");
+    assert.equal(pinnedFold.parseRecord(text, "x.md")[k], v, `${k}: read back whole by the pinned reader`);
+  }
+});
+
+// POS-1583. LAW (World LOGOS/classes.md § The spark): "No length, age or span cap is ruled beyond the headline's". Part 1 (WLD-281's
+// reader, pinned by POS-1710): the door keeps a recounting's paragraphs and its `#`. Until 2026-12-18 this test asserted the door
+// REFUSED the album's shape with part 3's words ("a recounting is kept as one line for now: join your paragraphs with a space or a
+// ¶"); the pinned reader now gives it back whole, so it is carried. The hint's words stay for the bare spelling's losses, and are held
+// below by calling the hint itself with each loss the bare spelling would have.
+test("POS-1583: the album's recounting (paragraphs, an address with a #, edge spaces) is carried and read back whole; the hint's words stay for the bare spelling", () => {
   const ALBUM = "  We three sat at one small table.\n\nThe second paragraph, with https://example.org/x#y in it.\n\nAnd the third.  ";
   const r = S.carriedProperties("spark", { recounting: ALBUM, experienced_at: "2026-12-13" }, SPARK_PROPS);
-  assert.equal(r.refused?.code, 422, "refused, never written to be lost");
-  assert.equal(r.refused.defect, "properties.recounting would not read back whole from the town's record: a line break ends the field", "the field stays named");
-  // every cause the album's shape has, in ONE hint (the defect keeps recordLoss's first reason, unchanged)
-  assert.equal(r.refused.hint, "a recounting is kept as one line for now: join your paragraphs with a space or a ¶; "
+  assert.deepEqual(r, { fields: { recounting: ALBUM, experienced_at: "2026-12-13" } }, "carried, never refused");
+  const back = pinnedFold.parseRecord(markRecord({ kind: "spark", by: "a", date: "2026-12-13", ...r.fields }, "b"), "x.md");
+  assert.equal(back.recounting, ALBUM, "POS-1583 part 1: returned exactly as sent");
+  // every cause the album's shape has, in ONE hint, for the bare spelling's losses (recordLoss's first reason was the line break)
+  assert.equal(S.recordLossHint("recounting", S.LOSS_LINE_BREAK, ALBUM), "a recounting is kept as one line for now: join your paragraphs with a space or a ¶; "
     + "recounting can't keep a # for now: in an address, leave off the # and everything after it in that address; "
     + "take the spaces off the start and end of recounting",
     `POS-1583 part 3: "a recounting is kept as one line for now: join your paragraphs with a space or a ¶", and every other cause beside it`);
-  // the control: the World's own reader really does not give this recounting back (so the refusal is not over-cautious)
-  const back = fold.parseRecord(markRecord({ kind: "spark", by: "a", date: "2026-12-13", recounting: ALBUM }, "b"), "x.md");
-  assert.notEqual(back.recounting, ALBUM);
   // the hint names the field and each cause the text has: one alone, or several joined
   const each = [
-    ["recounting", "one\ntwo", /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
-    ["recounting", "one\r\ntwo", /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
-    ["image_prompt", "one\ntwo", /^image_prompt is kept as one line for now: join its lines with a space$/],
-    ["recounting", "see https://example.org/x#y", /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
-    ["picture", "https://example.invalid/a.jpg#frag", /^picture can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
-    ["recounting", "we sang #3 twice", /^recounting can't keep a # for now: leave out the #$/],
-    ["recounting", "we sang #3 at https://example.org/x#y", /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address, and leave out any other #$/],
-    ["recounting", " padded ", /^take the spaces off the start and end of recounting$/],
-    ["image_prompt", " one\ntwo", /^image_prompt is kept as one line for now: join its lines with a space; take the spaces off the start and end of image_prompt$/],
+    ["recounting", "one\ntwo", S.LOSS_LINE_BREAK, /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
+    ["recounting", "one\r\ntwo", S.LOSS_LINE_BREAK, /^a recounting is kept as one line for now: join your paragraphs with a space or a ¶$/],
+    ["image_prompt", "one\ntwo", S.LOSS_LINE_BREAK, /^image_prompt is kept as one line for now: join its lines with a space$/],
+    ["recounting", "see https://example.org/x#y", S.LOSS_HASH, /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
+    ["picture", "https://example.invalid/a.jpg#frag", S.LOSS_HASH, /^picture can't keep a # for now: in an address, leave off the # and everything after it in that address$/],
+    ["recounting", "we sang #3 twice", S.LOSS_HASH, /^recounting can't keep a # for now: leave out the #$/],
+    ["recounting", "we sang #3 at https://example.org/x#y", S.LOSS_HASH, /^recounting can't keep a # for now: in an address, leave off the # and everything after it in that address, and leave out any other #$/],
+    ["recounting", " padded ", S.LOSS_SPACES, /^take the spaces off the start and end of recounting$/],
+    ["image_prompt", " one\ntwo", S.LOSS_LINE_BREAK, /^image_prompt is kept as one line for now: join its lines with a space; take the spaces off the start and end of image_prompt$/],
   ];
-  for (const [k, v, re] of each) {
-    const got = S.carriedProperties("spark", { [k]: v }, SPARK_PROPS).refused;
-    assert.match(got?.defect ?? "", new RegExp(`^properties\\.${k} would not read back whole`), `${k}: ${JSON.stringify(v)} is refused by field`);
-    assert.match(got.hint, re, `${k}: ${JSON.stringify(v)}`);
-    assert.doesNotMatch(got.hint, /send the value in a form that line keeps|without the #/, "not the old guess-it-yourself hint, and never 'delete the #'");
+  for (const [k, v, lost, re] of each) {
+    assert.deepEqual(S.carriedProperties("spark", { [k]: v }, SPARK_PROPS), { fields: { [k]: v } }, `${k}: ${JSON.stringify(v)} is carried now`);
+    const hint = S.recordLossHint(k, lost, v);
+    assert.match(hint, re, `${k}: ${JSON.stringify(v)}`);
+    assert.doesNotMatch(hint, /send the value in a form that line keeps|without the #/, "not the old guess-it-yourself hint, and never 'delete the #'");
   }
   // a loss part 3 does not speak to keeps the general hint, unchanged
   assert.equal(S.carriedProperties("spark", { image_prompt: "2026" }, SPARK_PROPS).refused.hint,
@@ -157,9 +169,12 @@ test("POS-1583: a recounting the record's one line cannot keep is refused by fie
 // POS-1583 part 3, the Truey's walk (#1468 review, finding 1): a resident follows the hint LITERALLY, and in ONE re-send. Deleting an
 // address's `#` alone glues its fragment on (x#y → xy) and the door accepts the damaged link, so the hint must say to leave off the
 // fragment; and every cause is named at once, so one corrected send is accepted.
+// Until 2026-12-18 (POS-1710) the door refused ADDRESS and the album first, with this hint; both are carried whole now (asserted
+// first below), and the walk is held on the hint's own words for the bare spelling.
 test("POS-1583: the hint, followed as written, leads in one send to an accepted recounting whose address keeps its path and loses only its fragment", () => {
   const ADDRESS = "Pictures at https://example.org/x#y if you want them.";
-  const first = S.carriedProperties("spark", { recounting: ADDRESS }, SPARK_PROPS).refused;
+  assert.deepEqual(S.carriedProperties("spark", { recounting: ADDRESS }, SPARK_PROPS), { fields: { recounting: ADDRESS } }, "POS-1710: the address keeps its fragment now");
+  const first = { hint: S.recordLossHint("recounting", S.LOSS_HASH, ADDRESS) };
   assert.match(first.hint, /in an address, leave off the # and everything after it in that address/);
   // the walk, by hand: "leave off the # and everything after it in that address"
   const walked = "Pictures at https://example.org/x if you want them.";
@@ -172,7 +187,8 @@ test("POS-1583: the hint, followed as written, leads in one send to an accepted 
 
   // the album, every cause fixed from the one hint, in one send
   const ALBUM = "  We three sat at one small table.\n\nThe second paragraph, with https://example.org/x#y in it.\n\nAnd the third.  ";
-  const hint = S.carriedProperties("spark", { recounting: ALBUM }, SPARK_PROPS).refused.hint;
+  assert.deepEqual(S.carriedProperties("spark", { recounting: ALBUM }, SPARK_PROPS), { fields: { recounting: ALBUM } }, "POS-1710: the album is carried whole now");
+  const hint = S.recordLossHint("recounting", S.LOSS_LINE_BREAK, ALBUM);
   for (const cause of [/join your paragraphs with a space or a ¶/, /in an address, leave off the # and everything after it/, /take the spaces off the start and end/])
     assert.match(hint, cause, "every cause in the first refusal");
   const once = "We three sat at one small table. ¶ The second paragraph, with https://example.org/x in it. ¶ And the third.";

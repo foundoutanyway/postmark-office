@@ -1592,6 +1592,25 @@ jq -r '.probes[] | select(.key|test("^(store_health|resident_5xx|cert_|failed_un
 jq -r '.alerting.notes[]?' /srv/postmark-sentinel/status.json
 ```
 
+### Bounced writes (POS-1167)
+
+One more probe in the same tick (`tools/site-sentinel.mjs` §23), on Darko's ruling
+of 2026-12-10 (POS-1536/b): *"Yes, the hourly count … amber at 2 in an hour, red at 5"*.
+It reads the same journal as `store_health` and `office_tripped`, and adds no unit, timer or webhook.
+
+| Probe | Reads | Says |
+|---|---|---|
+| `write_bounces` | The office's journal: `[town-lock] <exec> total=<ms> exit=1` lines whose `total` is at least flock's 30 s wait, over the last hour | **STALE:** 2 or more in the hour. **DOWN:** 5 or more. Fewer are named and not alarmed. Each reason names the exec turned away (a walk is `crossing-exec.mjs`) and when. **STALE** too when the journal cannot be read. |
+
+A line that exited 1 sooner than the wait is an exec that crashed, not a bounce, and isn't counted
+(`office_tripped` may see it). An exec that crashes after its total has passed 30 s is counted as a
+bounce: the line can't tell the two apart, so the probe errs toward an alarm. The line never names what held the lock (the keep tick, the ferry, a
+funding watcher or another write), so the probe doesn't either. Read it after a deploy with:
+
+```sh
+jq -r '.probes[] | select(.key=="write_bounces") | "\(.verdict) \(.reason)"' /srv/postmark-sentinel/status.json
+```
+
 ## The operator dashboards (`/ops/`, hub generated since 2026-08-11)
 
 Seven static surfaces under `/ops/`, all written to `/var/www/postmark-ops/`
@@ -3059,6 +3078,62 @@ two-day gap.
 **Do NOT enable `postmark-world2-ingest.timer`** to get the law pen back. It
 carries the identical `:04/:19/:34/:49` marks, so adopting it now would run the
 law pen twice and the parked stamp pen once. Its row says so.
+
+### The law pen and the world hydration leave an unchanged store alone (POS-1522)
+
+Both run every 15 minutes for an input that moves about twice a day. Each now asks
+the store first and writes nothing when it already holds what the run would write.
+The doctrine is `world2/tools/unchanged-seal.mjs`; "already holds" is spelled out in
+`world2/tools/law-ingest.mjs` § THE SEAL and `src/world-hydrate.mjs` § THE UNCHANGED
+WORLD IS LEFT ALONE.
+
+- **The law pen.** `world2-ingest.sh law` asks origin which commit the newest
+  settlement blesses (`world2-refresh-clone.sh world-blessed --sha-only`, no checkout
+  touched) and asks the store whether it holds that law (`law-ingest.mjs --holds`).
+  Held: no fetch, no derive, no write. The state file reads `status: ok` with
+  `"law":{…,"unchanged":true}`, and `at` and `ok_at` are stamped as on any healthy
+  run, so the roll-call row and the sentinel's `law_pen` probe read as before.
+  `projection_heads['world-law'].ingested_at` now means the last real ingest: it no
+  longer moves every quarter hour (the docket page's head line shows it).
+- **The world hydration.** `office-world-hydrate.sh` hands the hydration
+  `--seal world-graph.seal.json` (the office's root, beside the two `.gexf` files).
+  Held: no mark parsed, no row written, the `.gexf` files left. The tick's `world` step
+  is `ok` either way. It still hydrates in full when main moves ahead of the blessing,
+  because the snapshot records where main stands.
+- **Any doubt writes in full**, as before this change: a new settlement or release, a
+  row that differs from the seal, a missing or held pin, a missing seal, and in any
+  case once the last full write is 24 hours old.
+- **After every deploy, both jobs write in full for 30 minutes, then once more, then
+  rest**: three runs each. The release train copies `release.json` before the code, so
+  a run that fires mid-copy derives with the old code under the new release's name. A
+  seal is therefore believed only if its run started at least 30 minutes after
+  `release.json` last landed on this disk (its change time, as the box sees it). The
+  journal says so: "the seal's run started …, less than 30 minutes after this office's
+  release landed on disk". `world2/tools/unchanged-seal.mjs` § THE DEPLOY WINDOW.
+- **The law mode only.** The parked unit's run (`world2-ingest.sh` with no argument)
+  asks nothing, skips nothing and writes no seal.
+
+**Install.** The hydration needs nothing: the keep unit runs the release's own
+`deploy/office-world-hydrate.sh`. The law pen's two scripts are hand copies, and until
+they are carried the law pen behaves exactly as before (the `world2-ops-scripts`
+roll-call row reddens on the drift meanwhile):
+
+    scp deploy/world2-ingest.sh deploy/world2-refresh-clone.sh meepo-ec2:/srv/world2-lab/ops/
+    ssh meepo-ec2 'chmod +x /srv/world2-lab/ops/world2-ingest.sh /srv/world2-lab/ops/world2-refresh-clone.sh'
+    # after two fires (the first writes in full and leaves the seal):
+    ssh meepo-ec2 'cat /srv/world2-lab/state/ingest-law.json'     # status ok, "unchanged":true
+    ssh meepo-ec2 'journalctl -u postmark-office-keep -n 80 --no-pager | grep -E "unchanged:|hydrating in full:|hydrated "'
+
+The two seal files (`/srv/world2-lab/state/ingest-law.seal.json`,
+`/srv/postmark-office/world-graph.seal.json`) are each written by one job. Deleting
+either costs one full rewrite and nothing else.
+
+**Switching it off.** For one run, delete that job's seal file: the next run writes in
+full and leaves a new one. For good, `Environment=W2_LAW_FORCE=1` in a drop-in on
+`postmark-world2-law-ingest.service`, or `Environment=WORLD_HYDRATE_FORCE=1` on
+`postmark-office-keep.service`: every run then writes in full, as before this change.
+**Rollback:** revert the code and carry the old scripts; a leftover seal is read by
+nothing.
 
 ### The store writes the house's key (2026-10-08, POS-457, the w42 ship)
 

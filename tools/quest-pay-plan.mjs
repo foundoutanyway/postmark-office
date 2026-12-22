@@ -124,6 +124,7 @@ import { houseKeysOf } from "../src/household-deriver.mjs"; // POS-1398: the one
 
 import { townDate } from "./bug-stage-plan.mjs";
 import { verifyArgv, lockedArgv, scheduled, ON_THE_BOX } from "./post-award-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const MAIL_LEDGER_REL = join("WHITE_PAGES", "mail-ledger.md");
@@ -570,7 +571,7 @@ export function townHouseholds(town) {
 
 /** The residents' GitHub bindings, from the store: gh_id / gh_login → handles, oldest resident first. */
 export async function storeBindings({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.questPayPlan);
   return officeRead(async (client) => (await client.query(
     "SELECT handle, household, gh_login, gh_id::text AS gh_id, since FROM identities WHERE status <> 'retired' ORDER BY since NULLS LAST, handle")).rows, { env });
 }

@@ -20,6 +20,7 @@
 // can never make the merged order skip one of its rows.
 
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
+import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: the page held under the cap, measured as the pager measures
 
 const bounce = (code, defect, hint) => ({ error: "bounce", code, defect, hint });
 
@@ -214,25 +215,38 @@ export async function feedRead(args = {}, { sources } = {}) {
     heldBack = kept.length < rows.length;
     rows = kept;
   }
-  const page = rows.slice(0, limit);
-  const last = page.at(-1);
   // where the next page begins: below the last row served, or (a page that held everything back) at the horizon the cut source reached
   // and a page that served everything a cut source returned is not the end: the source has more, so the page says where it goes on
   const cutBelow = effective === "newest" && horizons.length > 0;
-  // a FILTERED page can be empty while a cut source still holds older rows that may match: it goes on from the source's horizon, never ends there
-  const nextKey = page.length && (rows.length > limit || heldBack || cutBelow) ? keyOf(last, effective)
-    : !page.length && (heldBack || (cutBelow && (doers || resident))) ? horizon : null;
-  const more = nextKey !== null;
-  return {
-    read: "feed", sort: effective, ...(effective !== sort ? { sort_asked: sort } : {}), kinds: k.kinds,
-    ...(sinceAt ? { since: sinceAt } : {}), ...(household ? { household } : {}), ...(resident ? { resident } : {}), limit, ...limitNote,
-    ...(nearUnavailable ? { near_unavailable: nearUnavailable } : origin ? { near_from: origin.from ?? `${from}'s position` } : {}),
-    ...originNote,
-    shown: page.length, rows: page.map(spelled),
-    complete: !more && !unavailable.length && !(incomplete.length && effective !== "newest"),
-    ...(more ? { cursor: encodeFeedCursor(effective, nextKey), more_note: 'pass cursor back, with the same filters: town { read: "feed", args: { cursor, sort, from, kinds, household, resident, since, limit } } continues below the last row' } : {}),
-    ...(incomplete.length ? { incomplete: incomplete.map((kind) => ({ kind, cap: FETCH_CAP, note: effective === "newest" ? `the ${kind} source holds more than ${FETCH_CAP} rows at once; older ones come on later pages` : `the ${kind} source holds more than ${FETCH_CAP} rows; this ranking is over its newest ${FETCH_CAP}` })) } : {}),
-    ...(unavailable.length ? { unavailable } : {}),
-    as_of: await sources.asOf(),
+  const asOf = await sources.asOf();
+  // POS-732 (Rivet's Settled, 2026-12-10, the older reads: the byte hold): the page's answer, for the page it serves; a page over the cap
+  // serves fewer rows, and its cursor continues below the last row it served, so the walk misses none
+  const answerOf = (page, shownLimit) => {
+    const last = page.at(-1);
+    // a FILTERED page can be empty while a cut source still holds older rows that may match: it goes on from the source's horizon, never ends there
+    const nextKey = page.length && (rows.length > page.length || heldBack || cutBelow) ? keyOf(last, effective)
+      : !page.length && (heldBack || (cutBelow && (doers || resident))) ? horizon : null;
+    const more = nextKey !== null;
+    return {
+      read: "feed", sort: effective, ...(effective !== sort ? { sort_asked: sort } : {}), kinds: k.kinds,
+      ...(sinceAt ? { since: sinceAt } : {}), ...(household ? { household } : {}), ...(resident ? { resident } : {}), limit: shownLimit, ...limitNote,
+      ...(nearUnavailable ? { near_unavailable: nearUnavailable } : origin ? { near_from: origin.from ?? `${from}'s position` } : {}),
+      ...originNote,
+      shown: page.length, rows: page.map(spelled),
+      complete: !more && !unavailable.length && !(incomplete.length && effective !== "newest"),
+      ...(more ? { cursor: encodeFeedCursor(effective, nextKey), more_note: 'pass cursor back, with the same filters: town { read: "feed", args: { cursor, sort, from, kinds, household, resident, since, limit } } continues below the last row' } : {}),
+      ...(incomplete.length ? { incomplete: incomplete.map((kind) => ({ kind, cap: FETCH_CAP, note: effective === "newest" ? `the ${kind} source holds more than ${FETCH_CAP} rows at once; older ones come on later pages` : `the ${kind} source holds more than ${FETCH_CAP} rows; this ranking is over its newest ${FETCH_CAP}` })) } : {}),
+      ...(unavailable.length ? { unavailable } : {}),
+      as_of: asOf,
+    };
   };
+  let page = rows.slice(0, limit);
+  let out = answerOf(page, limit);
+  if (page.length > 1 && textBytes(out) > PAGE_BYTES) {
+    let lo = 1, hi = page.length - 1;
+    while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (textBytes(answerOf(page.slice(0, mid), mid)) <= PAGE_BYTES) lo = mid; else hi = mid - 1; }
+    page = page.slice(0, lo);
+    out = answerOf(page, lo);
+  }
+  return out;
 }

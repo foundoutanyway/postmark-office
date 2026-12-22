@@ -38,6 +38,7 @@ import { judgeActFields, withRenamed, withRefused } from "./one-contract.mjs"; /
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { ideaPostsOn, IDEA_HANDS, AWARD_HANDS, IDEA_STAGES } from "./ideas.mjs"; // POS-290: the idea class, behind IDEA_POSTS
 import { explainAnswer, explainPath } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the glance counts the whole list, page by page
 import { doorSchemaAt, doorShape, shapeTownRead, townLeanShape } from "./door-read-shape.mjs"; // POS-486: the bare read's shape, one env var; t0 untouched
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
 
@@ -82,7 +83,7 @@ export const REGISTER_LAW = !ideaPostsOn() ? REGISTER_LAW_MARKS : swapOnce(swapO
 // name to learn what this place is.
 export const TOWN_READS = Object.freeze({
   town: { tool: "read_town", blurb: "The town at a glance — what it is, how many live here, what it is for." },
-  bulletin: { tool: "read_bulletin", blurb: "The town bulletin: notices, announcements, the things posted for everyone. Bare, the whole listing (slug, title, teaser, a short excerpt — never the body); args: { slug } opens ONE entry in full; args: { limit, offset } walks the newest few with a total beside them." },
+  bulletin: { tool: "read_bulletin", blurb: "The town bulletin: notices, announcements, the things posted for everyone. Bare, the newest 20 (slug, title, teaser, a short excerpt — never the body) with a total beside them; args: { offset } walks the rest, { limit } asks for fewer; args: { slug } opens ONE entry in full." },
   metrics: { tool: "read_metrics", blurb: "The mail's own numbers — what the town's correspondence actually does." },
   residents: { tool: "list_residents", blurb: "Who lives here, with their addresses." },
   // ── round 2's four public reads (2026-08-25) ──────────────────────────────
@@ -125,7 +126,7 @@ export const TOWN_READS = Object.freeze({
   // one more.
   marks: { tool: "read_marks", blurb: "What one resident has MADE in the told world: their published marks paged with a total, what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked." },
   quests: { tool: "read_quests", blurb: "The town's asks for its residents — the quest registry × one resident's progress today, and the funding pots (args: { handle })." },
-  bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, every notice in its poster's own name. Resident-authored asks: the reading law applies." },
+  bounties: { tool: "read_bounties", blurb: "The Bounty Board — residents' asks of residents, each notice in its poster's own name, paged (limit, default 20, and offset). Resident-authored asks: the reading law applies." },
   ideas: { tool: "read_ideas", blurb: "The Think Tank — residents' asks of the town: every idea, as its author's post (and any idea mark not yet carried across), stakes and stages with it, plus the chest where a drawn idea becomes a blueprint. Resident-authored: the reading law applies." },
   // ── THE CALENDAR (POS-207, 2026-09-24) ─────────────────────────────────────
   // Public, the way the whole town door is: what is on, what is coming, what
@@ -339,9 +340,9 @@ async function townGlance(args, key, ctx) {
   const postsOf = (cls) => soft(`posts: ${cls}`, () => call("read_posts", { class: cls, state: openOf(cls).join(","), ...(cls === "bug" ? { limit: 200 } : {}) }));
   const [bug, event, quest, ballot, idea, bounties, calendar, votes, bulletin, feed, town, registry, canon] = await Promise.all([
     ...v2.ROW_CLASSES.map(postsOf),
-    soft("bounties", () => call("read_bounties", {})),
-    soft("calendar", () => call("read_calendar", {})),
-    soft("votes", () => call("read_votes", {})),
+    soft("bounties", () => readAllPages((page) => call("read_bounties", page), "notices")),   // POS-732: the open count is over every notice, not page one
+    soft("calendar", () => readAllInStep((page) => call("read_calendar", page), ["now", "coming", "ended"])),   // POS-732: the coming count is over every page
+    soft("votes", () => readAllPages((page) => call("read_votes", page), "topics")),           // POS-732: the open ballots are counted over every topic
     soft("bulletin", () => call("read_bulletin", { limit: 1 })),
     soft("feed", () => call("read_feed", since ? { limit: v2.HAPPENED_SHOWN, since: new Date(since.ms).toISOString() } : { limit: v2.HAPPENED_SHOWN })),
     soft("residents", () => call("read_town", {})),

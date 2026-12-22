@@ -191,3 +191,57 @@ test("TEXT PIN (weak): town-index-ingest.sh takes W2_TOWN_URL, defaulting to pro
   assert.match(rc, /^TOWN_URL="\$\{W2_TOWN_URL:-https:\/\/github\.com\/postmark-town\/postmark\.git\}"$/m, "prod's town default unchanged");
   assert.match(rc, /^WORLD_URL="\$\{W2_WORLD_URL:-https:\/\/github\.com\/postmark-town\/postmark-world\.git\}"$/m, "prod's world default unchanged");
 });
+
+// ── --sha-only: WHICH COMMIT IS BLESSED, AND NO CHECKOUT (POS-1522) ─────────
+// The law pen asks origin which commit the newest settlement blesses before it
+// decides whether to refresh a checkout at all (deploy/world2-ingest.sh § THE
+// UNCHANGED LAW IS LEFT ALONE). The answer must be the commit the full refresh
+// would have landed on, or the pen would ask the store about the wrong law.
+
+/** `world-blessed --sha-only` against `o.src`: `{ status, sha, stderr }`. */
+function shaOnly(o, mode = "world-blessed") {
+  const env = {
+    ...process.env,
+    WORLD2_LAB: o.lab,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.${pathToFileURL(o.src).href}.insteadOf`,
+    GIT_CONFIG_VALUE_0: WORLD_URL,
+  };
+  const r = spawnSync("bash", [SCRIPT, mode, "--sha-only"], { encoding: "utf8", env });
+  return { status: r.status, sha: r.stdout.trim().split("\n").pop(), stderr: r.stderr };
+}
+
+test("EXECUTED: --sha-only names the commit the refresh would land on, and makes no checkout", { skip }, (t) => {
+  const o = origin(t);
+  o.commit("S9"); o.tag(9);
+  const s10 = o.commit("S10"); o.tag(10);          // by NUMBER: S10 is newer than S9, and sorts before it as text
+  const only = shaOnly(o);
+  assert.equal(only.status, 0, only.stderr);
+  assert.equal(only.sha, s10);
+  assert.ok(!existsSync(o.lab), "--sha-only made a checkout (or its folder): it asks origin and touches nothing");
+  assert.equal(refresh(o), s10, "the full refresh lands on the commit --sha-only named");
+});
+
+test("EXECUTED: --sha-only peels an ANNOTATED tag to its commit, as the refresh's reset does", { skip }, (t) => {
+  const o = origin(t);
+  const s1 = o.commit("S1");
+  // The keeper's tags are annotated: origin prints the tag OBJECT's sha and, on the `^{}` line, the commit.
+  execFileSync("git", ["-C", o.src, "-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", "settlement/S1", "-m", "S1"]);
+  const tagObject = execFileSync("git", ["-C", o.src, "rev-parse", "refs/tags/settlement/S1"], { encoding: "utf8" }).trim();
+  assert.notEqual(tagObject, s1, "the fixture's tag is annotated: its own sha is not the commit's");
+  const only = shaOnly(o);
+  assert.equal(only.status, 0, only.stderr);
+  assert.equal(only.sha, s1, "the tag object's sha was answered: the store holds law by COMMIT, so the pen would never find it held");
+  assert.equal(refresh(o), s1);
+});
+
+test("EXECUTED: --sha-only refuses when nothing is blessed, and is world-blessed's alone", { skip }, (t) => {
+  const o = origin(t);
+  o.commit("no tag yet");
+  const none = shaOnly(o);
+  assert.equal(none.status, 2, "no settlement tag is a refusal, never a fall back to main");
+  assert.match(none.stderr, /nothing is blessed/);
+  const world = shaOnly(o, "world");
+  assert.equal(world.status, 2);
+  assert.match(world.stderr, /usage: world2-refresh-clone\.sh world-blessed --sha-only/);
+});

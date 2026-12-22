@@ -45,8 +45,16 @@
 //
 //   WELCOMED          home, under the ground-holder's name. The holder's word
 //                     about a cross-household mark standing on their ground,
-//                     written in their own record's `consent:` map. This is the
-//                     conferral, and it is the only one.
+//                     as consent.mjs § consentMap reads it: the ground record's
+//                     own authored `consent:` map, or, inside a fold that
+//                     carries it, that map as the settlement's effective
+//                     welcome relation for its printed frame leaves it
+//                     (WORLD/ground-welcomes.json, POS-1628: which things each
+//                     ground welcomes, after spoken words, WLD-268 rule 3's
+//                     seed and neutrals). This is the conferral, and it is the
+//                     only one: the settlement's welcomes reach it through the
+//                     same read, and nothing here changes what a welcome
+//                     confers.
 //
 //   ABSENT / OPPOSED  market, exactly as before. Absent is the resting state: a
 //                     guest at the doorstep is a guest. `opposed` is the return
@@ -144,7 +152,8 @@ export function standingWalk(mark, byId) {
 // speak about what stands inside the house, its parcel about what stands on the
 // parcel (consent.mjs, "a mark's author about what stands inside their mark").
 //
-// This reads the authored word directly and never resolveConsent's output, so
+// This reads the word through consentMap (the authored map, or that map as the
+// settlement's effective welcome relation leaves it inside a fold, POS-1628) and never resolveConsent's output, so
 // there is no cycle: consent.mjs imports nothing, and the fold calls the two
 // independently. The readings cannot contradict each other on conferral either,
 // because this asks the word only about a mark the walk has already established

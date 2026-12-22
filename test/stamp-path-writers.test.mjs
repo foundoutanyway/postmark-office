@@ -256,8 +256,9 @@ test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the
   const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
   const lock = join(tmp, `gift-door-${n++}.lock`);
   const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  // admitted as Wright's own gift role (POS-810: the door's author is the admitting role's), so the landing is held for his lines too
   const door = (slug, env) => withEnv({ STAMP_KEY: town.keyFile, TOWN_PUSH: "1", TOWN_LOCK: lock, ...env },
-    () => giftViaOffice(town.dir, { handle: "ana", amount: 3, slug }, null));
+    () => giftViaOffice(town.dir, { handle: "ana", amount: 3, slug }, null, { ok: true, role: "gift-wright", by: "wright" }));
   await reset();
   await sync(town.dir);
   const drop = await failAtCommit("fail-at-commit");
@@ -270,7 +271,7 @@ test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the
     assert.equal(out.unrecorded.commit, out.commit);
     assert.match(out.unrecorded.hint, /do NOT retry/);
     assert.doesNotMatch(JSON.stringify(out), /try again shortly/, "never the trip's words (FAULT_LOGGED)");
-    assert.match(out.line, /gift:fail-at-commit-lamp/);
+    assert.match(out.line, /gift:fail-at-commit-lamp · by: wright · sig:/, "the admitting role's author");
     assert.equal(await held(), before, "the store is behind by the gift's line");
 
     // THE CONTROL, switch off: the same door, the plain pen commit, no `unrecorded`, the store untouched
@@ -591,6 +592,131 @@ test("THE ONE WINDOW AT AN OPERATOR'S COMMAND · tools/stamp-land.mjs exits 5 (l
     await drop();
     if (pins === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = pins;
   }
+});
+
+// ── POS-1543 item 2: THE ONE WINDOW AT THE QUEST PASS ─────────────────────────
+//
+// POS-1518's money-path review: "'Landed, not recorded' is held by no test in the quest pass or the mint runner ... no quest test
+// sets STAMP_LINES." The quest pass (tools/quest-pay-plan.mjs) is the command Wright runs by hand: the plan, its digest, then
+// --apply, which runs the town's own --quest-mint and stamp-verify and lands the lines through landStampedTold (§ main's apply).
+// Here it runs as that command, a child process, end to end: the Hearth quest (its evidence is the town's own main, so no GitHub
+// and no store bindings), a fixture town signed by this file's throwaway key and pinned to itself (helpers/pinned-town.mjs §
+// pinTown), a bare origin, TOWN_PUSH=1 and STAMP_LINES=store. The fault is the store's own COMMIT-time failure (§ failAtCommit) on
+// the quest's line, so the push has happened first. Each run has its controls: clean (exit 0, recorded) and refused before Git
+// (exit 1, nothing landed, nothing recorded, the apply put back).
+
+/** A Hearth-quest town: the pinned town's tools, wren's roll and pin, one merged entry, a founded ledger, pushed to a bare origin. */
+async function questTown() {
+  const { copyTownTools } = await import("./helpers/town-tools.mjs");
+  const { pinTown } = await import("./helpers/pinned-town.mjs");
+  const dir = join(tmp, `quest-town-${++n}`);
+  mkdirSync(dir, { recursive: true });
+  copyTownTools(CLONE, dir);
+  const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
+  assert.ok(mint.includes("'hearth-entry': Object.freeze({ amount: 10, once_per: 'household', from: '2026-11-15', until: null })"),
+    "the pinned town names the Hearth quest once, open from 2026-11-15 (test/quest-pay-plan.test.mjs § windowTown reads it the same way)");
+  writeFileSync(join(dir, "tools", "stamp-pubkey.pem"), PUB);
+  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ wren: { login: "wren-gh", id: 4242 } }));
+  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify({ households: {
+    "the-lantern-house": { name: "The Lantern House", accounts: [{ login: "wren-gh", id: 4242 }], residents: ["wren"] } } }));
+  mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
+  writeFileSync(join(dir, "WHITE_PAGES", "mail-ledger.md"), "# Mail ledger\n\n");
+  engine.appendSigned(dir, ["- 2026-06-12 · rules: stamps-v1"], PRIV);
+  const g = (args, at) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
+    { encoding: "utf8", env: { ...process.env, ...(at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {}) } });
+  g(["init", "-q", "-b", "main"]);
+  g(["add", "."]); g(["commit", "-q", "-m", "the fixture town"], "2026-11-08T21:00:00Z");
+  const H = join(dir, "PROJECTS", "household-hearths", "the-lantern-house");
+  mkdirSync(H, { recursive: true });
+  writeFileSync(join(H, "hearth.html"), "<hearth-house></hearth-house>\n");
+  writeFileSync(join(H, "hearth.md"), "---\nauthor: wren\n---\nA lantern in the hall.\n");
+  g(["add", "."]); g(["commit", "-q", "-m", "the-lantern-house: a Hearth (#5202)"], "2026-12-01T15:00:00Z");
+  const origin = `${dir}.git`;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  g(["remote", "add", "origin", origin]); g(["push", "-q", "-u", "origin", "main"]);
+  const keyFile = join(tmp, `quest-key-${n}.pem`);
+  writeFileSync(keyFile, PRIV);
+  const env = { ...process.env, TOWN_PINS_DIR: pinTown(dir), TOWN_LOCK: join(tmp, `quest-${n}.lock`), TOWN_PUSH: "1", STAMP_LINES: "store" };
+  delete env.OFFICE_KEEP; delete env.INVOCATION_ID; // the pass refuses a scheduled run; this is the hand's
+  /** The command, as the hand runs it: `{ status, stdout, stderr }`. */
+  const pass = (extra = []) => spawnSync(process.execPath, [join(ROOT, "tools", "quest-pay-plan.mjs"), "--town", dir, "--quest", "hearth-entry", "--date", "2026-12-06", ...extra],
+    { encoding: "utf8", env, timeout: 300_000 });
+  /** Plan, then apply exactly that plan. */
+  const apply = () => {
+    const plan = pass();
+    assert.equal(plan.status, 0, plan.stderr);
+    const digest = /^digest: (sha256:[0-9a-f]+)$/m.exec(plan.stdout)?.[1];
+    assert.ok(digest, plan.stdout);
+    return { plan, out: pass(["--apply", "--key", keyFile, "--expect", digest]) };
+  };
+  const tipOf = () => execFileSync("git", ["-C", origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  return { dir, origin, pass, apply, tipOf };
+}
+const QUEST_LINE = "MINT → wren · 10 · for: quest:hearth-entry/gh:4242 · by: the-town";
+const questLinesIn = (text) => text.split("\n").filter((l) => l.includes(QUEST_LINE)).length;
+
+test("POS-1543 · THE ONE WINDOW AT THE QUEST PASS · --apply lands the quest's line and the store's COMMIT fails: exit 5, LANDED, NOT RECORDED with its commit, the act kept; the next pass pays nothing twice", async (t) => {
+  if (!needStore(t)) return;
+  await reset();
+  const q = await questTown();
+  await sync(q.dir);
+  const before = await held();
+  const base = q.tipOf();
+  const drop = await failAtCommit("for: quest:hearth-entry/");
+  let out;
+  try { ({ out } = q.apply()); } finally { await drop(); }
+  // THE OUTCOME: exit 5, named as landed and unrecorded, with the do-not-retry hint
+  assert.equal(out.status, UNRECORDED_EXIT, `exit 5, landed and not recorded: ${out.stderr}`);
+  assert.match(out.stdout, /\[quest-pay-plan\] minted 10 → wren · quest:hearth-entry\/gh:4242 \(hearth:the-lantern-house\)/);
+  const said = /\[quest-pay-plan\] LANDED, NOT RECORDED at ([0-9a-f]{40}) — the act landed as \1, and the store did not record its lines: the store is behind its export\. do NOT retry the act: it happened, and a retry would pay twice\./.exec(out.stderr);
+  assert.ok(said, `the pass says it, with the commit and the hint: ${out.stderr}`);
+  assert.doesNotMatch(out.stderr, /Put back, nothing written/, "never the put-back of a refusal");
+  // THE LANDED ACT, kept: the commit is the town's main, holding the quest's line once
+  const tip = q.tipOf();
+  assert.notEqual(tip, base, "the push happened");
+  assert.equal(said[1], tip, "the commit it names is the town's main");
+  assert.equal(execFileSync("git", ["-C", q.dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), tip, "the clone stands on it: no rollback");
+  const landed = execFileSync("git", ["-C", q.origin, "show", "main:WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8" });
+  assert.equal(questLinesIn(landed), 1, "the quest's line is on the town, once");
+  assert.equal(await held(), before, "and the store recorded none of it");
+  // NO RETRY, NO DUPLICATE: the next plan finds the household paid, and its apply lands nothing
+  const { plan, out: again } = q.apply();
+  assert.match(plan.stdout, /0 owed/, plan.stdout);
+  assert.match(plan.stdout, /ALREADY PAID/);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /\[quest-pay-plan\] nothing owed/);
+  assert.equal(q.tipOf(), tip, "nothing more landed");
+  // RECOVERY records the existing line once
+  assert.deepEqual(await sync(q.dir), { held: before, inserted: 1 });
+  assert.equal(questLinesIn(execFileSync("git", ["-C", q.origin, "show", "main:WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8" })), 1, "still paid once");
+});
+
+test("POS-1543 · THE QUEST PASS'S CONTROLS · refused before Git it exits 1 and lands, records and keeps nothing; clean it exits 0 and the store records the line", async (t) => {
+  if (!needStore(t)) return;
+  await reset();
+  const q = await questTown();
+  await sync(q.dir);
+  const before = await held();
+  const base = q.tipOf();
+  const ledgerAtBase = readFileSync(join(q.dir, LEDGER), "utf8");
+  // PRE-LANDING: the origin refuses the push
+  const hook = join(q.origin, "hooks", "pre-receive");
+  writeFileSync(hook, "#!/bin/sh\necho 'invented: the town refuses this push (POS-1543 fixture)' >&2\nexit 1\n", { mode: 0o755 });
+  let refused;
+  try { ({ out: refused } = q.apply()); } finally { rmSync(hook, { force: true }); }
+  assert.equal(refused.status, 1, `refused, exit 1: ${refused.stderr}`);
+  assert.match(refused.stderr, /quest-pay-plan: the quest lines could not land \(.*\)\. Put back, nothing written\./);
+  assert.doesNotMatch(refused.stderr, /LANDED, NOT RECORDED/);
+  assert.equal(q.tipOf(), base, "nothing reached the town");
+  assert.equal(await held(), before, "nothing recorded");
+  assert.equal(readFileSync(join(q.dir, LEDGER), "utf8"), ledgerAtBase, "and the apply was put back: the clone holds no quest line");
+  // CLEAN: the same pass lands and the store records its line
+  const { out } = q.apply();
+  assert.equal(out.status, 0, out.stderr);
+  assert.doesNotMatch(`${out.stdout}${out.stderr}`, /NOT RECORDED/);
+  assert.notEqual(q.tipOf(), base);
+  assert.equal(await held(), before + 1, "the store recorded the quest's line with its commit");
+  assert.deepEqual((await verifyStampLinesVia(office, q.dir, { engine, pubkeyPem: PUB })).problems, []);
 });
 
 // ── THE WARM READER: 72, THEN 77, GIFTS APART ────────────────────────────────

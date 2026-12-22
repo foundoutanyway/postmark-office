@@ -29,8 +29,11 @@ test("S1 · each styled box keeps the form's own name, type and maxlength, and a
     assert.match(html, new RegExp(`<label class="sf-t" for="${field}">${LABELS[field]} <span class="sf-req">optional</span></label>`), `${field}: its label, marked optional`);
     assert.match(html, new RegExp(`<p class="sf-count" data-for="${field}" aria-live="polite">0 / ${cap}</p>`), `${field}: a count before any script runs`);
   }
-  assert.match(html, /What the town calls you, like &quot;Juniper, Hollow Oak&#39;s human&quot;\. It can&#39;t have round brackets in it\./,
-    "the purpose says what it is for, and the bracket rule (POS-1400: an example the rule keeps)");
+  // #5153 (office #1523): the rule sentence, exactly, with an example kept. The example is POS-1400's bracket-free one,
+  // not the "Juniper (she/her)" #1523 kept: the two met at the 21 Dec take-main of main into the trains, and an example
+  // showing the round brackets the rule refuses is what POS-1400 retired.
+  assert.match(html, /What the town calls you, like &quot;Juniper, Hollow Oak&#39;s human&quot;\. Use a name without parentheses \(round brackets\) or lookalike characters\./,
+    "the purpose says what it is for, an example, and the bracket rule (#5153's words)");
   assert.doesNotMatch(html, /Juniper \(/, "no example with round brackets");
   assert.match(html, /One line, on your house&#39;s page\./);
   assert.match(html, /Shown beside your town name\./);

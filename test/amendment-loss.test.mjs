@@ -777,11 +777,22 @@ test("#5732 lastPlaceOfHeld: the kept place, the row's own while the take is not
 });
 
 test("#5732 PREVIEW: the maker changes a held thing's words with no place, and is not told they are deleting who holds it or whose it is", { skip }, async () => {
-  const { out, store } = await amendHeld({ slug: "the-cup", preview: true });
+  // POS-625 (train/2026-w54, #1570): what the cup's last place puts forward is the settlement's own standing walk. With no walk the
+  // door takes the safe read, UNREAD, and ✦0 stays a draft, so this test's premise ("alpha's own parcel") stands in a store of its own
+  // for the walk (test/helpers/walk-store.mjs, as #1570 did for the other own-ground suites): the real walk, no stubbed verdict.
+  const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "amendment_loss_5732_walk", houses: { alpha: ["alpha"], beta: ["beta"] },
+    marks: PUBLISHED.filter((m) => ["the-town/let-there-be-light", "the-town/town-square", "alpha/alpha-parcel"].includes(m.id)) });
+  if (walk.skip) return;
+  let answered;
+  try { answered = await amendHeld({ slug: "the-cup", preview: true }); } finally { await walk.stop(); }
+  const { out, store } = answered;
+  assert.deepEqual(out.ground_forecast, { standing: "home", stake_needed: 0 }, "the walk read the cup's last place as alpha's own ground");
   assert.equal(out.would, "amend");
   assert.deepEqual(out.at, { x: 114, y: 110 }, "filed with where it last stood");
   assert.deepEqual(out.extent, { w: 1, h: 1 });
   // Under Carry (postmark#5105) the amend keeps the picture it does not send; until train/2026-w53 took main (22 December) this read ["image"], main's whole-replacement law.
+  // CONTRACT § An amend keeps what it does not send: "The answer carries `fields_kept`". Kept is said, so an empty fields_dropped cannot hide a lost picture.
+  assert.ok(out.fields_kept?.includes("image"), `the picture is named in fields_kept, so it is kept and not silently lost (fields_kept: ${JSON.stringify(out.fields_kept)})`);
   assert.deepEqual(out.fields_dropped, [], "the picture is kept under Carry, and the settlement's two are not named");
   assert.equal(/held_by|owned_by/.test(JSON.stringify(out)), false);
   assert.equal(out.put_forward, true, "it last stood on alpha's own parcel, where nothing needs buying");
@@ -791,6 +802,7 @@ test("#5732 PREVIEW: the maker changes a held thing's words with no place, and i
 test("#5732 WRITTEN: the change carries the last place and nothing the settlement writes", { skip }, async () => {
   const { out, store } = await amendHeld({ slug: "the-cup" });
   assert.equal(out.amended, true);
+  assert.ok(out.fields_kept?.includes("image"), `the written answer names the picture in fields_kept too (fields_kept: ${JSON.stringify(out.fields_kept)})`);
   assert.deepEqual(out.fields_dropped, [], "under Carry the picture is kept (until train/2026-w53 took main this read [\"image\"])");
   assert.equal(store.acts.length, 1);
   const payload = typeof store.acts[0].payload === "string" ? JSON.parse(store.acts[0].payload) : store.acts[0].payload;

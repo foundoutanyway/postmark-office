@@ -320,6 +320,7 @@ const OPERATOR_ACTS = {
         value: { type: "string", description: "an amend's value (predicated and naming marks)" },
         parent_id: { type: "string", description: "an amend's parent (predicated and naming marks)" },
         image: { type: "string", description: "an amend's image" },
+        clear: { type: "array", items: { type: "string" }, description: "the fields an amend takes off the mark, by name, like [\"image\"]: what it neither sends nor clears is kept" },
       },
       required: ["mark", "act", "reason"],
     },

@@ -1237,8 +1237,9 @@ const placeText = (p) => `(${Number(p.x)}, ${Number(p.y)})`;
 // `kind` and `class` are carried as the record spells them, in either form: the
 // door judges both alike and writes the form the class tree says (world.mjs §
 // THE FORM IT IS WRITTEN IN). `holder` and `open` are a thing's holder word,
-// which the door re-declares (kind-holding § holderWordOf; O2, review-610 S8).
-export const AMEND_CARRIES = Object.freeze(["kind", "extent", "points", "body", "slot", "value", "class", "ask", "reward", "status", "image", "capacity", "portable", "welcome", "holder", "open"]);
+// which the door re-declares (kind-holding § holderWordOf; O2, review-610 S8);
+// so is `accepts`, which the door takes by name since POS-1422.
+export const AMEND_CARRIES = Object.freeze(["kind", "extent", "points", "body", "slot", "value", "class", "ask", "reward", "status", "image", "capacity", "portable", "welcome", "holder", "open", "accepts"]);
 export const AMEND_LEAVES = Object.freeze([
   "id", "by", "at", "tier", "sovereign", "placementParent", "household", "declared_household",
   "stamps", "weight", "weight_parts", "ledger_weight", "date", "signal",

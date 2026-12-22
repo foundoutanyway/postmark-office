@@ -103,7 +103,8 @@ test("U3 · THE VERDICT: a re-filed claim stays put forward whatever the escrow 
   const moved = putForwardVerdict({ amending: true, escrowBehind: 0, groundMin: 1, refiling: true });
   assert.deepEqual([moved.put_forward, moved.carried_by, moved.staked, moved.escrow_after], [true, "set-down", 0, 0], "nothing staked, nothing added");
   assert.equal(amendmentPublishNote(moved),
-    "it is re-filed here, in place of the claim put forward where it stood, with no stamps in escrow behind it, and the next settlement judges it on this ground, which can refuse it: off your household's own ground, a mark stands only with a stamp behind it.");
+    // POS-625: "off your household's own ground" was the parcel scan's word; a ground that welcomes the thing asks no stake either
+    "it is re-filed here, in place of the claim put forward where it stood, with no stamps in escrow behind it, and the next settlement judges it on this ground, which can refuse it: where the ground asks a stake, a mark stands only with a stamp behind it.");
   const backed = putForwardVerdict({ amending: true, escrowBehind: 1, groundMin: 1, refiling: true });
   assert.deepEqual([backed.put_forward, backed.carried_by], [true, "standing-escrow"]);
   assert.equal(amendmentPublishNote(backed),
@@ -323,7 +324,7 @@ test("E2 · THE NEW SPOT CAN REFUSE IT: dee's claim, put forward at ✦0 on her 
   assert.equal(out.did, "drop", JSON.stringify(out));
   assert.ok(out.stake_bounce, "the drop's ✦1 did not land here");
   assert.equal(out.set_down.claim?.filed, true, JSON.stringify(out.set_down));
-  assert.match(out.stands_note, /with no stamps in escrow behind it, and the next settlement judges it on this ground, which can refuse it: off your household's own ground, a mark stands only with a stamp behind it\.$/);
+  assert.match(out.stands_note, /with no stamps in escrow behind it, and the next settlement judges it on this ground, which can refuse it: where the ground asks a stake, a mark stands only with a stamp behind it\.$/);
   const filed = await claimsOf(DEE_THING);
   assert.deepEqual(filed.map((c) => [c.status, c.geometry.at]), [["retracted", DEE_FROM], ["pending", STANDS["sbx-dee"]]],
     "put forward at the set-down place, not left as a private draft beside the claim at home");

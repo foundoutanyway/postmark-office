@@ -34,7 +34,7 @@ import { DOOR_SHARES_THE_CANDLE } from "../world2/tools/candle-lock.mjs"; // POS
 // Phase 5.6's deferred act is released through world2-pen's insertAct, INSIDE
 // the promotion's own transaction (imported lazily there — R1, 2026-08-29).
 
-const state = { queue: Promise.resolve(), written: 0, failed: 0, submitted: 0, lastError: null, pool: null };
+const state = { queue: Promise.resolve(), written: 0, failed: 0, submitted: 0, lastError: null, pool: null, walkPool: null };
 
 const MARK_CLASSES = new Set(["mark"]); // journal CLASS_MARK; stance/frame rows are LIVE, not candle
 
@@ -64,6 +64,13 @@ async function pool(env = process.env) {
  * Pass `null` to restore the real pool.
  */
 export function __setPoolForTest(p) { state.pool = p; }
+
+/**
+ * Test seam (POS-625): the store the leave door's ground walk reads (`candidateGroundClass`), apart from the docket's, so a suite
+ * whose pen is in memory can still have its ground walked on a real Postgres holding the same ground (test/helpers/walk-store.mjs).
+ * With one set, the walk is asked whether or not the suite lights the candle. Never used by the office. `null` restores the pool.
+ */
+export function __setWalkPoolForTest(p) { state.walkPool = p; }
 
 // ── the household KEY, not the handle (A/B finding AB-R.household) ───────────
 //
@@ -526,20 +533,9 @@ export async function claimTxFromJournal(client, row, seq, { household, actId = 
         return;
       }
 
-      const kind = payload.kind ?? "sited";
-      const placed = payload.at && payload.extent;
-      const slug = `${payload.by ?? row.actor}/${payload.slug}`;
-      const { slug: _s, at: sentAt, extent: sentExtent, points, body, stamps, put_forward, ...rest } = payload;
-      // POS-322: a sited ring's box IS its at/extent (ring-box.mjs § ringBox), so
-      // the stored geometry and the `bbox` column below cannot disagree with the
-      // ring. The door has already derived it; this holds the store to the same
-      // arithmetic for any row that reaches the pen another way. A claim that
-      // already agrees within the lint's 0.5 m keeps its numbers byte for byte.
-      // Every placed mark but a parcel (whose box is the town's dial) is sited, in either form: `kind: thing` included.
-      const derive = placed && points && payload.kind !== "parcel" && ringOf(points) && !ringAgrees({ at: sentAt, extent: sentExtent }, points);
-      const { at, extent } = derive ? ringBox(points) : { at: sentAt, extent: sentExtent };
-      const geometry = placed ? { slug, at, extent, ...(points ? { points } : {}) } : { slug };
-      const bbox = placed ? boxOf(at, extent) : null;
+      // THE CLAIM'S FRAME is `claimFrameOf`'s (POS-625: the leave door's ground forecast lays the same claim on the walk before
+      // it is filed). Its two reads are of `marks`, so asking them before the retraction below changes no answer.
+      const { kind, slug, geometry, bbox, supersedes, parent, body, stamps, put_forward, rest } = await claimFrameOf(client, { action: row.action, actor: row.actor, payload });
       const status = put_forward === true ? "pending" : "draft";
 
       // ONE PENDING CLAIM PER MARK PER WINDOW (POS-241 phase 1, ruling 1,
@@ -550,46 +546,6 @@ export async function claimTxFromJournal(client, row, seq, { household, actId = 
       // claim, step 1 compared that to the standing mark's id, and neither
       // applied. A private draft replaces nothing: it is not on the docket yet.
       if (status === "pending") await retractReplaced(client, { windowId: win.id, slug, claimant: row.actor });
-
-      // amend → the standing mark it continues, directly. No pending prior is
-      // left to name: the line above has just retracted it.
-      let supersedes = null;
-      if (row.action === "amend") {
-        // THE STANDING MARK IS WHAT IT AMENDS
-        // (2026-09-14, #2806). This used to leave `supersedes` null with the note
-        // "amending a published mark: no in-window chain, fresh claim", and the
-        // clearing's step 1 read that null as a duplicate — "a standing mark
-        // already carries this slug" — refusing every live amendment of a
-        // published mark while 1.0 canon published it (keith/the-garage, journal
-        // seq 1509, refused at the candle, published at the 09-11 05:45Z sweep).
-        // 001_tables.sql says what was meant: "a slug amended at a later window
-        // gets a new locked claim whose `supersedes` points back at this id" —
-        // the same row the clearing reads (`FROM marks WHERE slug … standing`).
-        // The replay path always set it; the live drain now does too.
-        const { rows: [standing] } = await client.query(
-          "SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing' LIMIT 1", [slug]);
-        supersedes = standing?.id ?? null; // a fresh slug amends nothing: null, as before
-      }
-
-      // THE CONTINUATION EDGE, ON THE ROW (POS-446, 2026-10-08). A predicate or
-      // a naming mark IS its parent continued (004_marks_data.sql: "claims.parent
-      // ... resolved to marks.parent at materialization"), and the clearing copies
-      // `claims.parent` and nothing else. This pen wrote the parent only into
-      // `data.parent_id`, so every door-made naming claim since window 162 locked
-      // with `parent` NULL and materialized a mark with no continuation edge:
-      // quill-stem/the-fitting-room stands in the store with no parent while its
-      // file is filed under neth/little-free-library. The edge is set HERE, from
-      // the payload's own word, so the claim row is right when it is written —
-      // not repaired by a second resolver downstream. Only a STANDING parent is
-      // named: a parent that is itself still a claim may yet be refused, and a
-      // claim pointing at it would break the clearing's foreign key. That case
-      // stays NULL, as it always was.
-      let parent = null;
-      if ((kind === "predicated" || kind === "naming") && typeof payload.parent_id === "string" && payload.parent_id) {
-        const { rows: [ground] } = await client.query(
-          "SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing' LIMIT 1", [payload.parent_id]);
-        parent = ground?.id ?? null;
-      }
 
       // THE DEFERRED ACT rides on the draft it belongs to (world-journal.mjs
       // § appendJournal, THE DEFERRAL). A draft is not a public deed, so nothing was mirrored;
@@ -684,6 +640,71 @@ export async function claimTxFromJournal(client, row, seq, { household, actId = 
         [win.id, kind, row.actor, household, body ?? null,
          JSON.stringify(geometry), bbox, stamps ?? 0, supersedes, data, slug, status, parent]);
       state.written += 1;
+}
+
+/**
+ * THE CLAIM A MARK-CLASS DECLARATION FILES, framed as the docket will hold it: its kind, `<by>/<slug>` identity, stored geometry
+ * and box, the standing mark an amend continues (`supersedes`) and the continuation edge (`parent`). ONE FRAME, two readers
+ * (POS-625): `claimTxFromJournal` files it, and `candidateGroundClass` lays it on the settlement's walk before it is filed, so the
+ * leave door's ground forecast judges the claim the pen will write and not a second spelling of it. `q` is a client (`.query`);
+ * it reads `marks` only. `rest` is the payload less the fields the row holds in columns, the claim's `data` before the pen's own keys.
+ */
+export async function claimFrameOf(q, { action, actor, payload }) {
+      const kind = payload.kind ?? "sited";
+      const placed = payload.at && payload.extent;
+      const slug = `${payload.by ?? actor}/${payload.slug}`;
+      const { slug: _s, at: sentAt, extent: sentExtent, points, body, stamps, put_forward, ...rest } = payload;
+      // POS-322: a sited ring's box IS its at/extent (ring-box.mjs § ringBox), so
+      // the stored geometry and the `bbox` column below cannot disagree with the
+      // ring. The door has already derived it; this holds the store to the same
+      // arithmetic for any row that reaches the pen another way. A claim that
+      // already agrees within the lint's 0.5 m keeps its numbers byte for byte.
+      // Every placed mark but a parcel (whose box is the town's dial) is sited, in either form: `kind: thing` included.
+      const derive = placed && points && payload.kind !== "parcel" && ringOf(points) && !ringAgrees({ at: sentAt, extent: sentExtent }, points);
+      const { at, extent } = derive ? ringBox(points) : { at: sentAt, extent: sentExtent };
+      const geometry = placed ? { slug, at, extent, ...(points ? { points } : {}) } : { slug };
+      const bbox = placed ? boxOf(at, extent) : null;
+
+      // amend → the standing mark it continues, directly. No pending prior is
+      // left to name: the pen retracts it before it files (§ claimTxFromJournal).
+      let supersedes = null;
+      if (action === "amend") {
+        // THE STANDING MARK IS WHAT IT AMENDS
+        // (2026-09-14, #2806). This used to leave `supersedes` null with the note
+        // "amending a published mark: no in-window chain, fresh claim", and the
+        // clearing's step 1 read that null as a duplicate — "a standing mark
+        // already carries this slug" — refusing every live amendment of a
+        // published mark while 1.0 canon published it (keith/the-garage, journal
+        // seq 1509, refused at the candle, published at the 09-11 05:45Z sweep).
+        // 001_tables.sql says what was meant: "a slug amended at a later window
+        // gets a new locked claim whose `supersedes` points back at this id" —
+        // the same row the clearing reads (`FROM marks WHERE slug … standing`).
+        // The replay path always set it; the live drain now does too.
+        const { rows: [standing] } = await q.query(
+          "SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing' LIMIT 1", [slug]);
+        supersedes = standing?.id ?? null; // a fresh slug amends nothing: null, as before
+      }
+
+      // THE CONTINUATION EDGE, ON THE ROW (POS-446, 2026-10-08). A predicate or
+      // a naming mark IS its parent continued (004_marks_data.sql: "claims.parent
+      // ... resolved to marks.parent at materialization"), and the clearing copies
+      // `claims.parent` and nothing else. This pen wrote the parent only into
+      // `data.parent_id`, so every door-made naming claim since window 162 locked
+      // with `parent` NULL and materialized a mark with no continuation edge:
+      // quill-stem/the-fitting-room stands in the store with no parent while its
+      // file is filed under neth/little-free-library. The edge is set HERE, from
+      // the payload's own word, so the claim row is right when it is written —
+      // not repaired by a second resolver downstream. Only a STANDING parent is
+      // named: a parent that is itself still a claim may yet be refused, and a
+      // claim pointing at it would break the clearing's foreign key. That case
+      // stays NULL, as it always was.
+      let parent = null;
+      if ((kind === "predicated" || kind === "naming") && typeof payload.parent_id === "string" && payload.parent_id) {
+        const { rows: [ground] } = await q.query(
+          "SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing' LIMIT 1", [payload.parent_id]);
+        parent = ground?.id ?? null;
+      }
+      return { kind, slug, geometry, bbox, supersedes, parent, body, stamps, put_forward, rest };
 }
 
 // ── `submitClaimFromJournal` IS GONE (2026-09-04, the mark lane's flip) ──────
@@ -967,9 +988,6 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
  */
 export async function claimGroundClass({ actor, householdName, key = null, slug }, env = process.env) {
   if (!candleEnabled(env)) return { known: false, why: "the candle is dark, so the store cannot walk its ground" };
-  const { candidateRowOf, prospectiveTiers } = await import("../world2/tools/prospective-standing.mjs");
-  const { classLayerVia } = await import("../world2/tools/standing.mjs");
-  const { rowClassOf } = await import("../world2/tools/escrow-presence.mjs");
   const p = await pool(env);
   // The staker's house, read exactly as `promoteDraftOnStake` reads it, so the
   // judge sees the draft the promotion will put forward.
@@ -977,7 +995,6 @@ export async function claimGroundClass({ actor, householdName, key = null, slug 
   const household = staker ? staker.household : await householdKeyFor(p, householdName ?? actor);
   const also = staker?.households?.slice(1) ?? [];
   return withHousehold(p, household, async (c, keys) => {
-    const q = (sql, params) => c.query(sql, params);
     const { rows: [win] } = await c.query("SELECT id FROM windows WHERE status = 'open' ORDER BY id DESC LIMIT 1");
     const { rows: [own] } = await c.query(
       `SELECT * FROM claims
@@ -986,34 +1003,78 @@ export async function claimGroundClass({ actor, householdName, key = null, slug 
         ORDER BY (status = 'draft') DESC, submitted_at DESC NULLS LAST LIMIT 1`,
       [actor, slug, keys, win?.id ?? null]);
     if (!own) return { known: false, why: `no draft or open claim of ${actor}'s on "${slug}" to judge` };
-    // The author's earlier pending claim on this mark is replaced by this one
-    // (`retractReplaced`), so it is not laid beside it.
-    const { rows: laid } = win
-      ? await c.query(
-        `SELECT * FROM claims WHERE window_id = $1 AND status = 'pending' AND id <> $2 AND NOT (claimant = $3 AND slug = $4)`,
-        [win.id, own.id, actor, slug])
-      : { rows: [] };
-    // The standing row a claim continues, by the clearing's step-1 test: a slug
-    // that stands is continued only by a claim that supersedes that row; any
-    // other claim on it is refused there as a duplicate, and is not laid.
-    const standingOf = async (cl) => {
-      const { rows: [row] } = await c.query("SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing'", [cl.slug]);
-      return row ?? null;
-    };
-    const candidates = [];
-    for (const cl of laid) {
-      const row = await standingOf(cl);
-      if (row && String(cl.supersedes ?? "") !== row.id) continue;
-      // A claimant the roll does not name is refused at 5.4 and lays no ground.
-      try { candidates.push(await candidateRowOf(q, cl, { continues: row })); } catch { /* not laid */ }
-    }
-    const row = await standingOf(own);
-    candidates.push(await candidateRowOf(q, own, { continues: row && String(own.supersedes ?? "") === row.id ? row : null }));
-    const tiers = await prospectiveTiers(q, { candidates, only: new Set([slug]), classes: await classLayerVia(q) });
-    const tier = tiers.get(slug) ?? null;
-    if (tier == null) return { known: false, why: `the walk gave "${slug}" no answer` };
-    return { known: true, tier, ground: rowClassOf(tier) };
+    return walkClaimGround(c, { actor, slug, own, win });
   }, { also });
+}
+
+/**
+ * HOW A LEAVE-MARK WILL STAND, ASKED BEFORE IT IS FILED (POS-625; Darko 2026-11-13, "Yes, go with rec", and 2026-12-22, "Yes one
+ * rule for all please"). `claimGroundClass` above judges a claim that is already a row, which a first leave is not. This judges the
+ * declaration the leave door is about to file: `claimFrameOf` frames it exactly as the pen will write it (its `<by>/<slug>`, class,
+ * stored geometry, continuation edge, and the standing mark an amend continues), and it is laid on the world with the open window's
+ * other pending claims and walked by the same composition (§ walkClaimGround), so the door, the stake door and the candle's 5.5 ask
+ * one walk. `actor` is the claimant the pen will file it under (the journal row's actor, the act's `by`).
+ *
+ * The same answer shape, and the same limits: a FORECAST of 5.5, never a promise of the clearing. It reads the inputs 5.5 reads (the
+ * standing rows, the window's claims, the class layer and each ground's authored consent map), so a welcome spoken or left by a
+ * transfer (POS-1316), which the step-7 recompute and the sealed settlement read and an amendment reopens, is not one of them.
+ * `{ known: false, why }` when the store cannot be asked (the candle dark, no house); a read that fails THROWS, and the caller says
+ * "could not tell". Read-only; it takes no lock.
+ */
+export async function candidateGroundClass({ actor, action, payload }, env = process.env) {
+  if (!state.walkPool && !candleEnabled(env)) return { known: false, why: "the candle is dark, so the store cannot walk its ground" };
+  const p = state.walkPool ?? await pool(env);
+  const household = await householdKeyFor(p, actor);
+  if (!household) return { known: false, why: "no author to judge the ground for" };
+  return withHousehold(p, household, async (c) => {
+    const { rows: [win] } = await c.query("SELECT id FROM windows WHERE status = 'open' ORDER BY id DESC LIMIT 1");
+    const frame = await claimFrameOf(c, { action, actor, payload });
+    const own = { id: null, slug: frame.slug, class: frame.kind, claimant: actor, geometry: frame.geometry, parent: frame.parent,
+      supersedes: frame.supersedes, data: frame.rest };
+    return walkClaimGround(c, { actor, slug: frame.slug, own, win });
+  });
+}
+
+/**
+ * THE ONE WALK BOTH JUDGES ASK (POS-674, POS-625): `own` (a claim row, or a framed candidate with no id yet) laid on the world with the
+ * open window's other pending claims, and walked prospectively (prospective-standing.mjs, the composition the candle's 5.5 makes, over
+ * `standing.mjs § markStanding`). Returns `{ known: true, tier, ground }`, `ground` the sweep's row class (`rowClassOf`), or
+ * `{ known: false, why }` when the walk gave no answer. `c` is the caller's client, inside its household transaction.
+ */
+async function walkClaimGround(c, { actor, slug, own, win }) {
+  const { candidateRowOf, prospectiveTiers } = await import("../world2/tools/prospective-standing.mjs");
+  const { classLayerVia } = await import("../world2/tools/standing.mjs");
+  const { rowClassOf } = await import("../world2/tools/escrow-presence.mjs");
+  const q = (sql, params) => c.query(sql, params);
+  // The author's earlier pending claim on this mark is replaced by this one
+  // (`retractReplaced`), so it is not laid beside it.
+  const { rows: laid } = win
+    ? await c.query(
+      `SELECT * FROM claims WHERE window_id = $1 AND status = 'pending' AND ($2::uuid IS NULL OR id <> $2::uuid) AND NOT (claimant = $3 AND slug = $4)`,
+      [win.id, own.id ?? null, actor, slug])
+    : { rows: [] };
+  // The standing row a claim continues, by the clearing's step-1 test: a slug
+  // that stands is continued only by a claim that supersedes that row; any
+  // other claim on it is refused there as a duplicate, and is not laid.
+  const standingOf = async (cl) => {
+    const { rows: [row] } = await c.query("SELECT id::text FROM marks WHERE slug = $1 AND status = 'standing'", [cl.slug]);
+    return row ?? null;
+  };
+  const candidates = [];
+  for (const cl of laid) {
+    const row = await standingOf(cl);
+    if (row && String(cl.supersedes ?? "") !== row.id) continue;
+    // A claimant the roll does not name is refused at 5.4 and lays no ground.
+    try { candidates.push(await candidateRowOf(q, cl, { continues: row })); } catch { /* not laid */ }
+  }
+  const row = await standingOf(own);
+  // A candidate not yet filed has no row id: it stands under the row it continues, else under a name no uuid can be.
+  const laidOwn = own.id == null ? { ...own, id: `candidate:${slug}` } : own;
+  candidates.push(await candidateRowOf(q, laidOwn, { continues: row && String(own.supersedes ?? "") === row.id ? row : null }));
+  const tiers = await prospectiveTiers(q, { candidates, only: new Set([slug]), classes: await classLayerVia(q) });
+  const tier = tiers.get(slug) ?? null;
+  if (tier == null) return { known: false, why: `the walk gave "${slug}" no answer` };
+  return { known: true, tier, ground: rowClassOf(tier) };
 }
 
 /**

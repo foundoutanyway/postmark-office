@@ -22,7 +22,8 @@
 // The caller (deploy/settlement-auto.sh) runs today's local candle on every fallback. Exit 0 green, 3 fallback, 2 usage; the
 // verdict is always written as one JSON object on stdout.
 
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const DEFAULTS = Object.freeze({
   workflow: "settlement-candle.yml",
@@ -37,7 +38,7 @@ export const DEFAULTS = Object.freeze({
 });
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?$)[A-Za-z0-9_.-]+$/;
 const PENDING = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
 /**
@@ -176,4 +177,10 @@ async function main() {
   process.exit(verdict.verdict === "green" ? 0 : 3);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// Entry guard: real paths, as settlement-escalate.mjs (the junction lesson); the URL compare is only the fallback.
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return pathToFileURL(process.argv[1]).href === import.meta.url; }
+})();
+if (isMain) main();

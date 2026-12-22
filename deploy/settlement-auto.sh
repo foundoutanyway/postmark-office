@@ -656,7 +656,7 @@ if [ "$PRINT_KIND" = "printed" ] && [ "$DRY" != "1" ] && [ "${SETTLEMENT_CANDLE_
 fi
 if [ "$PRINT_KIND" = "printed" ] && [ "$SUITE_REMOTE_OK" = "1" ]; then
   node -e 'const fs=require("node:fs");const v=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null,where:"actions",remote:v},null,1)+"\n")' "$SUITE_JSON" "$SUITE_REMOTE_JSON" 2>/dev/null || SUITE_JSON=""
-  SUITE_WORD="suite green (on Actions, $(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.run&&r.run.html_url||r.run&&r.run.id))' "$SUITE_REMOTE_JSON" 2>/dev/null))"
+  SUITE_WORD="suite green (on Actions, $(node -e 'const r=require(process.argv[1]);process.stdout.write("run "+String(r.run&&r.run.id)+" attempt "+String(r.run&&r.run.attempt)+" "+String(r.run&&r.run.html_url))' "$SUITE_REMOTE_JSON" 2>/dev/null))"
 elif [ "$PRINT_KIND" = "printed" ]; then
   if (cd "$CLONE" && TMPDIR="$SUITE_TMP" TMP="$SUITE_TMP" TEMP="$SUITE_TMP" npm run test:candle --silent) > "$WORK/suite.log" 2>&1; then
     node -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null},null,1)+"\n")' "$SUITE_JSON" 2>/dev/null || SUITE_JSON=""
@@ -672,6 +672,15 @@ elif [ "$PRINT_KIND" = "printed" ]; then
   fi
 else
   SUITE_JSON=""
+fi
+# WHY THE BOX RAN IT (POS-1732, Bevel 12-22: provenance in suite.json and the journal line, the receipt's shape unchanged):
+# when the Actions result was asked for and did not come back right, the local candle's suite.json and the closing line say
+# so, with the reader's reason and whatever run it saw, whether the box's own run then went green or red.
+if [ "$PRINT_KIND" = "printed" ] && [ -n "$SUITE_REMOTE_JSON" ] && [ "$SUITE_REMOTE_OK" != "1" ]; then
+  if [ -n "$SUITE_JSON" ]; then
+    node -e 'const fs=require("node:fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));let v=null;try{v=JSON.parse(fs.readFileSync(process.argv[2],"utf8"))}catch{v={verdict:"fallback",reason:"no verdict"}}fs.writeFileSync(process.argv[1],JSON.stringify({...s,where:"box",remote:v},null,1)+"\n")' "$SUITE_JSON" "$SUITE_REMOTE_JSON" 2>/dev/null || true
+  fi
+  SUITE_WORD="$SUITE_WORD; run on the box because the Actions result $(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.reason)+(r.run?" (run "+r.run.id+" attempt "+r.run.attempt+")":""))' "$SUITE_REMOTE_JSON" 2>/dev/null || echo 'gave no verdict')"
 fi
 
 # ── THE OUTCOME ──────────────────────────────────────────────────────────────

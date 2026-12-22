@@ -1374,17 +1374,25 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
 }
 
 /**
- * THE DROP'S HALF OF POS-990/a: a thing its own household put forward and has
- * not seen published is re-filed where it was set down (`fileAuthorsAmend`,
- * above, the one amend shape). Null when the thing is no pending claim of the
- * dropper's house (a private draft, a published mark, none, or unread): the
- * drop is exactly as before, and the settlement's printout (POS-688) is the one
- * writer of a published thing's place. Never throws.
+ * THE DROP'S HALF: a thing its own household has not seen published goes where
+ * it was set down (`fileAuthorsAmend`, above, the one amend shape), because it
+ * has no standing row for the settlement's printout to move.
+ *
+ *   put forward  re-filed there with its stamps (POS-990/a), and judged there
+ *   a draft      re-sited there, and still a draft (postmark#3663, office#540):
+ *                the answer carries `draft: true`. POS-688 took the drop's amend
+ *                out for the printout's sake, and a draft's went with it.
+ *
+ * Null when the dropper's house has no live claim on it (a published mark,
+ * none, or unread): the printout is the one writer of a published thing's
+ * place. Never throws.
  */
 export async function refileSetDownClaim({ thing, stood, key, actor, actId = null, writtenAt = null }, deps = {}) {
   const live = deps.liveClaim !== undefined ? deps.liveClaim : await ownLiveClaim(thing, key, actor);
-  if (!(live && live.claim_status !== "draft" && (live.claim_status === "pending" || live.put_forward === true))) return null;
-  return fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live } });
+  const draft = live?.claim_status === "draft";
+  if (!(draft || live?.claim_status === "pending" || live?.put_forward === true)) return null;
+  const out = await fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live } });
+  return draft ? { ...out, draft: true } : out;
 }
 
 /** The author's own live claim on `thing` (draft or pending), or null when none or unreadable. */
@@ -1458,6 +1466,11 @@ export function setDownNote(setDown) {
   if (!setDown) return `${lead}.`;
   // A CLAIM PUT FORWARD AND NOT YET PUBLISHED (POS-990/a): what happened to the claim is the receipt's sentence
   const claim = setDown.claim;
+  // STILL A DRAFT (postmark#3663): no settlement prints it until it is put forward, so the sentence promises none
+  if (claim?.draft === true && claim.put_forward !== true)
+    return claim.filed === true
+      ? `${lead}. It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward.`
+      : `${lead}. It is still your draft, and the draft could not be moved here (${claim.why}), so it would publish where you left it. To move it yourself, leave it again with amend: true and this place as its at.`;
   if (claim?.filed === true && claim.moved_claim !== undefined)
     return `${lead}. Your claim on it moves with it: ${claim.note ?? "it is re-filed here, in place of the one put forward where it stood, and the next settlement judges it on this ground, which can refuse it."}`;
   if (claim && claim.filed !== true)

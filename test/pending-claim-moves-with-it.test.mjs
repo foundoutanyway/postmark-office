@@ -80,11 +80,25 @@ test("U1 · A PENDING CLAIM SET DOWN ELSEWHERE is re-filed there: its own record
   assert.match(out.note, /^it is re-filed here/);
 });
 
-test("U2 · CONTROLS: a private draft, no claim, a published mark and an unread canon file nothing through this path, and say so", async () => {
+test("U1b · A PRIVATE DRAFT set down elsewhere is re-sited there and stays a draft (postmark#3663, office#540)", async () => {
+  const spy = leaveSpy({ id: LANTERN, seq: 43, put_forward: false });
+  const DRAFT = { ...PENDING, claim_status: "draft", put_forward: undefined, stamps: 0 };
+  const base = { thing: LANTERN, stood: STOOD, key: KEY, actor: "sbx-cy", actId: 901, writtenAt: "2026-11-21T20:00:00Z" };
+  const out = await refileSetDownClaim(base, { mark: null, canonMarks: 12, liveClaim: DRAFT, leave: spy.leave });
+  assert.equal(spy.calls.length, 1, "one amend");
+  assert.deepEqual(spy.calls[0].payload, { by: "sbx-cy", slug: "a-lantern", amend: true, at: STOOD, kind: "sited", extent: { w: 1, h: 1 }, body: "A lantern for the path." },
+    "the draft's own lines at the set-down place, and nothing that puts it forward");
+  assert.deepEqual([out.filed, out.draft, out.put_forward, out.moved_claim], [true, true, false, undefined]);
+  // a line the amend cannot carry: refused as before, and the answer still says it is a draft
+  const refused = await refileSetDownClaim(base, { mark: null, canonMarks: 12, liveClaim: { ...DRAFT, loot: "x" }, leave: spy.leave });
+  assert.deepEqual([refused.filed, refused.draft], [false, true]);
+  assert.match(refused.why, /its record carries `loot`/);
+  assert.equal(spy.calls.length, 1, "nothing filed for it");
+});
+
+test("U2 · CONTROLS: no claim, a published mark and an unread canon file nothing through this path, and say so", async () => {
   const spy = leaveSpy();
   const base = { thing: LANTERN, stood: STOOD, key: KEY, actor: "sbx-cy", actId: 901 };
-  // a private draft is not the docket's: the drop is as before (office#540's half, not this one)
-  assert.equal(await refileSetDownClaim(base, { mark: null, canonMarks: 12, liveClaim: { ...PENDING, claim_status: "draft", put_forward: undefined }, leave: spy.leave }), null);
   // no live claim of the dropper's house
   assert.equal(await refileSetDownClaim(base, { mark: null, canonMarks: 12, liveClaim: null, leave: spy.leave }), null);
   // canon could not be read: a published mark's pending amend would look the same, so nothing is re-filed
@@ -120,6 +134,11 @@ test("U4 · THE DROP RECEIPT names the claim's fate: moved and judged here, or l
     `${lead}. Your claim on it was put forward where it stood before and could not be re-filed here (the amend door answered: no), so the next settlement judges it there.`);
   // a published thing's drop is unchanged
   assert.equal(setDownNote({ whose: "your house's" }), `${lead}; the next settlement prints it here.`);
+  // a draft's drop promises no settlement: moved, or not moved and why (postmark#3663)
+  assert.equal(setDownNote({ whose: "your house's", claim: { filed: true, draft: true, put_forward: false } }),
+    `${lead}. It is still your draft, and the draft moved here with it: this is where it publishes once you put it forward.`);
+  assert.equal(setDownNote({ whose: "your house's", claim: { filed: false, draft: true, why: "the amend door answered: no" } }),
+    `${lead}. It is still your draft, and the draft could not be moved here (the amend door answered: no), so it would publish where you left it. To move it yourself, leave it again with amend: true and this place as its at.`);
 });
 
 // ── THE END-TO-END HALF: the real doors, the real store, the real clearing ──
@@ -333,6 +352,34 @@ test("E2 · THE NEW SPOT CAN REFUSE IT: dee's claim, put forward at ✦0 on her 
   assert.deepEqual(decided.map((c) => c.status), ["retracted", "refused"], "judged once, at the set-down place");
   assert.match(decided[1].refusal_check, /escrow/, "refused by the commons' own rule, on the new ground");
   assert.deepEqual(await standing(DEE_THING), [], "and it does not lock at home, where it was put forward");
+});
+
+test("E4 · A DRAFT MOVES WITH ITS THING AND STAYS A DRAFT (postmark#3663): drafted on the commons, set down on cy's own parcel, then staked, it publishes where it was set down", { skip }, async () => {
+  await seed();
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const { promoteDraftOnStake } = await import("../src/world2-claims.mjs");
+  const CUP = "sbx-cy/a-cup", FROM = { x: 520, y: 10 };
+  const key = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-cup", at: FROM, extent: T, body: "A cup." }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  await carry(CUP, "sbx-cy");
+  const out = await callHoldTool("world_hold", { thing: CUP }, key, { verb: "drop" });
+  assert.equal(out.did, "drop", JSON.stringify(out));
+  assert.deepEqual([out.set_down.claim?.filed, out.set_down.claim?.draft, out.set_down.claim?.put_forward], [true, true, false], JSON.stringify(out.set_down));
+  assert.match(out.stands_note, /It is still your draft, and the draft moved here with it/);
+  assert.doesNotMatch(out.stands_note, /the next settlement prints it here/, "nothing prints a draft");
+  // her own parcel is free ground, where any other amend goes forward by itself: a set-down never publishes a draft
+  const filed = await claimsOf(CUP);
+  assert.deepEqual(filed.map((c) => [c.status, c.geometry.at]), [["draft", STANDS["sbx-cy"]]], "the one draft, at the set-down place, still private");
+  assert.deepEqual(await read("SELECT id FROM acts WHERE object = $1 AND class = 'mark'", [CUP]), [], "and no public act says it was left or amended");
+  // she stakes it: that puts it forward, and it stands where she set it down
+  const staked = await promoteDraftOnStake({ actor: "sbx-cy", householdName: "sbx-cy", key, slug: CUP, stamps: 1 });
+  assert.equal(staked.promoted, true, JSON.stringify(staked));
+  await owner((c) => c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k)
+                              VALUES ($1, $2, 'sbx-cy', 'hh:sbx-cy', 'hh:sbx-cy', 1, 1)`, [TOWN_SHA, CUP]));
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual((await standing(CUP)).map((m) => m.geometry.at), [STANDS["sbx-cy"]], "where it was set down, never where it was drafted");
 });
 
 test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), and another household's pending claim is never re-filed by a stranger", { skip }, async () => {

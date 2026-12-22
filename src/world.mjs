@@ -5057,9 +5057,13 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const groundMin = groundRead.min;
     const groundOwn = groundRead.own ?? [];
     const escrowBehind = amending ? await actSpan("m_escrow", () => escrowBehindMark(id)) : 0; // POS-1221
+    // A DRAFT SET DOWN SOMEWHERE ELSE IS STILL A DRAFT (postmark#3663): the hold door's set-down moves it, and its
+    // author never said to publish it. Free ground (the author's own, or the Town Centre's) carries an amendment
+    // forward by itself, so for a set-down only a stamp already behind the mark does.
+    const resiting = amending && clean._set_down != null && priorLive?.claim_status === "draft" && !priorCanon;
     // POS-952: on the town's own constitutional ground (groundMinimumStake's `backing`), an amendment the mark's
     // own escrow does not carry is judged by the escrow behind that ground, read by the same door and as safely.
-    const backedBy = amending && ground?.backing && escrowBehind < (ground?.min ?? 1) ? ground.backing : null;
+    const backedBy = amending && !resiting && ground?.backing && escrowBehind < (ground?.min ?? 1) ? ground.backing : null;
     const groundBacking = backedBy ? await actSpan("m_escrow", () => escrowBehindMark(backedBy)) : 0; // POS-1221
     // A CLAIM PUT FORWARD MOVES WITH ITS THING (POS-990/a, Darko 2026-11-13: "Moves with it"): the hold door's
     // set-down (`_set_down`, which only the hold door passes) of a claim already pending and not yet in canon is
@@ -5068,7 +5072,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // and be judged there; the new ground's refusal is the settlement's to make, with the stamps the claim has.
     const refiling = amending && clean._set_down != null && priorLive?.claim_status === "pending" && !priorCanon;
     const verdict = putForwardVerdict({
-      staking, stamps: stakeN, amending, escrowBehind, groundMin: ground?.min ?? 1, backedBy, groundBacking, refiling });
+      staking, stamps: stakeN, amending, escrowBehind, groundMin: resiting ? Math.max(1, ground?.min ?? 1) : ground?.min ?? 1, backedBy, groundBacking, refiling });
     const putForward = verdict.put_forward;
 
     // The refusal is a refusal to PUBLISH, never a refusal to save: the

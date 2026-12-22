@@ -1780,6 +1780,7 @@ export async function householdMarks(f, key, ctx) {
     try { lists.standing.push(...tm.publishedMarksOf(h).map((r) => ({ ...r, by: h }))); }
     catch { unread.standing = "the world checkout could not be read"; }
   }
+  lists.standing = await (ctx.readers?.heldRows ?? (await import("./town-marks.mjs")).heldRows)(lists.standing); // POS-688: a held thing says who holds it
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
   // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own, and the
@@ -1801,7 +1802,7 @@ export async function householdMarks(f, key, ctx) {
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }
 

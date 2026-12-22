@@ -99,7 +99,12 @@ for (const m of PUBLISHED.slice(1).filter((m) => m.id !== "alpha/the-lantern")) 
 put("WORLD/marks/alpha/the-lantern/mark.md",
   "---\nkind: sited\nby: alpha\ntier: market\ndate: 2026-08-01\nat: { x: 118, y: 112 }\nextent: { w: 2, h: 2 }\nimage: https://media.example/lantern.png\nvalue: 0\nentry: {\"to\":\"the-cellar\"}\nlegacy_note: kept in a drawer\nlit: false\n---\n\nthe old lantern\n");
 put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }));
-put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: PUBLISHED, parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
+// postmark#5732: two of alpha's cups in beta's hands, printed as the settlement prints a held thing (no place), and a saucer nobody holds
+const HELD_CANON = [
+  ...["the-cup", "the-far-cup"].map((slug) => ({ id: `alpha/${slug}`, by: "alpha", kind: "thing", tier: "market", held_by: "beta", owned_by: "beta", body: "an old cup" })),
+  { ...sited("alpha/the-saucer", 114, 110, 1, 1), kind: "thing" },
+];
+put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [...PUBLISHED, ...HELD_CANON], parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 put("WORLD/filing-freeze.json", JSON.stringify({ law: "Filing is frozen as of 2026-08-25.", source: "LOGOS/state-and-time.md", frozen_at: "2026-08-25", marks: {} }));
 git("init", "-q", "-b", "main");
 git("config", "user.email", "test@postmark.town");
@@ -469,6 +474,28 @@ test("CLEAR is refused by name: a field also sent, identity/body/place/shape, a 
   assert.equal(plain.code, 422); assert.match(plain.message, /clear is for an amend/);
 });
 
+test("THE CARD NAMES WHAT EVERY AMEND SENDS AGAIN: the door refuses an amend without each, and the card says so beside what is kept", { skip }, async () => {
+  const { WORLD_TOOLS } = await import("../src/world.mjs");
+  const fields = WORLD_TOOLS.find((t) => t.name === "world_leave_mark").inputSchema.properties;
+  const said = /except the few this door asks for every time: (.*?)\. Beyond those, send only what changes/.exec(fields.amend.description)?.[1];
+  assert.ok(said, "the card's sentence");
+  const every = { slug: "the-lantern", amend: true, body: "new words" };
+  const shapes = [
+    [{ ...LANTERN }, ["kind", "body", "at", "extent"]],
+    [{ ...every, kind: "parcel", at: { x: 118, y: 112 } }, ["at"]],
+    [{ ...every, kind: "predicated", parent_id: "alpha/alpha-parcel", slot: "color", value: "red" }, ["parent_id", "slot", "value"]],
+    [{ ...every, kind: "naming", parent_id: "alpha/alpha-parcel", value: "Lamp" }, ["parent_id", "value"]],
+  ];
+  for (const [whole, asked] of shapes) for (const k of asked) {
+    const r = await amend({ ...without(whole, k), preview: true }).catch((e) => e);
+    assert.equal(r.code, 422, `a ${whole.kind} amend without ${k} is refused`);
+    assert.match(said, new RegExp(`\\b${k}\\b`), `and the card names ${k}`);
+  }
+  // the outline is the one field an amend may leave out and lose (LOST, above), and both cards say it
+  assert.match(said, /an outline left out is dropped/);
+  assert.match(fields.clear.description, /except an outline \(points\), which is sent again or dropped/);
+});
+
 test("NULL and an empty value never delete: the door refuses the empty value by name, and nothing is written", { skip }, async () => {
   // The leave door judges a sent field before the carry (an image must be on the town's media host), so an empty one
   // is refused rather than kept; either way it never deletes (POS-1322). amend-carry.test.mjs holds the kept half.
@@ -698,4 +725,98 @@ test("recordTextOf: reads authored lines out of a mark.md the writer's own gramm
   const rec = recordTextOf(text);
   assert.deepEqual(lossOf([rec], { kind: "sited", by: "a" }), ["at", "body", "date", "entry", "lit", "value"], "false and 0 read back as present; the walk's tier is not compared");
   assert.equal(recordTextOf("no frontmatter here"), null);
+});
+
+// ═════════════════════════════════════════════════════════════════════
+// postmark#5732 — A THING IN SOMEBODY'S HANDS: its maker changes its words and is not asked where it stands
+// ═════════════════════════════════════════════════════════════════════
+//
+// POS-688: "a held thing is published but unplaced", and "words, amends and withdrawal stay the maker's". The cup is
+// alpha's, beta holds it and owns it, and the settlement has printed it so: no geometry, `held_by`, `owned_by`, and
+// where it last stood in `_placed`. The far cup last stood on common ground. The saucer is in nobody's hands.
+
+const { lastPlaceOfHeld, viewOf, HELD_BY, PLACED } = await import("../src/held.mjs");
+const { OWNED_BY } = await import("../src/ownership.mjs");
+
+const heldRow = (slug, at, data = {}) => ({ slug, kind: "thing", owner: "alpha", body: "an old cup", geometry: null,
+  data: { date: "2026-08-01", tier: "market", image: "https://media.example/cup.png", held_by: "beta", owned_by: "beta", _placed: { at, extent: { w: 1, h: 1 } }, ...data } });
+const CUP = heldRow("alpha/the-cup", { x: 114, y: 110 });            // last stood on alpha's own parcel
+const FAR_CUP = heldRow("alpha/the-far-cup", { x: 300, y: 250 });    // last stood on common ground
+const SAUCER = { slug: "alpha/the-saucer", kind: "thing", owner: "alpha", body: "a saucer", geometry: { at: { x: 114, y: 110 }, extent: { w: 1, h: 1 } }, data: { date: "2026-08-01" } };
+const HELD_ROWS = [CUP, FAR_CUP, SAUCER];
+
+/** The hold record's own reads, answered: beta took both cups (acts 500 and 501). `unread` is a hold record the store cannot give. */
+const withHands = (store, { unread = false } = {}) => {
+  const ask = store.client.query.bind(store.client);
+  const rows = ["alpha/the-cup", "alpha/the-far-cup"].map((thing, i) => ({ id: String(500 + i), at: new Date("2026-10-22T00:00:00Z"), crossing: 260, actor: "beta", action: "take",
+    object: thing, at_anchor: null, at_dx: null, at_dy: null, witnesses: null, class: "holding", effect: null, household: null,
+    payload: { thing, holder: "beta", previous_holder: null, made_by: "alpha", policy: "cascade" } }));
+  store.client.query = async (sql, args = []) => {
+    const hands = /GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql) || /FROM acts WHERE (action = ANY\(\$1\)|class = \$1|class = 'stance')/.test(sql.replace(/\s+/g, " "));
+    if (hands && unread) throw new Error("the hold record could not be read");
+    if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: "501" }] };
+    if (/class = 'stance'/.test(sql)) return { rows: [] };
+    if (hands) return { rows };
+    if (/hold_through/.test(sql)) return { rows: [{ from: "400", through: "600" }] };
+    return ask(sql, args);
+  };
+  return store;
+};
+const amendHeld = (payload, { hands = {}, rows = HELD_ROWS } = {}) =>
+  amend({ kind: "thing", amend: true, body: "an old cup, mended", ...payload }, rows, {}, withHands(withStanding(guardStore(), rows), hands));
+
+test("#5732 lastPlaceOfHeld: the kept place, the row's own while the take is not printed, and null for anything not in hands or with no place on record", () => {
+  const view = viewOf({ record: { attachments: [{ target: "a/cup", policy: "cascade", entity: "b", act_id: 5 }, { target: "a/plate", policy: "detach", entity: "b", act_id: 6 }] }, from: 1, through: 9 });
+  const kept = { held_by: "b", [PLACED]: { at: { x: 1, y: 2 }, extent: { w: 1, h: 1 } } };
+  assert.deepEqual(lastPlaceOfHeld("a/cup", view, kept), { at: { x: 1, y: 2 }, extent: { w: 1, h: 1 } });
+  assert.deepEqual(lastPlaceOfHeld("a/cup", view, { at: { x: 7, y: 8 }, extent: { w: 2, h: 2 } }), { at: { x: 7, y: 8 }, extent: { w: 2, h: 2 } }, "taken since the last printout: its row still has its ground");
+  assert.equal(lastPlaceOfHeld("a/cup", view, { held_by: "b" }), null, "no last place on record");
+  assert.equal(lastPlaceOfHeld("a/plate", view, kept), null, "set down: not in hands");
+  assert.equal(lastPlaceOfHeld("a/fork", view, kept), null, "never held");
+  assert.equal(lastPlaceOfHeld("a/cup", null, kept), null, "an unread hold record says nothing");
+});
+
+test("#5732 PREVIEW: the maker changes a held thing's words with no place, and is not told they are deleting who holds it or whose it is", { skip }, async () => {
+  const { out, store } = await amendHeld({ slug: "the-cup", preview: true });
+  assert.equal(out.would, "amend");
+  assert.deepEqual(out.at, { x: 114, y: 110 }, "filed with where it last stood");
+  assert.deepEqual(out.extent, { w: 1, h: 1 });
+  // Under Carry (postmark#5105) the amend keeps the picture it does not send; until train/2026-w53 took main (22 December) this read ["image"], main's whole-replacement law.
+  assert.deepEqual(out.fields_dropped, [], "the picture is kept under Carry, and the settlement's two are not named");
+  assert.equal(/held_by|owned_by/.test(JSON.stringify(out)), false);
+  assert.equal(out.put_forward, true, "it last stood on alpha's own parcel, where nothing needs buying");
+  assert.equal(store.acts.length, 0);
+});
+
+test("#5732 WRITTEN: the change carries the last place and nothing the settlement writes", { skip }, async () => {
+  const { out, store } = await amendHeld({ slug: "the-cup" });
+  assert.equal(out.amended, true);
+  assert.deepEqual(out.fields_dropped, [], "under Carry the picture is kept (until train/2026-w53 took main this read [\"image\"])");
+  assert.equal(store.acts.length, 1);
+  const payload = typeof store.acts[0].payload === "string" ? JSON.parse(store.acts[0].payload) : store.acts[0].payload;
+  assert.equal(payload.body, "an old cup, mended");
+  assert.deepEqual([payload.at, payload.extent], [{ x: 114, y: 110 }, { w: 1, h: 1 }]);
+  for (const k of [HELD_BY, OWNED_BY, PLACED]) assert.equal(k in payload, false, `${k} is the settlement's to write`);
+});
+
+test("#5732 a held thing that last stood on common ground with no stamp behind it stays the maker's draft, as a made-up place there does today", { skip }, async () => {
+  const bare = await amendHeld({ slug: "the-far-cup", preview: true });
+  assert.equal(bare.out.put_forward, false);
+  const sent = await amendHeld({ slug: "the-far-cup", preview: true, at: { x: 300, y: 250 }, extent: { w: 1, h: 1 } });
+  assert.equal(sent.out.put_forward, false, "the same verdict as the place sent by hand");
+});
+
+test("#5732 CONTROLS: a place the maker sends is taken as before; a thing in nobody's hands, and a hold record that cannot be read, are still asked for one", { skip }, async () => {
+  const sent = await amendHeld({ slug: "the-cup", preview: true, at: { x: 112, y: 108 }, extent: { w: 2, h: 2 } });
+  assert.deepEqual([sent.out.at, sent.out.extent], [{ x: 112, y: 108 }, { w: 2, h: 2 }]);
+  await assert.rejects(() => amendHeld({ slug: "the-saucer", preview: true }), (e) => e.code === 422 && /need at \{x,y\}/.test(e.defect));
+  await assert.rejects(() => amendHeld({ slug: "the-cup", preview: true }, { rows: [heldRow("alpha/the-cup", null)] }), (e) => e.code === 422 && /need at \{x,y\}/.test(e.defect), "no last place on record");
+});
+
+test("#5732 lossOf leaves out the two fields the settlement prints, and only those", () => {
+  const before = { kind: "thing", by: "alpha", body: "b", held_by: "beta", owned_by: "beta", portable: false };
+  assert.deepEqual(lossOf([before], { kind: "thing", by: "alpha", body: "b" }), ["portable"]);
+  // the settlement's own print still writes both: they are the record's, and never in mark-record.mjs § DERIVED
+  assert.match(markRecord(before), /held_by: beta/);
+  assert.match(markRecord(before), /owned_by: beta/);
 });

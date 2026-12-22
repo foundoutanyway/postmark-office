@@ -1674,11 +1674,12 @@ test("POS-1430 · A5 · a letter in the same crossing to the resident it settles
       await withRecordRefusing(clone, null, async (state) => {
         const r = await crossing(o, clone);
         assert.deepEqual(r.settled, ["newly-ashore"]);
-        assert.deepEqual(state.ashore.map((a) => a.handle), ["newly-ashore"]);
+        // the letter first, so a red names the behaviour (flip: move the record's loop below the letters)
         const l = r.letters.find((x) => x.seq === seq);
         assert.equal(l?.bounced, undefined, `not bounced: ${l?.bounced}`);
         assert.equal(r.bounced, 0);
         assert.equal(outboxFiles(clone, "wright").length, 1, "the letter sails to the resident whose address landed in this crossing");
+        assert.deepEqual(state.ashore.map((a) => a.handle), ["newly-ashore"]);
       });
     });
   } finally { o.close(); dropOdbHomes(); rmSync(clone, { recursive: true, force: true, maxRetries: 5 }); }

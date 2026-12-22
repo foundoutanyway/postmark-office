@@ -959,6 +959,24 @@ export async function whereThingStands(thingId, {
   return { where: null, source: "unplaced", says: "nobody holds it, nothing set it down, and canon gives it no place" };
 }
 
+/** One hold act as a sentence. EVERY FACE HAS ITS OWN WORDS (guard-reads § HOLD_FACES), and only a give says
+ * "handed": a face with no words here is named plainly, so a new one can never read as a hand-over. */
+function holdWords({ action, actor, thing, holder }) {
+  switch (action) {
+    case "give": return `${actor} handed ${thing} to ${holder ?? "somebody"}`;
+    case "take": return `${actor} took up ${thing}`;
+    case "drop":
+    case "set-down": return `${actor} set ${thing} down`;
+    case "make": return `${actor} made ${thing}${holder == null ? "" : ` into ${holder === actor ? "their own hands" : holder}`}`;
+    case "consume": return `${actor} consumed ${thing}: it is used up and gone`;
+    // WLD-138 B: withdrawn before it published, back whole where it was set down from
+    case "put-back": return `${thing} came back to ${holder ?? "somebody"}, whole, its draft withdrawn before it published`;
+    // POS-992: a thing made in hand, withdrawn by its maker from their own hands; never eaten
+    case "withdraw": return `${actor} withdrew ${thing}: withdrawn by its maker, it is gone, and its name is never made again`;
+    default: return `${actor}: ${action || "an act"} on ${thing}`;
+  }
+}
+
 // ── HOLD EFFECTS ON YOUR NODE (walk #11 item 1) ──────────────────────────────
 //
 // `the-response-function § Residents: words, at their own pace`: the resident's
@@ -1014,15 +1032,7 @@ export function holdEffectsFrom({ rows = [], handles = [], sinceCrossing, nowCro
       holder: p.holder ?? null, previous_holder: p.previous_holder ?? null,
       at: r.written_at ?? null, crossing: c,
       ...whose,
-      summary: action === "drop"
-        ? `${r.actor} set ${thing} down`
-        : action === "take"
-          ? `${r.actor} took up ${thing}`
-          : action === "put-back" // WLD-138 B: withdrawn before it published, back whole where it was set down from
-            ? `${thing} came back to ${p.holder ?? "somebody"}, whole, its draft withdrawn before it published`
-            : action === "withdraw" // POS-992: a thing made in hand, withdrawn by its maker from their own hands; never eaten
-              ? `${r.actor} withdrew ${thing}: withdrawn by its maker, it is gone, and its name is never made again`
-              : `${r.actor} handed ${thing} to ${p.holder ?? "somebody"}`,
+      summary: holdWords({ action, actor: r.actor, thing, holder: p.holder ?? null }),
       read_it: `world { mark: "${thing}" }`,
     });
   }

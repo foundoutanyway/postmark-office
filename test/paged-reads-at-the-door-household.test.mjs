@@ -224,6 +224,11 @@ test('household { read: "marks" }: the door pages each list', { skip }, async (t
   const a = await householdApex({ read: "marks", args: { limit: 1 } }, KEY, ctx({ readers }));
   assert.ok(a && !a.error, JSON.stringify(a).slice(0, 300));
   onePage("marks (drafts)", a.drafts, (x) => x.rows, { total: 3 });
+  // POS-688: your own standing marks are placed as every read places them, so a thing in hands says whose
+  readers.marks.publishedMarksOf = (h) => (h === "r000" ? [row("r000", 0, "lamp")] : []);
+  readers.heldRows = async (rows) => rows.map((r) => ({ ...r, held_by: "r001" }));
+  const b = await householdApex({ read: "marks", args: { state: "standing" } }, KEY, ctx({ readers }));
+  assert.deepEqual(b.standing.rows.map((r) => [r.id, r.at, r.held_by]), [["r000/lamp-0", null, "r001"]]);
 });
 
 test('household { read: "outcomes" }: the household door pages the window\'s events', { skip }, async (t) => {

@@ -39,6 +39,8 @@ const MARKS = [
   { id: "errant/a-paper-epaulette", by: "errant", kind: "sited", tier: "market", date: "2026-09-02", body: "worn on the shoulder of a building", at: { x: 2, y: 2 }, stamps: 0, weight: 0 },
   { id: "errant/the-morning-artifacts", by: "errant", kind: "sited", tier: "market", date: "2026-08-20", body: "what the night leaves out", at: { x: 3, y: 3 }, stamps: 1, weight: 1 },
   { id: "argos/one-thing", by: "argos", kind: "sited", tier: "market", date: "2026-08-01", body: "the only thing argos has laid", at: { x: 9, y: 9 }, stamps: 0, weight: 0 },
+  // printed as held at the last settlement: no place, and whose hands
+  { id: "kit/a-lent-lamp", by: "kit", kind: "thing", tier: "market", date: "2026-08-02", body: "lent to argos", held_by: "argos", stamps: 0, weight: 0 },
 ];
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, marks: MARKS, parcels: [] }));
 git("init", "-q", "-b", "main");
@@ -74,6 +76,28 @@ test("the published tense is the world's canon, filtered to WHOSE — and the co
   const none = await marksRead("nobody", { repo, docketFor: docketWith([]), draftsFor: draftsWith([]) });
   assert.equal(none.counts.published, 0);
   assert.deepEqual(none.published, []);
+});
+
+test("A HELD THING SAYS WHO HOLDS IT (POS-688): a row in somebody's hands names them beside its empty place, one set down since the printout stands there, and the rest are canon's", async () => {
+  const { heldRows } = await import("../src/town-marks.mjs");
+  const { viewOf } = await import("../src/held.mjs");
+  const [annex, epaulette, artifacts] = ["the-misfiled-annex", "a-paper-epaulette", "the-morning-artifacts"].map((s) => `errant/${s}`);
+  // the epaulette was taken since the last settlement; the artifacts were set down since
+  const act = (target, policy, n) => ({ target, entity: "argos", policy, act_id: String(n), born_at: new Date(n * 1000).toISOString() });
+  const view = viewOf({ record: { attachments: [act(epaulette, "cascade", 700), act(artifacts, "cascade", 640), act(artifacts, "detach", 710)], places: new Map([[artifacts, { x: 30, y: 40 }]]), drops: new Map() }, from: 600, through: 650 });
+  const held = (rows) => heldRows(rows, { view });
+  const at = async (args) => new Map((await marksRead(...args)).published.map((m) => [m.id, [m.at, m.held_by]]));
+  for (const rows of [await at(["errant", { repo, held, docketFor: docketWith([]), draftsFor: draftsWith([]) }]), await at([null, { repo, held, sort: "weight" }])]) {
+    assert.deepEqual(rows.get(epaulette), [null, "argos"], "in argos's hands: no place, and whose hands");
+    assert.deepEqual(rows.get(artifacts), [{ x: 30, y: 40 }, undefined], "set down since: where it was set down");
+    assert.deepEqual(rows.get(annex), [{ x: 1, y: 1 }, undefined], "never held: canon's own place");
+  }
+  // printed as held already, with no hold record readable: canon's own word is still said
+  const kit = await marksRead("kit", { repo, held: (rows) => heldRows(rows, { view: null }), docketFor: docketWith([]), draftsFor: draftsWith([]) });
+  assert.deepEqual(kit.published.map((m) => [m.at, m.held_by]), [[null, "argos"]]);
+  assert.match(kit.teach, /held_by is in that holder's hands/);
+  // printed as held, and set down since: the holder's name goes
+  assert.deepEqual(await heldRows([{ id: artifacts, at: null, held_by: "argos" }], { view }), [{ id: artifacts, at: { x: 30, y: 40 } }]);
 });
 
 test("COUNT FIRST, SLICE AFTER — a page never becomes the total", async () => {

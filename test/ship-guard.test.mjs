@@ -36,6 +36,21 @@ test("the base guard refuses any other head into main, and names the open train"
   }
 });
 
+// POS-1574 (Darko, 2026-12-22): "Switch now, as ruled: `train/y1-w31`, with every tool reading both forms."
+// The town's names are not the ISO clock's to compute, so once one exists the hint reads it from the branches.
+test("once a town-age train exists, the hint names the newest train read from the branches, not one computed (POS-1574)", () => {
+  const mixed = ["train/2026-w53", "train/2026-w54", "train/y1-w31", "train/birthday-dev", "refs/heads/train/2026-w52"];
+  assert.equal(openTrain(day("2026-12-28"), mixed), "train/y1-w31");
+  assert.equal(openTrain(day("2026-12-28"), [...mixed, "train/y1-w32"]), "train/y1-w32", "the newest town train, by number");
+  assert.equal(openTrain(day("2026-12-28"), ["train/y1-w9", "train/y1-w31"]), "train/y1-w31", "numbers, not text");
+  // no town train yet: the ISO computation, exactly as before, whatever old trains exist
+  assert.equal(openTrain(TUE, ["train/2026-w41", "train/2026-w42"]), "train/2026-w42");
+  assert.equal(openTrain(TUE, []), "train/2026-w42");
+  const v = judgeBase({ base: "main", head: "plumb/x", on: day("2026-12-28"), trains: mixed });
+  assert.equal(v.ok, false);
+  assert.match(v.hint, /^retarget to train\/y1-w31 \(gh pr edit <number> --base train\/y1-w31\)/);
+});
+
 test("the base guard leaves PRs into any other base alone", () => {
   assert.equal(judgeBase({ base: "train/2026-w42", head: "plumb/anything", on: TUE }).ok, true);
 });
@@ -107,4 +122,16 @@ test("the CLI: exit 1 with the refusal on both rules, exit 0 when lawful, exit 2
   assert.equal(run("--base", "train/2026-w42", "--head", "plumb/x").status, 0);
   assert.equal(run("--base", "main", "--head", "train/2026-w42", "--main-ref", "no-such-ref").status, 2);
   assert.equal(run("--head", "train/2026-w42").status, 2);
+});
+
+test("the CLI reads the trains from git: a town-age branch (local, or origin's as the workflow's checkout has it) is the hint (POS-1574)", (t) => {
+  const { dir, git } = scratchRepo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (...a) => spawnSync(process.execPath, [TOOL, ...a, "--on", "2026-12-28"], { cwd: dir, encoding: "utf8" });
+  const hint = () => /retarget to (\S+)/.exec(run("--base", "main", "--head", "plumb/x").stderr)?.[1];
+  assert.equal(hint(), "train/2026-w54", "no town train yet: the ISO computation (release week 53, plus one)");
+  git("update-ref", "refs/remotes/origin/train/y1-w31", "main");
+  assert.equal(hint(), "train/y1-w31", "origin's town train, read from the remote-tracking refs");
+  git("branch", "train/y1-w32");
+  assert.equal(hint(), "train/y1-w32", "the newest of them");
 });

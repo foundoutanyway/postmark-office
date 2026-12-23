@@ -46,6 +46,10 @@
 //   B20 FALSIFIER: a line the pinned stamp-verify reads red is shown RED and refuses, though the quiet path passed it
 //   B21 a check that could not be asked refuses (LEDGER_UNREAD); a moving balance refuses (LEDGER_CHANGED, by stub)
 //   B22 RESUMABLE: a failed push, another drain printing the account, then the line alone, once
+//   B23 FALSIFIER: a stamp-verify that exits 1 without deciding (the pinned registry-source's FATAL; half a verdict)
+//       is never green: LEDGER_UNREAD, nothing written
+//   B24 a stamp-verify that hangs under the town lock is stopped, and a stopped check refuses (LEDGER_UNREAD)
+//   B25 a resident the town's fold does not know (no room, no pin) gets no key line; the residents it knows do
 //
 //   node --import ./test/helpers/sparse-guard.mjs --test test/bind-household-account.test.mjs
 
@@ -55,6 +59,7 @@ import { pinTown, stageTownTools } from "./helpers/pinned-town.mjs";
 import { generateKeyPairSync, createPrivateKey, sign as edSign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { execFileSync } from "node:child_process";
 
@@ -1022,6 +1027,100 @@ test("B22 · POS-1829 RESUMABLE: a push that cannot land leaves the store bound 
   const third = await withPins(t, () => bindHouseholdAccount({ ...A, ...NO_WRITERS }));
   assert.equal(third.done, true, "published whole: nothing left to do");
   assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "callisto", P_SLUG)], "never twice");
+});
+
+// ── B23–B25 the independent review's FIX (#1628) ────────────────────────────
+//
+// The tool's own rule (§ ledgerChecks): "a check that could not be asked is never a pass". The review measured a
+// stamp-verify exit 1 that decided nothing (the pinned registry-source.mjs's FATAL when --registry cannot be loaded)
+// reading as green, a verifier run with no bound under the town lock, and the fold-knows-the-resident guard unfalsified.
+
+/**
+ * A preload for the town runs ledgerChecks makes. It acts only in the pinned stamp-verify's runner
+ * (src/stamp-verify-pinned.mjs), so the welcome plan's runs stay the real ones:
+ *   · registry-missing: the runner's --registry is pointed at a file that does not exist, so the pinned
+ *     registry-source.mjs takes its own FATAL path (exit 1, "nothing was decided"): the review's probe;
+ *   · header-only / lines-only: the runner exits 1 with half a verdict, the FAILED header with no problem under it, or
+ *     a problem line with no header;
+ *   · sleep: the runner hangs for 30 s, then answers green, as a hung verifier that came back would.
+ */
+function verifierStub(mode) {
+  const dir = tempDir("pm-bind-verify-stub-");
+  dirs.push(dir);
+  const file = join(dir, "stub.mjs");
+  writeFileSync(file, [
+    `const mode = ${JSON.stringify(mode)}, missing = ${JSON.stringify(join(dir, "no-such-registry.json"))};`,
+    'if ((process.argv[1] ?? "").endsWith("stamp-verify-pinned.mjs")) {',
+    '  if (mode === "registry-missing") { const i = process.argv.indexOf("--registry"); if (i === -1) { console.error("stub: no --registry to point away"); process.exit(3); } process.argv[i + 1] = missing; }',
+    '  if (mode === "header-only") { console.error("✗ stamp-ledger verification FAILED:"); process.exit(1); }',
+    '  if (mode === "lines-only") { console.error("  - line 4: a problem with no header above it"); process.exit(1); }',
+    '  if (mode === "sleep") { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000); console.log("✓ stamp-ledger verifies — 4 line(s), 0 minted, chain + signatures + replay + conservation + lawful all green"); process.exit(0); }',
+    "}",
+  ].join("\n") + "\n");
+  return `--import=${pathToFileURL(file).href}`;
+}
+/** ledgerChecks with the stub loaded into its town runs, beside any NODE_OPTIONS already set (CI loads its guards there). */
+const stubbedChecks = (mode, extra = {}) => {
+  const imp = verifierStub(mode);
+  return (c, o) => ledgerChecks(c, { ...o, ...extra, env: { ...o.env, NODE_OPTIONS: [o.env?.NODE_OPTIONS, imp].filter(Boolean).join(" ") } });
+};
+
+test("B23 · #1628 FALSIFIER: a stamp-verify that exits 1 without deciding (the pinned registry-source's FATAL when --registry cannot be loaded; half a verdict) is never green: NOT KNOWN, --apply refuses LEDGER_UNREAD, nothing is written", { skip: SKIP }, async () => {
+  const t = await parallax();
+  const before = await storeRows();
+  const h0 = head(t.dir);
+  // THE REVIEW'S PROBE, through the town's own code: the pinned registry-source.mjs exits 1 saying nothing was decided
+  const fatal = stubbedChecks("registry-missing");
+  const { plan } = await withPins(t, () => bindHouseholdAccount({ ...pargs(t), checkLedger: fatal, ...NO_WRITERS }));
+  const C = plan.checks;
+  assert.equal(C.verify.ok, undefined, `LAW § ledgerChecks: "a check that could not be asked is never a pass": ${JSON.stringify(C.verify)}`);
+  assert.match(C.verify.unavailable ?? "", /decided nothing \(exit 1\): FATAL: stamp-verify: --registry .* could not be read/, "the town's FATAL path is what ran");
+  assert.deepEqual(C.unavailable, [`stamp-verify: ${C.verify.unavailable}`], "the verifier alone could not be asked");
+  assert.equal(C.welcome.after?.state, "welcomed", "control: the welcome plan's runs were the real ones, and answered");
+  assert.equal(C.ok, false);
+  assert.match(describe(plan, { applied: false }), /NOT KNOWN — --apply refuses[\s\S]*stamp-verify with the line\(s\) appended: UNAVAILABLE — the town's stamp-verify decided nothing/);
+  await assert.rejects(withPins(t, async () => bindHouseholdAccount({ ...(await pgo(t)), checkLedger: fatal, ...NO_WRITERS })),
+    (e) => e.defect === BIND_REFUSALS.LEDGER_UNREAD.defect && /^stamp-verify: the town's stamp-verify decided nothing \(exit 1\): FATAL: /.test(e.detail));
+  // half a verdict is none: the FAILED header with no problem under it, or a problem line with no header
+  for (const mode of ["header-only", "lines-only"]) {
+    const half = await withPins(t, () => bindHouseholdAccount({ ...pargs(t), checkLedger: stubbedChecks(mode), ...NO_WRITERS }));
+    assert.match(half.plan.checks.verify.unavailable ?? "", /decided nothing \(exit 1\)/, `${mode}: ${JSON.stringify(half.plan.checks.verify)}`);
+    assert.equal(half.plan.checks.ok, false, mode);
+  }
+  assert.deepEqual(await storeRows(), before);
+  assert.equal(head(t.dir), h0);
+  assert.ok(clean(t.dir));
+});
+
+test("B24 · #1628: a stamp-verify that hangs (it runs under the town lock) is stopped at the bound, and the stopped check refuses (LEDGER_UNREAD), writing nothing", { skip: SKIP }, async () => {
+  const t = await parallax();
+  const h0 = head(t.dir);
+  // the stub holds the verifier 30 s, then answers green: with no bound the check would wait it out and read green
+  const hung = stubbedChecks("sleep", { townMs: 5000 });
+  const { plan } = await withPins(t, () => bindHouseholdAccount({ ...pargs(t), checkLedger: hung, ...NO_WRITERS }));
+  assert.equal(plan.checks.verify.ok, undefined, JSON.stringify(plan.checks.verify));
+  assert.equal(plan.checks.verify.unavailable, "the town's stamp-verify could not run (it did not answer in time and was stopped)");
+  assert.equal(plan.checks.ok, false);
+  await assert.rejects(withPins(t, async () => bindHouseholdAccount({ ...(await pgo(t)), checkLedger: hung, ...NO_WRITERS })),
+    (e) => e.defect === BIND_REFUSALS.LEDGER_UNREAD.defect && e.detail.includes("stamp-verify: the town's stamp-verify could not run (it did not answer in time and was stopped)"));
+  assert.equal(head(t.dir), h0);
+  assert.ok(clean(t.dir));
+});
+
+test("B25 · #1628: a resident the town's fold does not know (no room, no pin) gets no key line, as at a join; the resident it knows off the key gets hers", { skip: SKIP }, async () => {
+  // Parallax's row lists callisto and wisp; wisp has no room and no pin, so the town's fold holds no key for her
+  const t = await parallax({ houses: P_HOUSES({ parallax: { ...P_HOUSES().parallax, residents: ["callisto", "wisp"] } }) });
+  const keys = await withPins(t, () => currentKeysOf(t.dir));
+  assert.equal(keys.has("wisp"), false, "control: the fold does not know wisp");
+  assert.equal(keys.get("callisto"), "gh:7001", "control: callisto is off the house's key");
+  const { plan } = await withPins(t, () => bindHouseholdAccount({ ...pargs(t), ...NO_WRITERS }));
+  assert.deepEqual(plan.keys.residents, [["callisto", "gh:7001"], ["wisp", null]]);
+  assert.deepEqual(plan.keys.off, ["callisto"], "only a resident the fold knows can be off the key");
+  assert.deepEqual(plan.ledger.lines.map((l) => l.line), [registryLine(D, "callisto", P_SLUG)], "and only she gets a line: never `wisp = hh:parallax`, which no admission writes");
+  assert.equal(plan.checks.ok, true, JSON.stringify(plan.checks));
+  const out = await withPins(t, async () => bindHouseholdAccount(await pgo(t)));
+  assert.match(out.commit, /^[0-9a-f]{40}$/);
+  assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "callisto", P_SLUG)], "the apply lands her line alone");
 });
 
 // ── B10 the command ─────────────────────────────────────────────────────────

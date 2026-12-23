@@ -108,7 +108,7 @@ import { houseKeysOf } from "../src/household-deriver.mjs";
 import { stampsFold } from "../src/housemate-evidence.mjs";
 import { townToolArgv } from "../src/town-tool.mjs";
 import { endWithNewline } from "../src/text-linear.mjs";
-import { parseWelcomePlan, mintArgv, storeRegistry, storeKeyBase } from "../deploy/welcome-pass.mjs";
+import { parseWelcomePlan, mintArgv, storeKeyBase } from "../deploy/welcome-pass.mjs";
 import { easternDate } from "./rekey-household.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -489,18 +489,36 @@ export const overlayImport = (ledgerAbs, laid) => `data:text/javascript,${encode
   "syncBuiltinESMExports();",
 ].join("\n"))}`;
 
-/** A pinned town CLI's run, with the overlay when one is given. Never throws: a run that could not start is its answer. */
-function runTown(clone, argv, { overlay = null, env }) {
+// How long one pinned town CLI may run. It runs under the town lock, so a hang would hold the lock: past this it is
+// stopped, and a run stopped is a check not asked (LEDGER_UNREAD). The town's tools on the box: a verify well under a
+// minute (tools/town-tool-sandbox.mjs § STEP_MS, measured at the 2026-11-15 crossing); its five minutes, for headroom.
+const TOWN_STEP_MS = 5 * 60 * 1000;
+
+/** A pinned town CLI's run, with the overlay when one is given, stopped at `timeoutMs`. Never throws: a run that could not start or finish is its answer. */
+function runTown(clone, argv, { overlay = null, env, timeoutMs = TOWN_STEP_MS }) {
   return spawnSync(process.execPath, [...(overlay ? ["--import", overlay] : []), ...argv],
-    { cwd: clone, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    { cwd: clone, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
 }
 
-/** The pinned stamp-verify's verdict (src/stamp-verify-pinned.mjs, the town CLI's own words and exits). */
+/** Why a town run gave no answer of its own: it ran out of time, could not start, or was signalled. */
+const notRun = (r) => (r.error?.code === "ETIMEDOUT" ? "it did not answer in time and was stopped" : r.error?.message ?? `signal ${r.signal}`);
+
+// the runner's own header for a red verdict (src/stamp-verify-pinned.mjs, the town CLI's words)
+const VERIFY_FAILED = "✗ stamp-ledger verification FAILED:";
+
+/**
+ * The pinned stamp-verify's verdict (src/stamp-verify-pinned.mjs, the town CLI's own words and exits). Exit 0 is green.
+ * Exit 1 is red only with the runner's FAILED header AND at least one `  - ` problem: an exit 1 without both decided
+ * nothing (the pinned registry-source.mjs's FATAL when --registry cannot be loaded, a throw in the runner), and every
+ * run that is not one of these two, any other exit, a signal, a timeout, is `unavailable`, never a pass.
+ */
 function verifyVerdict(r) {
-  if (r.error || r.status == null) return { unavailable: `the town's stamp-verify could not run (${r.error?.message ?? r.signal})` };
+  if (r.error || r.status == null) return { unavailable: `the town's stamp-verify could not run (${notRun(r)})` };
   if (r.status === 0) return { ok: true, problems: [], said: firstLine(r.stdout) };
-  if (r.status === 1) return { ok: false, problems: String(r.stderr ?? "").split(/\r?\n/).filter((l) => l.startsWith("  - ")).map((l) => l.slice(4)) };
-  return { unavailable: `the town's stamp-verify did not verify (exit ${r.status}): ${firstLine(r.stderr)}` };
+  const said = String(r.stderr ?? "").split(/\r?\n/);
+  const problems = said.filter((l) => l.startsWith("  - ")).map((l) => l.slice(4));
+  if (r.status === 1 && said.includes(VERIFY_FAILED) && problems.length) return { ok: false, problems };
+  return { unavailable: `the town's stamp-verify decided nothing (exit ${r.status}): ${firstLine(r.stderr) || "(it said nothing)"}` };
 }
 
 const HELD_RE = /^ {2}(\S+) · paid (\S+) → (\S+)$/;
@@ -550,9 +568,10 @@ export function houseInPlan(read, { keys, residents }) {
  *   · THE WELCOME: the town's --welcome-plan before and after, as the keep's welcome pass asks it (welcome-pass.mjs:
  *     the store's registry, and its key base with STAMP_LINES=store). A household the plan owes after and not before
  *     is a second bundle the re-key would pay (September's red ledger), and refuses.
+ * Each town run is stopped at `townMs` (§ TOWN_STEP_MS): one stopped is a check not asked.
  * Answers `{ ok, unavailable: [why…], stamps, verify, welcome }`; a check that could not be asked is never a pass.
  */
-export async function ledgerChecks(clone, { signed, handles, slug, residents, keys, registry, date, env = process.env, stamps = stampsFold, keyBase = storeKeyBase }) {
+export async function ledgerChecks(clone, { signed, handles, slug, residents, keys, registry, date, env = process.env, stamps = stampsFold, keyBase = storeKeyBase, townMs = TOWN_STEP_MS }) {
   const unavailable = [];
   const folds = [];
   for (const handle of handles) folds.push(await stamps(clone, { signed, handle }));
@@ -572,13 +591,13 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
     let verify;
     try {
       const argv = townToolArgv(clone, "stamp-verify.mjs", ["--registry", regFile]);
-      const after = verifyVerdict(runTown(clone, argv, { overlay, env }));
+      const after = verifyVerdict(runTown(clone, argv, { overlay, env, timeoutMs: townMs }));
       if (after.unavailable) verify = { unavailable: after.unavailable };
       else {
         const withLines = after.problems.filter((p) => !OWED_PROBLEM.test(p));
         let standing = [];
         if (withLines.length) {
-          const before = verifyVerdict(runTown(clone, argv, { env }));
+          const before = verifyVerdict(runTown(clone, argv, { env, timeoutMs: townMs }));
           if (before.unavailable) verify = { unavailable: `the ledger as it stands: ${before.unavailable}` };
           else standing = before.problems;
         }
@@ -598,8 +617,8 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
       if (base) { const f = join(scratch, "base.json"); writeFileSync(f, keyBaseJson(base)); baseArgs.push("--base", f); }
       const argv = mintArgv(clone, ["--welcome-plan", "--registry", regFile, "--date", date, ...baseArgs]);
       const planOf = (overlayed) => {
-        const r = runTown(clone, argv, { overlay: overlayed ? overlay : null, env });
-        if (r.error || r.status !== 0) throw new Error(`the town's --welcome-plan failed (${r.error?.message ?? `exit ${r.status}`}): ${firstLine(r.stderr)}`);
+        const r = runTown(clone, argv, { overlay: overlayed ? overlay : null, env, timeoutMs: townMs });
+        if (r.error || r.status !== 0) throw new Error(`the town's --welcome-plan failed (${r.error || r.status == null ? notRun(r) : `exit ${r.status}`}): ${firstLine(r.stderr)}`);
         return readWelcomePlan(r.stdout);
       };
       const before = planOf(false), after = planOf(true);
@@ -770,7 +789,7 @@ export function describe(plan, { applied = false, done = false, commit = null } 
   out.push(sp.added.length
     ? `spellings (what the house's sessions read rows by): ${JSON.stringify(sp.before)} + ${JSON.stringify(sp.added)} — no other household holds ${sp.added.length === 1 ? "it" : "any of them"}`
     : `spellings (what the house's sessions read rows by): unchanged, ${JSON.stringify(sp.after)}`);
-  out.push("town files (one pen commit):");
+  out.push(L.lines.length ? "town files (one commit, stamp-lines.mjs § stampedCommit: with STAMP_LINES=store the store records the key line(s) in the same act):" : "town files (one pen commit):");
   // the drain writes the registers; these lines only say what it will print
   const registryText = plan.registry.published ? `  ${REGISTRY_PATH}: ${plan.slug} already printed with the account`
     : `  ${REGISTRY_PATH}: ${plan.slug} printed as ${JSON.stringify(plan.registry.after)}`;

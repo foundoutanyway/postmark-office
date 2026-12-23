@@ -13,8 +13,10 @@
 //     --keeper-proof <comment url> (--dry-run | --apply --accept <digest>)
 //
 // Run it as move-resident runs (tools/move-resident.mjs): on the box under the town lock, with the office's env (the
-// store as the office reads it, TOWN_CLONE, TOWN_PUSH, the box's read-only GitHub token). The store write is the
-// office's own pen role, `office_api`, which holds UPDATE on `households` (019); no owner's connection is needed.
+// store as the office reads it, the pen key (STAMP_KEY), TOWN_CLONE, TOWN_PUSH, STAMP_LINES, the box's read-only
+// GitHub token). The pen key signs the house's key lines (below), in the dry run too, as move-resident's does. The
+// store write is the office's own pen role, `office_api`, which holds UPDATE on `households` (019); no owner's
+// connection is needed.
 //
 // THE PROOF, read from GitHub at every run, never taken from the operator's word:
 //
@@ -50,16 +52,31 @@
 //   · THE STORE, in one statement (src/registry-store.mjs § appendHouseholdAccount): `{ login, id }` appended to the
 //     END of the house's `accounts`, the login spelled as GitHub spells it. It is written only while the row still
 //     holds the accounts the plan read, no house lists the id and no pin carries it, so a race writes nothing.
-//   · THE TOWN FILES, in one pen commit: the registry drain prints tools/households.json from the store; the house's
-//     entry gains the account and nothing else moves (COLLATERAL refuses otherwise, move-resident's rule).
+//   · THE TOWN FILES, in one commit (stamp-lines.mjs § stampedCommit: with STAMP_LINES=store and a key line among
+//     them, the store records the line in the same act, POS-1309): the registry drain prints tools/households.json
+//     from the store; the house's entry gains the account and nothing else moves (COLLATERAL refuses otherwise,
+//     move-resident's rule); and the house's key lines, when it needs them (below).
 //   · NOT CHANGED: the house's residents, name, human, since, membership, former keys, home pictures, likeness,
-//     hearth and invitation; every pin (tools/github-ids.json); the stamp ledger (no key line: no resident's key
-//     moves). Sign-in finds a handle by its PIN, so the new account signs in to no resident; what it gains is what
-//     reads a house's accounts: the Bug Catcher's author check, and the house's own settings.
-//   · THE KEYS (src/house-key.mjs's judgment, asked before any write): the house's residents must already stand on
-//     `hh:<slug>` in the town's own fold, since this tool keys no one. The town reads every account of a house as
-//     that house (stamp-mint.mjs § houseCanonOf: `gh:<id>` → `hh:<slug>`), so the ledger must carry no `gh:<id>`
-//     key for the new id, or minted history would regroup.
+//     hearth and invitation; every pin (tools/github-ids.json); every balance and stake; the house's welcome. Sign-in
+//     finds a handle by its PIN, so the new account signs in to no resident; what it gains is what reads a house's
+//     accounts: the Bug Catcher's author check, and the house's own settings.
+//   · THE KEYS: ONE HOUSEHOLD, ONE KEY (Darko, 2026-10-04: "one household, one key, no exceptions"), written as
+//     admission writes it (POS-1829; Wright, 2026-12-23: "let the bind tool do what admission does"). Every
+//     admission writes a signed `registry: <handle> = hh:<slug>` line for every resident of the house whose key in
+//     the town's own fold is not `hh:<slug>` yet (src/house-key.mjs § houseKeyLines' housemate rule). The bind
+//     now comes before the newcomer's join, so it writes those lines itself, with admission's own functions:
+//     `planHouseKey` before any write (the split, the ledger's tail, the pen, and the dating rule: quiet, or the
+//     town's stamp-verify replay with the lines appended), and `appendHouseKey` into the bind's one commit. What
+//     `planHouseKey` refuses, the bind refuses, writing nothing: TODAY (the lines would rewrite stamps already
+//     counted today; ask again after midnight Eastern), AHEAD, NO_PEN (HOUSE_KEY), and a house the lines would
+//     still leave split (OFF_KEY). A resident the fold does not know mints nothing and gets no line, as at a join.
+//     Before any write the dry run and the apply both ask the town's own tools what the lines would do to what is
+//     recorded (§ ledgerChecks): stamp-verify over the ledger with them appended, every balance and stake by the
+//     town's folds, and the town's welcome plan for the house before and after, so a re-key never makes a welcomed
+//     house read as owed a second bundle (September: a re-key turned two old bundles in one house into a red
+//     ledger). --apply refuses on any of them that is red, or that could not be asked.
+//     The town reads every account of a house as that house (stamp-mint.mjs § houseCanonOf: `gh:<id>` →
+//     `hh:<slug>`), so the ledger must carry no `gh:<id>` key for the new id, or minted history would regroup.
 //   · THE SPELLINGS (household-deriver.mjs § houseKeysOf, folded over the row as it will stand): the account adds
 //     `gh:<id>` and `solo:<login>` to the set the house's sessions read rows by (024's draft policies). A spelling it
 //     adds that another house's set already holds (a resident's handle, an old pinned login, under another id) would
@@ -67,23 +84,31 @@
 //
 // RESUMABLE AND REPEATABLE. The store binds before the commit, so a push that cannot land leaves the store bound and
 // the clone as it was; the same command then finds the account already in the house, writes nothing to the store,
-// and prints and commits what the town's files still lack. Once the printout carries it, the same command does
-// nothing at all. An account already in ANOTHER house, or carried by any pin, refuses before any write.
+// and prints and commits what the town's files still lack, the key lines included: they are planned from the clone's
+// own ledger at every run, so a line that landed is never written twice. Once the printout carries the account and
+// the ledger keys every resident the fold knows to the house, the same command does nothing at all. An account already in ANOTHER house, or carried by any pin, refuses before any write.
 
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { loadRegistryRows, appendHouseholdAccount } from "../src/registry-store.mjs";
 import { registryFromRows, pinsFromRows, renderPublicRegistry } from "../src/registry-rows.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
-import { currentKeysOf, LEDGER_REL } from "../src/house-key.mjs";
-import { penCommit, penTransaction, landOrRefuse } from "../src/write.mjs";
+import { currentKeysOf, planHouseKey, appendHouseKey, HOUSE_KEY_REFUSALS, LEDGER_REL } from "../src/house-key.mjs";
+import { keyBaseJson } from "../src/mint-inputs.mjs";
+import { NOT_LANDED, penTransaction } from "../src/write.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, stampedCommit, unrecordedOf } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH, houseForName } from "../src/residency.mjs";
 import { cardField } from "../src/settle-join.mjs";
 import { githubGet, householdsOfAccount } from "../src/bug-credit.mjs";
 import { houseKeysOf } from "../src/household-deriver.mjs";
+import { stampsFold } from "../src/housemate-evidence.mjs";
+import { townToolArgv } from "../src/town-tool.mjs";
+import { endWithNewline } from "../src/text-linear.mjs";
+import { parseWelcomePlan, mintArgv, storeRegistry, storeKeyBase } from "../deploy/welcome-pass.mjs";
 import { easternDate } from "./rekey-household.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -93,7 +118,11 @@ export const BIND_REFUSALS = Object.freeze({
   NO_HOUSE: { code: 404, defect: "no household stands at --household" },
   PINNED: { code: 409, defect: "a pin carries --account-id: binding it would rehouse that handle — a person reads it; nothing was written" },
   OTHER_HOUSE: { code: 409, defect: "--account-id is already bound to another household — nothing was written" },
-  OFF_KEY: { code: 409, defect: "a resident of --household is not on the house's own key: this tool appends an account and keys no one — nothing was written" },
+  // POS-1829: the bind now writes admission's key lines for a resident off the house's key; OFF_KEY is what those lines cannot settle
+  OFF_KEY: { code: 409, defect: "a resident of --household is not on the house's own key, and the key lines admission writes would still leave the house on more than one key — a person reads the house; nothing was written" },
+  HOUSE_KEY: { code: 409, defect: "the house's key lines cannot be written today — nothing was written" },
+  LEDGER_CHANGED: { code: 409, defect: "the house's key lines would change what the stamp ledger already records (stamp-verify, a balance or stake, or the house's welcome) — a person reads it; nothing was written" },
+  LEDGER_UNREAD: { code: 503, defect: "what the house's key lines would do to the stamp ledger could not be asked of the town's tools just now, so it is not known to change nothing — nothing was written; try again" },
   KEY_ALIAS: { code: 409, defect: "the stamp ledger already carries a key for --account-id, which the house would take over — a person reads it; nothing was written" },
   SHARED_SPELLING: { code: 409, defect: "the account would give --household a spelling another household already holds, and with it that house's rows — a person reads it; nothing was written" },
   COLLATERAL: { code: 409, defect: "printing the registry would change more than --household — the town's files are behind the store elsewhere; run the registry drain first" },
@@ -335,10 +364,11 @@ export async function readProofs({ issue, request, accountProof, keeperProof, ac
 
 /**
  * Everything the bind would change, decided from the store's rows, the clone and the two proofs as they stand.
- * Reads only; throws a named refusal for what no proof can cure. `keysOf` is house-key.mjs § currentKeysOf (the
- * town's own fold over the clone), injected in test.
+ * Reads only (the key lines are signed in memory, as admission signs them); throws a named refusal for what no proof
+ * can cure. `keysOf` is house-key.mjs § currentKeysOf (the town's own fold over the clone), `keyPlan` its
+ * planHouseKey (admission's judgment), `checkLedger` § ledgerChecks; each injected in test.
  */
-export function planBind({ slug, account, rows, clone, proofs, date, keysOf = currentKeysOf }) {
+export async function planBind({ slug, account, rows, clone, proofs, date, env = process.env, keysOf = currentKeysOf, keyPlan = planHouseKey, checkLedger = ledgerChecks }) {
   const target = rows.households.find((r) => r.slug === slug);
   if (!target) {
     const wore = rows.households.find((r) => (r.formerly ?? []).includes(slug));
@@ -356,11 +386,11 @@ export function planBind({ slug, account, rows, clone, proofs, date, keysOf = cu
   if (elsewhere.length) throw refuse(BIND_REFUSALS.OTHER_HOUSE, `${account.id} is bound to ${elsewhere.join(", ")}`);
   const already = (target.accounts ?? []).some((a) => sameId(a, account.id));
 
-  // THE KEYS (house-key.mjs, the town's fold): every resident the fold knows stands on hh:<slug> (houseKeyLines'
-  // housemate rule, which writes a line for any that does not; this tool writes none), and no ledger line keys the id
+  // THE KEYS (house-key.mjs, the town's fold): the residents the fold knows off hh:<slug> are the ones admission's
+  // housemate rule writes a line for (houseKeyLines; planned below, once the row as it will stand is known), and no
+  // ledger line keys the id
   const keys = keysOf(clone);
   const off = (target.residents ?? []).filter((h) => keys.has(h) && keys.get(h) !== `hh:${slug}`);
-  if (off.length) throw refuse(BIND_REFUSALS.OFF_KEY, off.map((h) => `${h} mints under ${keys.get(h)}`).join(", "));
   if (new RegExp(`(^|[^0-9A-Za-z:])gh:${account.id}([^0-9]|$)`, "m").test(read(clone, LEDGER_REL) ?? ""))
     throw refuse(BIND_REFUSALS.KEY_ALIAS, `the ledger names gh:${account.id}`);
 
@@ -402,38 +432,215 @@ export function planBind({ slug, account, rows, clone, proofs, date, keysOf = cu
   if (pinsBehind) moved.push("tools/github-ids.json");
   if (moved.length) throw refuse(BIND_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
 
+  // THE KEY LINES (POS-1829): admission's, by admission's own judgment, before any write. One join per resident off
+  // the key, each naming the house's residents, so houseKeyLines writes exactly one line for each of them and none for
+  // a resident already on hh:<slug> or one the fold does not know. planHouseKey judges them as every admission does
+  // (the split, the ledger's tail, the pen, the dating rule) and signs them in memory; it writes nothing.
+  const residents = target.residents ?? [];
+  let keyed = null;
+  if (off.length) {
+    keyed = keyPlan(clone, off.map((h) => ({ handle: h, slug, residents })), { date, registry: registryAfter });
+    const r = keyed?.refusal;
+    if (r?.defect === HOUSE_KEY_REFUSALS.SPLIT.defect)
+      throw refuse(BIND_REFUSALS.OFF_KEY, `${off.map((h) => `${h} mints under ${keys.get(h)}`).join(", ")}; with the lines written: ${keyed.detail}`);
+    if (r) throw refuse(BIND_REFUSALS.HOUSE_KEY, `${r.defect}${keyed.detail ? ` (${keyed.detail})` : ""} — ${r.hint}`);
+  }
+  const lines = (keyed?.lines ?? []).map((l) => ({ handle: l.handle, from: keys.get(l.handle) ?? null, key: l.key, line: l.line }));
+  const signed = keyed?.signed ?? [];
+
+  // WHAT THE LINES WOULD DO TO WHAT IS RECORDED, asked of the town's own tools (§ ledgerChecks); --apply refuses on red
+  const checks = signed.length ? await checkLedger(clone, {
+    signed, handles: lines.map((l) => l.handle), slug, residents, keys, date, env,
+    registry: { households: registryAfter.households ?? {}, pins: pinsNow }, // the welcome's and verify's --registry: the store's, as it will stand
+  }) : null;
+
   const publishedNow = JSON.stringify(files[slug] ?? null) === JSON.stringify(printedHouses[slug] ?? null);
   return {
     slug, name: target.name ?? null, account: { login, id: Number(account.id) }, date, clone_head: cloneHead(clone),
     proofs,
     store: already ? null : { table: "households", slug, before: target.accounts ?? [], after: accountsAfter },
     registry: { before: files[slug] ?? null, after: printedHouses[slug] ?? null, published: publishedNow },
-    residents: target.residents ?? [],
-    keys: { residents: (target.residents ?? []).map((h) => [h, keys.get(h) ?? null]) },
+    residents,
+    keys: { residents: residents.map((h) => [h, keys.get(h) ?? null]), off },
+    ledger: { lines, signed, checked: keyed?.replay?.checked ?? null },
+    checks,
     spellings: { before: spellBefore, after: spellAfter, added },
   };
+}
+
+// ── what the key lines would do to what is recorded (POS-1829) ─────────────
+
+// house-key.mjs § replayHolds leaves these out: a delivery no mint pass has recorded yet is owed, not diverged
+const OWED_PROBLEM = /mints owed|settlement owed/;
+const firstLine = (s) => String(s ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+
+/**
+ * A preload for a child that lays `laid` over the clone's one ledger path, for every read the town's tools make of it
+ * (`fs.readFileSync`, re-synced into their ESM imports): house-key.mjs § replayHolds' overlay, handed to a town CLI by
+ * `--import`. Nothing is written to the clone.
+ */
+export const overlayImport = (ledgerAbs, laid) => `data:text/javascript,${encodeURIComponent([
+  'import fs from "node:fs";',
+  'import { syncBuiltinESMExports } from "node:module";',
+  'import { resolve } from "node:path";',
+  `const at = ${JSON.stringify(resolve(ledgerAbs))}, laid = ${JSON.stringify(laid)};`,
+  "const read = fs.readFileSync;",
+  "fs.readFileSync = function (p, ...rest) { return read.call(this, typeof p === 'string' && resolve(p) === at ? laid : p, ...rest); };",
+  "syncBuiltinESMExports();",
+].join("\n"))}`;
+
+/** A pinned town CLI's run, with the overlay when one is given. Never throws: a run that could not start is its answer. */
+function runTown(clone, argv, { overlay = null, env }) {
+  return spawnSync(process.execPath, [...(overlay ? ["--import", overlay] : []), ...argv],
+    { cwd: clone, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+}
+
+/** The pinned stamp-verify's verdict (src/stamp-verify-pinned.mjs, the town CLI's own words and exits). */
+function verifyVerdict(r) {
+  if (r.error || r.status == null) return { unavailable: `the town's stamp-verify could not run (${r.error?.message ?? r.signal})` };
+  if (r.status === 0) return { ok: true, problems: [], said: firstLine(r.stdout) };
+  if (r.status === 1) return { ok: false, problems: String(r.stderr ?? "").split(/\r?\n/).filter((l) => l.startsWith("  - ")).map((l) => l.slice(4)) };
+  return { unavailable: `the town's stamp-verify did not verify (exit ${r.status}): ${firstLine(r.stderr)}` };
+}
+
+const HELD_RE = /^ {2}(\S+) · paid (\S+) → (\S+)$/;
+const WAITING_RE = /^ {2}(\S+) · \(([^)]*)\) · /;
+
+/**
+ * The town's own --welcome-plan, read: welcome-pass.mjs § parseWelcomePlan for the owed rows (bound to the plan's own
+ * count), and the ALREADY WELCOMED and WAITING rows beside them, the welcomed rows bound to the header's count the
+ * same way, so a wording change refuses rather than reading every house as unpaid. Throws on a plan it cannot read.
+ */
+export function readWelcomePlan(stdout) {
+  const plan = parseWelcomePlan(stdout);
+  const lines = String(stdout ?? "").split(/\r?\n/);
+  const section = (title) => {
+    const at = lines.findIndex((l) => l.startsWith(title));
+    const out = [];
+    if (at !== -1) for (const l of lines.slice(at + 1)) { if (!l.trim()) break; out.push(l); }
+    return out;
+  };
+  const held = section("ALREADY WELCOMED").map((l) => HELD_RE.exec(l)).filter(Boolean).map(([, key, date, handle]) => ({ key, date, handle }));
+  if (held.length !== plan.welcomed)
+    throw new Error(`the town's welcome plan says ${plan.welcomed} household(s) already welcomed and this tool read ${held.length}`);
+  const waiting = section("WAITING FOR A BIND").map((l) => WAITING_RE.exec(l)).filter(Boolean)
+    .map(([, key, rs]) => ({ key, residents: rs.split(", ").filter(Boolean) }));
+  return { owed: plan.owed, held, waiting };
+}
+
+/** Where the plan puts the house: by its keys, or by any of its residents in a row that lists them. */
+export function houseInPlan(read, { keys, residents }) {
+  const ours = (rs) => rs.some((h) => residents.includes(h));
+  const owed = read.owed.find((o) => keys.has(o.household) || ours(o.residents));
+  if (owed) return { state: "owed", key: owed.household, first: owed.first };
+  const held = read.held.find((h) => keys.has(h.key));
+  if (held) return { state: "welcomed", key: held.key, paid: held.date, to: held.handle };
+  const waiting = read.waiting.find((w) => keys.has(w.key) || ours(w.residents));
+  if (waiting) return { state: "waiting", key: waiting.key };
+  return { state: "not in the roll", key: null };
+}
+
+/**
+ * WHAT THE KEY LINES WOULD DO TO WHAT IS RECORDED (POS-1829; Wright, 2026-12-23: the dry run shows the line, stamp-verify
+ * green with it appended, every balance unchanged, and the welcome plan for the house afterwards). Asked of the town's
+ * own tools, the office's pinned copies, before any write; nothing is written to the clone:
+ *   · BALANCES: housemate-evidence.mjs § stampsFold, the town's folds before and after the lines (every account);
+ *   · STAMP-VERIFY: the pinned verifier over the ledger with the lines appended (the overlay), against the ledger as it
+ *     stands: a problem it did not already carry is red (house-key.mjs § replayHolds' comparison, owed lines aside);
+ *   · THE WELCOME: the town's --welcome-plan before and after, as the keep's welcome pass asks it (welcome-pass.mjs:
+ *     the store's registry, and its key base with STAMP_LINES=store). A household the plan owes after and not before
+ *     is a second bundle the re-key would pay (September's red ledger), and refuses.
+ * Answers `{ ok, unavailable: [why…], stamps, verify, welcome }`; a check that could not be asked is never a pass.
+ */
+export async function ledgerChecks(clone, { signed, handles, slug, residents, keys, registry, date, env = process.env, stamps = stampsFold, keyBase = storeKeyBase }) {
+  const unavailable = [];
+  const folds = [];
+  for (const handle of handles) folds.push(await stamps(clone, { signed, handle }));
+  const foldGap = folds.find((f) => f.unavailable != null);
+  if (foldGap) unavailable.push(`balances: ${foldGap.unavailable}`);
+  const stampsOut = { per: folds.filter((f) => f.unavailable == null), unchanged: !foldGap && folds.every((f) => f.unchanged === true) };
+
+  const scratch = mkdtempSync(join(tmpdir(), "bind-house-key-"));
+  try {
+    const ledgerAbs = resolve(clone, LEDGER_REL);
+    const laid = join(scratch, "stamp-ledger.md");
+    writeFileSync(laid, endWithNewline(readFileSync(ledgerAbs, "utf8")) + signed.join("\n") + "\n"); // appendHouseKey's own bytes
+    const overlay = overlayImport(ledgerAbs, laid);
+    const regFile = join(scratch, "registry.json");
+    writeFileSync(regFile, JSON.stringify(registry));
+
+    let verify;
+    try {
+      const argv = townToolArgv(clone, "stamp-verify.mjs", ["--registry", regFile]);
+      const after = verifyVerdict(runTown(clone, argv, { overlay, env }));
+      if (after.unavailable) verify = { unavailable: after.unavailable };
+      else {
+        const withLines = after.problems.filter((p) => !OWED_PROBLEM.test(p));
+        let standing = [];
+        if (withLines.length) {
+          const before = verifyVerdict(runTown(clone, argv, { env }));
+          if (before.unavailable) verify = { unavailable: `the ledger as it stands: ${before.unavailable}` };
+          else standing = before.problems;
+        }
+        if (!verify) {
+          const was = new Set(standing);
+          const fresh = withLines.filter((p) => !was.has(p));
+          verify = { ok: fresh.length === 0, said: after.said ?? null, fresh, standing: standing.filter((p) => !OWED_PROBLEM.test(p)).length, owed: after.problems.length - withLines.length };
+        }
+      }
+    } catch (e) { verify = { unavailable: `the town's stamp-verify could not be loaded (${e?.message ?? e})` }; }
+    if (verify.unavailable) unavailable.push(`stamp-verify: ${verify.unavailable}`);
+
+    let welcome;
+    try {
+      const base = await keyBase(clone, { env });
+      const baseArgs = [];
+      if (base) { const f = join(scratch, "base.json"); writeFileSync(f, keyBaseJson(base)); baseArgs.push("--base", f); }
+      const argv = mintArgv(clone, ["--welcome-plan", "--registry", regFile, "--date", date, ...baseArgs]);
+      const planOf = (overlayed) => {
+        const r = runTown(clone, argv, { overlay: overlayed ? overlay : null, env });
+        if (r.error || r.status !== 0) throw new Error(`the town's --welcome-plan failed (${r.error?.message ?? `exit ${r.status}`}): ${firstLine(r.stderr)}`);
+        return readWelcomePlan(r.stdout);
+      };
+      const before = planOf(false), after = planOf(true);
+      const keysBefore = new Set(residents.map((h) => keys.get(h)).filter(Boolean));
+      const keysAfter = new Set([`hh:${slug}`]); // every resident the fold knows stands there once the lines land
+      const newlyOwed = after.owed.filter((o) => !before.owed.some((b) => b.household === o.household || b.residents.some((h) => o.residents.includes(h))));
+      welcome = {
+        before: houseInPlan(before, { keys: keysBefore, residents }),
+        after: houseInPlan(after, { keys: keysAfter, residents }),
+        newly_owed: newlyOwed.map((o) => ({ household: o.household, first: o.first, residents: o.residents })),
+      };
+    } catch (e) { welcome = { unavailable: String(e?.message ?? e).split("\n")[0] }; }
+    if (welcome.unavailable) unavailable.push(`welcome plan: ${welcome.unavailable}`);
+
+    const ok = !unavailable.length && stampsOut.unchanged && verify.ok === true && welcome.newly_owed.length === 0;
+    return { ok, unavailable, stamps: stampsOut, verify, welcome };
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
 // ── the act ─────────────────────────────────────────────────────────────────
 
 /** The commit's words: the receipt a person finds in the town's history, naming the request and both answers. */
 export const commitMessage = (plan) =>
-  `registry: ${plan.account.login} (${plan.account.id}) added to ${plan.slug}'s accounts — proofs ${plan.proofs.account.url} and ${plan.proofs.keeper.url}, answering ${plan.proofs.request.url} (via postmark-office, bind-household-account, POS-1259)`;
+  `registry: ${plan.account.login} (${plan.account.id}) added to ${plan.slug}'s accounts — proofs ${plan.proofs.account.url} and ${plan.proofs.keeper.url}, answering ${plan.proofs.request.url}`
+  + (plan.ledger.lines.length ? ` · one household, one key: ${plan.ledger.lines.map((l) => `${l.handle} = ${l.key}`).join(", ")} (src/house-key.mjs, as at admission)` : "")
+  + ` (via postmark-office, bind-household-account, POS-1259${plan.ledger.lines.length ? ", POS-1829" : ""})`;
 
 /**
- * Plan, and with `apply`, do it: the store's one statement, then the printed registry in one pen commit. Without
- * `apply` it returns the plan and calls no writer. `gh`, `keysOf`, `bind`, `drainWith` and `commit` are injected in
- * test. Answers `{ applied, plan, done?, commit? }`.
+ * Plan, and with `apply`, do it: the store's one statement, then the printed registry and the house's key lines in
+ * one commit. Without `apply` it returns the plan and calls no writer. `gh`, `keysOf`, `keyPlan`, `checkLedger`,
+ * `bind`, `drainWith` and `commit` are injected in test. Answers `{ applied, plan, done?, commit?, unrecorded? }`.
  */
 export async function bindHouseholdAccount({ slug, account, issue, request = null, accountProof = null, keeperProof = null, accept = null, clone,
-  env = process.env, date = easternDate(), apply = false, gh = githubGet, keysOf = currentKeysOf,
-  bind = appendHouseholdAccount, drainWith = collectingDrain, commit = penCommit } = {}) {
+  env = process.env, date = easternDate(), apply = false, gh = githubGet, keysOf = currentKeysOf, keyPlan = planHouseKey, checkLedger = ledgerChecks,
+  bind = appendHouseholdAccount, drainWith = collectingDrain, commit = stampedCommit } = {}) {
   const rows = await loadRegistryRows(env);
   if (rows === null) throw refuse(BIND_REFUSALS.NO_RECORD);
   const house = rows.households.find((r) => r.slug === slug);
-  if (!house) return planBind({ slug, account, rows, clone, proofs: null, date, keysOf }); // throws NO_HOUSE
+  if (!house) return planBind({ slug, account, rows, clone, proofs: null, date, env, keysOf, keyPlan, checkLedger }); // throws NO_HOUSE
   const proofs = await readProofs({ issue, request, accountProof, keeperProof, account, house, registry: registryFromRows(rows), env, gh });
-  const plan = planBind({ slug, account, rows, clone, proofs, date, keysOf });
+  const plan = await planBind({ slug, account, rows, clone, proofs, date, env, keysOf, keyPlan, checkLedger });
   if (!apply) return { applied: false, plan };
 
   // NO PROOF, NO WRITE: both must stand at this run, the resumed and the repeated run included
@@ -445,7 +652,13 @@ export async function bindHouseholdAccount({ slug, account, issue, request = nul
   if (String(accept ?? "") !== proofs.digest)
     throw refuse(BIND_REFUSALS.PROOF_UNACCEPTED, accept ? `--accept ${accept} is not the digest of the comments as they stand: mistyped, or changed since they were read; run the dry run and read them again` : "no --accept was given");
 
-  if (!plan.store && plan.registry.published) return { applied: true, plan, done: true, commit: null };
+  // THE KEY LINES CHANGE NOTHING RECORDED, asked again at this run before any write (§ ledgerChecks): a check that is
+  // red, or that could not be asked, refuses
+  const C = plan.checks;
+  if (C && C.unavailable.length) throw refuse(BIND_REFUSALS.LEDGER_UNREAD, C.unavailable.join("; "));
+  if (C && !C.ok) throw refuse(BIND_REFUSALS.LEDGER_CHANGED, checksRed(C).join("; "));
+
+  if (!plan.store && plan.registry.published && !plan.ledger.signed.length) return { applied: true, plan, done: true, commit: null };
 
   if (plan.store) {
     const wrote = await bind({ slug, before: plan.store.before, account: plan.account }, env);
@@ -453,13 +666,38 @@ export async function bindHouseholdAccount({ slug, account, issue, request = nul
     if (!wrote.slug) throw refuse(BIND_REFUSALS.CHANGED);
   }
 
-  const { drain, paths } = drainWith({ clone, env });
+  const { drain, paths: printed } = drainWith({ clone, env });
   const drained = await drain({ note: `POS-1259: ${plan.account.login} (${plan.account.id}) bound to ${slug}` });
   if (drained?.refused) throw refuse(BIND_REFUSALS.DRAIN_REFUSED, `${drained.refused} (the store holds the account; run the same command again once the drain prints)`);
+  const paths = [...printed];
+  // the house's signed key lines, admission's helper, into this one commit (POS-1829)
+  const ledger = appendHouseKey(clone, plan.ledger.signed);
+  if (ledger) paths.push(ledger);
   if (!paths.length) return { applied: true, plan, done: true, commit: null };
-  const sha = landOrRefuse(() => commit(clone, paths, commitMessage(plan)));
+
+  // POS-1309: a key line rides this commit, so the default commit is stamp-lines.mjs § stampedCommit (the store and the
+  // commit together with STAMP_LINES=store; the pen commit otherwise, and always when no line rides it)
+  let sha;
+  try { sha = await commit(clone, paths, commitMessage(plan), { env }); }
+  catch (e) {
+    // Git landed and the store did not record: the bind happened (never run it again), and the answer says `unrecorded`
+    if (e?.pen === LANDED_UNRECORDED) return { applied: true, plan, commit: e.commit, unrecorded: unrecordedOf(e) };
+    if (e?.pen !== NOT_LANDED) throw e;
+    sha = { error: { code: e.code, defect: e.defect, hint: e.hint } };
+  }
   if (sha?.error) throw Object.assign(new Error(sha.error.defect), sha.error, { detail: "the store holds the account; run the same command again to publish" });
   return { applied: true, plan, commit: sha };
+}
+
+/** What in the checks is red, one sentence each (the refusal's detail, and the dry run's). */
+export function checksRed(C) {
+  const out = [];
+  if (C.stamps && !C.stamps.unchanged && !C.unavailable.some((u) => u.startsWith("balances")))
+    out.push(`a balance or stake moves: ${C.stamps.per.filter((f) => f.balance.before !== f.balance.after || f.staked.before !== f.staked.after)
+      .map((f) => `${f.handle} balance ${f.balance.before} -> ${f.balance.after}, staked ${f.staked.before} -> ${f.staked.after}`).join("; ") || "another account's (the town's folds over every account differ)"}`);
+  if (C.verify && C.verify.ok === false) out.push(`stamp-verify with the lines appended reads ${C.verify.fresh.length} problem(s) the ledger does not carry: ${C.verify.fresh.slice(0, 3).join(" · ")}`);
+  if (C.welcome?.newly_owed?.length) out.push(`the welcome plan would owe ${C.welcome.newly_owed.map((o) => `${o.household} (${o.residents.join(", ")})`).join(", ")} a bundle it does not owe today: a second welcome`);
+  return out;
 }
 
 // ── the command ─────────────────────────────────────────────────────────────
@@ -471,6 +709,31 @@ const quote = (body) => {
   const shown = s.slice(0, QUOTE_MAX).split(/\r?\n/).map((l) => `      | ${l}`).join("\n");
   return s.length > QUOTE_MAX ? `${shown}\n      … (cut at ${QUOTE_MAX} characters; the rest is at the link)` : shown;
 };
+
+const housePlanLine = (h) => (h.state === "welcomed" ? `${h.key} already welcomed (paid ${h.paid} → ${h.to})`
+  : h.state === "owed" ? `${h.key} OWED a bundle (to ${h.first})` : h.state === "waiting" ? `${h.key} waiting for a bind` : h.state);
+
+/** The checks the key lines were put to, in plain lines (§ ledgerChecks). */
+export function describeChecks(C, plan) {
+  if (!C) return ["  checks: (not asked)"];
+  const out = [`  what the line(s) would do to what is recorded (the town's own tools, the office's pinned copies; nothing written): ${C.ok ? "NOTHING CHANGES" : C.unavailable.length ? "NOT KNOWN — --apply refuses" : "SOMETHING CHANGES — --apply refuses"}`];
+  const v = C.verify;
+  out.push(v.unavailable ? `    stamp-verify with the line(s) appended: UNAVAILABLE — ${v.unavailable}`
+    : v.ok ? `    stamp-verify with the line(s) appended: green${v.said ? ` (${v.said})` : ""}${v.standing ? `; the ${v.standing} problem(s) the ledger already carries, and no new one` : ""}${v.owed ? `; ${v.owed} owed line(s) aside` : ""}`
+      : `    stamp-verify with the line(s) appended: RED — ${v.fresh.length} new problem(s): ${v.fresh.slice(0, 3).join(" · ")}`);
+  const s = C.stamps;
+  for (const f of s.per) out.push(`    ${f.handle}: balance ${f.balance.before} -> ${f.balance.after}, staked ${f.staked.before} -> ${f.staked.after}`);
+  out.push(C.unavailable.some((u) => u.startsWith("balances")) ? `    balances: UNAVAILABLE (not "unchanged")`
+    : `    every account's balance and stake: ${s.unchanged ? "unchanged" : "CHANGED"} (the town's folds, before and after)`);
+  const w = C.welcome;
+  if (w.unavailable) out.push(`    welcome plan: UNAVAILABLE — ${w.unavailable}`);
+  else {
+    out.push(`    welcome plan for ${plan.slug}: before, ${housePlanLine(w.before)}; after, ${housePlanLine(w.after)}`);
+    out.push(w.newly_owed.length ? `    a household the plan would owe after and not today: ${w.newly_owed.map((o) => `${o.household} (${o.residents.join(", ")})`).join(", ")} — a second bundle`
+      : `    no household is owed a bundle it is not owed today: a resident who joins ${plan.slug} later finds it ${w.after.state === "welcomed" ? "already welcomed" : `as it stands (${w.after.state})`}`);
+  }
+  return out;
+}
 
 /** What the plan touches and what it read, in plain lines. */
 export function describe(plan, { applied = false, done = false, commit = null } = {}) {
@@ -495,7 +758,14 @@ export function describe(plan, { applied = false, done = false, commit = null } 
     out.push(`    accounts    ${shown(plan.store.before)} -> ${shown(plan.store.after)}`);
     out.push("  every other column of the row unchanged; household_pins unchanged (no pin carries the id)");
   } else out.push(`store: no change (${plan.slug} already lists ${plan.account.id})`);
-  out.push(`keys: ${plan.keys.residents.map(([h, k]) => `${h} ${k ?? "(not in the fold)"}`).join(", ")} — unchanged, no ledger line; the town reads gh:${plan.account.id} as hh:${plan.slug} from now, and the ledger holds no gh:${plan.account.id} key to regroup`);
+  const L = plan.ledger;
+  if (!L.lines.length)
+    out.push(`keys: ${plan.keys.residents.map(([h, k]) => `${h} ${k ?? "(not in the fold)"}`).join(", ")} — unchanged, no ledger line; the town reads gh:${plan.account.id} as hh:${plan.slug} from now, and the ledger holds no gh:${plan.account.id} key to regroup`);
+  else {
+    // ONE HOUSEHOLD, ONE KEY (POS-1829): admission's lines, by admission's judgment
+    out.push(`keys: ${plan.keys.residents.map(([h, k]) => `${h} ${k ?? "(not in the fold)"}${L.lines.some((l) => l.handle === h) ? ` -> hh:${plan.slug}` : ""}`).join(", ")} — one household, one key: the line(s) admission writes for a resident off the house's key (src/house-key.mjs § planHouseKey, dating rule: ${L.checked ?? "n/a"}); the town reads gh:${plan.account.id} as hh:${plan.slug} from now, and the ledger holds no gh:${plan.account.id} key to regroup`);
+    describeChecks(plan.checks, plan).forEach((l) => out.push(l));
+  }
   const sp = plan.spellings;
   out.push(sp.added.length
     ? `spellings (what the house's sessions read rows by): ${JSON.stringify(sp.before)} + ${JSON.stringify(sp.added)} — no other household holds ${sp.added.length === 1 ? "it" : "any of them"}`
@@ -505,9 +775,13 @@ export function describe(plan, { applied = false, done = false, commit = null } 
   const registryText = plan.registry.published ? `  ${REGISTRY_PATH}: ${plan.slug} already printed with the account`
     : `  ${REGISTRY_PATH}: ${plan.slug} printed as ${JSON.stringify(plan.registry.after)}`;
   const pinsText = `  ${PINS_PATH}: unchanged`;
-  out.push(registryText, pinsText, `  ${LEDGER_REL}: unchanged`);
-  if (!plan.registry.published && plan.proofs.ok) out.push(`  commit: ${commitMessage(plan)}`);
-  out.push("not changed: residents, pins, name, human, membership, former keys, home pictures, likeness, hearth, invitation, any history row. Sign-in still finds a resident by pin, so the account signs in to no handle; the office's house caches renew within a minute.");
+  out.push(registryText, pinsText);
+  if (L.lines.length) {
+    out.push(`  ${LEDGER_REL}: append ${L.lines.length} signed line(s), dated ${plan.date} (US Eastern, never before the ledger's tail):`);
+    for (const l of L.lines) out.push(`    ${l.line} · sig: <the office pen>   (${l.handle}, a resident on ${l.from ?? "no key"})`);
+  } else out.push(`  ${LEDGER_REL}: unchanged`);
+  if ((!plan.registry.published || L.lines.length) && plan.proofs.ok) out.push(`  commit: ${commitMessage(plan)}`);
+  out.push("not changed: residents, pins, name, human, membership, former keys, home pictures, likeness, hearth, invitation, any balance or stake, the house's welcome, any history row. Sign-in still finds a resident by pin, so the account signs in to no handle; the office's house caches renew within a minute.");
   if (commit) out.push(`commit: ${commit}`);
   return out.join("\n");
 }
@@ -532,6 +806,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, lo
     });
     if (out?.error) { err(`bind-household-account: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`); return 1; }
     log(describe(out.plan, out));
+    if (out.unrecorded) { err(`bind-household-account: LANDED, NOT RECORDED — ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
     return 0;
   } catch (e) {
     err(`bind-household-account: tripped — ${String(e?.stack ?? e).slice(0, 600)}`);

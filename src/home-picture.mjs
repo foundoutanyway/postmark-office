@@ -33,6 +33,7 @@ import { penTransaction } from "./write.mjs";
 import { mediaUrlOk } from "./media.mjs";
 import { setHomeImage } from "./registry-store.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 // The doors' bounce, as edit.mjs and media.mjs spell it: a thrown Error
 // carrying code, defect and hint, which every skin turns into its refusal.
@@ -74,8 +75,8 @@ export async function setHomePicture({ handle, url } = {}, key = null,
   try {
     drained = await penTransaction(clone, () => drain({ clone, env, note: `${h}: house picture kept on ${written.slug}'s record (POS-219)` }));
   } catch (e) {
-    failed = e?.defect ?? e?.message ?? String(e);
-    console.warn(`home-picture: ${h}'s picture is kept on ${written.slug}'s record, and the print after it threw: ${failed}`);
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`home-picture: ${h}'s picture is kept on ${written.slug}'s record, and the print after it threw: ${errorSaid(e)}`);
   }
   return {
     handle: h,

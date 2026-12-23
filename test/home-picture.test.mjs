@@ -139,6 +139,10 @@ test("town #4651 · a print that throws after the picture is kept answers kept, 
     assert.doesNotMatch(JSON.stringify(r), /nothing was recorded/);
     assert.deepEqual(pool.state.households.find((h) => h.slug === "starforge").home_images, { mari: MARIGOLD },
       "the store kept it, which is why the answer must say so");
+    const raw = await setHomePicture({ handle: "mari", url: MARIGOLD }, key("mari"),
+      { clone, drain: async () => { throw new Error("fatal: could not read /box/private/path"); } });
+    assert.equal(raw.registry.failed, "the town's file could not be printed");
+    assert.doesNotMatch(JSON.stringify(raw), /fatal|private/, "a raw error is the log's, never the answer's");
   });
 });
 

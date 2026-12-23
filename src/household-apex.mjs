@@ -1533,7 +1533,7 @@ async function householdGlance(args, key, ctx) {
       for (const h of ashore) {
         const c = await soft(() => tm.marksCountsFor(h, { key,
           docketFor: (who) => tm.liveDocketFor(who, { docket }),
-          publishedOf: (who, o) => { const r = tm.publishedMarksOf(who, o); published.push(...r); return r; } }));
+          publishedOf: async (who, o) => { const r = await tm.publishedMarksOf(who, o); published.push(...r.rows); return r; } }));
         add("drafts", c?.drafts_mine); add("pending", c?.docket); add("standing", c?.published);
       }
     })(),
@@ -1750,7 +1750,7 @@ async function householdWaiting(key, ctx) {
 /**
  * `read: "marks"` (POS-633 round 4): the house's own building, composed from
  * the reads that already answer each part and no new derivation:
- *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor, publishedMarksOf and liveMadeFor,
+ *   lists      town-marks.mjs § liveDraftsFor, liveDocketFor and publishedMarksOf (its rows and its made),
  *              the three tenses marksCountsFor counts and the things made in hand, per resident; newest first,
  *              each list paged by limit/offset; `state` narrows to one
  *   decided    claim-effects.mjs § readClaimEffects, the outcomes read's derivation,
@@ -1778,13 +1778,12 @@ export async function householdMarks(f, key, ctx) {
     if (d.readable) lists.drafts.push(...d.rows.map((r) => ({ ...r, by: h }))); else unread.drafts = d.reason;
     const p = await tm.liveDocketFor(h, { docket });
     if (p.readable) lists.pending.push(...p.rows); else unread.pending = p.reason;
-    try { lists.standing.push(...tm.publishedMarksOf(h).map((r) => ({ ...r, by: h }))); }
-    catch { unread.standing = "the world checkout could not be read"; }
-    // POS-766/d: published from the act that made it, and no settlement prints it while it is held, so "standing" never has it
-    const m = await tm.liveMadeFor(h, { canon: lists.standing });
-    if (m.readable) lists.made_in_hand.push(...m.rows.map((r) => ({ ...r, by: h }))); else unread.made_in_hand = m.reason;
+    try {
+      const { rows, made } = await tm.publishedMarksOf(h);
+      lists.standing.push(...rows.map((r) => ({ ...r, by: h })));
+      if (made) lists.made_in_hand.push(...made.map((r) => ({ ...r, by: h }))); else unread.made_in_hand = tm.MADE_UNREADABLE;
+    } catch { unread.standing = unread.made_in_hand = "the world checkout could not be read"; }
   }
-  lists.standing = await (ctx.readers?.heldRows ?? (await import("./town-marks.mjs")).heldRows)(lists.standing); // POS-688: a held thing says who holds it
   const newestFirst = (a, b) => String(b.date ?? b.submitted_at ?? "").localeCompare(String(a.date ?? a.submitted_at ?? "")) || String(a.id ?? a.slug).localeCompare(String(b.id ?? b.slug));
   // each list paged as the deep reads page (review of #678, item 4): its window, whether it is whole, and where next
   // POS-732 (Rivet's Settled, 2026-12-10: each list held and walked): the one pager, each list held under the cap on its own, and the

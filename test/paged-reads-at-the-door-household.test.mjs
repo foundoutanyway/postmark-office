@@ -216,8 +216,8 @@ test('household { read: "marks" }: the door pages each list', { skip }, async (t
       liveDocket: async () => ({ readable: true, rows: [] }),
       liveDocketFor: async () => ({ readable: true, rows: [] }),
       liveDraftsFor: async (h) => ({ readable: true, rows: h === "r000" ? [0, 1, 2].map((i) => row(h, i, "draft")) : [] }),
-      publishedMarksOf: () => [],
-      liveMadeFor: async () => ({ readable: true, rows: [] }),
+      publishedMarksOf: async () => ({ rows: [], made: [] }),
+      MADE_UNREADABLE: "could not look",
     },
     claimEffects: async () => ({ readable: true, events: [] }),
     stakesFor: async () => ({ next_settlement: null, rows: [] }),
@@ -226,18 +226,18 @@ test('household { read: "marks" }: the door pages each list', { skip }, async (t
   assert.ok(a && !a.error, JSON.stringify(a).slice(0, 300));
   onePage("marks (drafts)", a.drafts, (x) => x.rows, { total: 3 });
   // POS-688: your own standing marks are placed as every read places them, so a thing in hands says whose
-  readers.marks.publishedMarksOf = (h) => (h === "r000" ? [row("r000", 0, "lamp")] : []);
-  readers.heldRows = async (rows) => rows.map((r) => ({ ...r, held_by: "r001" }));
+  const lamp = (h) => (h === "r000" ? [{ ...row("r000", 0, "lamp"), held_by: "r001" }] : []);
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: [] });
   const b = await householdApex({ read: "marks", args: { state: "standing" } }, KEY, ctx({ readers }));
   assert.deepEqual(b.standing.rows.map((r) => [r.id, r.at, r.held_by]), [["r000/lamp-0", null, "r001"]]);
   // POS-766: what you made in hand is a list of its own, paged like the rest; a record nobody could read is said, never "none"
   const { by: _by, at: _at, tier: _tier, ...ticket } = row("r000", 0, "ticket");
-  readers.marks.liveMadeFor = async (h) => ({ readable: true, rows: h === "r000" ? [0, 1, 2].map((i) => ({ ...ticket, id: `r000/ticket-${i}`, held_by: "r001" })) : [] });
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: h === "r000" ? [0, 1, 2].map((i) => ({ ...ticket, id: `r000/ticket-${i}`, held_by: "r001" })) : [] });
   const c = await householdApex({ read: "marks", args: { state: "made_in_hand", limit: 1 } }, KEY, ctx({ readers }));
   onePage("marks (made in hand)", c.made_in_hand, (x) => x.rows, { total: 3 });
   assert.deepEqual([c.made_in_hand.rows[0].by, c.made_in_hand.rows[0].held_by, "standing" in c], ["r000", "r001", false]);
   assert.equal((await householdApex({ read: "marks", args: {} }, KEY, ctx({ readers }))).standing.total, 1, "the printed ones keep their own count");
-  readers.marks.liveMadeFor = async () => ({ readable: false, reason: "could not look" });
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: null });
   assert.equal((await householdApex({ read: "marks", args: {} }, KEY, ctx({ readers }))).unread.made_in_hand, "could not look");
 });
 

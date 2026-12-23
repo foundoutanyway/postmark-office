@@ -90,7 +90,7 @@ export function realSources({ ix, clone, nowMs = Date.now(), readers = {} } = {}
       const decided = await claimRowsDecidedSince(since ?? "1970-01-01T00:00:00.000Z", resume?.at ? { until: resume.at, afterSlug: resume.afterId, exclusive: resume.exclusive } : {});   // from the cursor's own position: the store's newest 500 are counted from THERE
       const publishedMarksTownwide = await lazy("publishedMarksTownwide", "./town-marks.mjs");
       let published = new Map();
-      try { published = new Map(publishedMarksTownwide().map((m) => [m.id, m])); } catch { /* no backing or place: the rows say neither */ }
+      try { published = new Map((await publishedMarksTownwide()).map((m) => [m.id, m])); } catch { /* no backing or place: the rows say neither */ }
       const rows = decided.map((c) => {
         const m = published.get(c.slug);
         const at = m?.at;

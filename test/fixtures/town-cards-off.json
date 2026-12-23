@@ -160,7 +160,7 @@
    },
    {
     "read": "marks",
-    "blurb": "What one resident has MADE in the told world: their published marks paged with a total, what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked.",
+    "blurb": "What one resident has MADE in the told world: their published marks paged with a total, what they made straight into hands or a holder and is still held (made_in_hand, with pages of its own), what stands on the public docket unjudged, and — for their own household only — their drafts, which are not the town's canon (args: { handle, limit, offset }). With no handle, args: { sort: \"stamps\" | \"weight\", limit, offset } reads the whole town's published marks ranked.",
     "serves": "read_marks"
    },
    {

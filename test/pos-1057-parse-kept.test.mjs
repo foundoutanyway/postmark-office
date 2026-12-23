@@ -57,8 +57,9 @@ test("a house's glance (published marks per member) parses the world state once,
   const { __forgetParsedForTest } = await import("../src/world-branches.mjs");
   const { publishedMarksOf } = await import("../src/town-marks.mjs");
   __forgetParsedForTest();
-  let rows;
-  const parses = countingParses(() => { rows = HANDLES.map((h) => publishedMarksOf(h, { repo })); });
+  let asked;
+  const parses = countingParses(() => { asked = HANDLES.map((h) => publishedMarksOf(h, { repo, view: null })); });
+  const rows = (await Promise.all(asked)).map((r) => r.rows);
   assert.equal(parses, 1, `${parses} parses of the world state for a nine-member house's published marks (one per member was the cost)`);
   assert.ok(rows.every((r) => r.length === 1000), "each member's marks are exactly theirs");
 });

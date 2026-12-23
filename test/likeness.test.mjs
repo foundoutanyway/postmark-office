@@ -105,6 +105,21 @@ test("§ 2 setLikeness writes yes or no for a binding account, drains, and says 
   });
 });
 
+test("§ 2 a no to being drawn, kept before its print throws, is answered as kept, never 'nothing was recorded' (town #4651's fault)", async () => {
+  const { notLandedError } = await import("../src/write.mjs");
+  await withStore(async (pool) => {
+    const done = await setLikeness({ slug: "lantern-row", answer: "no", ghId: KEEPER.id, ghLogin: KEEPER.login },
+      { drain: async () => { throw notLandedError("lost its race three times (test)"); }, now: AT });
+    assert.equal(done.likeness.answer, "no");
+    assert.equal(done.registry.rendered, false);
+    assert.equal(done.registry.failed, "the town did not take this write");
+    assert.match(done.registry.kept, /kept on lantern-row's record/);
+    assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
+    assert.equal(pool.state.households.find((r) => r.slug === "lantern-row").likeness.answer, "no",
+      "the store kept the no, which is why the answer must say so");
+  });
+});
+
 test("§ 2 setLikeness refuses a third answer, a missing sign-in, and an account the house does not bind", async () => {
   await withStore(async (pool) => {
     const seen = [];

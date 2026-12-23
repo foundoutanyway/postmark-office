@@ -122,6 +122,18 @@ test("§ 2 chosen -> kept on the row -> read back -> printed on the town's publi
   });
 });
 
+test("§ 2 a print that throws after the Hearth is kept answers kept, never 'nothing was recorded' (town #4651's fault)", async () => {
+  const { notLandedError } = await import("../src/write.mjs");
+  await withStore(async (pool) => {
+    const done = await choose("ledger", KEEPER, "ember-lane", { drain: async () => { throw notLandedError("lost its race three times (test)"); } });
+    assert.equal(done.registry.rendered, false);
+    assert.equal(done.registry.failed, "the town did not take this write");
+    assert.match(done.registry.kept, /kept on ember-lane's record/);
+    assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
+    assert.equal(rowOf(pool).hearth, "ledger", "the store kept it, which is why the answer must say so");
+  });
+});
+
 test("§ 2 an unregistered id, a bad spelling or a non-string is refused by name and writes nothing", async () => {
   await withStore(async (pool) => {
     const before = JSON.stringify(pool.state.households);

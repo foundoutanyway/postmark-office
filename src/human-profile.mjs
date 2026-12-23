@@ -163,11 +163,23 @@ export async function setHumanProfile({ slug, body, ghId } = {},
   if (!written.slug)
     throw bounce(403, `this account does not keep "${s}"`, "the household's record no longer binds this account: nothing was kept");
   const what = [...Object.keys(set).map((f) => `${f} set`), ...clear.map((f) => `${f} cleared`)].join(", ");
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+  // The profile is kept from here on (the store is the record, the town's file
+  // its rendering), so a print that throws rides the answer instead of being
+  // answered as this act's failure (town #4651's fault, on this door too).
+  let drained = null;
+  let failed = null;
+  try {
+    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+  } catch (e) {
+    failed = e?.defect ?? e?.message ?? String(e);
+    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${failed}`);
+  }
   return {
     household: written.slug,
     human_profile: profileShown(written.human_profile),
-    registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
+    registry: failed
+      ? { rendered: false, failed, kept: `the profile is kept on ${written.slug}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }
+      : drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
     commit: drained?.commit ?? null,
   };
 }

@@ -96,6 +96,21 @@ export async function chooseHearth({ slug, hearth, ghId, ghLogin } = {},
   if (written.missingColumn) throw bounce(503, "the household Hearth setting is not on this store yet", "the migration world2/schema/093_household_hearth.sql has not been applied here: nothing was kept");
   if (!written.slug) throw bounce(403, `this account does not keep "${s}"`, "the household's record no longer binds this account: nothing was kept");
 
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the household's Hearth ${id === null ? "set back to the default" : `chosen: ${id}`} (POS-962)` }));
-  return { household: s, hearth: id, registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) }, commit: drained?.commit ?? null };
+  // The choice is kept from here on: the store is the record and the town's
+  // file its rendering. A print that throws (a push that lost its race above
+  // all, whose hint says nothing was recorded) is not this act's failure, so
+  // it rides the answer and the next print renders the record (town #4651's
+  // fault, on this door too).
+  let drained = null;
+  let failed = null;
+  try {
+    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the household's Hearth ${id === null ? "set back to the default" : `chosen: ${id}`} (POS-962)` }));
+  } catch (e) {
+    failed = e?.defect ?? e?.message ?? String(e);
+    console.warn(`household-hearth: ${s}'s Hearth is kept on its record, and the print after it threw: ${failed}`);
+  }
+  const registry = failed
+    ? { rendered: false, failed, kept: `the Hearth is kept on ${s}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }
+    : drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) };
+  return { household: s, hearth: id, registry, commit: drained?.commit ?? null };
 }

@@ -190,6 +190,23 @@ test("§ 2b the writer refuses in order, keeping nothing: any caller but the bro
   assert.deepEqual(done, { household: "lantern-row", human_profile: FULL, registry: { rendered: true }, commit: "c0ffee" });
 });
 
+test("§ 2c a print that throws after the profile is kept answers kept, never 'nothing was recorded' (town #4651's fault)", async () => {
+  const { notLandedError } = await import("../src/write.mjs");
+  let kept = null;
+  const io = {
+    loadRows: async () => seed(),
+    write: async (w) => { kept = w.slug; return { slug: w.slug, human_profile: w.set }; },
+    drain: async () => { throw notLandedError("lost its race three times (test)"); },
+    clone: null, browserSignIn: true,
+  };
+  const done = await setHumanProfile({ slug: "lantern-row", body: FULL, ghId: KEEPER.id }, io);
+  assert.equal(kept, "lantern-row", "the store write happened before the print");
+  assert.equal(done.registry.rendered, false);
+  assert.equal(done.registry.failed, "the town did not take this write");
+  assert.match(done.registry.kept, /kept on lantern-row's record/);
+  assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
+});
+
 test("§ 3 on a real Postgres: one statement merges and clears, a profile left empty is NULL, another house's account writes nothing, the private name is untouched, and 101's shape refuses anything else", async () => {
   const ix = await indexStore(null, { db: "human_profile_store" });
   CLEANUP.push(() => ix.stop());

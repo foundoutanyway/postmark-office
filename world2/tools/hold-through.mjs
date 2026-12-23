@@ -72,7 +72,8 @@
 // and writes (`writeHoldThrough`), which the clearing job calls inside its
 // transaction.
 
-import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placedCentreOfRow } from "../../src/held.mjs";
+import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placedCentreOfRow, leftTheWorld } from "../../src/held.mjs";
+import { foldMade } from "../../src/named-making.mjs";
 import { HOLD_TOP_SQL, OWNER_WORDS_SQL } from "../../src/hold-record.mjs";
 import { OWNED_BY, foldOwners, ownershipEvents, opposedNow, makerOf } from "../../src/ownership.mjs";
 import { foldUnits, isUnitRow, totalOf } from "../../src/world-stacks.mjs";
@@ -247,12 +248,18 @@ export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusa
         return !!(cls && law && holdingOf({ mark: data, className: cls, classProperty: prop }).holder === true);
       };
       const live = await liveHouseOf();
+      const made = foldMade(holding);
+      const coming = new Set((await q("SELECT DISTINCT slug FROM claims WHERE status IN ('pending', 'held_review')", [])).rows.map((r) => String(r.slug)));
+      const standing = { has: (t) => bySlug.has(t) || coming.has(t) }; // in the World, or put forward again
       for (const [slug, st] of out) {
         const row = bySlug.get(slug);
         const ownerHouse = await houseKey(st.owner);
         const heldThings = [...last.values()].filter((a) => a.policy === "cascade" && String(a.entity) === String(st.owner)).map((a) => String(a.target));
+        // a thing that has left the World fills no slot here either (town #5753; held.mjs § leftTheWorld)
+        for (const t of heldThings) await houseKey(makerOf(t));
+        const slots = heldThings.filter((t) => !leftTheWorld(t, st.owner, { standing, made, sameHouse: (a, b) => houses.get(a) === houses.get(b) })).length;
         const room = !Number.isInteger(cap) ? null
-          : totalOf(units, st.owner) + heldThings.length + 1 <= cap
+          : totalOf(units, st.owner) + slots + 1 <= cap
             && !(isHolderRow(row) && heldThings.some((t) => isHolderRow(bySlug.get(t))));
         const parcels = rows.filter((r) => r.kind === "parcel" && live(String(r.household)) === live(String(ownerHouse)))
           .map((r) => ({ slug: String(r.slug), at: asObj(r.geometry)?.at ?? null }));

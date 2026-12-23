@@ -248,6 +248,21 @@ test("5b. PARCEL: berthillon's hands are full (capacity 1, a spoon in them): the
   assert.equal(row.data.held_by, undefined);
 });
 
+test("5b2. A THING THAT HAS LEFT THE WORLD FILLS NO SLOT (town #5753): the one slot holds a lamp of sb-ash's that no longer stands, so the cone comes back to berthillon's hands", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
+  await withLaw({ capacity: 1, parcel: true });
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query(`INSERT INTO acts (id, at, crossing, actor, action, object, class, payload) OVERRIDING SYSTEM VALUE
+                   VALUES (90, '2026-10-18T20:00:00Z', $1, 'berthillon', 'take', 'sb-ash/a-gone-lamp', 'holding', $2)`,
+      [WIN - 0.5, JSON.stringify({ thing: "sb-ash/a-gone-lamp", holder: "berthillon", policy: "cascade", made_by: "sb-ash" })]);
+  } finally { await c.end(); }
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
+  assert.equal((await coneRow()).data.held_by, "berthillon");
+});
+
 test("5c. WAITS: hands full and no parcel: nothing is written, the receipt says why, and the next clearing tries again", { skip }, async () => {
   await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
   await withLaw({ capacity: 1, spoonHeld: true });

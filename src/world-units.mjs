@@ -34,7 +34,7 @@ import {
   planGive, planTake, planConsume, planRefill, refillerLabel, droppedUnitMark, isDroppedUnitMark, returnsAtExit, isChestId, isUnitRow,
   withdrawnMarks, ancestry, selectLabel, stockedChests,
 } from "./world-stacks.mjs";
-import { holdingsOf, sameHousehold, holdTurn, liveHolder, rowsFor, holdingEntry } from "./world-hold.mjs";
+import { holdingsOf, slotsOf, sameHousehold, holdTurn, liveHolder, rowsFor, holdingEntry } from "./world-hold.mjs";
 import { liveHolders, holdersAbove, wholeLoadOf, weightOf, refuseNesting } from "./holder-tree.mjs"; // the walks, cycle-safe; counts confer up
 import { holderLawOf, refuseSecondHolder } from "./kind-holding.mjs"; // any holder's capacity; one holder in a resident's hands
 import { chestRoomGuard } from "./chest-lock.mjs";
@@ -89,8 +89,8 @@ const exitCauseOf = (units, id) => {
   const r = units.find((x) => ROUTE_OF_EXIT[x.action] && String(x.object) === id);
   return r ? { exit: ROUTE_OF_EXIT[r.action], by: r.actor == null ? null : String(r.actor), act: r.id ?? null } : null;
 };
-/** Things held whole by this resident (a chest's contents are the chest's, not its carrier's). */
-const thingsCarried = (attachments, handle) => holdingsOf(attachments, handle).length;
+/** The slots filled by things held whole by this resident (a chest's contents are the chest's, not its carrier's; world-hold.mjs § slotsOf). */
+const thingsCarried = async (attachments, handle, deps) => slotsOf(attachments, handle, await deps.leftTheWorld?.());
 
 const bounce = (code, defect, hint, extra = {}) => {
   const e = new Error(defect);
@@ -204,6 +204,8 @@ export async function liveUnitDeps() {
     onActs: () => pen.laneFlipped("hold"),
     // the things made straight into hands or a holder (POS-766): `Map(id → its mark)`, every make ever, from the kept record
     made: async () => (await (await import("./world-kinds.mjs")).holdRecordNow())?.made ?? new Map(),
+    // which held things have left the World, and so fill no slot (town #5753; held-view.mjs § leftTheWorldNow)
+    leftTheWorld: async () => (await import("./held-view.mjs")).leftTheWorldNow(),
     // who owns a mark now, off the same record (POS-688). A record that cannot answer throws, and the door that asked says so
     ownerOf: async (id) => {
       const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
@@ -431,7 +433,7 @@ export async function callUnits(route, args, key, actor, deps) {
         const fold = foldUnits(units);
         const plan = planTake({ fold, actor, from, label: args.label ?? null, n });
         refuseIfStolenNow(deps, (now) => labelClassIn(now)(plan.label));
-        refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: thingsCarried(attachments, actor), adding: n, cap });
+        refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: await thingsCarried(attachments, actor, deps), adding: n, cap });
         const w = await writeUnits(deps, key, actor, plan);
         const after = foldUnits([...units, { class: "holding", action: plan.action, payload: { moves: plan.moves } }]);
         return { did: "take", units: true, label: plan.label, count: n, from, ...w, holds: holdsBlock(after, actor, view), chest: await chestBlock(after, from, view, attachments, deps) };
@@ -451,7 +453,7 @@ export async function callUnits(route, args, key, actor, deps) {
         const capacityOfTo = chestCap == null ? null : chestCap - wholeLoadIn(attachments, fold, to);
         const plan = planGive({ fold, actor, to, label: args.label ?? null, n, capacityOfTo });
         refuseIfStolenNow(deps, (now) => labelClassIn(now)(plan.label));
-        if (!isChestId(to)) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: thingsCarried(attachments, to), adding: n, cap });
+        if (!isChestId(to)) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: await thingsCarried(attachments, to, deps), adding: n, cap });
         const above = isChestId(to) ? await refuseOverRoomAbove({ deps, view, fold, attachments, holder: to, n, nothing: "Nothing was recorded." }) : [];
         // INTO A CHEST, the room is judged again under the chest's own lock inside
         // the write's transaction — the tick's stock is another process (finding 6)
@@ -666,7 +668,7 @@ async function markExit(route, args, key, actor, deps, view, cap) {
     refuseIfStolenNow(deps, (now) => labelClassIn(now)(label) ?? markClassFor(mark));
     const fold = foldUnits(units);
     if (route === "take-back")
-      refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: thingsCarried(attachments, actor), adding: 1, cap });
+      refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: await thingsCarried(attachments, actor, deps), adding: 1, cap });
     const plan = returnsAtExit({ mark: id, holders: await settledHolders(id, deps) });
     const returned = [];
     for (const r of plan) {
@@ -774,7 +776,7 @@ export async function withdrawDroppedUnit({ mark, by, household, caller = null, 
     const inFlight = await inFlightFor(unit.dropper, deps); // BEFORE the rows: see inFlightFor
     const { units, attachments } = await deps.readRows();
     try {
-      refuseOverCarry({ who: unit.dropper, units: totalOf(foldUnits(units), unit.dropper) + inFlight, things: thingsCarried(attachments, unit.dropper), adding: 1, cap });
+      refuseOverCarry({ who: unit.dropper, units: totalOf(foldUnits(units), unit.dropper) + inFlight, things: await thingsCarried(attachments, unit.dropper, deps), adding: 1, cap });
     } catch (e) { if (e?.cap != null) throw handsFull(unit.dropper, caller, e); throw e; }
     const out = {};
     const restore = withdrawRestoreGuard({ mark, by, crossing: deps.crossing(), withdrawnBy: caller, out });
@@ -961,7 +963,7 @@ async function thingFromChest(args, key, actor, deps, view, cap) {
     const holder = liveHolder(attachments, thing);
     if (holder !== chestId) throw bounce(409, `${chestId} is not holding ${thing}`, holder ? `${holder} is. Nothing was recorded.` : "it stands on the ground. Nothing was recorded.");
     refuseIfAnyStolenNow(deps, await carriedClasses({ thing, mark, fold: foldUnits(units), attachments, markById: deps.markById }));
-    refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: thingsCarried(attachments, actor), adding: 1, cap });
+    refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: await thingsCarried(attachments, actor, deps), adding: 1, cap });
     await refuseSecondHolder({ who: actor, actor, adding: [thing], held: holdingsOf(attachments, actor), markById: deps.markById, view, nothing: "Nothing was recorded." });
     const w = await writeThingHolding(deps, key, actor, attachments, { did: "take", thing, holder: actor, previous: chestId, madeBy: String(mark?.by ?? thing.split("/")[0]) });
     return { did: "take", thing, from: chestId, holder: actor, ...w };

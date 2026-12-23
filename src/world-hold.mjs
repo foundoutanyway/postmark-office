@@ -104,6 +104,13 @@ export function holdingsOf(rows, handle) {
 }
 
 /**
+ * HOW MANY SLOTS THE WHOLE THINGS IN THESE HANDS FILL (town #5753): each fills one, except a thing that has left the
+ * World. That one stays in the hands (POS-1805 asks the town whether it should) and fills nothing. `left` is held-view.mjs §
+ * leftTheWorldNow's answer, `(id, holder) => boolean`; absent, or unread, every thing held counts, as it did before.
+ */
+export const slotsOf = (rows, handle, left = null) => holdingsOf(rows, handle).filter((t) => left?.(t, handle) !== true).length;
+
+/**
  * WHICH OF THE THREE FACES THIS CALL IS — the ONE derivation.
  *
  * ⛔ IT IS A FUNCTION BECAUSE THE DOOR ALSO NEEDS IT, and for one lap it was a
@@ -1789,6 +1796,10 @@ async function holdAct(name, args = {}, key = null, verb = null) {
     };
     {
       const stood = await standpointOfActor(actor);
+      // A THING THAT HAS LEFT THE WORLD IS LET GO, NEVER SET DOWN (town #5753): no settlement prints a mark that is not
+      // there, so there is no ground to judge and nothing for a stamp to stand behind. The holding ends, free.
+      if (face === "drop" && (await (await import("./held-view.mjs")).leftTheWorldNow())?.(String(args.thing), String(actor)) === true)
+        return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
       const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner }) : null;
@@ -1875,7 +1886,7 @@ export function holdingEntry(did, { crossing, at, witnesses, cls, household }) {
 // off the hold lane this refuses as the door does. `deps` exist so the
 // ordering can be proven with no world db and no Postgres; the door injects the
 // real ones.
-export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null }) {
+export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null, leftTheWorld = false }) {
   // THE QUEUE IS ONE THREAD'S. `holdingQueue` serializes the holder check
   // against the commit only among the holds THIS thread runs; a hold written
   // from a read worker would run beside the main thread's with no lock between
@@ -1928,13 +1939,18 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // with no await between it and the append: this read is the linearisation point.
     const refused = classGuard ? classGuard(did) : null;
     if (refused) throw refused;
-    const row = await appendActFlipped(db, holdingEntry(did, { crossing: currentCrossing(), at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) }));
+    const entry = holdingEntry(did, { crossing: currentCrossing(), at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) });
+    const gone = leftTheWorld && did.did === "drop" ? `${did.declared_by} let go of ${did.thing}, which had already left the World` : null;
+    if (gone) entry.effect = gone;
+    const row = await appendActFlipped(db, entry);
     // Which store is the RECORD for this act — said in the answer, as the stance
     // door says it (the journal row behind it is the reverse-mirror copy).
     // `seq` IS THE ACT'S ID (G1): `appendActFlipped` answers `seq: null` and
     // `actId`, and every other flipped door answers with the id. This one read
     // `row.seq` and so answered null on every act since G1 — found by POS-138,
     // which needs the drop act's id to attribute the amend to.
+    // it was let go and stands nowhere, so the receipt says that in place of the propagation's "set down"
+    if (gone) return { ...did, left_the_world: true, note: `${gone}, so it stands nowhere now and no stamp was asked. It is out of your hands.`, log: "acts", seq: row.actId ?? row.seq ?? null };
     return { ...dressReceipt(did, { reached, stood }), log: "acts", seq: row.actId ?? row.seq ?? null };
   } catch (err) {
     if (err?.name === "PenUnreachableError")
@@ -1984,7 +2000,8 @@ async function carryForThings({ who, attachments, thing = null, actor = null }) 
   const dropsOut = async (h) => officeRead(async (c) => (await import("./drop-recovery.mjs")).dropsStillOut(c, h), { by: "dropsOut" });
   const inFlight = await inFlightFor(who, { dropsOut });   // BEFORE the held rows (world-units.mjs § inFlightFor)
   const units = totalOf(foldUnits((await storeHoldingRows()).filter(isUnitRow)), who) + inFlight;
-  refuseOverCarry({ who, units, things: holdingsOf(attachments, who).length, adding: 1, cap });
+  const left = await (await import("./held-view.mjs")).leftTheWorldNow();
+  refuseOverCarry({ who, units, things: slotsOf(attachments, who, left), adding: 1, cap });
 }
 
 /** The counted holding, for the holdings read: one edge per label and what it shows. */

@@ -218,7 +218,7 @@ export async function withdrawSetDownHolder({ mark, by, household, key, caller =
   const view = deps.classes();
   if (!view.readable) throw bounce(503, "the class layer could not be read, so the carry cap cannot be asked",
     "withdrawing a full holder set down before it published brings it back to the hands it came from, and that add is judged against the carry cap; nothing was withdrawn — try again when the law is loaded");
-  const { holdTurn, holdingsOf } = await import("./world-hold.mjs");
+  const { holdTurn, slotsOf } = await import("./world-hold.mjs");
   const { refuseOverCarry, foldUnits, totalOf } = await import("./world-stacks.mjs");
   const { inFlightFor, carryCapOf } = await import("./world-units.mjs");
   const cap = carryCapOf(view);
@@ -226,7 +226,7 @@ export async function withdrawSetDownHolder({ mark, by, household, key, caller =
     const inFlight = await inFlightFor(h.from, deps); // BEFORE the rows (world-units § inFlightFor)
     const { units, attachments } = await deps.readRows();
     // the holder counts 1 toward its carrier, whatever it holds (LOGOS classes.md § holders, ruled 16:02)
-    try { refuseOverCarry({ who: h.from, units: totalOf(foldUnits(units), h.from) + inFlight, things: holdingsOf(attachments, h.from).length, adding: 1, cap }); }
+    try { refuseOverCarry({ who: h.from, units: totalOf(foldUnits(units), h.from) + inFlight, things: slotsOf(attachments, h.from, await deps.leftTheWorld?.()), adding: 1, cap }); }
     catch (e) {
       if (e?.cap == null) throw e;
       throw bounce(409, `${h.from}'s hands are full (${e.carried}/${e.cap}) — the holder this mark is would come back to them, whole`,

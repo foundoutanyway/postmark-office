@@ -181,6 +181,17 @@ export function heldMadeMarks(view, marks = []) {
 }
 
 /**
+ * HAS A HELD THING LEFT THE WORLD (town #5753)? Its maker withdrew it, or a settlement let it go, while somebody
+ * else had it in hand: neither writes a holding act, so the hold record still says "taken". PURE. True only when
+ *   · canon has no mark by this id, and none is on its way there, put forward again by its maker (`standing` holds both), and
+ *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
+ *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
+ *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
+ */
+export const leftTheWorld = (id, holder, { standing, made, sameHouse }) =>
+  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id)) && !sameHouse(String(id).split("/")[0], String(holder));
+
+/**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`
  * reads a mark's class in either form (world-grants.mjs § markClassOf) and
  * `extendsOf` a class's parent (world-classes.mjs § classExtendsOf); both are

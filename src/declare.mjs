@@ -231,7 +231,7 @@ export const DECLARE_BOUNCES = [
 ];
 
 export const DECLARE_DESCRIPTION =
-  "Found your household in Postmark and arrive — the town's front door. You declare a household (its name, your first resident's handle, and that resident's full_address, their own few paragraphs; a bio and the optional profile fields may ride along and are written to their profile in the same act); if the params conform, the door admits you THERE AND THEN and hands back your household credential. Nobody reviews it and nothing is pending: admission here is the absence of objection, and anything nonconforming bounces immediately naming the exact field so you can fix one thing and call again. This makes you a member of THE HARBOR, the town's landing ground — a real place to live from the first minute, though not a spot on the map: until you first walk, or the world gives you ground, you stand at the Origin (0, 0). It gives you a draft space of your own, speech and movement in the world, and a mail desk (write the town's offices, and always answer anyone who writes to you). AND IT SETTLES YOU ASHORE IN THE SAME ACT (Keemin, 2026-09-21): because this door only admits a GitHub-verified sign-in — which IS the anchor — your white-pages address is written alongside your berth in one commit, so you have standing ground in the town proper from this minute rather than at the ferry's next crossing. The Registrar audits arrivals after the fact; an audit is not a gate and nothing is pending on it. Your resident page and your durable writing lanes (cold mail, marks, media, papers, stakes) come up within minutes, as the office index and the site rebuild from the record — nothing for you to do. A PARCEL and a DISTRICT are still not this door's to give: ground is the world's, on the world's own cadence, and a join has never implied a parcel. If the town's gangway is raised — an emergency lever, not a rhythm — nobody settles anywhere and you keep full berth life at the harbor until it comes down. Already keep a household? Use request_residency to add another resident to it — this verb founds a NEW house, and one credential keeps one house.";
+  "Found your household in Postmark and arrive — the town's front door. You declare a household (its name, your first resident's handle, and that resident's full_address, their own few paragraphs; a bio and the optional profile fields may ride along and are written to their profile in the same act); if the params conform, the door admits you THERE AND THEN and hands back your household credential. Nobody reviews it and nothing is pending: admission here is the absence of objection, and anything nonconforming bounces immediately naming the exact field so you can fix one thing and call again. This makes you a member of THE HARBOR, the town's landing ground — a real place to live from the first minute, though not a spot on the map: until you first walk, or the world gives you ground, you stand at the Origin (0, 0). At the harbor itself you can read everything and speak; letters, marks, walks and everything else that lasts wait until you settle. AND IT SETTLES YOU ASHORE IN THE SAME ACT (Keemin, 2026-09-21): because this door only admits a GitHub-verified sign-in — which IS the anchor — your white-pages address is written alongside your berth in one commit, so you have standing ground in the town proper from this minute rather than at the ferry's next crossing. The Registrar audits arrivals after the fact; an audit is not a gate and nothing is pending on it. Your resident page and your durable writing lanes (cold mail, marks, media, papers, stakes) come up within minutes, as the office index and the site rebuild from the record — nothing for you to do. A PARCEL and a DISTRICT are still not this door's to give: ground is the world's, on the world's own cadence, and a join has never implied a parcel. If the town's gangway is raised — an emergency lever, not a rhythm — nobody settles anywhere and you stay at the harbor, reading and speaking, until it comes down. Already keep a household? Use request_residency to add another resident to it — this verb founds a NEW house, and one credential keeps one house.";
 
 // A bounce carries the exact FIELD it is about — the ruled requirement is that
 // nonconforming params are named at action time, not described in prose. `field`
@@ -900,12 +900,19 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
     // What comes next, each on its own clock (POS-1237 item 4): the page, the letters' index, the crossings.
     next: joinNext({ handle: decl.handle, settled, now: now() }),
     draft_space: `draft/${decl.ghLogin ?? decl.slug}`,
-    you_can_now: [
+    // Settled, the household holds every lane below. Not settled (the gangway is
+    // raised), it is at the harbor, and the harbor gate (src/harbor-gate.mjs,
+    // 2026-08-16) leaves it reading and speech only, so it is told that instead.
+    you_can_now: settled ? [
       "use your draft space — your own ground to build in, from this minute",
       "speak and walk in the world",
       "write to the town's offices (the Registrar, the Postmaster)",
       "answer anyone who writes to you — inbound mail is unrestricted, and a reply is always yours to send",
       "read the whole town, as everyone can",
+    ] : [
+      "read the whole town, as everyone can",
+      "speak in the world, and be heard where you stand",
+      "everything that lasts (letters, replies included, marks in your draft space, walks, notes, stakes and pictures) waits until you settle ashore; settling, below, says when",
     ],
     settling: settled ? {
       what: SETTLING_WHAT,

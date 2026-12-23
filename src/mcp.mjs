@@ -868,10 +868,10 @@ export async function callTool(name, args, ctx) {
     // offset/limit and says total/shown/complete beside the cut. This does both
     // and coins nothing.
     case "read_marks": {
-      const { marksRead } = await import("./town-marks.mjs");
-      // POS-732: the published page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were
-      const r = await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort });
-      return holdPage(r, "published", { noun: "published mark", total: r?.counts?.published });
+      const { marksRead, holdMarks } = await import("./town-marks.mjs");
+      // POS-732: the page held, `total` beside counts.published, the default 20; docket and drafts_mine ride as they were. What was
+      // made in hand shares the one limit, so the two lists are held as one answer, in step (town-marks.mjs § holdMarks)
+      return holdMarks(await marksRead(args.handle, { key, ...pageAsked(args), sort: args.sort }));
     }
     // The doorstep, from the ONE implementation every door serves it from
     // (doorstep-bundle.mjs). This case used to carry forty lines of garnish

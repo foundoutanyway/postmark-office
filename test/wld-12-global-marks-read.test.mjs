@@ -46,7 +46,7 @@ const STAKES = [
   { mark: "elm/shed", n: 3, weight: 12, tick: 0 },     // ties dune/hut on both metrics
 ];
 
-let callTool, townApex, marksRead, TOOLS, schemas, schemaRequired;
+let callTool, townApex, marksRead, holdMarks, TOOLS, schemas, schemaRequired;
 before(async () => {
   const FOLD = await import(pathToFileURL(join(worldClone(), "tools", "marks-fold.mjs")).href);
   const folded = FOLD.fold({ marks: MARKS, terrain: { features: [] }, stakes: STAKES, tick: 1, households: {} });
@@ -61,7 +61,7 @@ before(async () => {
   process.env.WORLD_CLONE = repo;
   ({ callTool, TOOLS } = await import("../src/mcp.mjs"));
   ({ townApex } = await import("../src/town-apex.mjs"));
-  ({ marksRead } = await import("../src/town-marks.mjs"));
+  ({ marksRead, holdMarks } = await import("../src/town-marks.mjs"));
   schemas = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}]));
   schemaRequired = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.required ?? []]));
 });
@@ -159,14 +159,13 @@ test("no per-resident fanout: the docket and drafts readers are never asked on t
 });
 
 // ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ───────────────────────────────
-// town { read: "marks" }: marksRead over a world checkout at scale, then the door's hold (mcp.mjs § read_marks: holdPage on
-// `published`, `total` beside counts.published). MEASURED: 612 published marks on the world (world.mjs § worldMyMarks' weight_parts
+// town { read: "marks" }: marksRead over a world checkout at scale, then the door's hold (mcp.mjs § read_marks: town-marks.mjs
+// § holdMarks, `total` beside counts.published). MEASURED: 612 published marks on the world (world.mjs § worldMyMarks' weight_parts
 // note, 2026-08-10), the town-wide ranked read's scale, 6,120 at 10×; ESTIMATED: 60 published by one busy resident, 600 at 10×.
 // Each mark a paragraph's body, folded fields as world-state.json carries them. The docket and drafts readers are stubbed empty
 // (Rivet's Settled: they ride whole, each bounded by one resident's own).
 {
   const { walk } = await import("./helpers/scale-walk.mjs");
-  const { holdPage } = await import("../src/page-rows.mjs");
   const { PAGE_BYTES, textBytes } = await import("../src/household-read-page.mjs");
   const worldAt = (n, by) => {
     const dir = join(scratch, `scale-${by ?? "town"}-${n}`);
@@ -182,6 +181,27 @@ test("no per-resident fanout: the docket and drafts readers are never asked on t
     return dir;
   };
   const empty = async () => ({ readable: true, rows: [] });
+  // #5745: a page with rows in both lists is cut in step, so walking either one's cursor misses nothing in the other
+  test("one resident's 600 printed marks beside 200 made in hand: every page under the cap, one limit, and both lists walk whole", async (t) => {
+    const by = "a-busy-maker";
+    const dir = worldAt(600, by);
+    const rows = Array.from({ length: 200 }, (_, i) => ({ id: `${by}/made-${String(i).padStart(3, "0")}`, kind: "thing", body: "a small thing made in hand. ".repeat(6).slice(0, 150), date: "2026-12-01", held_by: by }));
+    const read = async (asked) => holdMarks(await marksRead(by, { repo: dir, docketFor: empty, draftsFor: empty, held: (r) => r, madeFor: async () => ({ readable: true, rows }), ...asked }));
+    const printed = new Set(), made = new Set(), sizes = [];
+    for (let offset = 0, more = true; more;) {
+      const r = await read({ limit: 100, offset });
+      sizes.push(textBytes(r));
+      assert.equal(r.made_in_hand.limit, r.limit, "one limit, said by both lists");
+      if (!r.made_in_hand.complete) assert.equal(r.made_in_hand.next_offset, r.next_offset, "and one cursor while both have more");
+      for (const m of r.published) printed.add(m.id);
+      for (const m of r.made_in_hand.rows) made.add(m.id);
+      more = r.complete === false;
+      offset = r.next_offset;
+    }
+    t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+    assert.ok(Math.max(...sizes) <= PAGE_BYTES);
+    assert.deepEqual([printed.size, made.size], [600, 200], "nothing in either list was stepped over");
+  });
   for (const [what, scales] of [["town-wide, sort: weight", [["Starforge's scale", 612], ["10×", 6120]]], ["one resident's", [["Starforge's scale", 60], ["10×", 600]]]]) {
     for (const [label, n] of scales) {
       test(`town { read: "marks" } ${what} at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its pages ends complete`, async (t) => {
@@ -189,7 +209,7 @@ test("no per-resident fanout: the docket and drafts readers are never asked on t
         const dir = worldAt(n, by);
         const read = async (asked) => {
           const r = await marksRead(by ?? "", { repo: dir, ...(by ? {} : { sort: "weight" }), docketFor: empty, draftsFor: empty, key: null, ...asked });
-          return holdPage(r, "published", { noun: "published mark", total: r?.counts?.published });
+          return holdMarks(r);
         };
         const first = await read({});
         t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total}`);

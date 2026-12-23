@@ -28,6 +28,7 @@ import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
 import { inFlightFor, writeThingHolding, thingHoldingEntry, wholeLoadIn, heldLoadOf, refuseOverRoomAbove, refuseIfStolenNow, refuseIfAnyStolenNow, carriedClasses } from "./world-units.mjs";
 import { markClassOf, lineageOf } from "./world-grants.mjs";
 import { standsWithin, EARSHOT_M } from "./reach.mjs";
+import { ownedBy } from "./ownership.mjs"; // the printed `owned_by`, null when the maker owns it (pure, no I/O)
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
   oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder, potLuck,
@@ -40,7 +41,13 @@ const bounce = (code, defect, hint, extra = {}) => {
 };
 
 const isHolderId = (h) => typeof h === "string" && h.includes("/");
-const ownerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
+const makerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
+/**
+ * Whose a holder is NOW. "Its OWNER is the one with the say, and starts as the maker" (LOGOS/classes.md § Maker and
+ * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold;
+ * without that reader (a hand-built record) the printed `owned_by` answers, then the maker.
+ */
+const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : ownedBy(mark) ?? makerOf(mark, id));
 
 /**
  * Which kind act this hold call is, or null when it is another door's: a
@@ -144,11 +151,19 @@ async function holderOrThrow(deps, id, view) {
   return { mark, law };
 }
 
-/** Another household at a holder that is not open: refused at the door (16:02 item 7). */
-function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
+/**
+ * Another household at a holder that is not open: refused at the door (16:02 item 7). The household let in is its
+ * OWNER's, so a closed box given away opens to the one it was given to and no longer to its maker. A record that cannot
+ * say whose it is lets nobody in on a guess, and the refusal says so.
+ */
+async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
   if (law.open !== false) return;
-  const same = sameHousehold(ownerOf(mark, id), actor, deps.householdOf);
-  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its maker's household may ${verb} it. Nothing was changed.`);
+  let owner;
+  try { owner = await ownerNow(deps, mark, id); } catch {
+    throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
+  }
+  const same = sameHousehold(owner, actor, deps.householdOf);
+  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
 }
 
 /** A holder that names what it takes in (`accepts`, WLD-5 B): anything else is refused at the
@@ -248,7 +263,7 @@ async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = 
     const place = deps.holderPlace ? await deps.holderPlace(holder, mark) : null;
     if (!near && !(place?.holder === String(actor)) && !place?.moved) continue;
     try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch { continue; }
-    out.push({ id: holder, owner: ownerOf(mark, holder), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
+    out.push({ id: holder, owner: await ownerNow(deps, mark, holder).catch(() => makerOf(mark, holder)), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
   }
   return out;
 }
@@ -265,7 +280,7 @@ async function makeInto({ args, key, actor, deps, view, via = "leave-mark" }) {
     law = holderLawOf({ holder: to, view });
   } else {
     ({ mark, law } = await holderOrThrow(deps, to, view));
-    refuseIfClosed({ mark, id: to, law, actor, deps, verb: "make into" });
+    await refuseIfClosed({ mark, id: to, law, actor, deps, verb: "make into" });
     refuseIfNotAccepted({ id: to, law });
     await reachHolder(to, mark, actor, deps, { verb: "make" });
   }
@@ -314,7 +329,7 @@ async function makeNamed({ args, key, actor, deps, view }) {
   } else {
     if (to === made.id) throw bounce(422, "a holder cannot hold itself", "Nothing was made.");
     ({ mark, law } = await holderOrThrow(deps, to, view));
-    refuseIfClosed({ mark, id: to, law, actor, deps, verb: "make into" });
+    await refuseIfClosed({ mark, id: to, law, actor, deps, verb: "make into" });
     refuseIfNotAccepted({ id: to, law, thing: made.id });
     await reachHolder(to, mark, actor, deps, { verb: "make" });
   }
@@ -416,7 +431,7 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
   const thing = String(args.thing), to = String(args.to);
   if (thing === to) throw bounce(422, "a holder cannot hold itself", "Nothing was changed.");
   const { mark: holderMark, law } = await holderOrThrow(deps, to, view);
-  refuseIfClosed({ mark: holderMark, id: to, law, actor, deps, verb: "give into" });
+  await refuseIfClosed({ mark: holderMark, id: to, law, actor, deps, verb: "give into" });
   refuseIfNotAccepted({ id: to, law, thing });
   const mark = await deps.markById(thing);
   if (!mark) throw bounce(409, `${thing} does not stand on the world`, "only a published thing goes into a holder; a draft changes no hands. Nothing was changed.");
@@ -434,7 +449,7 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
     refuseOverRoom({ n, room: roomIn({ capacity: law.capacity, fold, holder: to, things }), name: `the ${law.className ?? "holder"} ${to}`,
       capacity: law.capacity, holding: totalOf(fold, to) + things, verb: "changed" });
     const above = await refuseOverRoomAbove({ deps, view, fold, attachments, holder: to, n });
-    const w = await writeThingHolding(deps, key, actor, attachments, { did: "give", thing, holder: to, previous: String(actor), madeBy: ownerOf(mark, thing) },
+    const w = await writeThingHolding(deps, key, actor, attachments, { did: "give", thing, holder: to, previous: String(actor), madeBy: makerOf(mark, thing) },
       { guard: chestRoomGuard({ chest: to, capacity: law.capacity, adding: n, above }) });
     const after = [...attachments, { entity: to, target: thing, policy: "cascade", born_at: w.at }];
     return { did: "give", thing, to, ...w, edge: { giver: String(actor), receiver: to }, receiver: await shownIn(fold, to, after, view, deps) };
@@ -462,7 +477,7 @@ async function takeOwnsNow(thing, from, actor, law) {
 export async function thingFromHolder({ args, key, actor, deps, view }) {
   const thing = String(args.thing), from = String(args.from);
   const { mark: holderMark, law } = await holderOrThrow(deps, from, view);
-  refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from" });
+  await refuseIfClosed({ mark: holderMark, id: from, law, actor, deps, verb: "take from" });
   refuseIfKept({ id: from, law });
   const mark = await deps.markById(thing);
   await reachHolder(from, holderMark, actor, deps, { verb: "take" });
@@ -475,7 +490,7 @@ export async function thingFromHolder({ args, key, actor, deps, view }) {
     refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: holdingsOf(attachments, actor).length, adding: 1, cap: carryOf(view) });
     await refuseSecondHolder({ who: actor, actor, adding: [thing], held: holdingsOf(attachments, actor), markById: deps.markById, view });
     const owns = await takeOwnsNow(thing, from, actor, law);
-    const w = await writeThingHolding(deps, key, actor, attachments, { did: "take", thing, holder: String(actor), previous: from, madeBy: ownerOf(mark, thing), owns });
+    const w = await writeThingHolding(deps, key, actor, attachments, { did: "take", thing, holder: String(actor), previous: from, madeBy: makerOf(mark, thing), owns });
     return { did: "take", thing, from, holder: String(actor), ...w, edge: { giver: from, receiver: String(actor) } };
   });
 }
@@ -503,8 +518,8 @@ export async function callKinds(route, args, key, actor, deps) {
       const action = affordedActions(className, view).find((a) => a.action === "refill");
       if (!action) throw bounce(422, `refill is not an action of ${className ? `a ${className}` : id}`,
         `refill is the Halloween Candy Bowl's own action; to make into any holder, leave-mark { kind, count, to: "${id}" }. Nothing was changed.`);
-      if (action.who === "maker" && ownerOf(mark, id) !== String(actor))
-        throw bounce(403, `${actor} did not make ${id}`, `only its maker, ${ownerOf(mark, id)}, refills it; you can give into it instead. Nothing was changed.`);
+      if (action.who === "maker" && makerOf(mark, id) !== String(actor))
+        throw bounce(403, `${actor} did not make ${id}`, `only its maker, ${makerOf(mark, id)}, refills it; you can give into it instead. Nothing was changed.`);
       return makeInto({ args: { ...args, to: id }, key, actor, deps, view, via: "refill" });
     }
     case "take": {
@@ -516,7 +531,7 @@ export async function callKinds(route, args, key, actor, deps) {
         throw bounce(422, `${from}'s hands are their own`, "a take is from a holder, <by>/<slug>; a resident hands things over with a give. Nothing was changed.");
       if (from != null) {
         const { mark, law } = await holderOrThrow(deps, from, view);
-        refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
+        await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
         refuseIfKept({ id: from, law });
         await reachHolder(from, mark, actor, deps, { verb: "take" });
       }
@@ -527,7 +542,7 @@ export async function callKinds(route, args, key, actor, deps) {
         if (from == null) {
           from = oneHolderOf(await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view }), { kind, verb: "take" });
           const { mark, law } = await holderOrThrow(deps, from, view);
-          refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
+          await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
           refuseIfKept({ id: from, law });
         }
         const stamp = await deps.stamp(actor);
@@ -573,7 +588,7 @@ export async function callKinds(route, args, key, actor, deps) {
         for (const t of plan.things) {
           const m = await deps.markById(t).catch(() => null);
           const owns = await takeOwnsNow(t, from, actor, (await holderOrThrow(deps, from, view).catch(() => null))?.law ?? null);
-          const { entry, at } = await thingHoldingEntry(deps, key, actor, rows, { did: "take", thing: t, holder: String(actor), previous: from, madeBy: ownerOf(m, t), owns }, stamp);
+          const { entry, at } = await thingHoldingEntry(deps, key, actor, rows, { did: "take", thing: t, holder: String(actor), previous: from, madeBy: makerOf(m, t), owns }, stamp);
           also.push(entry);
           rows = [...rows, { entity: String(actor), target: t, policy: "cascade", born_at: at }];
         }
@@ -592,7 +607,7 @@ export async function callKinds(route, args, key, actor, deps) {
       let mark = null, law;
       if (isHolderId(to)) {
         ({ mark, law } = await holderOrThrow(deps, to, view));
-        refuseIfClosed({ mark, id: to, law, actor, deps, verb: "give into" });
+        await refuseIfClosed({ mark, id: to, law, actor, deps, verb: "give into" });
         refuseIfNotAccepted({ id: to, law });
         await reachHolder(to, mark, actor, deps, { verb: "give" });
       } else {
@@ -748,14 +763,14 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   const [{ lawSnapshot }, world, { usablePairs }, { classViewOf }] = await Promise.all([
     import("./law-snapshot.mjs"), import("./world.mjs"), import("./usable-verbs.mjs"), import("./world-units.mjs"),
   ]);
-  const { fold, attachments, places, made } = await holdRecordNow();
+  const { fold, attachments, places, made, owners } = await holdRecordNow();
   const ids = [...new Set([...markIds.map(String), ...holdingsOf(attachments, String(actor))])];
   const marks = (await Promise.all(ids.map((id) => world.worldMarkById(id).then((r) => r.mark, () => null)))).filter(Boolean);
   let householdOf = null;
   try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
   const pointWithinMark = await world.pointWithinMarkFn().catch(() => null);
   return usablePairs({ actor, here, marks, residents, fold, attachments, places,
-    view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made });
+    view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });
 }
 
 // ── THE HOLD RECORD, KEPT AND MOVED BY ITS DELTA (review-610 S5, F1) ───────
@@ -824,7 +839,7 @@ export async function investigateMark(id, usable = null, { here = null } = {}) {
   const distance = reach?.distance_round == null ? {} : { distance: `${reach.distance_round} m${reach.bearing ? ` ${reach.bearing}` : ""}` };
   const view = classViewOf(lawSnapshot());
   const law = holderLawOf({ holder: String(id), mark, view });
-  const out = { mark: String(id), class: markClassOf(mark), by: ownerOf(mark, id), ...distance, ...can };
+  const out = { mark: String(id), class: markClassOf(mark), by: makerOf(mark, id), ...distance, ...can };
   if (!law.holder) return out;
   const { fold, attachments } = await holdRecordNow();
   return { ...out, holder: { capacity: law.capacity, open: law.open }, holds: await shownIn(fold, id, attachments, view,

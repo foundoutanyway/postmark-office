@@ -20,6 +20,7 @@
 // caller's own `q` and numbers.
 
 import { stopsOfService, straightLineM } from "./world-ride.mjs";
+import { ownedBy } from "./ownership.mjs"; // the printed owner, null when the maker owns it (pure, no I/O)
 import { classFieldOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 
 export const FIND_CAP = 10;
@@ -87,6 +88,7 @@ export function routeTo(markAt, readerAt, stops, distanceM) {
  * @param q         the caller's query (non-empty; the door refuses an empty one)
  * @param at        the reader's own position, or null for a spectator
  * @param service   the vessel service (its stops), or null in a world with none
+ * @param owners    whose each thing is now: the hold record's fold (ownership.mjs), or null when it could not be read
  */
 /**
  * `words` names the door's own spelling of the two paging fields, so the
@@ -94,7 +96,7 @@ export function routeTo(markAt, readerAt, stops, distanceM) {
  * on the bare read pages with find_offset / find_limit (POS-280), the plain
  * GET twin with offset / limit.
  */
-export function findMarks(marks = [], q, { at = null, service = null, offset = 0, limit = FIND_CAP, words = { offset: "offset", limit: "limit" } } = {}) {
+export function findMarks(marks = [], q, { at = null, service = null, owners = null, offset = 0, limit = FIND_CAP, words = { offset: "offset", limit: "limit" } } = {}) {
   const n = Math.min(Math.max(Math.floor(Number(limit)) || FIND_CAP, 1), FIND_MAX);
   const start = Math.max(Math.floor(Number(offset)) || 0, 0);
   const names = new Map();
@@ -117,7 +119,9 @@ export function findMarks(marks = [], q, { at = null, service = null, offset = 0
     return {
       id: m.id,
       name,
-      owner: m.by ?? null,
+      // WHOSE IT IS NOW, never who made it (postmark#5773; LOGOS § Maker and owner): the record where it holds an act on
+      // the thing, else the last printout, else the maker, whose name is in the id either way
+      owner: owners?.get(String(m.id))?.owner ?? ownedBy(m) ?? m.by ?? null,
       kind: m.kind ?? null,
       class: classFieldOf(m),
       at: markAt,

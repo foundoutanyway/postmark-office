@@ -117,6 +117,10 @@ test("§ 2 a no to being drawn, kept before its print throws, is answered as kep
     assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
     assert.equal(pool.state.households.find((r) => r.slug === "lantern-row").likeness.answer, "no",
       "the store kept the no, which is why the answer must say so");
+    const raw = await setLikeness({ slug: "lantern-row", answer: "no", ghId: KEEPER.id, ghLogin: KEEPER.login },
+      { drain: async () => { throw new Error("fatal: could not read /box/private/path"); }, now: AT });
+    assert.equal(raw.registry.failed, "the town's file could not be printed");
+    assert.doesNotMatch(JSON.stringify(raw), /fatal|private/, "a raw error is the log's, never the answer's");
   });
 });
 

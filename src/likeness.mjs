@@ -43,6 +43,7 @@ import { requestLikeness, answerOf, ownerLikeness, officialUseFor } from "./hous
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { resolveHouse } from "./household-deriver.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 
@@ -239,8 +240,8 @@ export async function setLikeness({ slug, answer, ghId, ghLogin } = {},
   try {
     drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the likeness question answered ${answer} (WLD-83)` }));
   } catch (e) {
-    failed = e?.defect ?? e?.message ?? String(e);
-    console.warn(`likeness: ${s}'s answer is kept on its record, and the print after it threw: ${failed}`);
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`likeness: ${s}'s answer is kept on its record, and the print after it threw: ${errorSaid(e)}`);
   }
   return {
     household: written.slug,

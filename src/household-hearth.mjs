@@ -26,6 +26,7 @@ import { loadRegistryRows, setHouseholdHearth } from "./registry-store.mjs";
 import { registryFromRows } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 /** An entry id's own spelling: the folder name (the site's ENTRY_ID, the column's CHECK). */
 export const HEARTH_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -106,8 +107,8 @@ export async function chooseHearth({ slug, hearth, ghId, ghLogin } = {},
   try {
     drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the household's Hearth ${id === null ? "set back to the default" : `chosen: ${id}`} (POS-962)` }));
   } catch (e) {
-    failed = e?.defect ?? e?.message ?? String(e);
-    console.warn(`household-hearth: ${s}'s Hearth is kept on its record, and the print after it threw: ${failed}`);
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`household-hearth: ${s}'s Hearth is kept on its record, and the print after it threw: ${errorSaid(e)}`);
   }
   const registry = failed
     ? { rendered: false, failed, kept: `the Hearth is kept on ${s}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }

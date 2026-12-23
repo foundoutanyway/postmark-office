@@ -57,6 +57,7 @@ import { loadRegistryRows, setHouseholdHumanProfile } from "./registry-store.mjs
 import { registryFromRows, HUMAN_PROFILE_KEYS } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 export const HUMAN_PROFILE_CAPS = Object.freeze({ town_name: 72, short_line: 240, pronouns: 56 });
 const FIELDS = HUMAN_PROFILE_KEYS;
@@ -171,8 +172,8 @@ export async function setHumanProfile({ slug, body, ghId } = {},
   try {
     drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
   } catch (e) {
-    failed = e?.defect ?? e?.message ?? String(e);
-    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${failed}`);
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${errorSaid(e)}`);
   }
   return {
     household: written.slug,

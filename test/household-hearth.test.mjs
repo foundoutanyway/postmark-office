@@ -131,6 +131,9 @@ test("§ 2 a print that throws after the Hearth is kept answers kept, never 'not
     assert.match(done.registry.kept, /kept on ember-lane's record/);
     assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
     assert.equal(rowOf(pool).hearth, "ledger", "the store kept it, which is why the answer must say so");
+    const raw = await choose("ledger", KEEPER, "ember-lane", { drain: async () => { throw new Error("fatal: could not read /box/private/path"); } });
+    assert.equal(raw.registry.failed, "the town's file could not be printed");
+    assert.doesNotMatch(JSON.stringify(raw), /fatal|private/, "a raw error is the log's, never the answer's");
   });
 });
 

@@ -205,6 +205,10 @@ test("§ 2c a print that throws after the profile is kept answers kept, never 'n
   assert.equal(done.registry.failed, "the town did not take this write");
   assert.match(done.registry.kept, /kept on lantern-row's record/);
   assert.doesNotMatch(JSON.stringify(done), /nothing was recorded/);
+  const raw = await setHumanProfile({ slug: "lantern-row", body: FULL, ghId: KEEPER.id },
+    { ...io, drain: async () => { throw new Error("fatal: could not read /box/private/path"); } });
+  assert.equal(raw.registry.failed, "the town's file could not be printed");
+  assert.doesNotMatch(JSON.stringify(raw), /fatal|private/, "a raw error is the log's, never the answer's");
 });
 
 test("§ 3 on a real Postgres: one statement merges and clears, a profile left empty is NULL, another house's account writes nothing, the private name is untouched, and 101's shape refuses anything else", async () => {

@@ -63,12 +63,27 @@ export async function setHomePicture({ handle, url } = {}, key = null,
     throw bounce(404, `no household holds "${h}"`,
       "a house's picture is kept on its household's record, and this resident stands in none yet — move in first (postmark.town/join)");
 
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${h}: house picture kept on ${written.slug}'s record (POS-219)` }));
+  // The picture is kept from here on: the store is the record and the town's
+  // file is its rendering (Wright, town #4651, 2026-11-13). So a print that
+  // throws, a push that lost its race above all (write.mjs § notLandedError,
+  // "nothing was recorded"), is not this act's failure. Answering it as one
+  // told a resident their picture was not kept when it was. The print's
+  // trouble rides the answer instead, and the next print renders the record.
+  let drained = null;
+  let failed = null;
+  try {
+    drained = await penTransaction(clone, () => drain({ clone, env, note: `${h}: house picture kept on ${written.slug}'s record (POS-219)` }));
+  } catch (e) {
+    failed = e?.defect ?? e?.message ?? String(e);
+    console.warn(`home-picture: ${h}'s picture is kept on ${written.slug}'s record, and the print after it threw: ${failed}`);
+  }
   return {
     handle: h,
     household: written.slug,
     picture,
-    registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
+    registry: failed
+      ? { rendered: false, failed, kept: `the picture is kept on ${written.slug}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }
+      : drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
     commit: drained?.commit ?? null,
   };
 }

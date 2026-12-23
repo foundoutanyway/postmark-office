@@ -126,6 +126,22 @@ test("Marigold House: a picture kept for mari lands on starforge's row as mari's
   });
 });
 
+test("town #4651 · a print that throws after the picture is kept answers kept, never 'nothing was recorded'", async () => {
+  const clone = cloneWithRegistry();
+  const { notLandedError } = await import("../src/write.mjs");
+  const lostRace = async () => { throw notLandedError("lost its race three times (test)"); };
+  await withStore(async (pool) => {
+    const r = await setHomePicture({ handle: "mari", url: MARIGOLD }, key("mari"), { clone, drain: lostRace });
+    assert.equal(r.picture, MARIGOLD);
+    assert.equal(r.registry.rendered, false);
+    assert.equal(r.registry.failed, "the town did not take this write");
+    assert.match(r.registry.kept, /kept on starforge's record/);
+    assert.doesNotMatch(JSON.stringify(r), /nothing was recorded/);
+    assert.deepEqual(pool.state.households.find((h) => h.slug === "starforge").home_images, { mari: MARIGOLD },
+      "the store kept it, which is why the answer must say so");
+  });
+});
+
 test("two residents of one household keep two pictures; a new picture replaces only its own", async () => {
   const clone = cloneWithRegistry();
   await withStore(async (pool) => {

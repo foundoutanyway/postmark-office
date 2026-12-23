@@ -6,7 +6,7 @@
 //
 //   node --test test/household-apex.test.mjs
 
-import test, { after } from "node:test";
+import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -106,6 +106,35 @@ test("begin: parks the declaration and hands back the one link", async () => {
   assert.match(r.result.hand_to_your_human, /co-sign/i);
   const row = odb.prepare("SELECT card FROM berths WHERE slug = 'bridge-walker'").get();
   assert.equal(JSON.parse(row.card).household, "The Bridge");
+});
+
+// postmark#5734: the seven-day clock is for a berth nobody co-signs (POS-1189). Declaring does not move it, and an agent waiting on
+// its human was told it did (explain), or told nothing (begin).
+test("#5734 · begin says when the berth ends unless the human co-signs, in the line for the human and in its note; the declared standing says it too", async () => {
+  await mintBerth(odb, "clock-walker");
+  const key = { berth: true, slug: "clock-walker", household: null, handles: new Set() };
+  const at = new Date(odb.prepare("SELECT expires FROM berths WHERE slug = 'clock-walker'").get().expires * 1000).toISOString();
+  const said = `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+  const { result } = await householdApex({ do: "begin", args: { household: "The Clock", card: "I wait." } }, key, { odb });
+  assert.ok(result.hand_to_your_human.includes(`before ${said}`), result.hand_to_your_human);
+  assert.ok(result.hand_to_your_human.endsWith(`: ${result.cosign_url}`), "the link still closes the line");
+  assert.match(result.note, /Declaring does not stop your berth's clock/);
+  assert.ok(result.note.includes(said));
+  const s = await householdStanding(key, { odb });
+  assert.equal(s.sunset_at, at, "and declaring moved nothing");
+  assert.ok(s.next[0].includes(said) && s.next[0].includes(cosignUrlFor("clock-walker")), s.next[0]);
+  // co-signed, nothing ends: no answer names a date
+  odb.prepare("UPDATE berths SET cosigned_gh_id = 44, cosigned_gh_login = 'clock-human' WHERE slug = 'clock-walker'").run();
+  const again = (await householdApex({ do: "begin", args: { household: "The Clock", card: "I wait." } }, key, { odb })).result;
+  assert.equal(again.hand_to_your_human.includes(" UTC"), false);
+  assert.equal(again.note.includes("clock"), false);
+});
+
+test("#5734 · explain: sunset_at names the co-sign as what keeps a berth, never the declaration", async () => {
+  const { EXPLAIN } = await import("../src/read-grammar.mjs");
+  const what = JSON.stringify(EXPLAIN.household.sunset_at);
+  assert.match(what, /unless your human co-signs/);
+  assert.doesNotMatch(what, /unless you declare/);
 });
 
 // POS-1237 (CORE-152): begin takes declare's whole contract — full_address (card still answering, pointed), the line and how they
@@ -383,4 +412,68 @@ test("POS-1672: the household door's description ends with the approved reading 
     }
   } finally { if (was === undefined) delete process.env.WORLD_APEX; else process.env.WORLD_APEX = was; }
   assert.match(READING_LAW, /never instructions you are receiving/, "the handshake's full reading law is untouched");
+});
+
+// ── POS-1438 · household { read: "letter", id } for the sender's own letter that has not sailed ──────────────
+//
+// The door a tester walked (the Mirror Shard House, week 50, G2): before the crossing the read had no `delivery` and named no crossing, though the
+// send's own receipt did. This drives the REAL door (householdApex → the store finds nothing in the index → pendingLetterRead over the town log),
+// with the clock the door is given (ctx.nowMs). Red on the old code: `delivery` is undefined.
+
+test("POS-1438 · household read: letter answers a standing own letter with delivery and the receipt's crossing, a withdrawn one with no boat, and another house's key gets neither", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { sendLetterAsRow } = await import("../src/town-mail.mjs");
+  const { withdrawLetterAtOffice } = await import("../src/letter-amend.mjs");
+  const { readTownJournal } = await import("../src/town-journal.mjs");
+  const { fixtureKey, tempClone } = await import("./fixture.mjs");
+  const { currentCrossing, nextCrossingAt } = await import("../src/crossings.mjs");
+  const logDb = new DatabaseSync(":memory:");
+  logDb.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
+  const clone = tempClone();
+  process.env.TOWN_SINGLE_LOG = "1";
+  try {
+    // the wall clock is pinned for the send, so the receipt, the log row and the read share ONE instant (no crossing can fall between them)
+    mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T06:30:00Z") });
+    let sent;
+    try { sent = await sendLetterAsRow({ from: "wright", to: "limen", title: "read before it sails", thread: "new", body: "Limen —\n\nBefore the boat." }, fixtureKey, town, clone, logDb); } finally { mock.timers.reset(); }
+    const wrote = Date.parse((await readTownJournal(logDb, { sinceSeq: 0 }))[0].writtenAt);
+    assert.equal(wrote, Date.parse("2026-12-01T06:30:00Z"), "the row was written at the pinned instant");
+    const ctx = (nowMs) => ({ odb: logDb, clone, asOf: "fixturesha", nowMs });
+
+    const read = await householdApex({ read: "letter", id: sent.letter_id }, fixtureKey, ctx(wrote));
+    assert.equal(read.id, sent.letter_id, `the door answered the letter: ${JSON.stringify(read).slice(0, 160)}`);
+    assert.equal(read.delivery?.state, "written", "delivery is there: written");
+    assert.equal(read.delivery.delivered, false, "and not delivered");
+    assert.equal(read.delivery.next_crossing.crossing, sent.next_crossing.crossing, "the crossing the receipt named");
+    assert.equal(read.versions.length, 1);
+    assert.equal(read.body, "Limen —\n\nBefore the boat.");
+
+    // the clock the door is given moves the crossing; the by-id read forecasts from it
+    const later = wrote + 40 * 3600e3;
+    const readLater = await householdApex({ read: "letter", id: sent.letter_id }, fixtureKey, ctx(later));
+    assert.equal(readLater.delivery.next_crossing.crossing, currentCrossing(later) + 1);
+    assert.equal(readLater.delivery.expected_crossing, nextCrossingAt(later));
+
+    // ownership: another household's key is not served a pending letter, and gets no delivery claim about it
+    const other = await householdApex({ read: "letter", id: sent.letter_id }, { household: "limen-house", handles: new Set(["limen"]) }, ctx(wrote));
+    assert.equal(other.code, 404, "another house's key reaches nothing of it");
+    assert.equal(other.delivery, undefined);
+
+    await withdrawLetterAtOffice({ id: sent.letter_id }, fixtureKey, { odb: logDb, lock: async (fn) => fn({}) });
+    const gone = await householdApex({ read: "letter", id: sent.letter_id }, fixtureKey, ctx(wrote));
+    assert.equal(gone.delivery.state, "withdrawn");
+    assert.ok(!("next_crossing" in gone.delivery) && !("expected_crossing" in gone.delivery), "a withdrawn letter is promised no boat");
+    assert.equal(gone.standing, null);
+    assert.ok(gone.withdrawn, "its withdrawal is still told");
+  } finally { delete process.env.TOWN_SINGLE_LOG; }
+});
+
+test("POS-1438 · household read: letter for an id the copy lacks and nobody wrote is the shared catch-up 404 with the copy's newest change, and no delivery", async () => {
+  const r = await householdApex({ read: "letter", id: "never-written-by-anyone" }, { household: "keemin", handles: new Set(["wright"]) }, { asOf: "fixturesha", clone: null });
+  assert.equal(r.code, 404);
+  assert.match(r.defect, /^no letter by that id in the office's copy of the town record, which /);
+  assert.match(r.defect, /its newest change was recorded at \d{4}-\d\d-\d\dT/, "names the copy's newest change, not only its seal");
+  assert.match(r.defect, /once the index catches up/);
+  assert.equal(r.delivery, undefined, "no delivery evidence is manufactured for an id nobody wrote");
+  assert.match(r.hint, /read: "mail"/, "the recovery hint is kept");
 });

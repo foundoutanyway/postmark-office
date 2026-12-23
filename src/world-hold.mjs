@@ -681,17 +681,21 @@ export async function dropStakeTerms({ thing, actor, stood, accept = false, owne
   // the OWNER's ground (POS-688 D-O2, Darko 2026-10-19 17:14): whoever has the say over it; its maker until ownership moves
   const maker = owner ?? String(thing).split("/")[0];
   const rule = await verdictOf({ thing: String(thing), by: maker, at: { x: stood.x, y: stood.y }, extent: await (deps.extentOf ?? dropExtentOf)(thing) });
-  if (!(Number(rule?.need) >= DROP_STAKE)) return null; // the owner's own ground, or stamps already behind it: free
+  if (!(Number(rule?.need) >= DROP_STAKE)) return null; // no stake asked of it there (the walk's home or constitution), or stamps already behind it: free
+  // POS-625: the ground is the settlement's walk's answer; a walk that could not be read is said as that, never as "not their ground"
+  const why = rule?.unread
+    ? `the ground here could not be read just now (${rule.unread}), so the drop is asked the commons stake rather than risk the thing leaving the world`
+    : `this is not ${maker}'s ground, and it has not welcomed ${thing}, so the thing would stand on the commons`;
   const purse = await purseOf(actor);
   if (!purse?.unread && !(Number(purse?.liquid) >= DROP_STAKE))
     throw bounce(422, `you hold 0 stamps, and setting ${thing} down here stakes ✦${DROP_STAKE}`,
-      `this is not ${maker}'s ground, so the thing would stand on the commons, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays). Nothing was recorded.`);
+      `${why}, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays). Nothing was recorded.`);
   if (accept === true) return { stake: DROP_STAKE };
   const confirm = `world { do: "drop", args: { thing: "${thing}", accept: true } }`;
   return { terms: {
     handle: actor, thing, recorded: false,
     stake: DROP_STAKE,
-    terms: `setting ${thing} down here stakes ✦${DROP_STAKE} from you onto it. This is not ${maker}'s ground, and a thing set down anywhere but its owner's ground stands on the commons, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.`,
+    terms: `setting ${thing} down here stakes ✦${DROP_STAKE} from you onto it. ${why[0].toUpperCase()}${why.slice(1)}, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.`,
     stamps: await blockOf({ handle: actor, stamps: DROP_STAKE,
       to_confirm: `${confirm}: the same call with accept: true. Not calling is the no; nothing is written until you make it.` }),
     note: `nothing was recorded. Call again with accept: true to set it down and stake ✦${DROP_STAKE}, or set it down on ${maker}'s ground, where it is free.`,
@@ -754,7 +758,7 @@ export function latestDrop(rows, thingId) {
   return mine.length ? mine[mine.length - 1] : null;
 }
 
-/** A commons mark publishes only with escrow behind it: the ground's minimum off your own parcel (`world.mjs § groundMinimumStake`). */
+/** A commons mark publishes only with escrow behind it: the ground's minimum where the settlement's walk answers commons (`world.mjs § groundMinimumStake`). */
 export const COMMONS_MIN_STAKE = 1;
 
 /** The docket's amend filed from THIS drop (pending or locked), or null. PURE. */
@@ -960,6 +964,24 @@ export async function whereThingStands(thingId, {
   return { where: null, source: "unplaced", says: "nobody holds it, nothing set it down, and canon gives it no place" };
 }
 
+/** One hold act as a sentence. EVERY FACE HAS ITS OWN WORDS (guard-reads § HOLD_FACES), and only a give says
+ * "handed": a face with no words here is named plainly, so a new one can never read as a hand-over. */
+function holdWords({ action, actor, thing, holder }) {
+  switch (action) {
+    case "give": return `${actor} handed ${thing} to ${holder ?? "somebody"}`;
+    case "take": return `${actor} took up ${thing}`;
+    case "drop":
+    case "set-down": return `${actor} set ${thing} down`;
+    case "make": return `${actor} made ${thing}${holder == null ? "" : ` into ${holder === actor ? "their own hands" : holder}`}`;
+    case "consume": return `${actor} consumed ${thing}: it is used up and gone`;
+    // WLD-138 B: withdrawn before it published, back whole where it was set down from
+    case "put-back": return `${thing} came back to ${holder ?? "somebody"}, whole, its draft withdrawn before it published`;
+    // POS-992: a thing made in hand, withdrawn by its maker from their own hands; never eaten
+    case "withdraw": return `${actor} withdrew ${thing}: withdrawn by its maker, it is gone, and its name is never made again`;
+    default: return `${actor}: ${action || "an act"} on ${thing}`;
+  }
+}
+
 // ── HOLD EFFECTS ON YOUR NODE (walk #11 item 1) ──────────────────────────────
 //
 // `the-response-function § Residents: words, at their own pace`: the resident's
@@ -1015,15 +1037,7 @@ export function holdEffectsFrom({ rows = [], handles = [], sinceCrossing, nowCro
       holder: p.holder ?? null, previous_holder: p.previous_holder ?? null,
       at: r.written_at ?? null, crossing: c,
       ...whose,
-      summary: action === "drop"
-        ? `${r.actor} set ${thing} down`
-        : action === "take"
-          ? `${r.actor} took up ${thing}`
-          : action === "put-back" // WLD-138 B: withdrawn before it published, back whole where it was set down from
-            ? `${thing} came back to ${p.holder ?? "somebody"}, whole, its draft withdrawn before it published`
-            : action === "withdraw" // POS-992: a thing made in hand, withdrawn by its maker from their own hands; never eaten
-              ? `${r.actor} withdrew ${thing}: withdrawn by its maker, it is gone, and its name is never made again`
-              : `${r.actor} handed ${thing} to ${p.holder ?? "somebody"}`,
+      summary: holdWords({ action, actor: r.actor, thing, holder: p.holder ?? null }),
       read_it: `world { mark: "${thing}" }`,
     });
   }

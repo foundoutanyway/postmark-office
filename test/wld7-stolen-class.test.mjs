@@ -188,6 +188,13 @@ after(() => {
   unread(); uninstallActsPen(); claimsPen.__setPoolForTest(null); resetLawSnapshot();
   for (const [k, v] of Object.entries(savedEnv)) { if (v == null) delete process.env[k]; else process.env[k] = v; }
 });
+// POS-625: a drop's ground is the settlement's standing walk over the store, so this canon and its houses stand in a real store of its
+// own for it (test/helpers/walk-store.mjs); the record stays the in-memory pen. Dee's and Eve's plots are left out: all three plots lie
+// 2 m apart, and the store holds no two standing parcels that overlap (001's parcels_do_not_overlap); every drop here is cy's thing on
+// cy's plot.
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "wld7_stolen_class_walk",
+  houses: { "cy-house": ["cy", "dee"], "eve-house": ["eve"] }, marks: PUBLISHED.filter((m) => m.id !== "dee/the-plot" && m.id !== "eve/the-plot") });
+after(() => walk.stop());
 
 const hold = await import("../src/world-hold.mjs");
 const CY = { household: "cyhouse", handles: new Set(["cy"]) };

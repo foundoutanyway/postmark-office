@@ -263,3 +263,43 @@ test("the git writer's holder word (#1354): judged on the kept record from the c
   const keptHolder = carryAmendment({ sent: amend({ body: "x", capacity: 20 }), earlier: { ...QUERN, holder: "true" } }).declaration;
   assert.equal(holderRecordRefusal({ record: keptHolder, klass: "thing", classProperty: stub(notHolder) }), null, "the kept holder: true is the maker's own word");
 });
+
+// ── postmark#5732 · WHO HOLDS IT AND WHOSE IT IS ARE THE SETTLEMENT'S (POS-688) ──
+const GIVEN = Object.freeze({ kind: "thing", by: "umber", date: "2026-11-30T12:00:00Z", body: "A cup.", portable: "true", held_by: "friend", owned_by: "friend",
+  _placed: { at: { x: 1, y: 1 }, extent: { w: 1, h: 1 } } });
+
+test("#5732 held_by and owned_by are not carried, not named as kept, and not named as dropped", () => {
+  const r = carryAmendment({ sent: amend({ body: "A cup, mended." }), earlier: GIVEN });
+  assert.equal("held_by" in r.declaration, false);
+  assert.equal("owned_by" in r.declaration, false);
+  assert.deepEqual(r.kept, ["portable"], "the maker's own field is still kept");
+  assert.equal(/held_by|owned_by/.test(JSON.stringify(keptAnswer(r.kept))), false);
+  assert.deepEqual(lossOf([GIVEN], r.declaration), [], "and the POS-1284 list has nothing to name: the settlement prints both again");
+});
+
+test("#5732 neither can be cleared, and the refusal says whose they are", () => {
+  for (const name of ["held_by", "owned_by", "properties.owned_by"]) {
+    const { refusal } = clearNames([name]);
+    assert.equal(refusal?.code, 422, name);
+    assert.match(refusal.hint, /the town writes who holds a thing and whose it is/);
+  }
+});
+
+test("#5732 a take does not change the version of a mark: if_version is about the maker's words", () => {
+  const { held_by, owned_by, ...before } = GIVEN;
+  assert.equal(versionOf(GIVEN), versionOf(before));
+});
+
+test("#5732 THE MOVE STANDS: a thing set down by somebody, then moved by its maker before the settlement, is printed nowhere else", async () => {
+  const { holdPrintout } = await import("../world2/tools/hold-through.mjs");
+  const table = { id: "2", slug: "town/table", kind: "sited", owner: "town", geometry: { at: { x: 5, y: 5 }, extent: { w: 1, h: 1 } }, data: {} };
+  // friend set the cup down by the table (act 800); umber then moved it (act 900). The settled row still says `held_by: friend`.
+  const { at, extent, kind, by, body, slug, ...data } = carryAmendment({ sent: amend({ slug: "cup", body: "A cup, moved.", at: { x: 50, y: 50 } }), earlier: GIVEN }).declaration;
+  const row = { id: "1", slug: "umber/cup", kind, owner: by, body, geometry: { at, extent }, data: { ...data, _act_id: "900" } };
+  const { prints, notes } = holdPrintout({
+    attachments: [{ target: "umber/cup", policy: "detach", entity: "friend", act_id: 800 }],
+    drops: new Map([["umber/cup", { seq: 800, actor: "friend", at: { anchor: "town/table", dx: 2, dy: 2 } }]]),
+    rows: [row, table], from: 10, owners: new Map([["umber/cup", "umber"]]) });
+  assert.deepEqual(prints, [], "not put back where friend left it");
+  assert.match(notes.join(" "), /the author's word stands/);
+});

@@ -173,6 +173,13 @@ const install = async () => {
 };
 let pen = await install();
 after(() => { unread(); uninstallActsPen(); claimsPen.__setPoolForTest(null); delete process.env.WORLD2_PG; delete process.env.WORLD2_PG_URL; });
+// POS-625: a drop's ground is the settlement's standing walk over the store, so this canon and its houses stand in a real store of its
+// own for it (test/helpers/walk-store.mjs); the record stays the in-memory pen above. Ana's orchard is left out: it lies inside Keith's
+// yard, and the store holds no two standing parcels that overlap (001's parcels_do_not_overlap); no walk here stands on it (every drop
+// is judged for Keith's house, on Keith's ground).
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "owners_word_walk",
+  houses: { "keith-house": ["keith", "kin"], "ana-house": ["ana"] }, marks: PUBLISHED.filter((m) => m.id !== "ana/the-orchard") });
+after(() => walk.stop());
 
 const hold = await import("../src/world-hold.mjs");
 // The leave door asks the class's own makers (LOGOS v2, O1): the amend this drop files cites class: thing, so the law it reads states makers.

@@ -619,11 +619,14 @@ test("B13 · POS-1829 FALSIFIER: another account's join, another house's join, n
     ["the keeper's answer posted before the ask", () => {}, { keeperProof: jurl(9503) }, P.PROOF_REFUSED, /keeper: .*before the request it answers/],
     ["the join itself given as the request", () => {}, { request: JOIN_URL }, P.PROOF_REFUSED, /request: .*is not a GitHub issue comment's link/],
   ];
+  // each case is handed the digest of ITS OWN state, as the operator's dry run over it would print it (null while
+  // anything is missing or refused): the refusal is the rule's, never a stale digest's
   for (const [what, mutate, extra, want, detail] of cases) {
     J = joinState();
     mutate(J);
     try {
-      await assert.rejects(withPins(t, () => bindHouseholdAccount({ ...jargs(t, extra), apply: true, accept: good, ...NO_WRITERS })),
+      const accept = await jdigest(extra);
+      await assert.rejects(withPins(t, () => bindHouseholdAccount({ ...jargs(t, extra), apply: true, accept, ...NO_WRITERS })),
         (e) => { assert.equal(e.defect, want.defect, `${what}: ${e.defect} (${e.detail})`); assert.match(e.detail, detail, what); return true; }, what);
     } finally { J = joinState(); }
   }

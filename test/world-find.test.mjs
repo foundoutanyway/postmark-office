@@ -54,6 +54,17 @@ test("\"snug\" finds the Snug Harbour, by its slug, with its owner, kind and pla
   assert.ok(!r.hits.some((h) => h.id === "current-the-reader/snug-window"), "a predicate is not a place");
 });
 
+test("`owner` is whose a thing is now, never who made it: the record, else the printout, else the maker (postmark#5773)", () => {
+  const thing = (slug, extra = {}) => ({ id: `cy/${slug}`, kind: "sited", class: "thing", by: "cy", at: { x: 1, y: 1 }, ...extra });
+  const cups = [thing("cup-kept"), thing("cup-given"), thing("cup-printed", { owned_by: "dee" }), thing("cup-given-on", { owned_by: "dee" })];
+  const ownersOf = (opts) => Object.fromEntries(findMarks(cups, "cup", opts).hits.map((h) => [h.id.split("/")[1], h.owner]));
+  // given since the last settlement, and given again since it was printed: the record is newer than the printout
+  const owners = new Map([["cy/cup-given", { owner: "dee", outing: null }], ["cy/cup-given-on", { owner: "fen", outing: null }]]);
+  assert.deepEqual(ownersOf({ owners }), { "cup-kept": "cy", "cup-given": "dee", "cup-printed": "dee", "cup-given-on": "fen" });
+  assert.deepEqual(ownersOf({ owners: null }), { "cup-kept": "cy", "cup-given": "cy", "cup-printed": "dee", "cup-given-on": "dee" },
+    "the record unread: the last printout's word, then the maker's");
+});
+
 test("best match first: an exact id, then starts-with, then contains", () => {
   const exact = findMarks(marks, SNUG, { service });
   assert.equal(exact.hits[0].id, SNUG);

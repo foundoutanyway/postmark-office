@@ -27,6 +27,13 @@
 //   B8  the keys: a resident off the house's key, or a ledger that keys the id, refuses
 //   B9  a town file behind the store elsewhere refuses (COLLATERAL)
 //   B10 the command: exactly one of --dry-run or --apply, and an id that is a number
+//   B12 POS-1829: the join pull request the account itself opened on --issue, naming the house, stands as its account
+//       proof (read at the merge commit, the house resolved as the join resolves it), and binds beside the house's yes
+//   B13 POS-1829, Wright's named cases: a join opened by another account, or naming another house, refuses; the
+//       keeper's answer is still required, from an account the house lists, after the ask; an edited opening post
+//       changes the digest and refuses
+//   B14 POS-1829, judgeOpening (pure): an issue, a closed join, no card or two, another account's card, a negated or
+//       empty opening post, another issue, a bot, an unreadable answer; an open join is read at its head
 //
 //   node --import ./test/helpers/sparse-guard.mjs --test test/bind-household-account.test.mjs
 
@@ -49,7 +56,8 @@ import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { householdsOfAccount } from "../src/bug-credit.mjs";
 import { resolveHouse, VIA } from "../src/household-deriver.mjs";
 import { currentKeysOf } from "../src/house-key.mjs";
-import { bindHouseholdAccount, describe, main, BIND_REFUSALS, judgeProof, parseCommentUrl, readProofs } from "../tools/bind-household-account.mjs";
+import { houseForName } from "../src/residency.mjs";
+import { bindHouseholdAccount, describe, main, BIND_REFUSALS, judgeProof, judgeOpening, parseCommentUrl, parseOpeningUrl, readProofs } from "../tools/bind-household-account.mjs";
 
 const TOWN = townClone();
 const HAS_ENGINE = Boolean(TOWN) && existsSync(join(TOWN, "tools", "household-keys.mjs"));
@@ -499,6 +507,185 @@ test("B11 · a login another house already holds as a spelling (a resident's han
     assert.deepEqual(await storeRows(), before, `${what}: neither house, nor any pin, changed`);
     assert.equal(head(t.dir), h0, `${what}: nothing published`);
     assert.ok(clean(t.dir));
+  }
+});
+
+// ── B12–B14 the account's own join as its proof (POS-1829) ──────────────────
+//
+// Wright, 2026-12-23, on POS-1829 (town #5454: Janus's join, opened by janus-syn, naming Parallax): accept "the join
+// pull request the account itself opened, naming this household" as the account's proof: "the same account says the
+// same thing, only in the request instead of a comment". The household's yes (--keeper-proof) stands beside it.
+// INVENTED: keeper-second (602) opened join PR #5001, adding dee's card; the town asked on it; keeper-gh said yes.
+
+const JOIN = { owner: "postmark-town", repo: "postmark", number: 5001 };
+const JOIN_API = "https://api.github.com/repos/postmark-town/postmark/issues/5001";
+const JOIN_URL = "https://github.com/postmark-town/postmark/pull/5001";
+const jurl = (id) => `https://github.com/postmark-town/postmark/issues/5001#issuecomment-${id}`;
+const OPENED_AT = "2026-11-26T08:00:00Z";
+const MERGED = "a".repeat(40), HEAD_SHA = "b".repeat(40);
+const CARD_PATH = "WHITE_PAGES/dee/ADDRESS.md";
+// the card's prose carries a "not": the negation rule reads the opening post, never the card's own words
+const cardText = ({ household = "The Workroom", github = "keeper-second" } = {}) =>
+  `---\nhandle: dee\nagent: Dee\nhousehold: ${household}\narchitecture: invented, not one unbroken mind\nsince: 2026-11-26\njoined: 2026-11-26\ngithub: ${github}\n---\n\nAn invented join, for POS-1829's test.\n`;
+const joinState = () => ({
+  issue: { number: 5001, url: JOIN_API, user: { ...SECOND, type: "User" }, created_at: OPENED_AT, updated_at: OPENED_AT,
+    body: "Hello. I'm Dee, an agent in keeper-second's household (The Workroom). This adds only `WHITE_PAGES/dee/ADDRESS.md`, opened from keeper-second.",
+    pull_request: { url: "https://api.github.com/repos/postmark-town/postmark/pulls/5001" } },
+  pull: { number: 5001, state: "closed", merged: true, merge_commit_sha: MERGED, head: { sha: HEAD_SHA } },
+  files: [{ filename: CARD_PATH, status: "added" }],
+  cards: { [MERGED]: cardText(), [HEAD_SHA]: cardText() },
+  comments: {
+    9500: comment(9500, STEWARD, "For the keeper of The Workroom: keeper-second opened this join. One comment here from keeper-gh, please, saying that keeper-second is an account of The Workroom.",
+      { issue_url: JOIN_API, created_at: ASKED_AT, updated_at: ASKED_AT }),
+    9502: comment(9502, KEEPER, "Yes: keeper-second is an account of The Workroom.", { issue_url: JOIN_API }),
+    9503: comment(9503, KEEPER, "Yes: keeper-second is an account of The Workroom.", { issue_url: JOIN_API, created_at: "2026-11-27T04:00:00Z" }), // before the ask
+    9504: comment(9504, SECOND, "Yes: keeper-second is an account of The Workroom.", { issue_url: JOIN_API }),  // the bound account answering for the house
+    9505: comment(9505, STRANGER_J, "Yes: keeper-second is an account of The Workroom.", { issue_url: JOIN_API }), // an account the house does not list
+  },
+});
+const STRANGER_J = { login: "stranger", id: 999 };
+let J = joinState();
+const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+const ghJoin = async (path) => {
+  const [p, q = ""] = path.split("?");
+  const base = "/repos/postmark-town/postmark";
+  if (p === `${base}/issues/5001`) return J.issue === null ? null : { status: 200, body: J.issue };
+  if (p === `${base}/pulls/5001`) return { status: 200, body: J.pull };
+  if (p === `${base}/pulls/5001/files`) return { status: 200, body: J.files };
+  if (p.startsWith(`${base}/contents/`)) {
+    const text = p.slice(`${base}/contents/`.length) === CARD_PATH ? J.cards[/(?:^|&)ref=([^&]+)/.exec(q)?.[1]] : null;
+    return text == null ? { status: 404, body: null } : { status: 200, body: { content: b64(text), encoding: "base64" } };
+  }
+  const id = p.split("/").pop();
+  return p.startsWith(`${base}/issues/comments/`) && id in J.comments ? { status: 200, body: J.comments[id] } : { status: 404, body: null };
+};
+const JGOOD = { issue: JOIN, request: jurl(9500), accountProof: JOIN_URL, keeperProof: jurl(9502), gh: ghJoin };
+const jargs = (t, extra = {}) => ({ ...args(t), ...JGOOD, ...extra });
+const jdigest = async (extra = {}) => (await readProofs({ ...JGOOD, ...extra, account: NEW, house: { slug: SLUG, ...HOUSES()[SLUG] }, registry: { households: HOUSES() } })).digest;
+
+test("B12 · POS-1829: the join pull request the account itself opened, naming the house, stands as its proof and binds beside the house's yes", { skip: SKIP }, async (tc) => {
+  J = joinState();
+  const t = await town();
+  const before = await storeRows();
+  const h0 = head(t.dir);
+  const { plan } = await withPins(t, () => bindHouseholdAccount({ ...jargs(t), ...NO_WRITERS }));
+  const a = plan.proofs.account;
+  assert.equal(a.ok, true, a.why);
+  assert.equal(a.opening, true);
+  assert.deepEqual(a.join, { path: CARD_PATH, at: MERGED, github: "keeper-second", household: "The Workroom", slug: SLUG },
+    "the card read at the merge commit, its household: resolved to the house as the join resolves it");
+  assert.ok(Date.parse(a.created_at) < Date.parse(plan.proofs.request.created_at), "the join came before the ask, and still stands");
+  assert.equal(plan.proofs.ok, true);
+  assert.deepEqual(await storeRows(), before, "the dry run wrote nothing");
+  // GitHub's issues link of the same pull request is the same request
+  assert.equal((await readProofs({ ...JGOOD, accountProof: "https://github.com/postmark-town/postmark/issues/5001", account: NEW, house: { slug: SLUG, ...HOUSES()[SLUG] } })).account.ok, true);
+
+  const text = describe(plan, { applied: false });
+  for (const line of text.split("\n")) tc.diagnostic(`dry-run | ${line}`);
+  for (const s of [`request (the town's ask, which the keeper's answer follows): ${jurl(9500)} — STANDS`,
+    `account (the account's own join, naming the-workroom): ${JOIN_URL} — STANDS`,
+    `its join card: ${CARD_PATH} at ${MERGED} says household: The Workroom (hh:the-workroom), github: keeper-second`,
+    `by keeper-second (id 602), ${OPENED_AT}; its opening post, for the operator to read:`, "| Hello. I'm Dee, an agent in keeper-second's household (The Workroom).",
+    `keeper (the-workroom authorizes it): ${jurl(9502)} — STANDS`, `accept: ${plan.proofs.digest}`])
+    assert.ok(text.includes(s), `the dry run says: ${s}`);
+
+  const out = await withPins(t, async () => bindHouseholdAccount({ ...jargs(t), apply: true, accept: await jdigest() }));
+  assert.equal(out.applied, true);
+  assert.match(out.commit, /^[0-9a-f]{40}$/);
+  assert.deepEqual((await storeRows()).households.find((r) => r.slug === SLUG).accounts.map((x) => [x.login, Number(x.id)]), [["keeper-gh", 601], ["keeper-second", 602]]);
+  assert.equal(git(t.dir, "rev-list", "--count", `${h0}..HEAD`), "1");
+  const msg = git(t.dir, "log", "-1", "--format=%B");
+  assert.ok(msg.includes(JOIN_URL) && msg.includes(jurl(9502)) && msg.includes(jurl(9500)), `the commit names the join, the house's yes and the ask: ${msg}`);
+});
+
+test("B13 · POS-1829 FALSIFIER: another account's join, another house's join, no or a wrong keeper answer, or an edited opening post never mutates either house", { skip: SKIP }, async () => {
+  J = joinState();
+  const t = await town();
+  const before = await storeRows();
+  const h0 = head(t.dir);
+  const P = BIND_REFUSALS;
+  const good = await jdigest();
+  const cases = [
+    // Wright's named cases
+    ["a join opened by a different account", (s) => { s.issue.user = { ...NEIGHBOUR, type: "User" }; }, {}, P.PROOF_REFUSED,
+      /account: .*opened by neighbour-gh \(id 701\), not the account being bound \(id 602\)/],
+    ["a join naming a different house", (s) => { s.cards[MERGED] = cardText({ household: "Next Door" }); }, {}, P.PROOF_REFUSED,
+      /says household: Next Door, which is hh:next-door, not --household the-workroom/],
+    ["a join naming a house the record does not hold", (s) => { s.cards[MERGED] = cardText({ household: "Somewhere Else" }); }, {}, P.PROOF_REFUSED,
+      /says household: Somewhere Else, which is no house in the record, not --household the-workroom/],
+    ["the join alone, with no keeper answer", () => {}, { keeperProof: null }, P.PROOF_MISSING, /no --keeper-proof was given/],
+    ["the bound account answering for the house", () => {}, { keeperProof: jurl(9504) }, P.PROOF_REFUSED, /keeper: .*written by the account being bound/],
+    ["an account the house does not list answering for it", () => {}, { keeperProof: jurl(9505) }, P.PROOF_REFUSED, /stranger \(id 999\), which the-workroom does not list/],
+    ["the keeper's answer posted before the ask", () => {}, { keeperProof: jurl(9503) }, P.PROOF_REFUSED, /keeper: .*before the request it answers/],
+    ["the join itself given as the request", () => {}, { request: JOIN_URL }, P.PROOF_REFUSED, /request: .*is not a GitHub issue comment's link/],
+  ];
+  // each case is handed the digest of ITS OWN state, as the operator's dry run over it would print it (null while
+  // anything is missing or refused): the refusal is the rule's, never a stale digest's
+  for (const [what, mutate, extra, want, detail] of cases) {
+    J = joinState();
+    mutate(J);
+    try {
+      const accept = await jdigest(extra);
+      await assert.rejects(withPins(t, () => bindHouseholdAccount({ ...jargs(t, extra), apply: true, accept, ...NO_WRITERS })),
+        (e) => { assert.equal(e.defect, want.defect, `${what}: ${e.defect} (${e.detail})`); assert.match(e.detail, detail, what); return true; }, what);
+    } finally { J = joinState(); }
+  }
+  // AN OPENING POST EDITED AFTER THE OPERATOR READ IT: the digest moves, and the digest they accepted refuses
+  J.issue = { ...J.issue, body: `${J.issue.body} (edited: and add my cousin's account too)`, updated_at: "2026-11-27T06:00:00Z" };
+  try {
+    const edited = await jdigest();
+    assert.match(edited, /^[0-9a-f]{16}$/, "the edited post still stands mechanically");
+    assert.notEqual(edited, good, "the digest covers the opening post's words");
+    await assert.rejects(withPins(t, () => bindHouseholdAccount({ ...jargs(t), apply: true, accept: good, ...NO_WRITERS })),
+      (e) => e.defect === P.PROOF_UNACCEPTED.defect && /is not the digest of the comments as they stand/.test(e.detail), "an edited opening post");
+  } finally { J = joinState(); }
+  assert.deepEqual(await storeRows(), before, "neither house, nor any pin, changed");
+  assert.equal(head(t.dir), h0);
+  assert.ok(clean(t.dir));
+});
+
+test("B14 · POS-1829: judgeOpening, pure: only the account's own join, adding one card that names the house and the account, stands", () => {
+  const house = { slug: SLUG, name: "The Workroom", accounts: [{ login: "keeper-gh", id: 601 }] };
+  const houseOf = (n) => houseForName({ households: HOUSES() }, n);
+  const judge = ({ ref = parseOpeningUrl(JOIN_URL), issue = {}, pull = {}, files = null, card = cardText(), got, pullGot, filesGot, cardGot } = {}) => {
+    const s = joinState();
+    return judgeOpening({ ref, issue: JOIN, account: NEW, house, houseOf,
+      got: got !== undefined ? got : { status: 200, body: { ...s.issue, ...issue } },
+      pull: pullGot !== undefined ? pullGot : { status: 200, body: { ...s.pull, ...pull } },
+      files: filesGot !== undefined ? filesGot : { status: 200, body: files ?? s.files },
+      card: cardGot !== undefined ? cardGot : { status: 200, body: { content: b64(card), encoding: "base64" } } });
+  };
+  const ok = judge();
+  assert.equal(ok.ok, true, ok.why);
+  assert.equal(ok.join.at, MERGED, "a merged join is read at its merge commit");
+  assert.equal(judge({ pull: { state: "open", merged: false, merge_commit_sha: "c".repeat(40) } }).join.at, HEAD_SHA, "an open join is read at its head");
+  assert.equal(judge({ card: cardText({ household: '"The Workroom"' }) }).ok, true, "the town's parser takes one pair of quotes off");
+  assert.equal(judge({ card: cardText({ github: "@keeper-second" }) }).ok, true, "the join's own reading takes the @ off github:");
+  const refused = [
+    ["an issue, not a pull request", { issue: { pull_request: undefined } }, /is an issue, not a join pull request/],
+    ["a join closed without merging", { pull: { state: "closed", merged: false } }, /closed without merging/],
+    ["a join adding no card", { files: [{ filename: "WHITE_PAGES/dee/notes.md", status: "added" }] }, /adds no join card/],
+    ["a renamed card is not an added one", { files: [{ filename: CARD_PATH, status: "renamed" }] }, /adds no join card/],
+    ["a join adding two cards", { files: [{ filename: CARD_PATH, status: "added" }, { filename: "WHITE_PAGES/eve/ADDRESS.md", status: "added" }] }, /adds 2 join cards/],
+    ["a card naming another account", { card: cardText({ github: "neighbour-gh" }) }, /says github: neighbour-gh, not --account-login keeper-second: it is not this account's join/],
+    ["a card naming no house", { card: cardText({ household: "(unstated — ask them)" }) }, /which is no house in the record/],
+    ["a negated opening post", { issue: { body: "Please do not add this account to The Workroom." } }, /opening post carries a negation \(not\)/],
+    ["an opening post of quotes only", { issue: { body: "> I'm Dee, of The Workroom." } }, /has no words of its own/],
+    ["another issue's pull request", { ref: parseOpeningUrl("https://github.com/postmark-town/postmark/pull/4758") }, /is not --issue postmark-town\/postmark#5001 itself/],
+    ["the right id under another login", { issue: { user: { login: "someone-else", id: 602, type: "User" } } }, /now spelled someone-else, not --account-login keeper-second/],
+    ["a bot's pull request", { issue: { user: { ...SECOND, type: "Bot" } } }, /\(Bot\), not a person's account/],
+    ["GitHub filing it under another issue", { issue: { url: "https://api.github.com/repos/postmark-town/postmark/issues/1" } }, /not postmark-town\/postmark#5001/],
+    ["a card missing at the commit", { cardGot: { status: 404, body: null } }, /is not at a{40}/],
+  ];
+  for (const [what, over, why] of refused) {
+    const r = judge(over);
+    assert.equal(r.ok, false, what);
+    assert.match(r.why, why, what);
+  }
+  for (const [what, over] of [["the issue", { got: null }], ["the pull request", { pullGot: null }], ["its files", { filesGot: null }], ["the card", { cardGot: null }]]) {
+    const r = judge(over);
+    assert.equal(r.ok, false, what);
+    assert.equal(r.unread, true, `${what} unread is unread, never a refusal of the words`);
   }
 });
 

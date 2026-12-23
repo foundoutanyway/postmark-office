@@ -9,8 +9,8 @@
 // confirmations are there, from the right GitHub authors." This is household authority, not a credit alias.
 //
 //   node tools/bind-household-account.mjs --household <slug> --account-id <id> --account-login <login>
-//     --issue <owner>/<repo>#<n> --request <comment url> --account-proof <comment url> --keeper-proof <comment url>
-//     (--dry-run | --apply --accept <digest>)
+//     --issue <owner>/<repo>#<n> --request <comment url> --account-proof <comment url | --issue's own url>
+//     --keeper-proof <comment url> (--dry-run | --apply --accept <digest>)
 //
 // Run it as move-resident runs (tools/move-resident.mjs): on the box under the town lock, with the office's env (the
 // store as the office reads it, TOWN_CLONE, TOWN_PUSH, the box's read-only GitHub token). The store write is the
@@ -19,9 +19,19 @@
 // THE PROOF, read from GitHub at every run, never taken from the operator's word:
 //
 //   · --request: the town's ask on --issue (Wright's, on town #4758), naming the account and the house, written by
-//     neither answering account. It gives the answers their meaning; both must be posted after it.
+//     neither answering account. It gives the answers their meaning; each answer given as a comment must be posted
+//     after it.
 //   · --account-proof: the answer whose author's numeric GitHub id IS --account-id (and whose login is
-//     --account-login): the account is the keeper's;
+//     --account-login): the account is the keeper's. OR (POS-1829) the link of --issue ITSELF, when --issue is the
+//     account's own join: a pull request whose opening post's author id IS --account-id, and which adds one join card
+//     (WHITE_PAGES/<handle>/ADDRESS.md) naming --household and carrying `github: --account-login`. Wright, 2026-12-23,
+//     on town #5454 (Janus's join, opened by janus-syn, naming Parallax): accept "the join pull request the account
+//     itself opened, naming this household", because "the same account says the same thing, only in the request
+//     instead of a comment". The card is read at the PR's merge commit once merged (its head while open; a join closed
+//     unmerged stands for nothing), with the town's own frontmatter rule (town tools/envelope.mjs § parseFrontmatter,
+//     as the office's join reads it: src/settle-join.mjs § cardField), and its `household:` resolved to a house the
+//     way the join resolves it (src/residency.mjs § houseForName). That request necessarily comes before the town's
+//     ask, so it alone is exempt from the order; the keeper's answer must still follow the ask.
 //   · --keeper-proof: the answer whose author's numeric id is one of the accounts the household ALREADY lists (never
 //     the account being bound): the house authorizes it.
 //
@@ -70,7 +80,8 @@ import { registryFromRows, pinsFromRows, renderPublicRegistry } from "../src/reg
 import { collectingDrain } from "../src/ceremony.mjs";
 import { currentKeysOf, LEDGER_REL } from "../src/house-key.mjs";
 import { penCommit, penTransaction, landOrRefuse } from "../src/write.mjs";
-import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
+import { REGISTRY_PATH, PINS_PATH, houseForName } from "../src/residency.mjs";
+import { cardField } from "../src/settle-join.mjs";
 import { githubGet, householdsOfAccount } from "../src/bug-credit.mjs";
 import { houseKeysOf } from "../src/household-deriver.mjs";
 import { easternDate } from "./rekey-household.mjs";
@@ -117,6 +128,15 @@ export function parseCommentUrl(s) {
   const url = String(s ?? "").trim();
   const m = COMMENT_RE.exec(url);
   return m ? { owner: m[1], repo: m[2], number: Number(m[3]), comment: m[4], url } : null;
+}
+
+const OPENING_RE = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/(?:pull|issues)\/(\d+)\/?$/;
+
+/** A pull request's or issue's own link (its opening post) → `{ owner, repo, number, opening: true, url }`, or null. */
+export function parseOpeningUrl(s) {
+  const url = String(s ?? "").trim();
+  const m = OPENING_RE.exec(url);
+  return m ? { owner: m[1], repo: m[2], number: Number(m[3]), opening: true, url } : null;
 }
 
 /** A body's own words: quoted lines and code blocks taken out, curly apostrophes made straight, lower case. */
@@ -184,26 +204,124 @@ export function judgeProof({ role, ref, got, issue, account, house, after = null
   return { ...seen, ok: true };
 }
 
+const JOIN_CARD_RE = /^WHITE_PAGES\/([^/]+)\/ADDRESS\.md$/;
+
+/**
+ * Judge --account-proof given as --issue's own link: the account's own join pull request, naming this house (POS-1829).
+ * PURE over GitHub's answers (each githubGet's `{ status, body }`, or null when it could not be read): `got` is the
+ * issue (GitHub's issues API, which answers a pull request too: `user`, `body`, `pull_request`); `pull` is the pull
+ * request (`merged`, `merge_commit_sha`, `head.sha`, `state`); `files` its files; `card` the added join card's contents
+ * at the commit read. `houseOf(name)` is the join's own resolution of a card's `household:` line to a slug
+ * (residency.mjs § houseForName over the record). The opening post's words are read with the same rules as an answer's
+ * (no words of its own, or a negation, is not a proof); there is no order to keep, since a join comes before any ask.
+ * Returns judgeProof's shape, with `opening: true` and `join: { path, at, github, household, slug }` once read.
+ */
+export function judgeOpening({ ref, got, pull = null, files = null, card = null, issue, account, house, houseOf }) {
+  const out = { role: "account", ref: ref ?? null, url: ref?.url ?? null, ok: false, opening: true };
+  const wanted = `${issue.owner}/${issue.repo}#${issue.number}`;
+  if (`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase() !== wanted.toLowerCase())
+    return { ...out, why: `${ref.url} is not --issue ${wanted} itself: an account proof given as a pull request is the request --issue is` };
+  if (got == null) return { ...out, unread: true, why: `${ref.url} could not be read from GitHub` };
+  if (got.status === 404 || !got.body) return { ...out, why: `${ref.url} is not on GitHub` };
+  const c = got.body;
+  if (!String(c.url ?? "").toLowerCase().endsWith(`/repos/${issue.owner}/${issue.repo}/issues/${issue.number}`.toLowerCase()))
+    return { ...out, why: `GitHub answers ${ref.url} with ${c.url || "no issue"}, not ${wanted}` };
+  const id = c.user?.id, login = String(c.user?.login ?? "");
+  const seen = { ...out, author: { login, id: Number.isSafeInteger(id) ? id : null, type: c.user?.type ?? null },
+    created_at: c.created_at ?? null, updated_at: c.updated_at ?? null, body: String(c.body ?? "") };
+  if (!Number.isSafeInteger(id)) return { ...seen, why: `${ref.url}'s opening post carries no numeric author id` };
+  if (c.user?.type !== "User") return { ...seen, why: `${ref.url} was opened by ${login} (${c.user?.type ?? "no type"}), not a person's account` };
+  // THE ACCOUNT'S OWN REQUEST: opened by the account being bound, the id deciding
+  if (String(id) !== String(account.id))
+    return { ...seen, why: `${ref.url} was opened by ${login} (id ${id}), not the account being bound (id ${account.id}): only the account's own request speaks for it` };
+  if (login.toLowerCase() !== String(account.login).toLowerCase())
+    return { ...seen, why: `${ref.url}'s author is id ${id}, now spelled ${login}, not --account-login ${account.login}` };
+  const words = ownWords(c.body);
+  if (!words.trim()) return { ...seen, why: `${ref.url}'s opening post has no words of its own (only quoted lines or code), so it confirms nothing` };
+  if (NEGATION_RE.test(words)) return { ...seen, why: `${ref.url}'s opening post carries a negation (${NEGATION_RE.exec(words)[0]}), so it is read by a person, never as a yes` };
+  // A JOIN, NAMING THIS HOUSE: a pull request that adds one join card, read at what landed (or its head while open)
+  if (!c.pull_request) return { ...seen, why: `${ref.url} is an issue, not a join pull request: no join card names a household` };
+  if (pull == null) return { ...seen, unread: true, why: `${ref.url}'s pull request could not be read from GitHub` };
+  const pr = pull.body ?? {};
+  if (pull.status === 404 || !pull.body) return { ...seen, why: `${ref.url}'s pull request is not on GitHub` };
+  if (!pr.merged && pr.state !== "open") return { ...seen, why: `${ref.url} was closed without merging: a join withdrawn or refused is not a request that stands` };
+  const at = pr.merged ? pr.merge_commit_sha : pr.head?.sha;
+  if (!at) return { ...seen, unread: true, why: `${ref.url} names no ${pr.merged ? "merge commit" : "head"} to read its card at` };
+  if (files == null) return { ...seen, unread: true, why: `${ref.url}'s files could not be read from GitHub` };
+  const list = Array.isArray(files.body) ? files.body : [];
+  if (list.length >= 100) return { ...seen, why: `${ref.url} changes ${list.length} or more files: a join adds its card` };
+  const cards = list.filter((f) => f?.status === "added" && JOIN_CARD_RE.test(String(f.filename ?? ""))).map((f) => f.filename);
+  if (cards.length !== 1)
+    return { ...seen, why: `${ref.url} adds ${cards.length ? `${cards.length} join cards (${cards.join(", ")})` : "no join card (WHITE_PAGES/<handle>/ADDRESS.md)"}; a join adds exactly one` };
+  const path = cards[0];
+  if (card == null) return { ...seen, unread: true, why: `${path} at ${at} could not be read from GitHub` };
+  if (card.status === 404 || !card.body) return { ...seen, why: `${path} is not at ${at}` };
+  const text = Buffer.from(String(card.body.content ?? ""), String(card.body.encoding ?? "base64") === "base64" ? "base64" : "utf8").toString("utf8");
+  const github = cardField(text, "github")?.replace(/^@/, "") || null;
+  const line = cardField(text, "household");
+  const named = line && !/^\(unstated/i.test(line) ? line : null;
+  const slug = named ? (houseOf(named) ?? null) : null;
+  const join = { path, at, github, household: line, slug };
+  if (String(github ?? "").toLowerCase() !== String(account.login).toLowerCase())
+    return { ...seen, join, why: `${path} at ${at} says github: ${github ?? "(nothing)"}, not --account-login ${account.login}: it is not this account's join` };
+  if (slug !== house.slug)
+    return { ...seen, join, why: `${path} at ${at} says household: ${line ?? "(nothing)"}, which is ${slug ? `hh:${slug}` : "no house in the record"}, not --household ${house.slug}` };
+  return { ...seen, join, ok: true };
+}
+
 /**
  * THE OPERATOR'S READING, PINNED: a digest of exactly the three comments judged (each one's id, author id and words).
  * The dry run prints it and --apply must be handed it back, so the words a person read and accepted are the words the
- * write runs on: an answer edited, swapped or added after the reading changes the digest and refuses.
+ * write runs on: an answer edited, swapped or added after the reading changes the digest and refuses. An account proof
+ * that is --issue's own opening post (POS-1829) is pinned the same way: the issue's number in the comment id's place,
+ * its author id and its words.
  */
 export function proofDigest(proofs) {
-  const pin = ["request", "account", "keeper"].map((r) => [proofs[r].ref?.comment ?? null, proofs[r].author?.id ?? null, proofs[r].body ?? null]);
+  const idOf = (ref) => ref?.comment ?? (ref?.opening ? `#${ref.number}` : null);
+  const pin = ["request", "account", "keeper"].map((r) => [idOf(proofs[r].ref), proofs[r].author?.id ?? null, proofs[r].body ?? null]);
   return createHash("sha256").update(JSON.stringify(pin)).digest("hex").slice(0, 16);
 }
 
-/** The request and both answers, read from GitHub (`gh`: githubGet's shape), judged. Reads only. */
-export async function readProofs({ issue, request, accountProof, keeperProof, account, house, env, gh = githubGet }) {
+/**
+ * --issue's own opening post, read for judgeOpening: the issue, and for a pull request its record, its files and the
+ * one join card it adds, at its merge commit (its head while open). Reads only; stops reading at the first answer
+ * judgeOpening would refuse on anyway.
+ */
+async function readOpening(ref, { env, gh }) {
+  const base = `/repos/${ref.owner}/${ref.repo}`;
+  const got = await gh(`${base}/issues/${ref.number}`, { env });
+  if (!got?.body?.pull_request) return { got };
+  const pull = await gh(`${base}/pulls/${ref.number}`, { env });
+  const pr = pull?.body;
+  const at = pr ? (pr.merged ? pr.merge_commit_sha : pr.state === "open" ? pr.head?.sha : null) : null;
+  if (!at) return { got, pull };
+  const files = await gh(`${base}/pulls/${ref.number}/files?per_page=100`, { env });
+  const cards = (Array.isArray(files?.body) ? files.body : []).filter((f) => f?.status === "added" && JOIN_CARD_RE.test(String(f.filename ?? "")));
+  if (cards.length !== 1) return { got, pull, files };
+  const card = await gh(`${base}/contents/${cards[0].filename.split("/").map(encodeURIComponent).join("/")}?ref=${at}`, { env });
+  return { got, pull, files, card };
+}
+
+/**
+ * The request and both answers, read from GitHub (`gh`: githubGet's shape), judged. Reads only. `registry` is the
+ * record as the join reads it, for resolving a join card's `household:` (a house alone stands in when absent).
+ */
+export async function readProofs({ issue, request, accountProof, keeperProof, account, house, registry = null, env, gh = githubGet }) {
+  const onIssue = (ref) => `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase() === `${issue.owner}/${issue.repo}#${issue.number}`.toLowerCase();
   const one = async (role, raw, after = null) => {
     const ref = raw == null ? null : parseCommentUrl(raw);
-    if (raw != null && !ref) return { role, ref: null, url: String(raw), ok: false, why: `${raw} is not a GitHub issue comment's link (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>)` };
-    const got = ref && `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase() === `${issue.owner}/${issue.repo}#${issue.number}`.toLowerCase()
-      ? await gh(`/repos/${ref.owner}/${ref.repo}/issues/comments/${ref.comment}`, { env }) : undefined;
+    // POS-1829: the account's own request, --issue itself, in place of an answer
+    const opening = raw != null && !ref && role === "account" ? parseOpeningUrl(raw) : null;
+    if (opening) {
+      const houseOf = (name) => houseForName(registry ?? { households: { [house.slug]: house } }, name);
+      return judgeOpening({ ref: opening, ...(onIssue(opening) ? await readOpening(opening, { env, gh }) : { got: undefined }), issue, account, house, houseOf });
+    }
+    if (raw != null && !ref) return { role, ref: null, url: String(raw), ok: false, why: `${raw} is not a GitHub issue comment's link (https://github.com/<owner>/<repo>/issues/<n>#issuecomment-<id>)${role === "account" ? ", nor --issue's own link (https://github.com/<owner>/<repo>/pull/<n>)" : ""}` };
+    const got = ref && onIssue(ref) ? await gh(`/repos/${ref.owner}/${ref.repo}/issues/comments/${ref.comment}`, { env }) : undefined;
     return judgeProof({ role, ref, got, issue, account, house, after });
   };
   const asked = await one("request", request);
+  // the account's own join necessarily comes before the ask; its comment answer, and the keeper's always, follow it
   const proofs = { request: asked, account: await one("account", accountProof, asked.created_at ?? null), keeper: await one("keeper", keeperProof, asked.created_at ?? null) };
   // three comments, three authors' own: none of them may stand in for another
   const ids = ["request", "account", "keeper"].map((r) => proofs[r].ref?.comment).filter(Boolean);
@@ -314,7 +432,7 @@ export async function bindHouseholdAccount({ slug, account, issue, request = nul
   if (rows === null) throw refuse(BIND_REFUSALS.NO_RECORD);
   const house = rows.households.find((r) => r.slug === slug);
   if (!house) return planBind({ slug, account, rows, clone, proofs: null, date, keysOf }); // throws NO_HOUSE
-  const proofs = await readProofs({ issue, request, accountProof, keeperProof, account, house, env, gh });
+  const proofs = await readProofs({ issue, request, accountProof, keeperProof, account, house, registry: registryFromRows(rows), env, gh });
   const plan = planBind({ slug, account, rows, clone, proofs, date, keysOf });
   if (!apply) return { applied: false, plan };
 
@@ -362,9 +480,11 @@ export function describe(plan, { applied = false, done = false, commit = null } 
   if (!applied) out.push(`town clone: ${plan.clone_head ?? "(no HEAD)"} — read as it stands, not pulled; --apply pulls first when TOWN_PUSH=1`);
   out.push(`proofs (read from GitHub at this run; ${plan.proofs.ok ? "the request and both answers stand" : "--apply refuses until the request and both answers stand"}):`);
   for (const p of [plan.proofs.request, plan.proofs.account, plan.proofs.keeper]) {
-    const head = p.role === "request" ? "the town's ask, which both answers follow" : p.role === "account" ? "the account is the keeper's" : `${plan.slug} authorizes it`;
+    const head = p.role === "request" ? (plan.proofs.account?.opening ? "the town's ask, which the keeper's answer follows" : "the town's ask, which both answers follow")
+      : p.role === "account" ? (p.opening ? `the account's own join, naming ${plan.slug}` : "the account is the keeper's") : `${plan.slug} authorizes it`;
     out.push(`  ${p.role} (${head}): ${p.url ?? "(none given)"} — ${p.ok ? "STANDS" : `DOES NOT STAND: ${p.why}`}`);
-    if (p.author) out.push(`    by ${p.author.login} (id ${p.author.id}), ${p.created_at}${p.updated_at && p.updated_at !== p.created_at ? `, edited ${p.updated_at}` : ""}; its words, for the operator to read:\n${quote(p.body)}`);
+    if (p.join) out.push(`    its join card: ${p.join.path} at ${p.join.at} says household: ${p.join.household ?? "(nothing)"} (${p.join.slug ? `hh:${p.join.slug}` : "no house in the record"}), github: ${p.join.github ?? "(nothing)"}`);
+    if (p.author) out.push(`    by ${p.author.login} (id ${p.author.id}), ${p.created_at}${p.updated_at && p.updated_at !== p.created_at ? `, edited ${p.updated_at}` : ""}; ${p.opening ? "its opening post" : "its words"}, for the operator to read:\n${quote(p.body)}`);
   }
   // the words are the operator's to judge against the request; the digest pins the judgment to exactly these bytes
   if (plan.proofs.ok && !applied) out.push(`accept: ${plan.proofs.digest} — if these answers, read against the request, are the confirmations the ruling asks for, apply with the same line, --apply in place of --dry-run, and --accept ${plan.proofs.digest}`);
@@ -393,7 +513,7 @@ export function describe(plan, { applied = false, done = false, commit = null } 
 }
 
 export async function main(argv = process.argv.slice(2), { env = process.env, log = console.log, err = console.error, act = bindHouseholdAccount } = {}) {
-  const usage = "bind-household-account: --household <slug> --account-id <id> --account-login <login> --issue <owner>/<repo>#<n> [--request <comment url>] [--account-proof <comment url>] [--keeper-proof <comment url>] (--dry-run | --apply --accept <digest>)";
+  const usage = "bind-household-account: --household <slug> --account-id <id> --account-login <login> --issue <owner>/<repo>#<n> [--request <comment url>] [--account-proof <comment url, or --issue's own url when it is the account's own join>] [--keeper-proof <comment url>] (--dry-run | --apply --accept <digest>)";
   const dry = argv.includes("--dry-run"), apply = argv.includes("--apply");
   if (dry === apply) { err(`bind-household-account: pass exactly one of --dry-run or --apply\n${usage}`); return 2; }
   const slug = arg("--household", argv), id = arg("--account-id", argv), login = arg("--account-login", argv), issue = parseIssue(arg("--issue", argv));

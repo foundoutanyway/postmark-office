@@ -541,6 +541,11 @@ test("posting stakes the host's own 20 in the post's own act; cancelling brings 
   assert.equal(await liquidOf(dir, "wright"), 5, "the 20 left the host's liquid stamps");
   assert.equal(verifies(dir).status, 0, `the town's own verifier passes: ${verifies(dir).stdout}${verifies(dir).stderr}`);
 
+  const { amendAtTown } = await import("../src/events-store.mjs");
+  const beforeAmend = ledgerText(dir);
+  await amendAtTown({ post: id, title: "Sorbet evening" }, keyOf("wright"), { env: stakeEnv(dir) });
+  assert.equal(ledgerText(dir), beforeAmend, "amending does not stake again");
+
   const cancelled = await closeAtTown({ post: id }, keyOf("wright"), { env: stakeEnv(dir) });
   assert.equal(cancelled.state, "cancelled");
   assert.deepEqual([cancelled.stake.returned, cancelled.stake.to], [20, "wright"]);

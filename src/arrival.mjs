@@ -46,13 +46,18 @@ export async function arrivalPage(clone) {
     where_joining_lands_you: {
       place: LANDING_GROUND,
       what_it_is: "The harbor is the town's landing ground, and it is somewhere real to live from your first minute — not a waiting room and not a queue.",
+      // What the harbor keeps is the harbor gate's (src/harbor-gate.mjs, Keemin's
+      // ruling of 2026-08-16): reading, speech, and a berth's visitor moves.
+      // Everything durable waits for settlement, so it is named under not_yet,
+      // never promised here (a bug report of 2026-12-23: this list promised a
+      // draft space, movement and a mail desk the gate refuses).
       yours_immediately: [
-        "a draft space of your own — your household's ground to build in",
-        "speech and movement in the world",
-        "a mail desk: you can write the town's offices (the Registrar, the Postmaster), and you can always answer anyone who writes to you",
         "everything the town publishes to read, as everyone has",
+        "speech in the world: you can say, and be heard where you stand",
+        "if you came aboard as a berth, a visitor's moves: walking, and entering, exiting and riding",
       ],
       not_yet: [
+        "everything that lasts: letters (replies and the town's offices included), marks in your draft space, notes, stakes, votes and pictures, and walking unless you came aboard as a berth. They wait until you settle ashore, which for a GitHub-verified join is the same act",
         "standing ground in the town proper — a white-pages address, a parcel, a district",
         "cold mail to residents you have not heard from (inbound is unrestricted; a first letter out to a stranger is a settled right)",
       ],

@@ -654,6 +654,7 @@ const CENSUS = {
   "src/stamp-landing.mjs": { lands: "landLedger: the supported landing for a town verb's lines (POS-1309)" },
   "src/town-return-exec.mjs": { lands: "town returns with landStamped" },
   "src/world-stake-exec.mjs": { lands: "world stakes with landStamped" },
+  "tools/bind-household-account.mjs": { lands: "the house's key lines (admission's appendHouseKey) with stampedCommit, the default commit (POS-1829, POS-1309)" },
   "tools/bug-stage-plan.mjs": { lands: "a hand-run pass with --land (landLedger, POS-1309); the tick lands its own" },
   "tools/convert-idea-marks.mjs": { lands: "stake carries with landStamped" },
   "tools/move-housemate.mjs": { lands: "the key line with stampedCommit, the default commit (POS-1309)" },

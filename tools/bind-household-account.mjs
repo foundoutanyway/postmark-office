@@ -477,31 +477,32 @@ const firstLine = (s) => String(s ?? "").split(/\r?\n/).find((l) => l.trim()) ??
 /**
  * A preload for a child that lays `laid` over the clone's one ledger path, for every read the town's tools make of it
  * (`fs.readFileSync`, re-synced into their ESM imports): house-key.mjs § replayHolds' overlay, handed to a town CLI by
- * `--import`. Nothing is written to the clone.
+ * `--import`. Nothing is written to the clone. `more` lays further files the same way, `{ <absolute path>: <laid file> }`
+ * (POS-1829, tools/admit-hand-join.mjs: the pins as the drain will print them, beside the ledger).
  */
-export const overlayImport = (ledgerAbs, laid) => `data:text/javascript,${encodeURIComponent([
+export const overlayImport = (ledgerAbs, laid, more = {}) => `data:text/javascript,${encodeURIComponent([
   'import fs from "node:fs";',
   'import { syncBuiltinESMExports } from "node:module";',
   'import { resolve } from "node:path";',
-  `const at = ${JSON.stringify(resolve(ledgerAbs))}, laid = ${JSON.stringify(laid)};`,
+  `const laid = new Map(${JSON.stringify([[resolve(ledgerAbs), laid], ...Object.entries(more).map(([at, f]) => [resolve(at), f])])});`,
   "const read = fs.readFileSync;",
-  "fs.readFileSync = function (p, ...rest) { return read.call(this, typeof p === 'string' && resolve(p) === at ? laid : p, ...rest); };",
+  "fs.readFileSync = function (p, ...rest) { return read.call(this, typeof p === 'string' && laid.has(resolve(p)) ? laid.get(resolve(p)) : p, ...rest); };",
   "syncBuiltinESMExports();",
 ].join("\n"))}`;
 
 // How long one pinned town CLI may run. It runs under the town lock, so a hang would hold the lock: past this it is
 // stopped, and a run stopped is a check not asked (LEDGER_UNREAD). The town's tools on the box: a verify well under a
 // minute (tools/town-tool-sandbox.mjs § STEP_MS, measured at the 2026-11-15 crossing); its five minutes, for headroom.
-const TOWN_STEP_MS = 5 * 60 * 1000;
+export const TOWN_STEP_MS = 5 * 60 * 1000;
 
 /** A pinned town CLI's run, with the overlay when one is given, stopped at `timeoutMs`. Never throws: a run that could not start or finish is its answer. */
-function runTown(clone, argv, { overlay = null, env, timeoutMs = TOWN_STEP_MS }) {
+export function runTown(clone, argv, { overlay = null, env, timeoutMs = TOWN_STEP_MS }) {
   return spawnSync(process.execPath, [...(overlay ? ["--import", overlay] : []), ...argv],
     { cwd: clone, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
 }
 
 /** Why a town run gave no answer of its own: it ran out of time, could not start, or was signalled. */
-const notRun = (r) => (r.error?.code === "ETIMEDOUT" ? "it did not answer in time and was stopped" : r.error?.message ?? `signal ${r.signal}`);
+export const notRun = (r) => (r.error?.code === "ETIMEDOUT" ? "it did not answer in time and was stopped" : r.error?.message ?? `signal ${r.signal}`);
 
 // the runner's own header for a red verdict (src/stamp-verify-pinned.mjs, the town CLI's words)
 const VERIFY_FAILED = "✗ stamp-ledger verification FAILED:";
@@ -570,8 +571,12 @@ export function houseInPlan(read, { keys, residents }) {
  *     is a second bundle the re-key would pay (September's red ledger), and refuses.
  * Each town run is stopped at `townMs` (§ TOWN_STEP_MS): one stopped is a check not asked.
  * Answers `{ ok, unavailable: [why…], stamps, verify, welcome }`; a check that could not be asked is never a pass.
+ * POS-1829, for an admission (tools/admit-hand-join.mjs), both defaulting to the bind's own reading: `registryBefore`, the
+ * record as it stands, for the welcome plan before (the bind's record is the same on both sides); `pins`, the bytes the
+ * drain will print as tools/github-ids.json, laid over the clone's beside the ledger in every "after" run, so the new pin
+ * is read as it will stand.
  */
-export async function ledgerChecks(clone, { signed, handles, slug, residents, keys, registry, date, env = process.env, stamps = stampsFold, keyBase = storeKeyBase, townMs = TOWN_STEP_MS }) {
+export async function ledgerChecks(clone, { signed, handles, slug, residents, keys, registry, registryBefore = registry, pins = null, date, env = process.env, stamps = stampsFold, keyBase = storeKeyBase, townMs = TOWN_STEP_MS }) {
   const unavailable = [];
   const folds = [];
   for (const handle of handles) folds.push(await stamps(clone, { signed, handle }));
@@ -584,9 +589,15 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
     const ledgerAbs = resolve(clone, LEDGER_REL);
     const laid = join(scratch, "stamp-ledger.md");
     writeFileSync(laid, endWithNewline(readFileSync(ledgerAbs, "utf8")) + signed.join("\n") + "\n"); // appendHouseKey's own bytes
-    const overlay = overlayImport(ledgerAbs, laid);
+    // the pins as they will stand are laid over the clone's for the child's reads only; the scratch copy is all that is written
+    const more = {};
+    const pinsAbs = resolve(clone, PINS_PATH);
+    if (pins != null) { const laidPins = join(scratch, "github-ids.json"); writeFileSync(laidPins, pins); more[pinsAbs] = laidPins; }
+    const overlay = overlayImport(ledgerAbs, laid, more);
     const regFile = join(scratch, "registry.json");
     writeFileSync(regFile, JSON.stringify(registry));
+    const regBeforeFile = registryBefore === registry ? regFile : join(scratch, "registry-before.json");
+    if (regBeforeFile !== regFile) writeFileSync(regBeforeFile, JSON.stringify(registryBefore));
 
     let verify;
     try {
@@ -597,7 +608,7 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
         const withLines = after.problems.filter((p) => !OWED_PROBLEM.test(p));
         let standing = [];
         if (withLines.length) {
-          const before = verifyVerdict(runTown(clone, argv, { env, timeoutMs: townMs }));
+          const before = verifyVerdict(runTown(clone, townToolArgv(clone, "stamp-verify.mjs", ["--registry", regBeforeFile]), { env, timeoutMs: townMs }));
           if (before.unavailable) verify = { unavailable: `the ledger as it stands: ${before.unavailable}` };
           else standing = before.problems;
         }
@@ -615,9 +626,9 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
       const base = await keyBase(clone, { env });
       const baseArgs = [];
       if (base) { const f = join(scratch, "base.json"); writeFileSync(f, keyBaseJson(base)); baseArgs.push("--base", f); }
-      const argv = mintArgv(clone, ["--welcome-plan", "--registry", regFile, "--date", date, ...baseArgs]);
+      const argvOf = (reg) => mintArgv(clone, ["--welcome-plan", "--registry", reg, "--date", date, ...baseArgs]);
       const planOf = (overlayed) => {
-        const r = runTown(clone, argv, { overlay: overlayed ? overlay : null, env, timeoutMs: townMs });
+        const r = runTown(clone, argvOf(overlayed ? regFile : regBeforeFile), { overlay: overlayed ? overlay : null, env, timeoutMs: townMs });
         if (r.error || r.status !== 0) throw new Error(`the town's --welcome-plan failed (${r.error || r.status == null ? notRun(r) : `exit ${r.status}`}): ${firstLine(r.stderr)}`);
         return readWelcomePlan(r.stdout);
       };

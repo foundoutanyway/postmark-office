@@ -53,7 +53,9 @@
 //     person's call.
 // And NOTHING THE LEDGER ALREADY KNOWS UNBOUND IS BOUND HERE: a pin re-keys a
 // handle's ledger lines from genesis, and for Wildcat that put two welcome
-// lines in one house and stopped every office write (2026-09-28).
+// lines in one house and stopped every office write (2026-09-28). The one
+// exception is a person's, off by default: a person-approved hand join admitted
+// with its dated registry line (POS-1829, § lineAdmitsRefusal).
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -62,7 +64,7 @@ import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { HANDLE_RE, joinBranch, houseForName, houseForAccount, planRegistryJoin, ghFetch } from "./residency.mjs";
 import { mintHousehold, joinHousehold, collectingDrain, NO_DRAIN } from "./ceremony.mjs";
-import { planHouseKey, planHouseKeyBeforeSigning, appendHouseKey, houseKeyBounce, registryWith } from "./house-key.mjs";
+import { planHouseKey, planHouseKeyBeforeSigning, appendHouseKey, houseKeyBounce, registryWith, HOUSE_KEY_REFUSALS } from "./house-key.mjs";
 import { landStampedTold } from "./stamp-lines.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
 import { holdsHand, REGISTRAR_HANDS } from "./named-hand.mjs";
@@ -430,12 +432,75 @@ function alreadySettled(handle, pin, registry) {
   };
 }
 
+// ── POS-1829 · A MINTED HANDLE ADMITTED WITH ITS DATED REGISTRY LINE ─────────
+//
+// MINTED refuses a handle the ledger already knows unbound, because the pin is
+// read from genesis and would re-key its past. The town's own rule leaves one
+// road (stamp-mint.mjs § householdKeys; mint-inputs.mjs § keyBaseOf for the
+// store): a pin whose `pinned:` date falls on or after the handle's earliest
+// sealed `registry:` line is INERT, so the lines before that date keep the key
+// they were minted under. So a person-approved hand join is admitted in place of
+// the MINTED refusal (Wright, 2026-12-23: the code road, not a hand-written
+// ledger line), in TWO acts, LINE FIRST (Jetto, on POS-1829's review: "order the
+// writes so the half that can be left alone is the harmless one"):
+//
+//   1. the joiner's `registry: <handle> = hh:<slug>` line, planned by admission's
+//      own planHouseKey, lands alone, committed and pushed. A line with no pin
+//      re-keys nothing earlier: it keys the handle to the house from its date on.
+//      It is planned only when the handle has nothing on the ledger (or in
+//      delivery) dated that day or later, else it would re-key that day's lines:
+//      TODAY (§ lineAdmitsRefusal). tools/admit-hand-join.mjs lands it, from the
+//      plan `planOnly` answers.
+//   2. only once that line is on the ledger, this act: the pin and the
+//      membership, the pin dated the day the act runs, never before the line, so
+//      it is inert for every earlier day (§ sealedHouseLine). Until then the act
+//      REFUSES (MINTED, naming the order), so no road writes the harmful half, a
+//      pin with no line.
+//
+// A death between the two leaves a line with no pin, and the same tool finishes
+// it on any later day. `admitMinted` (default off: every other road still
+// refuses MINTED) asks for this road.
+
+/**
+ * The handle's sealed `registry:` lines on the clone's ledger: `{ earliest, key }`, the earliest date of any of them
+ * (the date that makes a pin inert, stamp-mint.mjs § sealedRegistryDates) and the key of the last (the one the fold
+ * keys it by now), or nulls. Signed lines only (`· sig:`), as ledgerKnowsUnbound reads them.
+ */
+export function sealedHouseLine(clone, handle) {
+  let ledger;
+  try { ledger = readFileSync(join(clone, "WHITE_PAGES", "stamp-ledger.md"), "utf8"); } catch { return { earliest: null, key: null }; }
+  let earliest = null, key = null;
+  for (const m of ledger.matchAll(/^- (\d{4}-\d{2}-\d{2}) · registry: ([a-z0-9._-]+) = (\S+) · sig:/gm)) {
+    if (m[2] !== handle) continue;
+    if (!earliest || m[1] < earliest) earliest = m[1];
+    key = m[3];
+  }
+  return { earliest, key };
+}
+
+/** Why a handle may not be keyed by the line `keyed` plans for it today, or null. `keyed` is house-key.mjs § planHouseKey's answer, judged. */
+export function lineAdmitsRefusal(keyed, handle, date) {
+  if (!(keyed?.lines ?? []).some((l) => l.handle === handle))
+    return refuse(SETTLE_REFUSALS.MINTED, `no registry line for ${handle} would be written on ${date}, so its pin would be read from genesis`);
+  if ((keyed.replay?.active ?? []).includes(handle))
+    return houseKeyBounce(HOUSE_KEY_REFUSALS.TODAY, `${handle} already has ledger lines or deliveries dated ${date} or later, so its line, dated ${date}, would re-key them`);
+  return null;
+}
+
 /**
  * The critical section: run under the town lock, after the clone is pulled.
  * Every check that decides is made HERE, against the record and the clone as
  * they stand now; the door's earlier reads were courtesy.
+ *
+ * POS-1829, both default off: `admitMinted` (`{ note }`, the commit's receipt)
+ * admits a handle the ledger knows unbound in place of the MINTED refusal, only
+ * once its registry line is on the ledger, dated on or before today (§ A MINTED
+ * HANDLE); `planOnly` answers the plan every check above has passed, `{ planned:
+ * true, lineFirst, … }`, before the first row is written, so a dry run asks
+ * exactly what the act asks. `lineFirst` is true when the line has still to land
+ * (step 1); the act itself refuses then.
  */
-export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen", cardLogin = null, clone, env = process.env, date, adopt } = {}) {
+export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen", cardLogin = null, clone, env = process.env, date, adopt, admitMinted = null, planOnly = false } = {}) {
   const h = String(handle ?? "").trim().toLowerCase();
   // berth-* and human-of-*: the town's one reserved-prefix rule, vendored
   // (vendor/tools/reserved-handles.mjs, POS-884). First, so every road that
@@ -450,7 +515,8 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
   const registry = registryFromRows(rows);
   const pins = pinsFromRows(rows);
   if (pins[h]) return alreadySettled(h, pins[h], registry);
-  if (ledgerKnowsUnbound(clone, h, ghId)) throw refuse(SETTLE_REFUSALS.MINTED, `WHITE_PAGES/stamp-ledger.md mints to ${h}`);
+  const minted = ledgerKnowsUnbound(clone, h, ghId);
+  if (minted && !admitMinted) throw refuse(SETTLE_REFUSALS.MINTED, `WHITE_PAGES/stamp-ledger.md mints to ${h}`);
 
   const card = readFileSync(join(clone, "WHITE_PAGES", h, "ADDRESS.md"), "utf8");
   const line = cardHousehold(card);
@@ -505,6 +571,23 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
     date, registry: registryWith(registry, slug, residents, mint ? { accounts: [{ login: ghLogin, id: ghId }] } : {}),
   });
   if (keyed?.refusal) throw houseKeyBounce(keyed.refusal, keyed.detail);
+  // POS-1829: a handle the ledger knows unbound is pinned only AFTER its line is on the ledger, dated on or before the
+  // pin (§ A MINTED HANDLE, step 2); until then the line is planned (step 1, dated after the handle's last line) and the act refuses
+  let lineFirst = false;
+  if (minted) {
+    const sealed = sealedHouseLine(clone, h);
+    if (!(sealed.key === `hh:${slug}` && sealed.earliest && sealed.earliest <= date)) {
+      const no = lineAdmitsRefusal(keyed, h, date);
+      if (no) throw no;
+      lineFirst = true;
+      if (!planOnly)
+        throw refuse(SETTLE_REFUSALS.MINTED, `${h}'s registry line is not on the ledger yet: it lands first, in its own commit, and the pin only after it (tools/admit-hand-join.mjs), so no pin is ever written without it`);
+    }
+  }
+  if (planOnly) {
+    return { planned: true, handle: h, road, slug, founding: Boolean(mint), minted, lineFirst, residents, keyed,
+      pin: { handle: h, login: ghLogin, gh_id: ghId, pinned: date } };
+  }
 
   // ONE COMMIT: the two printed registers and the ledger's key lines, the
   // join-bind shape. The drain collects instead of committing on its own.
@@ -525,7 +608,7 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
   // the door and from the keep tick's settle pass alike.
   // Git landed and the store did not record: the settle happened (no retry is invited), and the answer says `unrecorded`.
   const landing = await landStampedTold(clone, [...paths, ...(ledger ? [ledger] : [])],
-    `address: ${h} settled · bound to ${slug} at the merge of #${pr} (via postmark-office, settle-join)`, { env });
+    `address: ${h} settled · bound to ${slug} at the merge of #${pr}${admitMinted?.note ? ` · ${admitMinted.note}` : ""} (via postmark-office, settle-join)`, { env });
   if (landing?.error) return landing;
   const unrecorded = landing?.unrecorded ?? null;
   const commit = unrecorded ? unrecorded.commit : landing;

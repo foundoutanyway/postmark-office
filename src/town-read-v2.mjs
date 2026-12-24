@@ -156,8 +156,14 @@ function voteLine(t) {
     cut(t.title, 40)].filter(Boolean).join(" · ");
 }
 
+/**
+ * The ballots not yet closed, of a votes read's topics. A ballot stands in submissions, staking or closed (ballots.mjs), never in a
+ * state called "open", so open here is every state but closed. The glance and both doorsteps ask this one.
+ */
+export const openTopics = (list) => (list?.topics ?? []).filter((t) => t && t.status !== "closed");
+
 export function votesBlock(list) {
-  const open = (list?.topics ?? []).filter((t) => t.status !== "closed");
+  const open = openTopics(list);
   if (!open.length) return null;
   const rows = open.slice(0, VOTES_SHOWN).map(voteLine);
   return { rows, ...(open.length > rows.length ? { rows_shown: `${rows.length} of ${open.length}` } : {}), key: VOTES_KEY };

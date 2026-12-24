@@ -411,3 +411,16 @@ test("the town tool's description and read_shape text say what the bare read is 
   assert.match(TOWN_TOOL.inputSchema.properties.read_shape.description, /"v1" is the older, fuller read, with every act's card/);
   assert.match(v2.POSTS_KEY, /since: open posts only/);
 });
+
+test("open votes: every state a ballot really stands in, but closed, is open on the glance and on both doorsteps", async () => {
+  const { BALLOT_STATES, STATE_CLOSED } = await import("../src/ballots.mjs");
+  const { townPart } = await import("../src/doorstep-apex.mjs");
+  const { townFacts } = await import("../src/house-doorstep.mjs");
+  const { votesBlock } = await import("../src/town-read-v2.mjs");
+  for (const status of BALLOT_STATES) {
+    const votes = { topics: [{ topic: "t", title: "Which?", status, candidates: [] }] };
+    const house = await townFacts({ call: async (_tool, f) => (f.read === "votes" ? votes : { posts: [], now: [], coming: [], entries: [] }) });
+    const shown = [votesBlock(votes) !== null, townPart({ votes }).some((l) => l.what === "1 open vote"), house.votes.open === 1];
+    assert.deepEqual(shown, Array(3).fill(status !== STATE_CLOSED), `a ballot in ${status}: the glance, the doorstep, the house's doorstep`);
+  }
+});

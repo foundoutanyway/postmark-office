@@ -26,6 +26,7 @@
 
 import { createHash } from "node:crypto";
 import { explainAnswer, explainPath } from "./read-grammar.mjs";
+import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
@@ -149,7 +150,7 @@ export function townPart({ quests, calendar, votes, bulletin, markOf = () => nul
   const on = firstLive(calendar?.now), next = firstLive(calendar?.coming);
   if (on) out.push(item(`on now: ${on.title}${on.place?.name ? `, at ${on.place.name}` : ""}`, "town.calendar", on.place?.mark ? markOf(on.place.mark) : null));
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
-  const topics = (votes?.topics ?? []).filter((t) => t?.status === "open"); // votes.mjs § voteList
+  const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
   const head = bulletin?.entries?.[0];
   if (head) out.push(item(`bulletin: ${head.title}`, "town.bulletin"));

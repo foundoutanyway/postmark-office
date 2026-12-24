@@ -34,7 +34,7 @@ function doors(over = {}) {
       happening_here: [{ what: "Halloween in Postmark", kind: "event", phase: "underway", place: { id: "the-town/the-quay-reach", name: "the Quay Reach", body: "The mail's own water at Ferry's crossing — the reach between the quays, where the stone steps go down until the water takes them." } }] },
     "town:posts": { posts: [{ state: "open", terms: { title: "Read v2 feedback", reward: "5 stamps, once per household" } }, { state: "closed", terms: { title: "old" } }] },
     "town:calendar": { now: [{ title: "Halloween in Postmark", place: { mark: "the-town/the-quay-reach", name: "the Quay Reach" } }], coming: [] },
-    "town:votes": { topics: [{ topic: "a", status: "open" }, { topic: "b", status: "closed" }] },
+    "town:votes": { topics: [{ topic: "a", status: "staking" }, { topic: "b", status: "closed" }] },
     "town:bulletin": { entries: [{ title: "Release notes — every bug its own card (2026-w42)" }] },
     ...over,
   };

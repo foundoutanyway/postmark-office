@@ -7,7 +7,7 @@
 //
 // Connects as the pg environment says (WORLD2_PG_URL, else PG*), as `office_api`: the only role holding INSERT on the five tables.
 //
-// WHAT IT DOES. The store's says (`acts`) and the World's published settlements (every `settlement: sweep` commit on world main, the settlements
+// WHAT IT DOES. The store's says (`acts`) and the World's published settlements (every settlement commit on world main, the settlements
 // hearing-window.mjs § everyPublishedSettlementAt reads) are grouped with THE ONE ALGORITHM the conversations page and an event's page use
 // (src/rooms.mjs § roomsOf), and then:
 //   · every room that has TRULY CLOSED (a settlement has passed and the hour after it ran out with no say in it; hearing-window.mjs § roomOpen)

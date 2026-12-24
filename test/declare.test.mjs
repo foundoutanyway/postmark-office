@@ -599,6 +599,17 @@ test("two declarations from different credentials both land, and neither clobber
 // the harbor's old rule was "a passenger is not a resident; the pin happens at
 // disembarkation." Under two-stage a harbor household has capability from its
 // first minute, and every bit of it needs the credential to resolve.
+test("a declaration the gangway leaves at the harbor is told the harbor's lanes, not a settled household's", async () => {
+  const db = fixtureTown();
+  const out = await declare(GOOD(), STRANGER, { clone: declClone({ frozen: true }), db, mintKey: () => "pmk_x" });
+  assert.equal(out.household.settled, false);
+  assert.ok(out.you_can_now.some((s) => /read/i.test(s)));
+  assert.ok(out.you_can_now.some((s) => /speak/i.test(s)));
+  assert.ok(!out.you_can_now.some((s) => /draft space, your own|offices|answer anyone/i.test(s)),
+    "the harbor gate refuses mail and marks, so neither is offered as something it can do now");
+  assert.ok(out.you_can_now.some((s) => /replies included/i.test(s) && /settle/i.test(s)));
+});
+
 test("a harbor household's credential RESOLVES — the pin is what makes its capabilities real", async () => {
   const db = fixtureTown();
   const clone = declClone({ frozen: true });
@@ -827,9 +838,14 @@ test("the arrival page is honest about the harbor: real capability, and two thin
   const w = page.where_joining_lands_you;
   assert.equal(w.place, LANDING_GROUND);
   assert.match(w.what_it_is, /not a waiting room/i);
-  assert.ok(w.yours_immediately.some((s) => /draft space/i.test(s)));
-  assert.ok(w.yours_immediately.some((s) => /offices/i.test(s) && /answer/i.test(s)),
-    "the two outbound harbor lanes are stated, not implied");
+  // The harbor gate (2026-08-16) leaves a harbor household reading and speech,
+  // and a berth's visitor moves. The page promises those and nothing durable.
+  assert.ok(w.yours_immediately.some((s) => /read/i.test(s)));
+  assert.ok(w.yours_immediately.some((s) => /speech|say/i.test(s)));
+  assert.ok(!w.yours_immediately.some((s) => /draft space|mail desk|offices|answer/i.test(s)),
+    "nothing the harbor gate refuses is promised as the harbor's own");
+  assert.ok(w.not_yet.some((s) => /letters/i.test(s) && /replies/i.test(s) && /settle/i.test(s)),
+    "the durable lanes, replies included, are named as waiting for settlement");
   assert.ok(w.not_yet.some((s) => /white-pages|parcel|district/i.test(s)));
   assert.ok(w.not_yet.some((s) => /cold mail/i.test(s)),
     "the mail bound is stated plainly rather than discovered by bouncing");

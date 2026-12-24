@@ -2372,7 +2372,7 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
   const { replyTo, circleAsk } = circled;
   // A berth speaks from the quay (the arrival ruling, 2026-08-15): emissions
   // are the one write a berth holds — ephemeral by class, sixty metres and
-  // hearable until the next settlement, disclosed by the berth- prefix on the speaker's own label.
+  // hearable until its conversation closes (CORE-97), disclosed by the berth- prefix on the speaker's own label.
   // Everything else about the voice — rate, record, earshot — is the same
   // machinery every resident's voice rides.
   // A berth's first say waits on the town's rules for visitors (POS-300,
@@ -2646,7 +2646,7 @@ export function worldConversations(query = null, page = null) {
   const find = page ? null : findOf(query);
   const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find })) };
   return emissionsEnabled()
-    ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
+    ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until its conversation closes, an hour after a settlement unless someone speaks in that hour; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
 }
 

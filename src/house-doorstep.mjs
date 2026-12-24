@@ -21,8 +21,9 @@
 // UNAVAILABLE IS NOT EMPTY. A reader that did not answer says `unavailable` with its reason; a known empty is a zero or an empty list. A held resident not yet ashore is
 // `state: "not_ashore"`, never a silent omission.
 
-import { youPart, herePart, townPart, firstLive } from "./doorstep-apex.mjs";
+import { youPart, herePart, townPart, firstLive, offeredQuests } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
+import { townDay } from "./invite-pay.mjs";
 
 /** The most open quests (and open votes) the town part lists whole; `open` always counts them all. */
 export const TOWN_ROWS = 20;
@@ -44,9 +45,10 @@ export async function townFacts(ctx) {
   const placeRows = ev?.place?.mark ? await safe(() => ctx.marksOf?.([ev.place.mark])) : null;
   const markOf = (id) => (placeRows ?? []).find((r) => r.id === id) ?? null;
   const ok = (r) => (failed(r) ? null : r);
-  const lines = townPart({ quests: ok(posts), calendar: ok(calendar), votes: ok(votes), bulletin: ok(bulletin), markOf });
+  const today = townDay(ctx.now?.() ?? Date.now());
+  const lines = townPart({ quests: ok(posts), calendar: ok(calendar), votes: ok(votes), bulletin: ok(bulletin), markOf, today });
 
-  const open = failed(posts) ? null : (posts.rows ?? posts.posts ?? []).filter((q) => q?.state === "open");
+  const open = failed(posts) ? null : offeredQuests(posts, today);
   const topics = failed(votes) ? null : (votes.topics ?? []).filter((t) => t?.status === "open");
   const now = failed(calendar) ? null : firstLive(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
   const head = failed(bulletin) ? null : bulletin.entries?.[0];

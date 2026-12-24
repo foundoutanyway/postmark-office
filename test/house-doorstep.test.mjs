@@ -195,6 +195,21 @@ test("HONESTY: the house's needs and unread unavailable are said, never an empty
   assert.ok(!("count" in d2.you.needs));
 });
 
+test("ENDED: a quest is offered through its last town day and not after, in the rows, the count and the line (POS-857)", async () => {
+  const quests = [
+    { id: "q-letters", state: "open", terms: { title: "Reach out" } },
+    { id: "q-idea", state: "open", terms: { title: "A first idea", reward: "5 stamps", ends: "2026-09-30" } },
+  ];
+  const at = (iso) => townFacts({ now: () => Date.parse(iso), call: async (tool, f) => (f.read === "posts" ? { rows: quests } : { now: [], coming: [], topics: [], entries: [] }) });
+  // 03:30Z on 1 October is still 30 September in town; an hour later it isn't
+  const last = await at("2026-10-01T03:30:00Z"), after = await at("2026-10-01T04:30:00Z");
+  assert.deepEqual(last.quests.rows.map((r) => r.id), ["q-letters", "q-idea"]);
+  assert.equal(last.quests.open, 2);
+  assert.deepEqual(after.quests.rows.map((r) => r.id), ["q-letters"]);
+  assert.equal(after.quests.open, 1);
+  assert.ok(!after.lines.some((l) => /A first idea/.test(l.what)), "and no line offers it");
+});
+
 test("BOUNDED: the town's quest and vote rows are capped, and `open` still counts them all", async () => {
   const many = Array.from({ length: TOWN_ROWS + 5 }, (_, i) => ({ id: `q${i}`, state: "open", terms: { title: `quest ${i}` } }));
   const t = await townFacts({ call: async (tool, f) => (f.read === "posts" ? { rows: many } : f.read === "votes" ? { topics: many.map((q, i) => ({ topic: `t${i}`, status: "open" })) } : { now: [], coming: [], entries: [] }) });

@@ -29,6 +29,7 @@ import { explainAnswer, explainPath } from "./read-grammar.mjs";
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
+import { townDay } from "./invite-pay.mjs"; // the town's day, for a quest's last day
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
 export const DOORSTEP_BUDGET = 2600;
@@ -139,10 +140,18 @@ export function herePart(w) {
  * earpiece and the pins don't (earpiece.mjs § 130, event-pins.mjs § 58). Bugpost #4171. */
 export const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
 
+/**
+ * The quests still offered on a town day. A quest with an end (`terms.ends`, the registry's) is offered through that
+ * day and not after, as on the quest board (POS-857, town tools/quest-progress.mjs § boardForHandle). Its post stays
+ * `open` on the record, so the state alone would go on offering a reward the town has stopped paying.
+ */
+export const offeredQuests = (read, today) =>
+  (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
+
 /** TOWN: open quest posts, the event on now or next, open votes, the bulletin's headline. */
-export function townPart({ quests, calendar, votes, bulletin, markOf = () => null } = {}) {
+export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
-  const open = (quests?.rows ?? quests?.posts ?? []).filter((q) => q?.state === "open");
+  const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
@@ -216,7 +225,7 @@ async function doorstepAnswer(args, key, ctx) {
   const parts = {
     you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
-    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf }),
+    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
   const cursor = encodeDoorstepCursor(nowMs, all);

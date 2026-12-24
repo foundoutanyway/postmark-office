@@ -13,21 +13,30 @@
 // the town's own engine and key fold over a ledger signed with a key this test holds, whose mints are the engine's own
 // derivation from the mail ledger (so it verifies green before anything happens). GitHub is a stub.
 //
-//   A0  the default still refuses: settleUnderLock without `admitMinted` refuses MINTED, writing nothing
-//   A1  THE INSTANCE: a handle that earned a stamp on an earlier day before it was bound is admitted: the line dated
-//       today, the old mint keeping its key (the town's fold, before and after), every balance unchanged, stamp-verify
-//       green, the welcome plan before and after with no new bundle; --apply lands the pin, the membership and the line
-//       in one commit; a repeat writes nothing
+//   A0  the default still refuses: settleUnderLock without `admitMinted` refuses MINTED, writing nothing; with it, the
+//       act still refuses while the handle's line is not on the ledger (LINE FIRST), and its plan names the line
+//   A1  THE INSTANCE: a handle that earned a stamp on an earlier day before it was bound is admitted, LINE FIRST: the
+//       line dated today lands alone (act 1), then the pin and the membership (act 2); the dry run shows both states
+//       (the line alone, and finished) with the old mint keeping its key (the town's fold, before and after), every
+//       balance unchanged, stamp-verify green, the welcome plan before and after with no new bundle; a repeat writes
+//       nothing
 //   A2  a handle that earned on the very day refuses TODAY ("ask again after midnight US Eastern"), dry run and apply,
 //       writing nothing; the same admission plans the next day
 //   A3  THE REFUSALS, none writing: no approval; the yes from the wrong author (the joining account itself; a stranger);
 //       the account not on the house; the join not merged
 //   A4  a red stamp-verify (a line signed by a pen that is not the ledger's) refuses LEDGER_CHANGED; a verify that decided
 //       nothing (the pinned registry-source's FATAL) or did not answer in time (bounded) refuses LEDGER_UNREAD
-//   A5  RESUMABLE: a push that cannot land leaves the store holding the pin and the clone as it was; the same command
-//       lands the printouts and the line once; then nothing. A resume on a later day would date the line after the pin,
-//       reading the pin from genesis: the key check refuses it
+//   A5  WHAT A FAILURE LEAVES (Jetto, on the review: "order the writes so the half that can be left alone is the
+//       harmless one"): act 1's refused push keeps nothing; a death between the two acts leaves the line alone, every
+//       earlier day's key unchanged by the town's fold and by the store's keyBaseOf; a store that has not recorded the
+//       line refuses the pin; a second run the same day finishes with exactly one line; act 2's refused push leaves a
+//       pin dated on the line's day, inert, and the next run prints
+//   A5b the same death, finished the next day: no second line, the pin dated that day, every earlier key unchanged
 //   A6  the command: exactly one of --dry-run or --apply, before it reads anything
+//   A7  the key check reads every earlier day (two, both moved by a pin read from genesis), and is no pass unless the
+//       handle stands on hh:<slug> from the line's date
+//   A8  COLLATERAL: printouts behind the store in another house refuse
+//   A9  a pin with no line on or before its date (written some other way) refuses to start, naming the repair
 //
 //   node --import ./test/helpers/sparse-guard.mjs --test test/admit-hand-join.test.mjs
 
@@ -50,7 +59,8 @@ import { penTransaction } from "../src/write.mjs";
 import { registryLine, HOUSE_KEY_REFUSALS } from "../src/house-key.mjs";
 import { settleUnderLock, SETTLE_REFUSALS, ledgerKnowsUnbound } from "../src/settle-join.mjs";
 import { ledgerChecks } from "../tools/bind-household-account.mjs";
-import { admitHandJoin, describe, main, ADMIT_REFUSALS, readAdmitProofs, handleDays } from "../tools/admit-hand-join.mjs";
+import { admitHandJoin, describe, main, ADMIT_REFUSALS, readAdmitProofs, handleDays, keysOnDays, storeKeyCheck } from "../tools/admit-hand-join.mjs";
+import { joinHousehold, NO_DRAIN } from "../src/ceremony.mjs";
 
 const TOWN = townClone();
 const HAS_ENGINE = Boolean(TOWN) && existsSync(join(TOWN, "tools", "household-keys.mjs"));
@@ -227,12 +237,19 @@ test("A0 · POS-1829: settleUnderLock without admitMinted still refuses a handle
   // and planOnly alone changes nothing about it
   await assert.rejects(withPins(t, () => settleUnderLock({ handle: "janus", ghId: JAN.id, ghLogin: JAN.login, pr: 5454, road: "hand", cardLogin: "janus-syn", clone: t.dir, date: D, planOnly: true })),
     (e) => e.defect === SETTLE_REFUSALS.MINTED.defect);
+  // LINE FIRST: with admitMinted, the act itself refuses while the handle's line is not on the ledger, so no road writes a pin without it
+  await assert.rejects(withPins(t, () => settleUnderLock({ handle: "janus", ghId: JAN.id, ghLogin: JAN.login, pr: 5454, road: "hand", cardLogin: "janus-syn", clone: t.dir, date: D, admitMinted: { note: "t" } })),
+    (e) => { assert.equal(e.defect, SETTLE_REFUSALS.MINTED.defect, `LAW (Jetto, the review): "order the writes so the half that can be left alone is the harmless one": ${e.defect}`);
+      assert.match(e.hint, /janus's registry line is not on the ledger yet: it lands first/); return true; });
+  const planned = await withPins(t, () => settleUnderLock({ handle: "janus", ghId: JAN.id, ghLogin: JAN.login, pr: 5454, road: "hand", cardLogin: "janus-syn", clone: t.dir, date: D, admitMinted: { note: "t" }, planOnly: true }));
+  assert.equal(planned.lineFirst, true, "the plan names the line as act 1");
+  assert.deepEqual(planned.keyed.lines.map((l) => l.line), [registryLine(D, "janus", SLUG)]);
   await untouched(t, before, h0, "the default");
 });
 
 // ── A1 the instance ─────────────────────────────────────────────────────────
 
-test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day before it was bound is admitted: the line dated today, its old mint keeping its key, balances unchanged, verify green, the welcome plan with no new bundle; one commit; a repeat writes nothing", { skip: SKIP }, async (tc) => {
+test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day before it was bound is admitted, LINE FIRST: the line dated today lands alone, then the pin; its old mint keeps its key in both states; balances unchanged, verify green, no new bundle; a repeat writes nothing", { skip: SKIP }, async (tc) => {
   const t = await town();
   const ledger0 = fileAt(t.dir, LEDGER_REL);
   assert.ok(t.mints.some((l) => l.startsWith(`- ${D0} · MINT → janus `)), "control: janus earned a stamp on the earlier day");
@@ -244,7 +261,7 @@ test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day befor
 
   // THE DRY RUN
   const { plan } = await withPins(t, () => admitHandJoin({ ...args(t), ...NOWRITE }));
-  assert.equal(plan.mode, "admit");
+  assert.equal(plan.mode, "line-first");
   assert.equal(plan.minted, true, "the ledger knew him unbound: the line stands in MINTED's place");
   assert.equal(plan.proofs.ok, true, JSON.stringify(plan.proofs));
   assert.deepEqual(plan.join, { merged: true, at: MERGED });
@@ -261,25 +278,40 @@ test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day befor
   assert.equal(C.welcome.before.state, "welcomed", JSON.stringify(C.welcome));
   assert.deepEqual(C.welcome.after, { state: "welcomed", key: "hh:parallax", paid: "2026-09-14", to: "callisto" });
   assert.deepEqual(C.welcome.newly_owed, [], "no new bundle");
+  // THE LINE ALONE, what a failure between the two acts leaves: the record as it stands, the line appended
+  const O = C.lineOnly;
+  assert.deepEqual(O.unavailable, []);
+  assert.deepEqual(O.keys.days, [{ day: D0, before: "login:janus-syn", after: "login:janus-syn" }], "the line alone re-keys nothing earlier");
+  assert.deepEqual(O.keys.from, { day: D, before: "login:janus-syn", after: "hh:parallax" }, "it keys him to the house from its date");
+  assert.equal(O.verify.ok, true, JSON.stringify(O.verify));
+  assert.equal(O.stamps.unchanged, true);
+  assert.deepEqual(O.welcome.newly_owed, [], "no new bundle with the line alone either");
+  assert.equal(O.ok, true);
   assert.equal(C.ok, true);
   await untouched(t, before, h0, "the dry run");
   assert.equal(fileAt(t.dir, LEDGER_REL), ledger0);
   const text = describe(plan, { applied: false });
   for (const line of text.split("\n")) tc.diagnostic(`dry-run | ${line}`);
-  for (const s of ["mode: ADMIT — settle-join's own act, with the handle's dated registry line in place of its MINTED refusal",
+  for (const s of ["mode: LINE FIRST — the ledger already knows the handle unbound: act 1 lands its registry line alone",
+    "act 1, the line alone (one stamped commit, pushed and confirmed before act 2)", "act 2, the store (settle-join's act, as office_api):",
     `household_pins + janus: {"login":"janus-syn","id":7002,"pinned":"${D}"}`, 'residents ["callisto"] -> ["callisto","janus"]',
-    `the handle's earlier lines keep their key`, `${D0} login:janus-syn -> login:janus-syn`, `from ${D}: login:janus-syn -> hh:parallax`,
+    "THE LINE ALONE (the state a failure between the two acts leaves):", `line alone: the handle's earlier lines keep their key`,
+    `${D0} login:janus-syn -> login:janus-syn`, `line alone: from ${D}: login:janus-syn -> hh:parallax`, "FINISHED (the line, the pin and the membership):",
+    `finished: from ${D}: login:janus-syn -> hh:parallax`,
     "NOTHING CHANGES", "stamp-verify with the line(s) appended: green", "every account's balance and stake: unchanged",
     "welcome plan for parallax: before,", "after, hh:parallax already welcomed (paid 2026-09-14 → callisto)",
     `${registryLine(D, "janus", SLUG)} · sig: <the office pen>`, `accept: ${await digestOf()}`])
     assert.ok(text.includes(s), `the dry run says: ${s}`);
 
-  // THE APPLY: settle-join's own act, the pin, the membership, the printouts and the line in one commit
+  // THE APPLY: act 1, the line alone, then act 2, settle-join's own act: the pin, the membership and the printouts
   const out = await withPins(t, async () => admitHandJoin(await go(t)));
   assert.equal(out.applied, true);
   assert.match(out.commit, /^[0-9a-f]{40}$/);
-  assert.equal(git(t.dir, "rev-list", "--count", `${h0}..HEAD`), "1");
-  assert.deepEqual(git(t.dir, "diff", "--name-only", h0, "HEAD").split("\n").sort(), [LEDGER_REL, PINS_PATH, REGISTRY_PATH].sort());
+  assert.match(out.line_commit, /^[0-9a-f]{40}$/);
+  assert.equal(git(t.dir, "rev-list", "--count", `${h0}..HEAD`), "2", "two acts, two commits");
+  assert.deepEqual(git(t.dir, "diff", "--name-only", h0, out.line_commit).split("\n"), [LEDGER_REL], "act 1 carries the line and nothing else");
+  assert.deepEqual(git(t.dir, "diff", "--name-only", out.line_commit, "HEAD").split("\n").sort(), [PINS_PATH, REGISTRY_PATH].sort(), "act 2 the printouts");
+  assert.equal(git(t.dir, "rev-parse", `${out.commit}^`), out.line_commit, "in that order");
   assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)], "the one line, dated today");
   assert.ok(fileAt(t.dir, LEDGER_REL).startsWith(ledger0), "appended; nothing above it moved");
   const rows = await storeRows();
@@ -292,6 +324,7 @@ test("A1 · POS-1829, THE INSTANCE: a handle that earned on an earlier day befor
   assert.equal(balances(t.dir), bal0, "every balance as it was");
   const msg = git(t.dir, "log", "-1", "--format=%B");
   assert.ok(msg.includes("janus settled · bound to parallax") && msg.includes(curl(9700)) && msg.includes(curl(9701)) && msg.includes("POS-1829"), msg);
+  assert.match(git(t.dir, "log", "-1", "--format=%B", out.line_commit), /^stamp-ledger: janus = hh:parallax, dated 2026-11-27, landed before janus's pin/);
 
   // A REPEAT writes nothing
   const h1 = head(t.dir), rows1 = await storeRows();
@@ -411,41 +444,152 @@ test("A4 · POS-1829 FALSIFIER: a red stamp-verify refuses LEDGER_CHANGED; a ver
 
 // ── A5 resumable ────────────────────────────────────────────────────────────
 
-test("A5 · POS-1829 RESUMABLE: a push that cannot land leaves the store holding the pin and the clone as it was; the same command lands the printouts and the line once; a resume a day late refuses, its pin read from genesis", { skip: SKIP }, async () => {
+/** The store's key base over `dir`'s ledger as its stamp_lines (storeKeyCheck with STAMP_LINES=store and the store's read stubbed by the clone's lines). */
+const storeKeysOver = (t, pinned) => {
+  const rows = ENGINE.parseStampLedger(fileAt(t.dir, LEDGER_REL)).map((e) => ({ canonical: e.canonical }));
+  return withPins(t, () => storeKeyCheck(t.dir, { handle: "janus", pin: { login: "janus-syn", id: 7002, pinned }, login: "janus-syn",
+    env: { ...process.env, STAMP_LINES: "store" }, read: async (fn) => fn({ query: async () => ({ rows }) }) }));
+};
+/** settleUnderLock, killed between the two acts: its plan passes, its act dies before writing a row. */
+const killedBetween = (a) => (a.planOnly ? settleUnderLock(a) : Promise.reject(new Error("fixture: the process died between the two acts")));
+
+test("A5 · POS-1829 WHAT A FAILURE LEAVES: act 1's refused push keeps nothing; a death between the two acts leaves the line alone, every earlier day's key unchanged (the town's fold and the store's keyBaseOf); a second run the same day finishes it with one line; act 2's refused push leaves an inert pin and the next run prints", { skip: SKIP }, async () => {
+  // ACT 1's PUSH REFUSED: nothing kept
   const t = await town({ origin: true });
-  const h0 = head(t.dir);
+  const h0 = head(t.dir), before = await storeRows();
   const A = await go(t);
   pushes(t, true);
   await assert.rejects(withPins(t, () => penTransaction(t.dir, () => admitHandJoin(A)), { TOWN_PUSH: "1" }),
-    (e) => { assert.equal(e.code, 503, `${e.code} ${e.defect} ${e.detail}`); assert.match(e.detail, /run the same command again/); return true; });
-  const rows = await storeRows();
-  assert.deepEqual(rows.pins.find((p) => p.handle === "janus"), { handle: "janus", login: "janus-syn", gh_id: "7002", pinned: D }, "the store holds the pin");
-  assert.ok(rows.households.find((r) => r.slug === SLUG).residents.includes("janus"), "and the membership");
-  assert.equal(head(t.dir), h0, "the clone did not move");
-  assert.ok(clean(t.dir), "and holds no half-written line");
-
-  // A DAY LATE: the line would be dated after the pin, so the pin would key his earlier mint from genesis: refused
-  const late = await withPins(t, () => admitHandJoin({ ...args(t, { date: "2026-11-28" }), ...NOWRITE }));
-  assert.equal(late.plan.mode, "resume");
-  assert.notEqual(late.plan.checks.keys.days[0].after, "login:janus-syn", `the pin dated ${D} is not inert under a line dated 2026-11-28: ${JSON.stringify(late.plan.checks.keys)}`);
-  assert.equal(late.plan.checks.ok, false);
-  await assert.rejects(withPins(t, async () => admitHandJoin({ ...(await go(t, { date: "2026-11-28" })), ...NOWRITE })),
-    (e) => e.defect === ADMIT_REFUSALS.LEDGER_CHANGED.defect && /line\(s\) on 2026-11-26 would move from login:janus-syn to /.test(e.detail));
-  assert.equal(head(t.dir), h0);
-
-  // THE SAME DAY: the same command lands what the clone lacks, once
+    (e) => { assert.equal(e.defect, ADMIT_REFUSALS.LINE_NOT_LANDED.defect, `${e.code} ${e.defect} ${e.detail}`); assert.match(e.defect, /nothing was kept \(no line, no pin\); run it again/); return true; });
+  await untouched(t, before, h0, "act 1's refused push");
   pushes(t, false);
-  const again = await withPins(t, () => penTransaction(t.dir, () => admitHandJoin({ ...A, settle: NEVER("settle-join (the store already holds the pin)") })), { TOWN_PUSH: "1" });
-  assert.equal(again.plan.mode, "resume");
-  assert.match(again.commit, /^[0-9a-f]{40}$/);
-  assert.deepEqual(git(t.dir, "diff", "--name-only", h0, "HEAD").split("\n").sort(), [LEDGER_REL, PINS_PATH, REGISTRY_PATH].sort());
+
+  // control, the store's key base over the ledger as it stands: a pin written now would key his mint from genesis there
+  const unsealed = await storeKeysOver(t, D);
+  assert.deepEqual([unsealed.before, unsealed.after, unsealed.ok], ["login:janus-syn", "gh:7002", false], `keyBaseOf itself: ${JSON.stringify(unsealed)}`);
+
+  // A DEATH BETWEEN THE TWO ACTS: the line landed, then nothing
+  await assert.rejects(withPins(t, () => penTransaction(t.dir, () => admitHandJoin({ ...A, settle: killedBetween })), { TOWN_PUSH: "1" }), /died between the two acts/);
+  assert.equal(git(t.dir, "rev-list", "--count", `${h0}..HEAD`), "1", "act 1 landed");
+  assert.deepEqual(git(t.dir, "diff", "--name-only", h0, "HEAD").split("\n"), [LEDGER_REL], "the line and nothing else");
+  assert.equal(git(t.dir, "rev-parse", "origin/main"), head(t.dir), "pushed and confirmed on the town");
   assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)]);
-  assert.equal(git(t.dir, "rev-parse", "origin/main"), head(t.dir), "landed on the town");
+  const rows1 = await storeRows();
+  assert.equal(rows1.pins.find((p) => p.handle === "janus"), undefined, "THE HARMLESS HALF: no pin");
+  assert.deepEqual(rows1.households.find((r) => r.slug === SLUG).residents, ["callisto"], "and no membership");
+  assert.equal(keyOn(t.dir, "janus", D0), "login:janus-syn", "every earlier day keeps its key (the town's fold)");
+  assert.equal(keyOn(t.dir, "janus", D), "hh:parallax", "and from the line's date he is the house's");
+  assert.deepEqual(VERIFY.verifyStampLedger(t.dir).problems ?? [], [], "the line alone verifies green");
+  const sealedNow = await storeKeysOver(t, D);
+  assert.deepEqual([sealedNow.before, sealedNow.after, sealedNow.sealed, sealedNow.ok], ["login:janus-syn", "login:janus-syn", D, true], "the store's keyBaseOf: a pin dated the line's day is inert");
+
+  // the store not yet recording the line refuses the pin (STORE_UNSEALED), writing nothing
+  const h1 = head(t.dir);
+  await assert.rejects(withPins(t, async () => admitHandJoin({ ...(await go(t)), storeCheck: async () => ({ asked: true, ok: false, before: "login:janus-syn", after: "gh:7002", sealed: null }) })),
+    (e) => e.defect === ADMIT_REFUSALS.STORE_UNSEALED.defect);
+  await untouched(t, rows1, h1, "an unsealed store");
+
+  // A SECOND RUN, THE SAME DAY: no second line; the pin, dated today, and the membership; the printouts
+  const fin = await withPins(t, async () => penTransaction(t.dir, async () => admitHandJoin(await go(t))), { TOWN_PUSH: "1" });
+  assert.equal(fin.plan.mode, "admit", "it finds the line and finishes");
+  assert.deepEqual(fin.plan.ledger.lines, [], "no second line is planned");
+  assert.equal(fin.plan.checks.ok, true, JSON.stringify(fin.plan.checks));
+  assert.deepEqual(fin.plan.checks.keys.days, [{ day: D0, before: "login:janus-syn", after: "login:janus-syn" }]);
+  assert.deepEqual(git(t.dir, "diff", "--name-only", h1, "HEAD").split("\n").sort(), [PINS_PATH, REGISTRY_PATH].sort());
+  assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)], "exactly one line");
+  assert.deepEqual((await storeRows()).pins.find((p) => p.handle === "janus"), { handle: "janus", login: "janus-syn", gh_id: "7002", pinned: D });
   assert.equal(keyOn(t.dir, "janus", D0), "login:janus-syn");
   assert.deepEqual(VERIFY.verifyStampLedger(t.dir).problems ?? [], []);
-  const third = await withPins(t, () => admitHandJoin({ ...A, ...NOWRITE, settle: NEVER("settle-join") }));
+  const third = await withPins(t, async () => admitHandJoin({ ...(await go(t)), ...NOWRITE, settle: NEVER("settle-join") }));
   assert.equal(third.done, true, "published whole: nothing left to do");
-  assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)], "never twice");
+
+  // ACT 2's PUSH REFUSED: the line landed; the store holds a pin dated on the line's day, inert; the next run prints
+  const u = await town({ origin: true });
+  const g0 = head(u.dir);
+  const refuseAct2 = (a) => { if (!a.planOnly) pushes(u, true); return settleUnderLock(a); };
+  await assert.rejects(withPins(u, async () => penTransaction(u.dir, async () => admitHandJoin({ ...(await go(u)), settle: refuseAct2 })), { TOWN_PUSH: "1" }),
+    (e) => { assert.equal(e.defect, ADMIT_REFUSALS.PIN_NOT_LANDED.defect, `${e.defect} ${e.detail}`); assert.match(e.detail, /the line landed as [0-9a-f]{40}/); return true; });
+  assert.deepEqual(git(u.dir, "diff", "--name-only", g0, "HEAD").split("\n"), [LEDGER_REL], "the line stands");
+  assert.equal((await storeRows()).pins.find((p) => p.handle === "janus")?.pinned, D, "the pin, on the line's day");
+  assert.equal((await storeKeysOver(u, D)).ok, true, "inert in the store's key base");
+  pushes(u, false);
+  const printedNow = await withPins(u, async () => penTransaction(u.dir, async () => admitHandJoin({ ...(await go(u)), settle: NEVER("settle-join (the store holds the pin)") })), { TOWN_PUSH: "1" });
+  assert.equal(printedNow.plan.mode, "resume");
+  assert.deepEqual(appendedOn(u.dir, D), [registryLine(D, "janus", SLUG)], "one line");
+  assert.equal(JSON.parse(fileAt(u.dir, PINS_PATH)).janus?.pinned, D, "the printout carries the pin");
+  assert.equal(keyOn(u.dir, "janus", D0), "login:janus-syn");
+});
+
+test("A5b · POS-1829: after a death between the two acts, a second run THE NEXT DAY finishes it: no second line, the pin dated that day (after the line), every earlier day's key unchanged", { skip: SKIP }, async () => {
+  const t = await town();
+  const h0 = head(t.dir);
+  await assert.rejects(withPins(t, async () => admitHandJoin({ ...(await go(t)), settle: killedBetween })), /died between the two acts/);
+  assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)]);
+  const D1 = "2026-11-28";
+  const fin = await withPins(t, async () => admitHandJoin(await go(t, { date: D1 })));
+  assert.equal(fin.plan.mode, "admit");
+  assert.deepEqual(fin.plan.ledger.lines, [], "no second line");
+  assert.deepEqual(fin.plan.pin, { handle: "janus", login: "janus-syn", id: 7002, pinned: D1 });
+  assert.equal(git(t.dir, "rev-list", "--count", `${h0}..HEAD`), "2");
+  assert.deepEqual(appendedOn(t.dir, D), [registryLine(D, "janus", SLUG)], "the line stays dated its own day");
+  assert.deepEqual(appendedOn(t.dir, D1), [], "and none is dated the finishing day");
+  assert.deepEqual((await storeRows()).pins.find((p) => p.handle === "janus"), { handle: "janus", login: "janus-syn", gh_id: "7002", pinned: D1 });
+  for (const [day, key] of [[D0, "login:janus-syn"], [D, "hh:parallax"], [D1, "hh:parallax"]])
+    assert.equal(keyOn(t.dir, "janus", day), key, `the town's fold on ${day}`);
+  assert.deepEqual(VERIFY.verifyStampLedger(t.dir).problems ?? [], []);
+  const store = await storeKeysOver(t, D1);
+  assert.deepEqual([store.before, store.after, store.ok], ["login:janus-syn", "login:janus-syn", true], "the store's keyBaseOf: the pin dated after the line is inert");
+});
+
+// ── A7 the key check's own clauses ──────────────────────────────────────────
+
+test("A7 · POS-1829: the key check reads EVERY earlier day (a pin read from genesis moves both), and passes only when the handle stands on hh:<slug> from the line's date", { skip: SKIP }, async () => {
+  const D00 = "2026-11-24";
+  const t = await town({ mail: [GENESIS, letter(D00), letter(D0)] });
+  assert.deepEqual(handleDays(fileAt(t.dir, LEDGER_REL), "janus"), [D00, D0], "control: he earned on two earlier days");
+  const pinsNow = JSON.parse(fileAt(t.dir, PINS_PATH));
+  // a pin dated today with no line: live from genesis, so EVERY earlier day moves
+  const live = JSON.stringify({ ...pinsNow, janus: { login: "janus-syn", id: 7002, pinned: D } });
+  const K = await withPins(t, () => keysOnDays(t.dir, { signed: [], pins: live, handle: "janus", slug: SLUG, date: D }));
+  assert.deepEqual(K.days, [{ day: D00, before: "login:janus-syn", after: "gh:7002" }, { day: D0, before: "login:janus-syn", after: "gh:7002" }],
+    `LAW: "lines before the registry line's date stay keyed as they are", every one of them: ${JSON.stringify(K)}`);
+  assert.equal(K.ok, false);
+  // no line and no pin: nothing earlier moves, but the handle does not stand on the house's key: not a pass
+  const blind = await withPins(t, () => keysOnDays(t.dir, { signed: [], pins: JSON.stringify(pinsNow), handle: "janus", slug: SLUG, date: D }));
+  assert.ok(blind.days.every((d) => d.before === d.after), JSON.stringify(blind));
+  assert.deepEqual(blind.from, { day: D, before: "login:janus-syn", after: "login:janus-syn" });
+  assert.equal(blind.ok, false, "a check that never sees him reach hh:parallax is not a pass");
+});
+
+// ── A8 COLLATERAL ───────────────────────────────────────────────────────────
+
+test("A8 · POS-1829: printouts that would change another house (the town's files behind the store elsewhere) refuse COLLATERAL, writing nothing", { skip: SKIP }, async () => {
+  const t = await town();
+  const files = JSON.parse(fileAt(t.dir, REGISTRY_PATH));
+  files.households["next-door"] = { ...files.households["next-door"], name: "Next Door (an old printout)" };
+  writeFileSync(join(t.dir, REGISTRY_PATH), JSON.stringify(files, null, 2) + "\n");
+  git(t.dir, "commit", "-qam", "a printout behind the store");
+  const before = await storeRows(), h0 = head(t.dir);
+  for (const run of [{ ...args(t), ...NOWRITE }, { ...(await go(t)), ...NOWRITE }])
+    await assert.rejects(withPins(t, () => admitHandJoin(run)),
+      (e) => { assert.equal(e.defect, ADMIT_REFUSALS.COLLATERAL.defect, e.defect); assert.equal(e.detail, "next-door"); return true; });
+  await untouched(t, before, h0, "COLLATERAL");
+});
+
+// ── A9 the harmful half, found ──────────────────────────────────────────────
+
+test("A9 · POS-1829: a pin in the store with no registry line on or before its date (written some other way) makes the tool refuse to start, naming the repair; nothing is written", { skip: SKIP }, async () => {
+  const t = await town();
+  await joinHousehold({ slug: SLUG, handle: "janus", coSign: { ghId: JAN.id, ghLogin: JAN.login }, pinnedOn: D, drain: NO_DRAIN });
+  const before = await storeRows(), h0 = head(t.dir);
+  for (const run of [{ ...args(t), ...NOWRITE }, { ...(await go(t)), ...NOWRITE }])
+    await assert.rejects(withPins(t, () => admitHandJoin(run)), (e) => {
+      assert.equal(e.defect, ADMIT_REFUSALS.PIN_WITHOUT_LINE.defect, e.defect);
+      assert.match(e.detail, /janus is pinned 2026-11-27 to janus-syn \(7002\); the ledger's registry lines for it: none\./);
+      assert.match(e.detail, /a person lands a signed `registry: janus = hh:parallax` line dated 2026-11-27/);
+      return true;
+    });
+  await untouched(t, before, h0, "a pin without its line");
 });
 
 // ── A6 the command ──────────────────────────────────────────────────────────

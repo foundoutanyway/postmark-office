@@ -30,20 +30,32 @@
 // binds --handle to another account or another house holds it.
 //
 // THE ACT IS ADMISSION'S OWN (src/settle-join.mjs § settleUnderLock, the road the keep tick takes), with one difference
-// allowed, behind its default-off `admitMinted`: in place of the MINTED refusal, the handle lands with its dated
-// `registry: <handle> = hh:<slug>` line, which admission plans anyway (src/house-key.mjs § planHouseKey: the split, the
-// ledger's tail, the pen, the dating rule), in the same one commit as the pin and the membership. Why that is safe, by
-// the town's own rule (stamp-mint.mjs § householdKeys): a pin dated on or after the handle's earliest sealed registry
-// line is INERT, so every line before that date keeps the key it was minted under (the card's `login:`). The pin is
-// dated the day the line is. So the line is dated today (US Eastern, the ledger's day) and never before the ledger's
-// tail (AHEAD), and if the handle has any ledger line or delivery dated today or later, it refuses as TODAY: ask again
-// after midnight US Eastern, exactly as admission does (settle-join.mjs § lineAdmitsRefusal). Every refusal
-// settleUnderLock makes before its first write, the dry run makes too (`planOnly`).
+// allowed, behind its default-off `admitMinted`: in place of the MINTED refusal, the handle is admitted in TWO ACTS,
+// LINE FIRST (settle-join.mjs § A MINTED HANDLE; Jetto, on the review: "order the writes so the half that can be left
+// alone is the harmless one"):
+//   1. the `registry: <handle> = hh:<slug>` line admission plans anyway (src/house-key.mjs § planHouseKey: the split, the
+//      ledger's tail, the pen, the dating rule) lands alone, in its own commit, pushed and confirmed. A line with no pin
+//      re-keys nothing earlier; it keys the handle to the house from its date on.
+//   2. only then settle-join's own act: the pin and the membership, the pin dated the day the act runs (never before the
+//      line), and the printouts. settleUnderLock refuses this act while the line is not on the ledger.
+// Why that is safe, by the town's own rule (stamp-mint.mjs § householdKeys; mint-inputs.mjs § keyBaseOf for the store's
+// key base): a pin dated on or after the handle's earliest sealed registry line is INERT, so every line before that
+// date keeps the key it was minted under (the card's `login:`). The line is dated today (US Eastern, the ledger's day),
+// never before the ledger's tail (AHEAD). TODAY: when the ledger carries a `· MINT → <handle> ·` line (it knows the
+// handle unbound, settle-join.mjs § ledgerKnowsUnbound), the line is planned only if the handle has no ledger line or
+// delivery dated today or later, else it refuses as TODAY, ask again after midnight US Eastern (§ lineAdmitsRefusal).
+// A handle the ledger has never minted to is ordinary hand admission, in one act, under admission's own dating rule
+// (it refuses only when the town's verifier would read a new problem). Every refusal settleUnderLock makes before its
+// first write, the dry run makes too (`planOnly`).
 //
-// WHAT THE DRY RUN SHOWS, and --apply asks again before any write (§ keysOnDays, and the bind's ledgerChecks):
+// WHAT THE DRY RUN SHOWS, for BOTH states the record can be left in (the line alone, and finished), and --apply asks
+// again before any write (§ keysOnDays, and the bind's ledgerChecks):
 //   · the existing lines keeping their key: the handle's key on every day it has a ledger line before the line's date,
 //     by the town's own fold (householdOn), over the record as its lines were minted (the pins without the handle's)
-//     and over the ledger and pins as they will stand (the line appended, the pin printed): equal, or it refuses;
+//     and over the ledger and pins as they will stand (the line appended, the pin printed or not yet): equal, or it
+//     refuses; and the handle on hh:<slug> from the line's date;
+//   · with STAMP_LINES=store, before the pin is written, the store's own key base (mint-inputs.mjs § keyBaseOf over
+//     its stamp_lines) for the handle with and without the pin: equal, so the store has sealed the line (§ storeKeyCheck);
 //   · every balance and stake unchanged (the town's folds, before and after);
 //   · stamp-verify green with the line appended and the pin printed (the same overlay house-key.mjs § replayHolds and the
 //     bind use), each town run stopped at five minutes, and a run that decided nothing never a pass;
@@ -51,12 +63,18 @@
 //   · the pin, the residents, and the registry line.
 // --apply refuses on any of them that is red (LEDGER_CHANGED) or that could not be asked (LEDGER_UNREAD).
 //
-// RESUMABLE AND REPEATABLE. settleUnderLock writes the pin and the membership before its commit, so a push that cannot
-// land leaves the store holding them and the clone as it was. The same command then finds the pin (same account, same
-// house), writes nothing to the store, and lands what the town's files still lack (the printouts by the drain, and the
-// line, planned again from the clone's own ledger, so a line that landed is never written twice) in one commit, after
-// the same checks: a resume on a later day plans a line dated after the pin, the pin would read from genesis, and the
-// key check refuses it. Once the printouts carry the pin and the ledger keys the handle to the house, it does nothing.
+// WHAT A FAILURE LEAVES, AND THE NEXT RUN. Each state the record can stop in is harmless, and the same command
+// finishes it, on that day or any later one:
+//   · the line's push does not land: the pen restores the clone and the store records nothing: nothing was kept;
+//   · the run dies, or the pin's act refuses, after the line landed: a line with no pin, which binds the handle from its
+//     date only. The next run finds the line, plans no second one, and runs act 2 dated its own day (on or after the
+//     line), so the pin is inert for every earlier day;
+//   · act 2's push does not land: the store holds the pin and the membership, both dated on or after the line, so the
+//     pin is inert; the next run finds the pin (same account, same house), writes nothing to the store, and prints what
+//     the town's files lack.
+// The harmful half, a pin with no line on or before its date, no road of this tool writes. If the tool finds one (a
+// pin written some other way), it REFUSES TO START (PIN_WITHOUT_LINE), naming the repair. Once the printouts carry the
+// pin and the ledger keys the handle to the house, it does nothing.
 
 import { readFileSync, realpathSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -66,13 +84,14 @@ import { execFileSync } from "node:child_process";
 import { loadRegistryRows } from "../src/registry-store.mjs";
 import { registryFromRows, pinsFromRows, renderPublicRegistry } from "../src/registry-rows.mjs";
 import { collectingDrain } from "../src/ceremony.mjs";
-import { currentKeysOf, planHouseKey, appendHouseKey, houseKeyBounce, LEDGER_REL } from "../src/house-key.mjs";
+import { currentKeysOf, planHouseKey, appendHouseKey, houseKeyBounce, ledgerTail, LEDGER_REL } from "../src/house-key.mjs";
 import { NOT_LANDED, penTransaction } from "../src/write.mjs";
-import { LANDED_UNRECORDED, UNRECORDED_EXIT, stampedCommit, unrecordedOf } from "../src/stamp-lines.mjs";
+import { LANDED_UNRECORDED, UNRECORDED_EXIT, stampedCommit, stampLinesOn, unrecordedOf } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
-import { settleUnderLock, lineAdmitsRefusal } from "../src/settle-join.mjs";
+import { settleUnderLock, ledgerKnowsUnbound, sealedHouseLine } from "../src/settle-join.mjs";
 import { githubGet } from "../src/bug-credit.mjs";
-import { pinnedToolsDir } from "../src/town-tool.mjs";
+import { pinnedToolsDir, importTownTool } from "../src/town-tool.mjs";
+import { keyBaseOf, sealedDatesOf } from "../src/mint-inputs.mjs";
 import { endWithNewline } from "../src/text-linear.mjs";
 import { parseIssue, readProofs, ledgerChecks, describeChecks, checksRed, overlayImport, runTown, notRun, TOWN_STEP_MS } from "./bind-household-account.mjs";
 import { easternDate } from "./rekey-household.mjs";
@@ -84,6 +103,11 @@ export const ADMIT_REFUSALS = Object.freeze({
   NO_HOUSE: { code: 404, defect: "no household stands at --household" },
   NOT_ON_HOUSE: { code: 409, defect: "--household does not list --account-id: binding the account to the house comes first (tools/bind-household-account.mjs) — nothing was written" },
   ELSEWHERE: { code: 409, defect: "--handle is already pinned to another account, or lives in another household — a person reads it; nothing was written" },
+  PIN_WITHOUT_LINE: { code: 409, defect: "THE STORE HOLDS A PIN FOR --handle WITH NO REGISTRY LINE ON OR BEFORE ITS DATE: the town reads that pin from genesis and re-keys the handle's earlier lines — this tool will not start; a person repairs it as the detail says, then runs it again. Nothing was written" },
+  LINE_NOT_LANDED: { code: 503, defect: "the registry line's push did not land — nothing was kept (no line, no pin); run it again" },
+  STORE_UNSEALED: { code: 409, defect: "the store's key base does not read the handle's registry line yet, so a pin written now would key its earlier lines from genesis there — the line stands, harmless; no pin was written. Record the line in the store (stamp-lines --sync), then run it again" },
+  STORE_UNREAD: { code: 503, defect: "the store's key base could not be read, so the pin is not known to be inert there — the line stands, harmless; no pin was written; try again" },
+  PIN_NOT_LANDED: { code: 503, defect: "the pin's act did not land its commit — the line and the pin stand, the pin dated on or after its line, so inert for every earlier day; run the same command again to print the town's files" },
   NOT_MERGED: { code: 409, defect: "the join pull request has not merged: admission follows the Registrar's merge — nothing was written" },
   JOIN_UNREAD: { code: 503, defect: "the join pull request could not be read from GitHub just now — nothing was written; try again" },
   PROOF_MISSING: { code: 422, defect: "--apply needs the person's approval and the household's yes, --approval and --household-yes — nothing was written" },
@@ -222,17 +246,19 @@ export async function planAdmit({ handle, slug, account, issue, approval, yes, c
   const join = await readJoin({ issue, proofs, env, gh });
   const login = proofs.account.ok ? proofs.account.author.login : account.login;
 
-  let mode, residents, keyed, minted = null, rowsAfter = rows;
+  const minted = ledgerKnowsUnbound(clone, handle, account.id);
+  const sealed = sealedHouseLine(clone, handle);
+  let mode, residents, keyed, rowsAfter = rows;
   if (!pin) {
     // ADMISSION'S OWN JUDGMENT, up to its first write: the card on main, the house by the account, the key, the line
     const planned = await settle({ handle, ghId: Number(account.id), ghLogin: login, pr: issue.number, road: "hand",
       cardLogin: proofs.account.join?.github ?? account.login, clone, env, date, admitMinted: { note: receipt({ approval, yes, slug }) }, planOnly: true });
     if (!planned?.planned) throw refuse(ADMIT_REFUSALS.ELSEWHERE, `admission answered ${JSON.stringify(planned?.note ?? planned)}`);
     if (planned.slug !== slug || planned.founding) throw refuse(ADMIT_REFUSALS.ELSEWHERE, `admission would land ${handle} in ${planned.founding ? "a new house" : `hh:${planned.slug}`}, not hh:${slug}`);
-    mode = "admit";
+    // LINE FIRST when the line has still to land; ADMIT when it already has (a run that died after it) or the ledger never minted to the handle
+    mode = planned.lineFirst ? "line-first" : "admit";
     residents = planned.residents;
     keyed = planned.keyed;
-    minted = planned.minted;
     rowsAfter = {
       ...rows,
       households: rows.households.map((r) => (r.slug === slug ? { ...r, residents } : r)),
@@ -243,9 +269,15 @@ export async function planAdmit({ handle, slug, account, issue, approval, yes, c
     mode = "resume";
     residents = house.residents ?? [];
     if (!residents.includes(handle)) throw refuse(ADMIT_REFUSALS.ELSEWHERE, `${handle} is pinned to ${pin.login} (${pin.id}) and no house lists it`);
+    // THE HARMFUL HALF: a pin the ledger has no line for, on or before its date, is read from genesis. Never started over.
+    if (minted && !(sealed.key === `hh:${slug}` && sealed.earliest && pin.pinned && sealed.earliest <= pin.pinned)) {
+      const tail = ledgerTail(read(clone, LEDGER_REL) ?? "");
+      throw refuse(ADMIT_REFUSALS.PIN_WITHOUT_LINE, `${handle} is pinned ${pin.pinned ?? "(no date)"} to ${pin.login} (${pin.id}); the ledger's registry lines for it: ${sealed.earliest ? `earliest ${sealed.earliest}, now keying it ${sealed.key}` : "none"}. `
+        + `Repair: if the ledger's tail (${tail ?? "none"}) is on or before ${pin.pinned}, a person lands a signed \`registry: ${handle} = hh:${slug}\` line dated ${pin.pinned} `
+        + `(tools/stamp-land.mjs); otherwise a person re-dates the store's pin for ${handle} to today and lands that line dated today in the same sitting. Then run this command again`);
+    }
     keyed = planHouseKey(clone, [{ handle, slug, residents }], { date, registry: registryNow });
     if (keyed?.refusal) throw houseKeyBounce(keyed.refusal, keyed.detail);
-    if ((keyed?.lines ?? []).some((l) => l.handle === handle)) { const no = lineAdmitsRefusal(keyed, handle, date); if (no) throw no; }
   }
 
   // THE PRINTOUTS: what the drain will print may differ from the town's files only in this house and this handle's pin
@@ -263,24 +295,30 @@ export async function planAdmit({ handle, slug, account, issue, approval, yes, c
   const keysNow = keysOf(clone);
   const lines = (keyed?.lines ?? []).map((l) => ({ handle: l.handle, from: keysNow.get(l.handle) ?? null, key: l.key, line: l.line }));
   const signed = keyed?.signed ?? [];
+  const nothingLeft = mode === "resume" && published && !signed.length;
+  const handles = [...new Set([...lines.map((l) => l.handle), ...(minted ? [handle] : [])])];
+  /** The checks over one state the record can stand in: the ledger with `signed` appended, the record and the printed pins as given. */
+  const ask = async ({ registry, pinsText, keysPins }) => {
+    const C = await checkLedger(clone, { signed, handles, slug, residents, keys: keysNow, date, env, registry,
+      registryBefore: { households: registryNow.households ?? {}, pins: pinsNow }, pins: pinsText });
+    const keys = minted ? keysCheck(clone, { signed, pins: keysPins, handle, slug, date, env }) : null;
+    return keys ? { ...C, keys, ok: C.ok && keys.ok === true, unavailable: [...C.unavailable, ...(keys.unavailable ? [`keys: ${keys.unavailable}`] : [])] } : C;
+  };
   let checks = null;
-  if (signed.length) {
+  if (!nothingLeft && (signed.length || minted)) {
+    // FINISHED: the line on the ledger, the pin and the membership printed
     const registryAfter = registryFromRows(rowsAfter);
-    checks = await checkLedger(clone, {
-      signed, handles: lines.map((l) => l.handle), slug, residents, keys: keysNow, date, env,
-      registry: { households: registryAfter.households ?? {}, pins: pinsFromRows(rowsAfter) },
-      registryBefore: { households: registryNow.households ?? {}, pins: pinsNow },
-      pins: printed.pins,
-    });
-    const keys = lines.some((l) => l.handle === handle) ? keysCheck(clone, { signed, pins: printed.pins, handle, slug, date, env }) : null;
-    if (keys) {
-      checks = { ...checks, keys, ok: checks.ok && keys.ok === true, unavailable: [...checks.unavailable, ...(keys.unavailable ? [`keys: ${keys.unavailable}`] : [])] };
+    checks = await ask({ registry: { households: registryAfter.households ?? {}, pins: pinsFromRows(rowsAfter) }, pinsText: printed.pins, keysPins: printed.pins });
+    if (mode === "line-first") {
+      // THE LINE ALONE: what a death between the two acts leaves (the record as it stands, the clone's own pins)
+      const lineOnly = await ask({ registry: { households: registryNow.households ?? {}, pins: pinsNow }, pinsText: null, keysPins: read(clone, PINS_PATH) ?? "{}" });
+      checks = { ...checks, lineOnly, ok: checks.ok && lineOnly.ok, unavailable: [...checks.unavailable, ...lineOnly.unavailable.map((u) => `the line alone: ${u}`)] };
     }
   }
   return {
     mode, handle, slug, name: house.name ?? null, account: { login, id: Number(account.id) }, date, clone_head: cloneHead(clone),
-    proofs, join, minted,
-    pin: mode === "admit" ? { handle, login, id: Number(account.id), pinned: date } : null,
+    proofs, join, minted, sealed,
+    pin: mode === "resume" ? null : { handle, login, id: Number(account.id), pinned: date },
     residents: { before: house.residents ?? [], after: residents },
     registry: { before: filesHouses[slug] ?? null, after: printedHouses[slug] ?? null, pin_before: filesPins[handle] ?? null, pin_after: printedPins[handle] ?? null, published },
     ledger: { lines, signed, checked: keyed?.replay?.checked ?? null },
@@ -290,25 +328,49 @@ export async function planAdmit({ handle, slug, account, issue, approval, yes, c
 
 /** What in the checks is red, one sentence each: the bind's, and the lines' keys. */
 export function admitChecksRed(C, slug) {
-  const out = checksRed(C);
-  const K = C.keys;
-  if (K && !K.unavailable) {
-    for (const d of K.days.filter((d) => d.before !== d.after)) out.push(`the handle's line(s) on ${d.day} would move from ${d.before} to ${d.after}: its pin would be read from before its registry line`);
-    if (K.from && K.from.after !== `hh:${slug}`) out.push(`the handle would stand on ${K.from.after ?? "no key"} from ${K.from.day}, not hh:${slug}`);
-  }
-  return out;
+  const one = (S) => {
+    const out = checksRed(S);
+    const K = S.keys;
+    if (K && !K.unavailable) {
+      for (const d of K.days.filter((d) => d.before !== d.after)) out.push(`the handle's line(s) on ${d.day} would move from ${d.before} to ${d.after}: its pin would be read from before its registry line`);
+      if (K.from && K.from.after !== `hh:${slug}`) out.push(`the handle would stand on ${K.from.after ?? "no key"} from ${K.from.day}, not hh:${slug}`);
+    }
+    return out;
+  };
+  return [...one(C), ...(C.lineOnly ? one(C.lineOnly).map((r) => `the line alone: ${r}`) : [])];
+}
+
+/**
+ * THE STORE'S KEY BASE READS THE LINE (POS-1829), asked before the pin is written with STAMP_LINES=store: the handle's
+ * base key by mint-inputs.mjs § keyBaseOf itself, over the store's own stamp_lines (sealedDatesOf, the pinned engine),
+ * without the pin and with it. Equal means the pin is inert there for every earlier day. `{ asked: false }` with the
+ * switch off (the ledger in the clone is then the store's printout, read by keysOnDays); `unavailable` when it could not
+ * be read. `read` is officeRead, injected in test.
+ */
+export async function storeKeyCheck(clone, { handle, pin, login, env = process.env, read: readStore = null } = {}) {
+  if (!stampLinesOn(env)) return { asked: false };
+  try {
+    const engine = await importTownTool(clone, "stamp-mint.mjs");
+    const reader = readStore ?? (async (fn) => (await import("../src/world2-pen.mjs")).officeRead(fn, { env }));
+    const entries = await reader(async (q) => (await q.query("SELECT canonical FROM stamp_lines ORDER BY seq")).rows);
+    const sealedOn = sealedDatesOf(engine, entries);
+    const rooms = new Map([[handle, login]]);
+    const before = keyBaseOf({ pins: {}, rooms, sealed: sealedOn }).get(handle)?.key ?? null;
+    const after = keyBaseOf({ pins: { [handle]: pin }, rooms, sealed: sealedOn }).get(handle)?.key ?? null;
+    return { asked: true, before, after, sealed: sealedOn.get(handle) ?? null, ok: before === after };
+  } catch (e) { return { asked: true, unavailable: String(e?.message ?? e).split("\n")[0] }; }
 }
 
 // ── the act ─────────────────────────────────────────────────────────────────
 
 /**
- * Plan, and with `apply`, do it: admission's own act (settleUnderLock with `admitMinted`), or on a resume the drain's
- * printouts and the line in one commit. Without `apply` it returns the plan and calls no writer. Answers
- * `{ applied, plan, done?, commit?, unrecorded? }`.
+ * Plan, and with `apply`, do it: the line alone, then admission's own act (settleUnderLock with `admitMinted`), or on a
+ * resume the drain's printouts in one commit. Without `apply` it returns the plan and calls no writer. Answers
+ * `{ applied, plan, done?, commit?, line_commit?, line_only?, unrecorded? }`.
  */
 export async function admitHandJoin({ handle, slug, account, issue, approval = null, yes = null, accept = null, clone, env = process.env,
   date = easternDate(), apply = false, gh = githubGet, settle = settleUnderLock, checkLedger = ledgerChecks, keysCheck = keysOnDays,
-  keysOf = currentKeysOf, drainWith = collectingDrain, commit = stampedCommit } = {}) {
+  keysOf = currentKeysOf, drainWith = collectingDrain, commit = stampedCommit, storeCheck = storeKeyCheck } = {}) {
   const plan = await planAdmit({ handle, slug, account, issue, approval, yes, clone, env, date, gh, settle, checkLedger, keysCheck, keysOf });
   if (!apply) return { applied: false, plan };
 
@@ -328,14 +390,38 @@ export async function admitHandJoin({ handle, slug, account, issue, approval = n
   if (C && C.unavailable.length) throw refuse(ADMIT_REFUSALS.LEDGER_UNREAD, C.unavailable.join("; "));
   if (C && !C.ok) throw refuse(ADMIT_REFUSALS.LEDGER_CHANGED, admitChecksRed(C, slug).join("; "));
 
-  if (plan.mode === "admit") {
+  // ACT 1, THE LINE ALONE: committed, pushed and confirmed, or nothing kept
+  let lineCommit = null;
+  const landLine = async () => {
+    const ledger = appendHouseKey(clone, plan.ledger.signed);
+    const message = `stamp-ledger: ${plan.ledger.lines.map((l) => `${l.handle} = ${l.key}`).join(", ")}, dated ${date}, landed before ${handle}'s pin · ${receipt({ approval, yes, slug })} (via postmark-office, admit-hand-join)`;
+    try { lineCommit = await commit(clone, [ledger], message, { env }); }
+    catch (e) {
+      // Git landed and the store did not record: no pin is written until it has (§ storeKeyCheck on the next run)
+      if (e?.pen === LANDED_UNRECORDED) return { applied: true, plan, commit: e.commit, line_only: true, unrecorded: unrecordedOf(e) };
+      if (e?.pen !== NOT_LANDED) throw e;
+      throw refuse(ADMIT_REFUSALS.LINE_NOT_LANDED, e.hint ?? e.defect ?? null);
+    }
+    return null;
+  };
+  // ACT 2, THE PIN AND THE MEMBERSHIP: settle-join's own act, only once the line is on the ledger (it refuses before)
+  const landPin = async () => {
+    if (plan.minted) {
+      const store = await storeCheck(clone, { handle, pin: { login: plan.account.login, id: plan.account.id, pinned: date }, login: plan.proofs.account.join?.github ?? plan.account.login, env });
+      if (store.unavailable) throw refuse(ADMIT_REFUSALS.STORE_UNREAD, store.unavailable);
+      if (store.asked && !store.ok) throw refuse(ADMIT_REFUSALS.STORE_UNSEALED, `the store keys ${handle} ${store.before} without the pin and ${store.after} with it (its earliest sealed line: ${store.sealed ?? "none"})`);
+    }
     const done = await settle({ handle, ghId: plan.account.id, ghLogin: plan.account.login, pr: issue.number, road: "hand",
       cardLogin: plan.proofs.account.join?.github ?? plan.account.login, clone, env, date, admitMinted: { note: receipt({ approval, yes, slug }) } });
-    if (done?.error) throw Object.assign(new Error(done.error.defect), done.error, { detail: "the store may hold the pin and the membership; run the same command again to land the town's files" });
-    if (done?.unrecorded) return { applied: true, plan, commit: done.unrecorded.commit, unrecorded: done.unrecorded };
+    if (done?.error) throw refuse(ADMIT_REFUSALS.PIN_NOT_LANDED, `${done.error.defect}${lineCommit ? ` (the line landed as ${lineCommit})` : ""}`);
+    if (done?.unrecorded) return { applied: true, plan, line_commit: lineCommit, commit: done.unrecorded.commit, unrecorded: done.unrecorded };
     if (!done?.settled) throw refuse(ADMIT_REFUSALS.ELSEWHERE, `admission answered ${done?.note ?? JSON.stringify(done)}; run the dry run again`);
-    return { applied: true, plan, commit: done.commit };
+    return { applied: true, plan, line_commit: lineCommit, commit: done.commit };
+  };
+  if (plan.mode === "line-first") {
+    for (const step of [landLine, landPin]) { const out = await step(); if (out) return out; }
   }
+  if (plan.mode === "admit") return landPin();
 
   // RESUME: the store holds the pin; print the registry and land the line, once
   if (plan.registry.published && !plan.ledger.signed.length) return { applied: true, plan, done: true, commit: null };
@@ -374,7 +460,9 @@ export function describe(plan, { applied = false, done = false, commit = null } 
   out.push(`handle: ${plan.handle}  ·  household: ${plan.slug}${plan.name ? ` (${plan.name})` : ""}  ·  account: ${plan.account.login} (id ${plan.account.id})  ·  date: ${plan.date} (US Eastern)`);
   if (!applied) out.push(`town clone: ${plan.clone_head ?? "(no HEAD)"} — read as it stands, not pulled; --apply pulls first when TOWN_PUSH=1`);
   out.push(plan.mode === "resume" ? "mode: RESUME — the store already holds the pin and the membership; only the town's files are written"
-    : `mode: ADMIT — settle-join's own act${plan.minted ? ", with the handle's dated registry line in place of its MINTED refusal (the ledger already knows it unbound)" : " (the ledger does not know the handle unbound)"}`);
+    : plan.mode === "line-first" ? "mode: LINE FIRST — the ledger already knows the handle unbound: act 1 lands its registry line alone (committed, pushed, confirmed); only then act 2, settle-join's own act, writes the pin and the membership. A failure between leaves the line alone, which re-keys nothing earlier; this same command finishes it, on any later day"
+      : plan.minted ? `mode: FINISH — the handle's registry line is already on the ledger (earliest ${plan.sealed.earliest}, keying it ${plan.sealed.key}): no second line; settle-join's own act writes the pin, dated ${plan.date}, on or after the line, so inert for every earlier day`
+        : "mode: ADMIT — settle-join's own act, in one (the ledger has never minted to the handle: nothing earlier to re-key)");
   const P = plan.proofs;
   out.push(`proofs (read from GitHub at this run; ${P.ok ? "the approval, the join and the house's yes stand" : "--apply refuses until all three stand"}):`);
   for (const p of [P.request, P.account, P.keeper]) {
@@ -385,31 +473,40 @@ export function describe(plan, { applied = false, done = false, commit = null } 
   }
   out.push(`  merged: ${plan.join.merged ? `yes, at ${plan.join.at}` : `NO — ${plan.join.why}`}`);
   if (P.ok && plan.join.merged && !applied) out.push(`accept: ${P.digest} — if the approval and the yes, read against each other, are the person's ruling and the house's confirmation, apply with the same line, --apply in place of --dry-run, and --accept ${P.digest}`);
+  const L = plan.ledger;
+  if (L.lines.length) {
+    out.push(`${plan.mode === "line-first" ? "act 1, the line alone (one stamped commit, pushed and confirmed before act 2)" : "the line(s), in act 2's commit"}:`);
+    out.push(`  ${LEDGER_REL}: append ${L.lines.length} signed line(s), dated ${plan.date} (US Eastern, after the handle's last line, never before the ledger's tail):`);
+    for (const l of L.lines) out.push(`    ${l.line} · sig: <the office pen>   (${l.handle}, on ${l.from ?? "no key"}; src/house-key.mjs § planHouseKey, dating rule: ${L.checked ?? "n/a"})`);
+  } else out.push(`keys: no line to write (${plan.sealed.earliest ? `${plan.handle} stands on ${plan.sealed.key} from ${plan.sealed.earliest}` : "none is planned"})`);
   if (plan.pin) {
-    out.push("store (settle-join's act, as office_api):");
-    out.push(`  household_pins + ${plan.handle}: ${JSON.stringify({ login: plan.pin.login, id: plan.pin.id, pinned: plan.pin.pinned })} — dated the day of its registry line, so the town reads it from that day only (stamp-mint.mjs § householdKeys: a pin dated on or after the earliest sealed line is inert)`);
+    out.push(`${plan.mode === "line-first" ? "act 2, " : ""}the store (settle-join's act, as office_api):`);
+    out.push(`  household_pins + ${plan.handle}: ${JSON.stringify({ login: plan.pin.login, id: plan.pin.id, pinned: plan.pin.pinned })} — dated on or after its registry line, so inert for every earlier day (stamp-mint.mjs § householdKeys; mint-inputs.mjs § keyBaseOf, asked of the store before it is written when STAMP_LINES=store)`);
     out.push(`  households ${plan.slug}: residents ${JSON.stringify(plan.residents.before)} -> ${JSON.stringify(plan.residents.after)}; every other column unchanged`);
   } else out.push(`store: no change (the pin and the membership are already there: ${plan.handle} is a resident of ${plan.slug})`);
-  const L = plan.ledger;
-  if (!L.lines.length) out.push(`keys: ${plan.handle} already stands on hh:${plan.slug} in the ledger — no line`);
-  else {
-    out.push(`keys: ${L.lines.map((l) => `${l.handle} ${l.from ?? "(not in the fold)"} -> ${l.key}`).join(", ")} — admission's line(s) (src/house-key.mjs § planHouseKey, dating rule: ${L.checked ?? "n/a"})`);
-    const K = plan.checks?.keys;
-    if (K?.unavailable) out.push(`  the handle's earlier lines keep their key: UNAVAILABLE — ${K.unavailable}`);
-    else if (K) {
-      out.push(K.days.length ? `  the handle's earlier lines keep their key (the town's fold, the record they were minted under against the ledger and pins as they will stand): ${K.days.map((d) => `${d.day} ${d.before} -> ${d.after}${d.before === d.after ? "" : " MOVES"}`).join(", ")}`
-        : "  the handle has no earlier line on the ledger: nothing to keep");
-      out.push(`  from ${K.from.day}: ${K.from.before} -> ${K.from.after}`);
+  const keysLines = (K, label) => {
+    if (!K) return;
+    if (K.unavailable) { out.push(`  ${label}: the handle's earlier lines keep their key: UNAVAILABLE — ${K.unavailable}`); return; }
+    out.push(K.days.length ? `  ${label}: the handle's earlier lines keep their key (the town's fold, the record they were minted under against the ledger and pins as they would stand): ${K.days.map((d) => `${d.day} ${d.before} -> ${d.after}${d.before === d.after ? "" : " MOVES"}`).join(", ")}`
+      : `  ${label}: the handle has no earlier line on the ledger: nothing to keep`);
+    out.push(`  ${label}: from ${K.from.day}: ${K.from.before} -> ${K.from.after}`);
+  };
+  const C = plan.checks;
+  if (C) {
+    if (C.lineOnly) {
+      out.push("THE LINE ALONE (the state a failure between the two acts leaves):");
+      keysLines(C.lineOnly.keys, "line alone");
+      describeChecks(C.lineOnly, plan).forEach((l) => out.push(l));
+      out.push("FINISHED (the line, the pin and the membership):");
     }
-    describeChecks(plan.checks, plan).forEach((l) => out.push(l));
+    keysLines(C.keys, "finished");
+    describeChecks(C, plan).forEach((l) => out.push(l));
   }
-  out.push(L.lines.length ? "town files (one commit, stamp-lines.mjs: with STAMP_LINES=store the store records the line in the same act):" : "town files (one pen commit):");
-  out.push(plan.registry.published ? `  ${REGISTRY_PATH} and ${PINS_PATH}: already printed with ${plan.handle}`
-    : `  ${REGISTRY_PATH}: ${plan.slug} printed as ${JSON.stringify(plan.registry.after)}\n  ${PINS_PATH}: ${plan.handle} ${JSON.stringify(plan.registry.pin_before)} -> ${JSON.stringify(plan.registry.pin_after)}`);
-  if (L.lines.length) {
-    out.push(`  ${LEDGER_REL}: append ${L.lines.length} signed line(s), dated ${plan.date} (US Eastern, after the handle's last line, never before the ledger's tail):`);
-    for (const l of L.lines) out.push(`    ${l.line} · sig: <the office pen>   (${l.handle}, on ${l.from ?? "no key"})`);
-  } else out.push(`  ${LEDGER_REL}: unchanged`);
+  // the drain prints the registers; these lines only say what it will print
+  const registers = { households: REGISTRY_PATH, pins: PINS_PATH };
+  const printLines = plan.registry.published ? [`  ${registers.households} and ${registers.pins}: already printed with ${plan.handle}`]
+    : [`  ${registers.households}: ${plan.slug} printed as ${JSON.stringify(plan.registry.after)}`, `  ${registers.pins}: ${plan.handle} ${JSON.stringify(plan.registry.pin_before)} -> ${JSON.stringify(plan.registry.pin_after)}`];
+  out.push(`${plan.mode === "line-first" ? "act 2's " : ""}town files (the registry drain's print, in settle-join's commit):`, ...printLines);
   out.push("not changed: any other house, any other pin, any balance or stake, the house's welcome, any history row.");
   if (commit) out.push(`commit: ${commit}`);
   return out.join("\n");

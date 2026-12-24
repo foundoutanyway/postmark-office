@@ -589,8 +589,10 @@ export async function ledgerChecks(clone, { signed, handles, slug, residents, ke
     const ledgerAbs = resolve(clone, LEDGER_REL);
     const laid = join(scratch, "stamp-ledger.md");
     writeFileSync(laid, endWithNewline(readFileSync(ledgerAbs, "utf8")) + signed.join("\n") + "\n"); // appendHouseKey's own bytes
+    // the pins as they will stand are laid over the clone's for the child's reads only; the scratch copy is all that is written
     const more = {};
-    if (pins != null) { const f = join(scratch, "github-ids.json"); writeFileSync(f, pins); more[resolve(clone, PINS_PATH)] = f; }
+    const pinsAbs = resolve(clone, PINS_PATH);
+    if (pins != null) { const laidPins = join(scratch, "github-ids.json"); writeFileSync(laidPins, pins); more[pinsAbs] = laidPins; }
     const overlay = overlayImport(ledgerAbs, laid, more);
     const regFile = join(scratch, "registry.json");
     writeFileSync(regFile, JSON.stringify(registry));

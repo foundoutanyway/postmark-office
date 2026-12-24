@@ -174,7 +174,7 @@ test("D1 · each member is one string: handle · where · last act · what the p
   // eval round 2: parcels publish free (RULED 09-27), so no stake step; a literal place
   const parcel = firstSteps({ newbie: ["parcel", "window", "home"] });
   assert.deepEqual(parcel.map((s) => s.split(":")[0]), ["home", "window", "parcel"]);
-  assert.match(parcel[2], /world \{ do: "leave-mark", args: \{ kind: "parcel", slug: "my-home", at: <open ground from world \{ read_shape: "v2" \}>/);
+  assert.match(parcel[2], /world \{ do: "leave-mark", args: \{ kind: "parcel", slug: "my-home", at: <open ground from world \{ \}>, body: "…", stamps: 0 \} \}: free$/, "stamps: 0 is what puts it forward; without it the parcel stays a draft (postmark#5837)");
   assert.match(parcel[2], /free/);
   assert.doesNotMatch(parcel[2], /stake/);
   assert.equal(firstSteps({ a: [] }), null);

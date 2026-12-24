@@ -68,6 +68,7 @@ test("the line names the PARCEL as the condition and says a house mark alone doe
   assert.match(gap.text, /not yet sited/i, "roll-union's own pin: the words 'not yet sited' stay (the predicate IS 'no ground')");
   assert.match(gap.text, /PARCEL/, "the sentence names what the predicate reads");
   assert.match(gap.text, /kind: "parcel"/, "and the act that satisfies it — a parcel claim at leave-mark");
+  assert.match(gap.text, /body: "…", stamps: 0 \} \}/, "the call it hands over puts the parcel forward (postmark#5837)");
   assert.match(gap.text, /house mark alone does not site you/i, "and says the act mari had done is not the one this line wants");
   assert.doesNotMatch(gap.text, /leave your home mark/i, "the old sentence — the one already-done act it pointed at");
 });

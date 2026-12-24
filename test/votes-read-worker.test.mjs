@@ -16,9 +16,12 @@
 //   § 2  a /doorstep served by a worker carries the votes block for an open
 //        topic (a small clone of the engine with one staking ballot)
 //   § 3  the stake is still a write: a read worker refuses POST /votes/stake
+//   § 4  the town door's own votes read answers on a worker too, and so does the
+//        town's glance, which asks through it
 //
 // THE FLIP: put `!canWrite ||` back on the GET /votes gate and § 1 reds with
-// 409; put `canWrite &&` back on the doorstep garnish and § 2 reds.
+// 409; put `canWrite &&` back on the doorstep garnish and § 2 reds; put
+// `!canWrite ||` back on mcp.mjs § read_votes and § 4 reds with 422.
 //
 // SINCE POS-349 the ballot is a post and each stake its vote, so the worker
 // reads the office's record: the suite's store (a real Postgres), filled the
@@ -56,6 +59,7 @@ async function bootWorker(townClone) {
   const env = {
     ...process.env,
     WORLD_GRAPH_NONE: "1",
+    WORLD_APEX: "1", // the town door (§ 4)
     // the town index is the record's own store too, seeded from the fixture below (POS-268)
     WORLD_DYNAMIC_DB: join(tmp, "dynamic.db"),
     TOWN_CLONE: townClone,
@@ -171,4 +175,16 @@ test("§3 the stake is still a write: a read worker refuses POST /votes/stake", 
     assert.equal(res.status, 405, `a worker never takes a stake: ${JSON.stringify(body).slice(0, 200)}`);
     assert.equal(body.defect, "this office reads only");
   }
+});
+
+test("§4 the town door's votes read answers on a read worker, and the glance does not call votes unavailable", { skip }, async () => {
+  const res = await onTown("/town/apex?read=votes");
+  const body = await res.json();
+  assert.equal(res.status, 200, `the town door reads the ballot box on a worker: ${JSON.stringify(body).slice(0, 200)}`);
+  const rest = await (await onTown("/votes")).json();
+  assert.deepEqual(body.topics.map((t) => [t.topic, t.status]), rest.topics.map((t) => [t.topic, t.status]), "the same ballots GET /votes answers");
+
+  const glance = await (await onEngine("/town/apex?read_shape=v2")).json();
+  assert.ok(!(glance.unavailable ?? []).includes("votes"), `votes were read: unavailable=${JSON.stringify(glance.unavailable)}`);
+  assert.match(glance.votes?.rows?.[0] ?? "", /^w42-open · staking/, "and the open one is on the glance");
 });

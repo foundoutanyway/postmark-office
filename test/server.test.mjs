@@ -950,6 +950,11 @@ test("POST /berth: one keyless POST mints ephemeral standing; names are single-o
     // the PUBLIC path (the office-internal /world/walkers 404s at the domain).
     assert.doesNotMatch(b.watching, /do: "(walkers|orient|open_your_eyes)"/, "a phantom do: sends the reader to a door that is not there");
     assert.match(b.watching, /read: "walk"/);
+    // the telling rides the v1 read: the connector's default, v2, refuses telling: true by itself
+    assert.match(b.watching, /world \{ read_shape: "v1", telling: true \}/);
+    assert.doesNotMatch(b.watching, /world \{ telling: true \}/, "a call the connector refuses");
+    assert.match(b.watching, /world \{ read: "say" \} listens/);
+    assert.doesNotMatch(b.watching, /world_say/, "a tool the connector no longer lists");
     assert.ok(b.watching.includes("GET https://postmark.town/api/world/walkers"), b.watching);
 
     // single-occupancy, three ways

@@ -368,13 +368,13 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   assert.equal(wentKind(`stake:post/${EV}`, null, null, null), "idea");
   // the explanation the answer carries: outgoing only, the return's real confirmation, and no promise the window cannot keep
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
-  // POS-1683: the rows are what the store records, which runs behind until the store path is on, so no row is promised; the receipt is the authority
+  // POS-1683: the rows are what the store records, and the receipt is the authority. The store path is on since 22 December (POS-1309), so the
+  // note no longer says that the store runs behind or that a catch-up may crowd the window (postmark#5857)
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);
   assert.match(WENT_RETURNS_NOTE, /an event's hosting stake reads as kind: event when the store holds its line/);
-  assert.match(WENT_RETURNS_NOTE, /The store runs behind the town's ledger until its store path is switched on, so a stamp that left may not be here; meanwhile each act's own receipt is the authority for what it moved/);
-  // a catch-up records old lines now: the window can crowd with earlier movements until they age out, and no original time is promised
-  assert.match(WENT_RETURNS_NOTE, /When the store catches up, it records older movements then, so for a while this window can fill with stamps that left earlier, until those rows age out of it/);
-  assert.doesNotMatch(WENT_RETURNS_NOTE, /original (time|date)|when (it|they) (left|happened)|dated by when (it|the stamp) (left|moved)/i, "no original event time promised after a catch-up");
+  assert.match(WENT_RETURNS_NOTE, /Each act's own receipt is the authority for what it moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /runs? behind|store path|switched on|catch(es)? up|may not be here/i, "the store keeps up with the ledger, so the note doesn't say it lags");
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /original (time|date)|when (it|they) (left|happened)|dated by when (it|the stamp) (left|moved)/i, "no original event time is promised");
   assert.doesNotMatch(WENT_RETURNS_NOTE, /among them, kind: event|(will|always|does) (appear|show)|appears? as kind|nothing (moved|went)|complete history/i, "no event row promised, no completeness, no empty-means-nothing-moved");
   assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
   assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ do: "cancel-event" \} or town \{ do: "close" \}\)/);

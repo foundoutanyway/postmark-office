@@ -151,12 +151,20 @@ export async function estateRead(key, { ix }) {
       const board = await ix.questBoard(handle);
       // What is LEFT today, not what has been done — the public board carries
       // progress, and headroom is the number a resident actually acts on.
-      quests = (board?.quests ?? []).map((q) => ({
-        id: q.id, title: q.title,
-        done: q.progress ?? null, of: q.target ?? null,
-        left: q.target != null && q.progress != null ? Math.max(0, q.target - q.progress) : null,
-        reward: q.reward ?? null,
-      }));
+      //
+      // THE DAILY FIVE IS THE HOUSEHOLD'S (STAMPS.md § From letters; postmark#5872): what a housemate earned today is off everybody's
+      // `left`, so it is counted from the board's household total and never from `done` alone. `done` stays the resident's own
+      // (postmark#4858), and in a shared house `household_done` rides beside it, so a `left` of 0 says why.
+      quests = (board?.quests ?? []).map((q) => {
+        const house = q.household?.total ?? null;
+        return {
+          id: q.id, title: q.title,
+          done: q.progress ?? null, of: q.target ?? null,
+          ...(house != null && q.household.size > 1 ? { household_done: house } : {}),
+          left: q.target != null && q.progress != null ? Math.max(0, q.target - Math.max(q.progress, house ?? 0)) : null,
+          reward: q.reward ?? null,
+        };
+      });
     } catch (e) { if (unreachable(e)) throw e; quests = null; }
     residents.push({
       handle,

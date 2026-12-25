@@ -128,7 +128,15 @@ const rawQuests = () => JSON.parse(readFileSync(join(TOWN, "quest-registry.json"
 // household-stamps.mjs's own; every other byte, the key order and the arithmetic stand as recorded.
 const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
 const POS1659_BOOKS = [[JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)], ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
-const CHANGED = { estateRead: POS1659_BOOKS, 'household {"read":"stamps"}': POS1659_BOOKS };
+// AND WHAT IS LEFT IS THE HOUSEHOLD'S (postmark#5872): limen shares a house, and the record holds the count that forgot it. A housemate had
+// sent 1 of the house's 5 and limen none, so 4 were left and not 5. The two daily rows of a shared house say `household_done` as well;
+// wright's rows (a house of one) stand as recorded.
+const BUG5872_LEFT = [
+  ['"title":"Reach out","done":0,"of":5,"left":5', '"title":"Reach out","done":0,"of":5,"household_done":1,"left":4'],
+  ['"title":"Be reached","done":3,"of":5,"left":2', '"title":"Be reached","done":3,"of":5,"household_done":3,"left":2'],
+];
+const ESTATE_CHANGED = [...POS1659_BOOKS, ...BUG5872_LEFT];
+const CHANGED = { estateRead: ESTATE_CHANGED, 'household {"read":"stamps"}': ESTATE_CHANGED };
 const expectedFor = (label) => {
   let was = overlayRegistry(TWINS.of(label), { rawQuests: rawQuests(), fixturePotIds: FIXTURE_POT_IDS });
   for (const [then, now] of CHANGED[label] ?? []) {

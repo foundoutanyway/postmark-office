@@ -2343,10 +2343,20 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // ── the house's posts (POS-293) · src/household-posts.mjs ──────────────
     // Public, like the doorstep it is a segment of: any resident's handle
     // answers for their whole house. The doorstep's `posts` segment points here.
+    //
+    // SCOPE, like stances: bare is your own house. ASK, DON'T GUESS (above) is for a read whose answer turns on the name; this one's
+    // doesn't, so in a shared house there is nothing to ask (postmark#5874). The glance's posts block already reads it so.
     if (what === "posts") {
-      if (!handle) return whichResident("posts");
+      let of = handle;
+      if (!of && held.length) {
+        const { houseMembers } = await import("./house-bundle.mjs");
+        const mine = await houseMembers({ household: null, key, clone });
+        if (mine.refused) return bounce(...mine.refused);
+        of = mine.members.find((h) => held.includes(h)) ?? null;
+      }
+      if (!of) return whichResident("posts");
       const { householdPosts } = await import("./household-posts.mjs");
-      return householdPosts(handle, { clone, page: { limit: f.limit, offset: f.offset } }); // POS-732: each list pages, 20 a page
+      return householdPosts(of, { clone, page: { limit: f.limit, offset: f.offset } }); // POS-732: each list pages, 20 a page
     }
     // ── the house's settings (WLD-28): the caller's OWN house, read-only; the household's human changes them (the Hearth at PATCH /households/<slug>/settings, the likeness answer at its signed-in form) ──
     // The values only (likeness answer and what the town acts on, the Hearth chosen and the one it is drawn with): no human's identity and no consent audit.

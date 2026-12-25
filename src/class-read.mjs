@@ -37,7 +37,7 @@
 
 import { CLASS_ROSTER_GATE_SQL } from "./world-store.mjs";
 import { classRosterGate, classRosterGateValue, jx, registerTwin } from "./world-graph-db.mjs";
-import { openStore, residueOf, requiresOf } from "./world-apex.mjs";
+import { blurbOf, openStore, residueOf, requiresOf } from "./world-apex.mjs";
 import { entriesOfClass } from "./world-grants.mjs";
 import { CREATURE_CALLS, WHISPER_WORDS } from "./world-read-shape.mjs";
 
@@ -186,7 +186,7 @@ const conditionWords = (req) => {
   return parts.length ? parts.join(", ") : null;
 };
 
-const EFFECT_MAX = 150; // the class grammar's own cap, as the act cards quote it
+const EFFECT_MAX = 150; // the most of a creature action's declared effect a row carries
 
 /**
  * The afforded actions a class declares, each with who, where, its effect and
@@ -217,7 +217,7 @@ export function actionsOf(db, shape) {
       action: e.action,
       who: e.for,
       where: e.scope == null || String(e.scope).trim() === "" ? "unscoped" : String(e.scope),
-      effect: meaning ? meaning.text.slice(0, EFFECT_MAX) : String(e.blurb ?? "").slice(0, EFFECT_MAX),
+      effect: blurbOf(meaning ? meaning.text : e.blurb), // the act card's own quote (world-apex.mjs § blurbOf)
       ...(meaning ? { effect_from: meaning.from } : residueId ? { residue_unresolved: residueId } : {}),
       conditions: conditionWords(requires),
       ...(requires ? { requires } : {}),

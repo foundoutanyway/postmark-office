@@ -1319,12 +1319,23 @@ export function openStore() {
 
 const parseJson = (s, fallback) => { try { return JSON.parse(s ?? ""); } catch { return fallback; } };
 
-// One gate row → the action entries it mints. A row that declares no usable
-// entry mints none; a blurb longer than the class grammar's 150 is TRUNCATED
-// rather than dropped, because a class mark that overruns its own cap is a lint
-// finding, not a reason to hide a door that law has opened.
-const BLURB_MAX = 150; // the class grammar's own cap (LOGOS/classes.md)
+// The most of a class's words a card quotes. It is the card's own limit: class
+// text has had no cap since 2026-10-16 (LOGOS/classes.md § Property and predicate).
+const BLURB_MAX = 150;
 
+/** A class's words as a card quotes them: the first paragraph, whole. A first
+ *  paragraph longer than BLURB_MAX ends at a word, with "…", never inside one.
+ *  The class's whole text is `explain:`'s and the terms' `means.text`. */
+export function blurbOf(text) {
+  const first = String(text ?? "").trim().split(/\r?\n[ \t]*\r?\n/)[0].trimEnd();
+  if (first.length <= BLURB_MAX) return first;
+  const cut = first.slice(0, BLURB_MAX - 1);
+  const word = cut.search(/\s\S*$/);
+  return `${(word > 0 ? cut.slice(0, word) : cut).trimEnd()}…`;
+}
+
+// One gate row → the action entries it mints. A row that declares no usable
+// entry mints none.
 function entriesFrom(row, db = null) {
   // `actions`/`action` are the keys; `affordances`/`subverb` are the
   // pre-rename spellings (2026-08-15), still read so a store hydrated from
@@ -1344,7 +1355,7 @@ function entriesFrom(row, db = null) {
     const residue = residueId ? residueOf(db, residueId) : null;
     out.push({
       action,
-      blurb: residue ? residue.text.slice(0, BLURB_MAX) : String(a?.blurb ?? "").slice(0, BLURB_MAX),
+      blurb: blurbOf(residue ? residue.text : a?.blurb),
       ...(residue ? { blurb_from: residue.from } : {}),
       ...(residue?.dials && Object.keys(residue.dials).length ? { dials: residue.dials } : {}),
       ...(residueId && !residue ? { residue_unresolved: residueId } : {}),
@@ -1901,7 +1912,7 @@ export function gatherHeldActions(db, holding = []) {
   const entries = [];
   for (const row of rows)
     for (const e of heldEntries(row, { parse: (s) => parseJson(s, null) }))
-      entries.push({ ...e, via: "in hand", blurb: String(row.body ?? "").slice(0, BLURB_MAX) });
+      entries.push({ ...e, via: "in hand", blurb: blurbOf(row.body) });
   return { entries, rows };
 }
 

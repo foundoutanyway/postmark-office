@@ -744,6 +744,7 @@ async function fromStore(fn, then = null) {
 export async function callTool(name, args, ctx) {
   const { db, key, asOf, canWrite, clone, pen, odb, rdb, worldWriteBudget } = ctx;
   const notFound = (what, hint) => ({ error: "bounce", defect: what, hint });
+  const unsaid = (v) => v == null || String(v).trim() === "";
   // since/until are ISO dates (date-filter.mjs): an unreadable one is refused, not read as an empty roll or as no filter
   if (name === "list_residents" || name === "list_mail" || name === "list_commits" || name === "list_letters") {
     const bad = dateFilterDefect(args, name === "list_residents" ? ["since"] : undefined, "mcp");
@@ -776,6 +777,9 @@ export async function callTool(name, args, ctx) {
     // last_active: the newest act of their own, one store read per page (last-active.mjs, POS-481)
     case "list_residents": return fromStore(async (c) => withLastActiveOn(c, "page", await townIndexStore.residentPage(c, args ?? {})));
     case "read_resident": {
+      // postmark#5869: asked with no name, a read asks for one, as whose sheet? (depictions.mjs) and household's which letter? do. The apex
+      // does not enforce a read's required fields (validate-args.mjs § validateReadArgs), so without this it looked for a resident called "undefined".
+      if (unsaid(args?.handle)) return notFound("which resident?", 'town { read: "resident", args: { handle: "<handle>" } } — town { read: "residents" } lists them');
       const fresh = await freshFor(args.handle, { odb, clone, asOf });
       const got = await storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, args.handle, fresh)));
       if (got.refused) return got.refused;
@@ -871,6 +875,7 @@ export async function callTool(name, args, ctx) {
     // Opening clears it (POS-286): the flat read, `town { read: "letter" }` and
     // GET /town/apex all land here; a recipient's key clears their unread.
     case "read_letter": {
+      if (unsaid(args?.id)) return notFound("which letter?", 'town { read: "letter", args: { id: "<id>" } } — ids come from town { read: "letters" }, or household { read: "mail" } for your own');
       const r = await storeAnswer((c) => townIndexStore.letterAnswer(c, args.id));
       if (r.refused) return r.refused;
       const l = r.out;
@@ -914,6 +919,7 @@ export async function callTool(name, args, ctx) {
     }
     case "list_regions": return fromStore((c) => regionListFromStore(c, args ?? {}));
     case "read_home": {
+      if (unsaid(args?.handle)) return notFound("whose home?", 'town { read: "home", args: { handle: "<handle>" } } — town { read: "residents" } lists them');
       const fresh = await freshFor(args.handle, { odb, clone, asOf });
       const r = await storeAnswer((c) => homeFromStore(c, args.handle, fresh));
       if (r.refused) return r.refused;

@@ -285,19 +285,37 @@ export const PUBLISHED_SOURCE = Object.freeze({
   path: "tools/marks-fold.mjs",
   where: "§ the published mark — the `marks:` map of fold()'s return",
   // WLD-97 part 2: the fold publishes ground_m, after points (postmark-world
-  // #296's merge on main).
-  blob: "e611c0365746154b67e9a918f7ef43ee44cb7301",
-  at: "0976f7c16bd57fb0b8a366be075a2aab4f519235",
+  // #296's merge on main). WLD-253: a door's into, lands_at and requires, after
+  // entry (POS-1525; read at World main ff1bdfba).
+  blob: "a0fa6bd002f7214d0ac50cd302c1b45f6f42beb5",
+  at: "ff1bdfba584e30cbceb649f9b4c91cc345455ec5",
 });
+
+/** A door's own fields (WLD-253), which the fold publishes on an instance only, never on a class or a property. */
+export const DOOR_FIELD_KEYS = Object.freeze(["into", "lands_at", "requires"]);
 
 /** The fold's published keys this store can answer, in the fold's own order. */
 export const PUBLISHED_KEYS = Object.freeze([
   "id", "kind", "by", "tier", "household", "declared_household", "date",
   "at", "extent", "parent", "slot", "value", "far",
   "body", "mechanic", "top_m", "feature", "points", "ground_m", "timetable", "entry",
+  ...DOOR_FIELD_KEYS,
   "class", "ask", "reward", "status", "threshold", "dials", "image", "loot",
   "signal",
 ]);
+
+/**
+ * A door's `requires` as a reader is shown it (POS-1525). Written `shown: false`
+ * (enter-exit.mjs § requiresOf, the maker's choice: "the refusal names nothing
+ * the door asks for and nowhere it looks"), it keeps only its `says` line, so a
+ * puzzle door's hint is not given away by a read. Any other value rides as written.
+ * src/world-read-shape.mjs § requiresAsShown holds the same rule for the v1 read.
+ */
+export function requiresAsShown(r) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return r;
+  if (r.shown !== false && r.shown !== "false") return r;
+  return { ...(typeof r.says === "string" ? { says: r.says } : {}), shown: false };
+}
 
 /** The fold's published keys this store does NOT hold, with the reason each is absent. */
 export const RECORD_FIELDS_NOT_ANSWERED = Object.freeze({
@@ -324,10 +342,13 @@ export const RECORD_FIELDS_NOT_ANSWERED = Object.freeze({
 export function publishedRecordOf(mark) {
   if (!mark) return null;
   const out = {};
+  // the fold carries a door's fields on an instance only (marks-fold.mjs § the published mark)
+  const instance = mark.kind !== "class" && mark.kind !== "property";
   for (const k of PUBLISHED_KEYS) {
+    if (!instance && DOOR_FIELD_KEYS.includes(k)) continue;
     const v = k === "declared_household" ? mark._cred : mark[k];
     if (v === undefined || v === null) continue;
-    out[k] = v;
+    out[k] = k === "requires" ? requiresAsShown(v) : v;
   }
   if (!("tier" in out)) out.tier = mark.tier ?? null;
   return out;

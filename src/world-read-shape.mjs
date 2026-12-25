@@ -13,7 +13,8 @@
 //
 //   - Bodies are always kept (Darko, 10-09: no read strips mark bodies).
 //   - A record keeps id, by, kind, class, tier, at, extent, body, weight (the
-//     total; never weight_parts) and the image link. A class record also keeps
+//     total; never weight_parts), the image link and a door's into, lands_at
+//     and requires (POS-1525; a `shown: false` requires keeps only its line). A class record also keeps
 //     its dials, which are the class's physics. No class rides a read by name
 //     (WLD-29): the walk's one-liner is priced from the class's own dial, which
 //     the apex hands in (`paceKmPerCrossing`).
@@ -149,7 +150,22 @@ export function oneLine(card, { pace = null } = {}) {
 
 // ── the records ─────────────────────────────────────────────────────────────
 
-const KEEP = ["id", "by", "kind", "class", "tier", "at", "extent", "body", "weight", "image"];
+// A door's own fields ride too (POS-1525): where it leads, where it sets you down
+// and what it asks to hold first. Without them a lean record of a working door
+// read as an unfinished one (the-town/pad-to-the-moon, town 5912).
+const KEEP = ["id", "by", "kind", "class", "tier", "at", "extent", "body", "weight", "image", "into", "lands_at", "requires"];
+
+/**
+ * A door's `requires` as a reader is shown it. Written `shown: false` (the
+ * maker's choice: the refusal names nothing the door asks for and nowhere it
+ * looks), it keeps only its `says` line. world2/tools/apex-reads.mjs §
+ * requiresAsShown holds the same rule for the store's published record.
+ */
+export function requiresAsShown(r) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return r;
+  if (r.shown !== false && r.shown !== "false") return r;
+  return { ...(typeof r.says === "string" ? { says: r.says } : {}), shown: false };
+}
 
 /** Visvalingam: drop the vertex whose triangle with its neighbours is smallest, until `max` remain. */
 export function simplifyRing(points, max = 8) {
@@ -170,7 +186,7 @@ export function simplifyRing(points, max = 8) {
 /** A record at v1: the kept fields, and a polygon said rather than drawn (an outline when the caller stands in it). */
 export function leanRecord(rec, { outline = false } = {}) {
   const out = {};
-  for (const k of KEEP) if (rec[k] !== undefined) out[k] = rec[k];
+  for (const k of KEEP) if (rec[k] !== undefined) out[k] = k === "requires" ? requiresAsShown(rec[k]) : rec[k];
   if (rec.kind === "class" && rec.dials) out.dials = rec.dials;
   if (Array.isArray(rec.points) && rec.points.length) {
     out.shape = "polygon";

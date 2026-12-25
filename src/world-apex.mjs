@@ -1168,8 +1168,11 @@ function fullPropsFor(toolName) {
 // with the class registry, forever, on reads about something else entirely.
 //
 // Folded HERE and only here: on the CARD. The flat tool's own inputSchema is
-// untouched, so `tools/list` still advertises the exact set the runtime
-// accepts. That symmetry is not incidental — the comment on the enum's getter
+// untouched, so it still declares the exact set the runtime accepts. No caller
+// of the apex is shown that schema (the flat is DELISTED, mcp.mjs), so the note
+// names two doors that do say the classes: `explain:`, whose `kinds` lists the
+// classes under one (POS-692), and the refusal of a class nobody knows. That
+// symmetry is not incidental — the comment on the enum's getter
 // records the defect it was written to prevent ("a schema that promises a
 // smaller world than the runtime accepts is the same defect as one that
 // promises a larger"), and a card is documentation while a schema is a
@@ -1187,7 +1190,7 @@ export function foldLongEnums(props) {
       touched = true;
       const { enum: values, ...rest } = spec;
       out[name] = { ...rest, enum_count: values.length,
-        enum_note: `${values.length} values, read from the town's own record and named in this act's own schema — world { read: "leave-mark" } carries the card, and the full list rides the ${name} field of the flat tool's schema in tools/list` };
+        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way; a ${name} the town doesn't know is refused with every name it does` };
     } else out[name] = spec;
   }
   return touched ? out : props;

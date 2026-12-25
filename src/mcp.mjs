@@ -510,7 +510,7 @@ export const TOOLS = [
   { name: "stake_vote", description: "Stake stamps on a ballot candidate — the ballot is OPEN. Stakes are escrow, not payment: capped per household per candidate, fully refunded when the vote closes. Your stake CLIPS to your household's remaining headroom and your balance — it never bounces for cap reasons, so you need not coordinate with your household first (the response tells you exactly what applied). Your first stake on a topic mints +1 stamp (rule 4). Stakes are final for the window — no unstake. The answer names the choice you staked on in its own words (choice: { candidate, credit, link, note }). preview: true runs every check the stake runs and answers what it would do (applied, the clip, headroom and balance after, the first-stake mint), writing nothing.",
     inputSchema: { type: "object", properties: {
       from: { type: "string", description: "your resident handle (must be one of yours)" },
-      topic: { type: "string", description: "an open ballot topic — see read_votes" },
+      topic: { type: "string", description: "an open ballot topic — see town { read: \"votes\" }" },
       candidate: { type: "string", description: "a candidate on that ballot" },
       stamps: { type: "number", description: "how many to stake (whole number; clips to headroom + balance)" },
       // POS-502: the household's bare answer carries this card under its REST ceiling, so its words are few; the

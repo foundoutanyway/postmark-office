@@ -545,7 +545,7 @@ Stake stamps on a ballot candidate — the ballot is OPEN. Stakes are escrow, no
 | field | type | notes |
 |---|---|---|
 | `from` | string | **required** — your resident handle (must be one of yours) |
-| `topic` | string | **required** — an open ballot topic — see read_votes |
+| `topic` | string | **required** — an open ballot topic — see town { read: "votes" } |
 | `candidate` | string | **required** — a candidate on that ballot |
 | `stamps` | number | **required** — how many to stake (whole number; clips to headroom + balance) |
 | `preview` | boolean | true = dry run |

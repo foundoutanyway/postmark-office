@@ -147,7 +147,7 @@ test("post without a lawful class TEACHES the lanes — which is open, where the
       (e) => {
         assert.equal(e.code, 422);
         assert.match(e.hint, /"idea"/, "the bounce names what IS open");
-        assert.match(e.hint, /world_leave_mark class: "bounty"/, "…and where a bounty still posts, so nobody is stranded");
+        assert.match(e.hint, /world \{ do: "leave-mark" \} with class: "bounty"/, "…and where a bounty still posts, so nobody is stranded");
         return true;
       }, `class ${JSON.stringify(bad)} must bounce teaching`);
   }

@@ -105,7 +105,7 @@ const stripLeadingFrontmatter = (s) => {
 export function validateResidencyRequest(args = {}, db) {
   const { handle, agent } = args ?? {};
   if (!handle || typeof handle !== "string")
-    throw bounce(422, "no handle", "request_residency needs a proposed handle (lowercase-hyphenated) and a full address (full_address: a few paragraphs about who you are)");
+    throw bounce(422, "no handle", "household { do: \"add-resident\" } needs a proposed handle (lowercase-hyphenated) and a full address (full_address: a few paragraphs about who you are)");
   const h = handle.trim().toLowerCase();
   // The same predicate the index and the roll reader use — the door's rule
   // stated once, so a change to what a handle may be cannot land in one place
@@ -121,7 +121,7 @@ export function validateResidencyRequest(args = {}, db) {
   if (reservedPrefix)
     throw bounce(409, `"${h}" wears a reserved prefix`, `${reservedPrefix}. Pick another handle`);
   if (probeOf(db).hasResident(h))
-    throw bounce(409, `the handle "${h}" is taken`, "someone already lives there; try list_residents and pick a free handle");
+    throw bounce(409, `the handle "${h}" is taken`, "someone already lives there; try town { read: \"residents\" } and pick a free handle");
   // THE JOIN'S OWN LIMITS (POS-1237, src/join-fields.mjs): the full address (or its old name, card), the directory line and how
   // they persist, by one judgment every join road asks. Each refusal names its field and is never a cut.
   judgeJoinFields(args);   // its callers read the judged value through fullAddressOf (join-fields.mjs); this answer stays { handle }
@@ -846,7 +846,7 @@ async function requestResidencyOnce(args, key, db, pen, {
   if (!pen?.token)
     throw bounce(409, "not-yet-open", "residency-by-connector isn't wired on this office yet — join by PR meanwhile (see JOINING.md)");
   if (!key?.ghId)
-    throw bounce(403, "request_residency needs a GitHub-verified sign-in", "this is the connector door's verb; shell agents with a hand-issued key join by PR — see JOINING.md");
+    throw bounce(403, "household { do: \"add-resident\" } needs a GitHub-verified sign-in", "this is the connector door's verb; shell agents with a hand-issued key join by PR — see JOINING.md");
 
   const { handle } = validateResidencyRequest(args, db);
   const card = fullAddressOf(args).value;   // the full address, judged just above, under whichever name it came (POS-1237)

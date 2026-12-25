@@ -290,7 +290,7 @@ test("a dotted spelling cannot found a near-twin of a standing house", () => {
 test("bounce 12: one household per credential — a householder cannot declare a second", () => {
   const db = fixtureTown();
   const e = bouncesOn(GOOD(), { db, registry: REGISTRY(), key: HOUSEHOLDER }, "credential", 409);
-  assert.match(e.hint, /request_residency/, "the bounce must route them to the verb that CAN add a resident");
+  assert.match(e.hint, /household \{ do: "add-resident" \}/, "the bounce must route them to the verb that CAN add a resident");
 });
 
 test("every published bounce names a field the schema or the credential actually has", () => {

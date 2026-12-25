@@ -405,7 +405,7 @@ export async function withdrawHeldMade({ thing, maker, key, deps }) {
     const { attachments } = await deps.readRows();
     const made = deps.made ? await deps.made() : null;
     if (!made?.has(thing))
-      throw bounce(404, `no mark "${thing}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made and hold; check world_my_marks");
+      throw bounce(404, `no mark "${thing}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made and hold; check world { read: \"leave-mark\" }");
     // its MAKER withdraws it (the make record's own `by`), never whoever holds it: the door's key check is not the only lock
     const madeBy = String(made.get(thing).by ?? String(thing).split("/")[0]);
     if (madeBy !== String(maker))

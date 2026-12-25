@@ -476,7 +476,7 @@ export async function returnedByWithdrawal(client, { mark, by }) {
 export const prepublication = (u, openWindow = u?.open) => Boolean(u) && !u.published && (u.status === "draft" || (u.status === "pending" && openWindow != null && Number(u.window) === Number(openWindow)));
 
 export const takeBackRefusal = (mark) => bounce(409, `"${mark}" is a set-down unit that has been published — it is taken back, not withdrawn`,
-  `a published unit comes back into your hands by taking it back: world_hold { thing: "${mark}" } (or consume it where it stands). Withdrawing it would leave the unit nowhere. Nothing was recorded.`);
+  `a published unit comes back into your hands by taking it back: world { do: "take", args: { thing: "${mark}" } } (or consume it where it stands). Withdrawing it would leave the unit nowhere. Nothing was recorded.`);
 
 /**
  * THE WITHDRAWAL'S GUARD for a dropped unit's mark: in the withdrawal's own

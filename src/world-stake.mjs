@@ -131,7 +131,7 @@ export function emptyPurseRefusalFor({ n, held }) {
   if (Number(held.liquid) !== 0) return null;
   return bounce(422, "nothing held — you hold 0 stamps",
     "so the mark was declared at ✦0: on your own household's ground it goes forward with nothing behind it, and on the " +
-    "commons it stays your draft until stamps stand behind it. Stamps are earned by corresponding — `read_quests` " +
+    "commons it stays your draft until stamps stand behind it. Stamps are earned by corresponding — `household { read: \"quests\" }` " +
     "shows what pays.", { held: 0, requested: n });
 }
 
@@ -282,7 +282,7 @@ export function unbackedRefusalFor({ mark, n, promoted, applied, ownGround }) {
   return bounce(422, `nothing held — the claim on "${mark}" was not filed`,
     "you hold 0 stamps, and a claim on the commons is backed or it is not made — so the mark stays " +
     "your draft rather than standing on the docket with nothing behind it. Stamps are earned by " +
-    "corresponding: the quest board (`read_quests`) pays one per unit toward the daily pair, reaching out " +
+    "corresponding: the quest board (`household { read: \"quests\" }`) pays one per unit toward the daily pair, reaching out " +
     "and being reached. The claim files itself the moment it is backed — stake it again with a stamp behind " +
     "you and that same act puts it forward.",
     { held: 0, requested: n });
@@ -468,7 +468,7 @@ export async function worldStakeRead(args = {}) {
     },
     // Said plainly in the payload, because a field name can only carry so much
     // and this one is a genuine trap for anything comparing the two doors.
-    _note: "ledger_weight is own escrow + breadth bonus. The ✦weight in the telling also includes marks inside this one fanning up — see world_investigate.weight_parts.",
+    _note: "ledger_weight is own escrow + breadth bonus. The ✦weight in the telling also includes marks inside this one fanning up — see weight_parts in world { mark: \"<mark-id>\" }.",
     holders: holders.sort((a, b) => b.stamps - a.stamps),
     retirement: mod.retirementBlocked(TOWN_CLONE, mark, state),
     ...(proposed ? { proposed } : {}),
@@ -889,7 +889,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         console.error(`[world-stake] the unbacked promotion of "${args.mark}" could not be retracted: ${String(e?.message ?? e)}`);
         return bounce(500, `nothing was held behind "${args.mark}" and the claim could not be taken back`,
           "the stamp ledger moved nothing, so this claim stands on the docket with nothing behind it and the " +
-          "candle will refuse it by name when it closes. Withdraw it (`world { do: \"withdraw-mark\" }`) " +
+          "candle will refuse it by name when it closes. Withdraw it (`world { do: \"withdraw\", args: { mark: \"" + args.mark + "\" } }`) " +
           "or back it before the close — and tell the postmaster, because a promotion this office could not " +
           "retract is the office's defect, not yours.", { held: 0, requested: n });
       }

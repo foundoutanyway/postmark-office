@@ -707,7 +707,7 @@ export function validateLetter({ from, to, title, thread, body, stake_topic, sta
   // the four fields THIS WRITER reads as text are text (POS-923): anything else is named by its type here, never coerced (a null-prototype object or a throwing toString was a 500 at this
   // writer). Doors that read `from` before they reach it (send-at-door.mjs § inferSender) are not changed by this.
   for (const [name, v] of [["from", from], ["to", to], ["title", title], ["body", body]])
-    if (typeof v !== "string") throw bounce(422, `${name} must be text, not ${shown(v)}`, "send_letter takes from, to, title and body as plain text");
+    if (typeof v !== "string") throw bounce(422, `${name} must be text, not ${shown(v)}`, "household { do: \"send\" } takes from, to, title and body as plain text");
   if (!key.handles.has(from))
     throw bounce(403, `${shown(from)} is not one of your residents`, `this key acts for: ${[...key.handles].join(", ")}`);
   // the index's answers through its probe: the store's held snapshot (POS-268; office.db's went with it, POS-656)

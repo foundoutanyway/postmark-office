@@ -420,7 +420,7 @@ test("D · PUBLISHED (and published-then-retired) refuses the withdrawal and nam
     const e = await withdraw(m.mark).then(() => null, (x) => x);
     assert.equal(e?.code, 409, `${marked}: ${e?.defect}`);
     assert.match(e.defect, /has been published — it is taken back, not withdrawn/);
-    assert.match(e.hint, new RegExp(`world_hold \\{ thing: "${m.mark}" \\}`));
+    assert.match(e.hint, new RegExp(`world \\{ do: "take", args: \\{ thing: "${m.mark}" \\} \\}`));
     assert.deepEqual(await census(), before, `${marked}: nothing written`);
     const tb = await callUnits("take-back", { thing: m.mark }, KEY(), CY, await deps({ markById: async () => m.record }));
     assert.equal(tb.did, "take-back", JSON.stringify(tb));

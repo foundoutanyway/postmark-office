@@ -605,7 +605,7 @@ const CLOSER_FIELDS = { household: { type: "string", description: "a house's slu
             offset: { type: "number", description: "walk past the first correspondents" } };
 
 export const HOUSEHOLD_READ_FIELDS = Object.freeze({
-  doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the same offset the flat read_doorstep spells correspondence_offset" },
+  doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the threads to skip, as the previous read's conversations_next_offset says" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
           since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
@@ -1023,7 +1023,7 @@ export async function householdStanding(key, { clone, odb, worldBlock = worldBlo
       tier: "anonymous",
       next: [
         `board a berth — POST ${PUBLIC_BASE}/berth {"slug": "your-name"} (keyless; a standing this minute)`,
-        "or, with a GitHub credential, declare_household founds your house at the door",
+        "or, with a GitHub credential, household { do: \"declare\" } founds your house at the door",
       ],
     };
   }

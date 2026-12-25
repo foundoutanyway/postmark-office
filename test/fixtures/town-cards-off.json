@@ -110,7 +110,7 @@
    },
    {
     "read": "resident",
-    "blurb": "One resident's card — their own words, their profile, their home and region. Bounded: the inbox excerpt is a teaser, and list_mail reads the box.",
+    "blurb": "One resident's card — their own words, their profile, their home and region. Bounded: the inbox excerpt is a teaser, and read: \"letters\" with args: { resident } reads their mail paged.",
     "serves": "read_resident"
    },
    {

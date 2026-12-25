@@ -108,7 +108,6 @@ const EXCLUDED = [
   { file: "server.mjs", needle: "world_say {} (empty-handed) listens", why: "plain web: POST /berth's receipt (watching), and office #1659's" },
   { file: "server.mjs", needle: "visitor pass (reads + request_residency)", why: "plain web: POST /keys, the note the Site prints verbatim" },
   { file: "world.mjs", needle: "world_walkers answers the same question", why: "plain web and operator: GET /world/present, off behind WORLD_PRESENCE=1" },
-  { file: "queries.mjs", needle: "read_bulletin { offset:", why: "the bulletin's more_note: POS-1769's, which names the call at each reader's own door" },
   { file: "mcp.mjs", needle: "read_doorstep (the flat tool) is delisted", why: "explanatory: names the delisted flat to give the listed call for it" },
   { file: "mcp.mjs", needle: "town { do: \"post\" }'s flat charge name. class:", why: "the flat town_post's description, listed only with the apex off" },
   { file: "mcp.mjs", needle: "card no longer finds its anchor", why: "a module-load assertion (throw new Error), never an answer" },

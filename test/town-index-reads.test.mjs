@@ -155,3 +155,29 @@ test("the store's as-of is the index's own", async (t) => {
   if (skip) return t.skip(skip);
   TWINS.equal("indexAsOf", await store.townIndexAsOf(api));
 });
+
+// POS-1859: the connector's town door reads the same store-backed teaser (mcp.mjs → townApex → read_bulletin →
+// bulletinTeaser), and an overflowing page's more_note used to send that reader to the delisted read_bulletin.
+test("an overflowing bulletin page at the connector's town door names town { read: \"bulletin\" } for the next page and one entry", async (t) => {
+  if (skip) return t.skip(skip);
+  const keep = { WORLD_APEX: process.env.WORLD_APEX, WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  let pool = null;
+  try {
+    Object.assign(process.env, { WORLD_APEX: "1", WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
+    const { default: pg } = await import("pg");
+    pool = new pg.Pool({ connectionString: s.url("office_api"), max: 2 });
+    (await import("../src/world2-pen.mjs")).__setPoolForTest(pool);
+    const { callTool } = await import("../src/mcp.mjs");
+    const page = await callTool("town", { read: "bulletin", args: { limit: 2 } }, {});
+    const same = await store.bulletinTeaser(api, { limit: 2 });
+    assert.equal(page.complete, false, JSON.stringify(page));
+    // the paging and the data are the teaser's own, unchanged
+    for (const k of ["total", "shown", "complete", "more", "next_offset", "entries"]) assert.deepEqual(page[k], same[k], k);
+    assert.match(page.more_note, new RegExp(`town \\{ read: "bulletin", args: \\{ offset: ${page.next_offset} \\} \\}`));
+    assert.match(page.more_note, /town \{ read: "bulletin", args: \{ slug \} \}/);
+    assert.doesNotMatch(page.more_note, /read_bulletin/);
+  } finally {
+    if (pool) { (await import("../src/world2-pen.mjs")).__setPoolForTest(null); await pool.end(); }
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

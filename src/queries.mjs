@@ -2842,7 +2842,7 @@ export function bulletinTeaserOf(all, { limit = BULLETIN_PAGE, offset = 0 } = {}
     ...(start ? { offset: start } : {}),
     complete,
     ...(complete ? {} : { more: all.length - next, next_offset: next,
-      more_note: `${all.length - next} older entr${all.length - next === 1 ? "y" : "ies"} stand on the board — read_bulletin { offset: ${next} } walks to them, and read_bulletin { slug } opens any one of them in full` }),
+      more_note: `${all.length - next} older entr${all.length - next === 1 ? "y" : "ies"} stand on the board — town { read: "bulletin", args: { offset: ${next} } } walks to them, and town { read: "bulletin", args: { slug } } opens any one of them in full` }),
     entries,
   };
 }

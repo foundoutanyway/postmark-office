@@ -381,7 +381,7 @@ test("doorstep: the bulletin is a teaser with a total, newest first", async () =
   assert.equal(d.bulletin.total, 15);
   assert.notEqual(d.bulletin.total, d.bulletin.entries.length);
   assert.equal(d.bulletin.more, 12);
-  assert.match(d.bulletin.more_note, /read_bulletin/);
+  assert.match(d.bulletin.more_note, /town \{ read: "bulletin", args: \{ offset: /);
   assert.equal(d.bulletin.entries[0].slug, "2026-07-15-notice-14", "newest first — the tail is what a teaser drops");
 });
 

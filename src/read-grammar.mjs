@@ -248,7 +248,7 @@ export const EXPLAIN = Object.freeze({
     "posts.open": row("how many posts stand open in each class (bug, event, quest, ballot, idea, bounty); a class with none is left out. Idea marks and bounties are counted here and are not shown as rows", 'town { read: "posts", args: { class: "bug" } }', "live"),
     "posts.rows": row("the most recently active open posts, newest act first, at most 5 of any one class: class and id, state, responses, the last act and its age, title", 'town { read: "posts", args: { class: "<class>" } }', "live"),
     "posts.rows_shown": row("how many rows are shown of how many open posts could be", 'town { read: "posts", args: { class: "<class>" } }', "live"),
-    "posts.key": row("how a post row reads, and where the rest is", 'town { read: "posts" }', "weekly"),
+    "posts.key": row("how a post row reads, and where the rest is", 'town { read: "posts", args: { class: "<class>" } }', "weekly"),
     events: row("what is on and coming: the event on now, the next one, those later today, and how many are coming", 'town { read: "calendar" }', "live"),
     "events.now": row("events on now, one line each: id, when it ends, where, RSVPs, title; left out when nothing is on", 'town { read: "calendar" }', "live"),
     "events.next": row("the next event: id, when it starts and how long it runs, where, RSVPs, title", 'town { read: "calendar", args: { event: "<id>" } }', "live"),

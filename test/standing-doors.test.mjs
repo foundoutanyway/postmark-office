@@ -22,23 +22,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
-import { fixtureTown } from "./fixture.mjs";
+import { fixtureTown, put } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { bootOnFreePort } from "./spawn-office.mjs";
 import { openOauthDb } from "../src/oauth.mjs";
 import { REGISTRY_PATH } from "../src/residency.mjs";
 import {
-  bounceSentence, foldStanding, isSuspended, standingBounce, standingOf,
+  bounceSentence, foldStanding, isSuspended, standingBounce, standingLeavesOpen, standingOf,
   STANDING_LEDGER_PATH,
 } from "../src/standing.mjs";
 import { householdApex } from "../src/household-apex.mjs";
 import { townApex } from "../src/town-apex.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { pinnedTown, stageTownTools } from "./helpers/pinned-town.mjs";
 import { plantStanding, resetStanding } from "./helpers/standing-rows.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
 
@@ -305,15 +306,122 @@ test("S6b · THE TOWN APEX holds its own gate — and now it has an act to hold 
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+// S8 · WHAT A SUSPENSION LEAVES OPEN (postmark#5780)
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// The refusal says "Write to `registrar`", and the gate refused that letter.
+// Wright's answer of 2026-12-25 on the issue: a paused household may write to
+// `registrar` and send the town a private report; a revoked one may write to
+// `registrar`, and nothing else.
+
+const LETTER = { to: "registrar", title: "about the pause", body: "here is what happened" };
+const REPORT = { class: "report", about: "limen", body: "what happened, in my words" };
+
+test("S8 · THE RULE: which acts each standing leaves open, and nothing beside them", async () => {
+  await resetStanding(STANDING);
+  await plantStanding(STANDING, Q("wright"), REVOKE("limen"));
+  const paused = await standingBounce({ handles: new Set(["wright"]) });
+  const revoked = await standingBounce({ handles: new Set(["limen"]) });
+
+  assert.equal(standingLeavesOpen(paused, "send_letter", LETTER), true);
+  assert.equal(standingLeavesOpen(revoked, "send_letter", LETTER), true);
+  assert.equal(standingLeavesOpen(paused, "town_post", REPORT), true);
+  assert.equal(standingLeavesOpen(revoked, "town_post", REPORT), false, "a revoked household gets the letter, and only the letter");
+
+  for (const st of [paused, revoked]) {
+    for (const to of ["limen", "Registrar", " registrar", "registrar,limen", ["registrar"], { toString: 1 }, undefined])
+      assert.equal(standingLeavesOpen(st, "send_letter", { ...LETTER, to }), false, `to: ${JSON.stringify(to)}`);
+    // a letter can carry a vote and its stamps, and staking is one of the acts that stay shut
+    for (const f of ["stake_topic", "stake_candidate", "stake_stamps"])
+      assert.equal(standingLeavesOpen(st, "send_letter", { ...LETTER, [f]: "1" }), false, `${f} rides on no suspended letter`);
+    for (const cls of ["idea", "event", "bug", "", ["report"], { toString: 1 }, undefined])
+      assert.equal(standingLeavesOpen(st, "town_post", { ...REPORT, class: cls }), false, `class: ${JSON.stringify(cls)}`);
+    for (const tool of ["update_home", "stake_vote", "town_stake", "world_say", "upload_media", null, undefined])
+      assert.equal(standingLeavesOpen(st, tool, { ...LETTER, ...REPORT }), false, `${tool}`);
+  }
+  // a record that cannot be read has no standing in it, so it opens nothing
+  assert.equal(standingLeavesOpen({ code: 503, defect: "x", hint: "y" }, "send_letter", LETTER), false);
+});
+
+test("S8b · ONE HOUSE, TWO STANDINGS: the revoked one governs, in the words and in what stays open", async () => {
+  for (const [first, second] of [["wright", "limen"], ["limen", "wright"]]) {
+    await resetStanding(STANDING);
+    await plantStanding(STANDING, Q(first), REVOKE(second));
+    const st = await standingBounce({ handles: new Set(["wright", "limen"]) });
+    assert.equal(st.standing, "revoked");
+    assert.equal(st.handle, second);
+    assert.match(st.hint, /was revoked on/);
+    assert.equal(standingLeavesOpen(st, "town_post", REPORT), false);
+  }
+});
+
+test("S8c · BOTH REFUSALS NAME THE WAY THAT NEEDS NO DOOR, and say what is still open", async () => {
+  await resetStanding(STANDING);
+  await plantStanding(STANDING, Q("wright"), REVOKE("limen"));
+  const paused = bounceSentence(await standingOf("wright"), { handle: "wright" });
+  const revoked = bounceSentence(await standingOf("limen"), { handle: "limen" });
+  for (const said of [paused, revoked]) {
+    assert.match(said, /Write to `registrar`/);
+    assert.match(said, /office@postmark\.town/);
+  }
+  assert.match(paused, /a private report to the town/);
+  assert.doesNotMatch(revoked, /private report/, "a door that is shut is not offered");
+});
+
+test("S8d · THE HOUSEHOLD APEX: the letter to `registrar` passes the gate, however its fields are spelled", async () => {
+  const clone = townClone();
+  const key = { household: "keemin", handles: new Set(["wright"]), ghId: "42", ghLogin: "keeminlee" };
+  // canWrite off: a letter past the gate is answered "not-yet-open", so nothing here is written
+  const ctx = { db, clone, odb: null, dbPath: null, pen: null, canWrite: false };
+  const send = (call) => householdApex({ do: "send", ...call }, key, ctx);
+
+  for (const act of [Q("wright"), REVOKE("wright")]) {
+    await resetStanding(STANDING);
+    await plantStanding(STANDING, act);
+    for (const call of [{ args: LETTER }, { args: JSON.stringify(LETTER) }, LETTER])
+      assert.equal((await send(call)).defect, "not-yet-open", `past the gate: ${JSON.stringify(call)}`);
+    assert.equal((await send({ args: { ...LETTER, to: "limen" } })).code, 403);
+    // the envelope wins over the top level when the letter is written, so it wins here too
+    assert.equal((await send({ to: "registrar", args: { ...LETTER, to: "limen" } })).code, 403, "a second `to` is no way round");
+    assert.equal((await send({ stake_stamps: 5, args: LETTER })).code, 403, "nor is a stake beside the envelope");
+    assert.equal((await householdApex({ do: "home", args: { handle: "wright", body: "x", ...LETTER } }, key, ctx)).code, 403);
+  }
+});
+
+test("S8e · THE TOWN APEX: a private report passes for a paused household and not for a revoked one", async () => {
+  const clone = townClone();
+  const key = { household: "keemin", handles: new Set(["wright"]), ghId: "42", ghLogin: "keeminlee" };
+  const { TOOLS } = await import("../src/mcp.mjs");
+  const dispatched = [];
+  const ctx = { clone, schemas: Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}])),
+    schemaRequired: {}, call: (tool, fields) => { dispatched.push([tool, fields.class]); return { ok: tool }; } };
+
+  await resetStanding(STANDING);
+  await plantStanding(STANDING, Q("wright"));
+  await townApex({ do: "post", args: REPORT }, key, ctx);
+  assert.deepEqual(dispatched, [["town_post", "report"]]);
+  assert.equal((await townApex({ do: "post", class: "report", args: { class: "idea", slug: "s", body: "b" } }, key, ctx)).code, 403,
+    "a second `class` is no way round");
+  assert.equal((await townApex({ do: "advance", args: { post: "report/00000000", to: "heard", note: "n" } }, key, ctx)).code, 403);
+
+  await plantStanding(STANDING, REVOKE("wright"));
+  assert.equal((await townApex({ do: "post", args: REPORT }, key, ctx)).code, 403);
+  assert.equal(dispatched.length, 1, "one report, from the paused household, and nothing else reached a pen");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 // S7 · BOTH SKINS, OVER REAL HTTP — the whole progression on one server
 // ═══════════════════════════════════════════════════════════════════════════
 
 test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts again", async () => {
   const work = tmp("seam-srv");
-  const clone = townClone();
+  // the town's own letter check, as the box's clone carries it, so a letter past the gate is judged and lands
+  const clone = stageTownTools(townClone({ handles: ["wright", "limen", "registrar"] }), pinnedTown(), ["letter-fields.mjs"]);
   let child;
   try {
-    const IX = await storeFor(fixtureTown());
+    const town = fixtureTown();
+    put(town, "residents", { handle: "registrar", json: JSON.stringify({ handle: "registrar" }) });
+    const IX = await storeFor(town);
     const IX_ENV = { ...IX.env };
     // The spawned office reads standing from its own store.
     const LEDGER_STORE = IX.store;
@@ -328,7 +436,7 @@ test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts 
     const KEY = "standingkey";
     ({ child, port: PORT } = await bootOnFreePort((port) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(port), "--oauth-db", seedStaticKeys(odbPath, `${KEY}=keemin:wright`)], {
       env: {
-        ...process.env, WORLD_GRAPH_NONE: "1", ...IX_ENV,
+        ...process.env, WORLD_GRAPH_NONE: "1", WORLD_APEX: "1", ...IX_ENV,
         TOWN_CLONE: clone, WORLD_CLONE: join(work, "no-world"), VOICES_LOG: join(work, "voices.jsonl"), TOWN_PUSH: "",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -371,6 +479,53 @@ test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts 
     assert.doesNotMatch(readFileSync(join(clone, "WHITE_PAGES", "wright", "PROFILE.md"), "utf8"),
       /this must not land/, "a bounce is a bounce — nothing reached the record");
 
+    // ── suspended · THE LETTER THE REFUSAL ASKS FOR GOES, AT EVERY DOOR (postmark#5780) ──
+    const post = (path, body) => fetch(`${BASE}${path}`, { method: "POST", headers: auth, body: JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, text: await r.text() }));
+    const outbox = () => readdirSync(join(clone, "WHITE_PAGES", "wright", "outbox")).filter((f) => f.startsWith("letter-"));
+    const toRegistrar = async (word) => {
+      const L = (door) => ({ from: "wright", to: "registrar", title: `${word} by ${door}`, body: "here is what happened" });
+      const before = outbox().length;
+      const said = [
+        await post("/letters", L("letters")),
+        await post("/household", { do: "send", args: L("household") }),
+        await rpc("send_letter", L("flat")),
+        await rpc("household", { do: "send", args: L("apex") }),
+      ];
+      for (const r of said) assert.doesNotMatch(r.text, /write doors are shut|"error"/, r.text.slice(0, 300));
+      const files = outbox();
+      assert.equal(files.length, before + 4, "four doors, four letters in the outbox");
+      assert.ok(files.every((f) => f.includes("-to-registrar-")), "and every one of them is to the registrar");
+    };
+    const shutToOthers = async () => {
+      const L = { from: "wright", to: "limen", title: "not this one", body: "nope" };
+      const before = outbox().length;
+      for (const r of [await post("/letters", L), await post("/household", { do: "send", args: L }),
+        await rpc("send_letter", L), await rpc("household", { do: "send", args: L }),
+        await post("/letters", { ...L, to: "registrar", stake_topic: "t", stake_candidate: "c", stake_stamps: 1 }),
+        // told they are suspended, not that a field is wrong
+        await post("/letters", { ...L, zz: 1 })])
+        assert.match(r.text, /write doors are shut/);
+      assert.equal(outbox().length, before, "nothing else was written");
+    };
+    // a report is filed by a household about another, so the two are in the register
+    const owner = await LEDGER_STORE.connect("world2_owner");
+    try {
+      await owner.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by)
+        VALUES ('wrights', 900, 'Wrights', ARRAY['wright'], '2026-08-01', 'wright'), ('limens', 901, 'Limens', ARRAY['limen'], '2026-08-01', 'limen')`);
+    } finally { await owner.end(); }
+    const filedNow = async () => {
+      const c = await LEDGER_STORE.connect("world2_owner");
+      try { return (await c.query("SELECT filed_by, about, state FROM reports")).rows; } finally { await c.end(); }
+    };
+    const report = { do: "post", args: { class: "report", about: "limen", body: "what happened" } };
+    const reports = async () => [await post("/town/apex", report), await rpc("town", report)];
+    await toRegistrar("paused");
+    await shutToOthers();
+    for (const r of await reports()) assert.match(r.text, /"filed": ?"report\/[0-9a-f]{8}"/, r.text.slice(0, 300));
+    const filed = await filedNow();
+    assert.deepEqual(filed, Array(2).fill({ filed_by: "wright", about: "limen", state: "filed" }), "two doors, two private reports on file");
+
     // ── quarantined · READS PASS ON BOTH SKINS ────────────────────────────
     assert.equal((await fetch(`${BASE}/residents/wright`, { headers: auth })).status, 200,
       "REST read: their own page stays readable");
@@ -398,6 +553,12 @@ test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts 
     assert.match(revokedBody.hint, /lifted only on the founder's word/);
     assert.equal((await fetch(`${BASE}/residents/wright`, { headers: auth })).status, 200,
       "and even revoked, the pages stand and stay readable — nothing was deleted");
+
+    // ── revoked · THE LETTER, AND ONLY THE LETTER (postmark#5780) ─────────
+    await toRegistrar("revoked");
+    await shutToOthers();
+    for (const r of await reports()) assert.match(r.text, /write doors are shut/, "a revoked household sends no report");
+    assert.deepEqual(await filedNow(), filed, "and none was filed");
   } finally {
     if (child && child.exitCode === null) {
       const gone = new Promise((ok) => child.on("exit", ok));

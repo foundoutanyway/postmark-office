@@ -41,7 +41,7 @@ import { declareViaOffice, SETTLING_ASHORE } from "./declare.mjs";
 import { uploadMedia, useMediaLedger, rawMediaBody, uploadMediaBody } from "./media.mjs";
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { VISITOR_RULES, useRulesRecorder } from "./visitor-rules.mjs"; // POS-300
-import { standingBounce, standingOf, isSuspended, bounceSentence, STANDING_BOUNCE_CODE, STANDING_UNREADABLE } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, standingOf, isSuspended, bounceSentence, STANDING_BOUNCE_CODE, STANDING_UNREADABLE } from "./standing.mjs";
 import { rolesSchema, roleGate, roleGatesOn, ROLE_SUBSCRIBER } from "./roles.mjs";
 import { openPaper, paperworkStoreOn, storeSignInCount } from "./paperwork.mjs"; // POS-271: sign-in, roles, the media ledger and the town log, one door
 import { arrivalPage } from "./arrival.mjs";
@@ -1440,7 +1440,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     // suspended resident adding another resident to their house, or minting a
     // fresh key, is the act the audit exists to hold. A visitor or a berth
     // carries no handles, so the gate never fires on the genuinely arriving.
-    if (req.method !== "GET" && path !== "/household" && path !== "/world/apex" && path !== "/town/apex") {
+    //
+    // POST /letters gates itself too, once its body is read: the one letter the
+    // refusal asks for goes, and who a letter is to is in the body (postmark#5780).
+    if (req.method !== "GET" && !(req.method === "POST" && path === "/letters") && path !== "/household" && path !== "/world/apex" && path !== "/town/apex") {
       const st = await standingBounce(key);
       if (st) return bounce(res, st.code, st.defect, st.hint);
     }
@@ -2801,7 +2804,13 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           // order (household-apex § the act: fields are judged before `send`
           // asks whether a clone is configured), so one malformed call gets one
           // answer at both doors.
-          const judged = judgeOrBounce(res, "POST /letters", JSON.parse(raw || "{}"));
+          const payload = JSON.parse(raw || "{}");
+          // The standing gate, held here because it has to know who the letter is to
+          // (standing.mjs § what a suspension leaves open). Before the fields are judged:
+          // a suspended resident hears that they are suspended, not that a field is wrong.
+          const st = await standingBounce(key);
+          if (st && !standingLeavesOpen(st, "send_letter", payload)) return bounce(res, st.code, st.defect, st.hint);
+          const judged = judgeOrBounce(res, "POST /letters", payload);
           if (!judged) return;
           if (!canWrite)
             return bounce(res, 409, "not-yet-open", "the office has no town clone configured; send by PR meanwhile");

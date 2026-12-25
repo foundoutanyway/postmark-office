@@ -45,10 +45,10 @@ import { validateArgs } from "./validate-args.mjs"; // one owner for "does this 
 import { callShape, methodForLog } from "./call-shape.mjs"; // POS-722: the access line's call shape
 import { ACT_RETRY, READ_RETRY, STORE_LOST, STORE_RETRY_AFTER_S, bounceExtras, caughtBounce, faultLogged, foreignAnswer, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-573)
 import { isStoreUnreachable } from "./store-pool.mjs"; // a lost store, said as an outage (POS-573)
-import { standingBounce } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs";
 import { roleGate, ROLE_SUBSCRIBER } from "./roles.mjs";
 import { WORLD_TOOLS, callWorldTool, townPost, worldBlockForHandle } from "./world.mjs";
-import { apexEnabled, apexTools, dispatchToolFor, worldApex } from "./world-apex.mjs"; // stage 3: the apex `world` verb, behind WORLD_APEX
+import { apexEnabled, apexTools, dispatchToolFor, parseEnvelope, worldApex } from "./world-apex.mjs"; // stage 3: the apex `world` verb, behind WORLD_APEX
 import { readShape } from "./world-read-shape.mjs"; // POS-486: the world read's shape, for the MCP door's own calls
 import { TUTORIAL } from "./read-grammar.mjs"; // POS-632: the tutorial is the server's instructions
 import { doorShape } from "./door-read-shape.mjs"; // POS-486: the town and household reads' shapes, likewise
@@ -675,6 +675,15 @@ const writeShaped = (name, args) => WRITE_TOOLS.has(name)
   || (name === "household" && args != null && typeof args === "object" && args.do != null && args.do !== "")
   || (name === "town" && args != null && typeof args === "object" && args.do != null && args.do !== "");
 
+// A SUSPENDED CALLER'S CALL, asked of standing.mjs § standingLeavesOpen by the verb it resolves to and the fields
+// that verb will read (postmark#5780). A `do` that is no string is no act, so nothing is open to it.
+const leftOpen = (st, name, args) => {
+  if (name !== "household" && name !== "town") return standingLeavesOpen(st, name, args);
+  if (typeof args.do !== "string") return false;
+  const verb = name === "household" ? householdDispatchToolFor(args.do) : townDispatchToolFor(args.do);
+  return standingLeavesOpen(st, verb, actFieldsOf(args, parseEnvelope(args)));
+};
+
 // A VISITOR'S WRITE, DECIDED BY THE VERB IT RESOLVES TO (2026-09-15, postmark#2816).
 // A signed-in account with no household may declare_household or
 // request_residency and nothing else that writes — through the flat name or
@@ -1291,9 +1300,11 @@ async function handleMessage(msg, ctx) {
       // a suspended resident must be told they are suspended rather than told
       // their arguments are malformed, which is what a validator bounce reads
       // as. Reads never reach it: `writeShaped` is false for every one.
+      // The acts the refusal itself asks for pass here and at the apexes' own
+      // gates (standing.mjs § what a suspension leaves open).
       if (writeShaped(name, args) && ctx.key) {
         const st = await standingBounce(ctx.key);
-        if (st) return refusal(msg.id, { error: "bounce", defect: st.defect, hint: st.hint });
+        if (st && !leftOpen(st, name, args)) return refusal(msg.id, { error: "bounce", defect: st.defect, hint: st.hint });
       }
       // The harbor write gate (Keemin-ruled 2026-08-16, harbor-gate.mjs): an
       // unsettled household reads everything and keeps only the ephemeral

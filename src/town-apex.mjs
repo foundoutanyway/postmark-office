@@ -30,7 +30,7 @@ import { RSVP_HINT } from "./events.mjs";
 // anything downstream learned the word "town".
 
 import { actionFields, apexEnabled } from "./world-apex.mjs";
-import { standingBounce } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs";
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the apex's whole call, timed under the act's request (measurement only)
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { REPORT_CLASS, REPORT_EXPLAIN, REPORT_POST_PROPERTIES } from "./reports.mjs"; // POS-757: the private post class
@@ -561,10 +561,11 @@ async function townApexAnswer(args, key, ctx) {
   // A visitor or a berth carries no handles and passes untouched — which is the
   // point: declaring is how standing is acquired, and only a key already acting
   // for a SUSPENDED resident is stopped. Reads and the bare call never reach
-  // this line.
+  // this line. A paused household's private report passes (standing.mjs § what a
+  // suspension leaves open).
   {
     const st = await standingBounce(key);
-    if (st) return bounce(st.code, st.defect, st.hint);
+    if (st && !standingLeavesOpen(st, spec.tool, actFieldsOf(args))) return bounce(st.code, st.defect, st.hint);
   }
 
   // ── THE HARBOR WRITE GATE, held here the way household-apex holds its own ──

@@ -41,7 +41,7 @@ import { REFUSALS } from "./ceremony.mjs";
 import { requestResidency, validateResidencyRequest } from "./residency.mjs";
 import { updateAddressBody, updateHomeAct, updateProfileAct, updateWindow, judgeProfileFields } from "./edit.mjs"; // judgeProfileFields: POS-1237, begin's profile, judged before it parks
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
-import { standingBounce } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs";
 import { EVENT_MAX_DAYS } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
@@ -2472,9 +2472,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // resident, because the reason for the suspension is one of the things they
   // are reading. Both skins reach this line — REST `/household` is exempted
   // from the server's path-static check precisely so it lands here.
+  // The letter the refusal asks for passes (standing.mjs § what a suspension leaves open).
   {
     const st = await standingBounce(key);
-    if (st) return bounce(st.code, st.defect, st.hint);
+    if (st && !standingLeavesOpen(st, spec.tool, actFieldsOf(args, parseEnvelope(args)))) return bounce(st.code, st.defect, st.hint);
   }
   const envelope = parseEnvelope(args);
   if (envelope != null && (typeof envelope !== "object" || Array.isArray(envelope))) {

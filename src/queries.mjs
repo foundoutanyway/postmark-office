@@ -440,7 +440,7 @@ export function residentOf(d, pages, handle, ctx) {
   // (psaFold's `more_note` — a pointer written in prose).
   out.mail_note = withheld > 0
     ? `the newest ${CARD_MAIL} of each box, excerpted — ${withheld} further letter${withheld === 1 ? " is" : "s are"} one read away: town { read: "letters", args: { resident: "${handle}" } } for all of their mail paged, town { read: "letter", args: { id } } for any one of them in full`
-    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (town { read: "letters", args: { resident: "${handle}" } } serves the same letters paged; town { read: "letter", args: { id } } for one in full)`;
+    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (town { read: "letters", args: { resident: "${handle}" } } serves the same set paged; town { read: "letter", args: { id } } for one in full)`;
   // ── THE WINDOW, WITH ITS ADDRESS (walk #5, 2026-09-06 13:53 EDT) ──────────
   //
   // MCP-FIRST: the door carries the pane's address and the site DERIVES it.

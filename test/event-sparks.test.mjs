@@ -416,7 +416,7 @@ test("the host's invitation (POS-1035, ruled): every spark of each completed eve
     "one row per event, naming every spark of its collection still waiting — the rewritten one and the gone one answered; never another host's");
   const tea = rows.find((r) => r.event === "hosty/tea");
   assert.match(tea.cause, /became the spark hosty\/tea; its recounting is your invitation's words \(or its title\) — write what actually happened/);
-  assert.match(tea.act, /^world_leave_mark \{ slug: "tea", amend: true, … \}.*recounting/);
+  assert.match(tea.act, /^world \{ do: "leave-mark", args: \{ slug: "tea", amend: true, … \} \}.*recounting/);
   const two = S.recountingInvitation({ id: "hosty/supper", title: "Supper", host: "hosty", completed_at: "x", sparks: ["hosty/supper", "hosty/supper-2"] });
   assert.match(two.cause, /became 2 sparks, one per room: hosty\/supper, hosty\/supper-2; each is recounted from your invitation's words/);
   assert.deepEqual((await S.recountingsAwaitingVia(owner, ["hosty", "other"])).map((r) => r.event), ["hosty/picnic", "hosty/brunch", "other/fair", "hosty/supper", "hosty/tea"], "newest completion first, every host asked");
@@ -447,7 +447,7 @@ test("the host's invitation (POS-1035, ruled): every spark of each completed eve
   assert.deepEqual(inv.drafts, ["pica/old-fair", "pica/old-fair-2"]);
   assert.match(inv.cause, /posted before events were staked, so its rooms' sparks start as your drafts\. Your spark drafts that name it and still carry its invitation's words \(or its title\): pica\/old-fair, pica\/old-fair-2 — write what actually happened\. A draft is not the town's canon .* until you publish it with 1 stamp/);
   assert.doesNotMatch(inv.cause, /\b2 sparks\b|were made/, "an association, never a claim of which the completion made or how many (Wright 05:35Z)");
-  assert.match(inv.act, /^world_leave_mark \{ slug: "old-fair", amend: true, … \}.*stamps: 1 publishes it/, "the host's own slug: a leave without amend bounces 409");
+  assert.match(inv.act, /^world \{ do: "leave-mark", args: \{ slug: "old-fair", amend: true, … \} \}.*stamps: 1 publishes it/, "the host's own slug: a leave without amend bounces 409");
   // an office pointed at no record cannot establish the list: it throws (NoRecordError), and needs-you says unknown — never an
   // empty answer from a missing store (Rivet 03:56Z). A fresh process: this one's pen has its pool already.
   const { spawnSync: run } = await import("node:child_process");

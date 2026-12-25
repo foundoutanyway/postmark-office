@@ -50,7 +50,7 @@ test("a household edits only its own residents (other → 403, visitor → 403)"
   try {
     const v = bounceOf(() => updateAddressBody({ handle: "wright", body: "x" }, visitorKey, db, clone));
     assert.equal(v.code, 403);
-    assert.match(v.hint, /request_residency/);
+    assert.match(v.hint, /household \{ do: "add-resident" \}/);
     assert.equal(bounceOf(() => updateAddressBody({ handle: "wright", body: "x" }, otherKey, db, clone)).code, 403);
     assert.equal(bounceOf(() => updateHome({ handle: "wright", body: "x" }, otherKey, db, clone)).code, 403);
     assert.equal(bounceOf(() => updateProfile({ handle: "wright", bio: "x" }, otherKey, db, clone)).code, 403);

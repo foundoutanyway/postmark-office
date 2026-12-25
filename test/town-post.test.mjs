@@ -156,7 +156,7 @@ test("post without a lawful class TEACHES the lanes — which is open, where the
 test("posting PUBLISHES: stamps 0 bounces to the world door where private drafts live", async () => {
   await assert.rejects(
     () => townPost({ class: "idea", slug: "s", body: "b", stamps: 0 }, { household: "h", handles: new Set(["tester"]) }),
-    (e) => { assert.equal(e.code, 422); assert.match(e.hint, /world_leave_mark/); return true; });
+    (e) => { assert.equal(e.code, 422); assert.match(e.hint, /world \{ do: "leave-mark" \}/); return true; });
 });
 
 test("an unreadable ground bounces 503 naming the self-serve fallback — the wrapper never guesses a cell", async () => {
@@ -165,7 +165,7 @@ test("an unreadable ground bounces 503 naming the self-serve fallback — the wr
   await assert.rejects(
     () => townPost({ class: "idea", slug: "s", body: "b" }, { household: "h", handles: new Set(["tester"]) }),
     (e) => {
-      if (e.code === 503) { assert.match(e.hint, /world_leave_mark/); return true; }
+      if (e.code === 503) { assert.match(e.hint, /world \{ do: "leave-mark"/); return true; }
       // with a real store present the call reaches the world door instead;
       // any bounce from there is the world door's own law and not this test's
       return typeof e.code === "number";

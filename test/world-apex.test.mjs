@@ -1011,7 +1011,7 @@ test("the mail: a letter is never a place's affordance, and the bounce says why"
     assert.equal(r.code, 422, verb);
     assert.equal(r.mail_is_global, true, verb);
     assert.match(r.hint, /reaches anyway/, verb);
-    assert.match(r.hint, /send_letter/, verb);
+    assert.match(r.hint, /household \{ do: "send" \}/, verb);
   }
 });
 

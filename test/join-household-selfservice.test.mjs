@@ -180,7 +180,7 @@ test("THE WRONG DIRECTION: declare tells a resident their own handle is theirs, 
   assert.doesNotMatch(e.hint, /pick a free/,
     "you cannot pick a free handle out of a name that is already yours");
   assert.match(e.hint, /address-fields/, "the household line's actual road is named");
-  assert.match(e.hint, /request_residency/, "…and so is the registry road, kept separate from it");
+  assert.match(e.hint, /household \{ do: "add-resident" \}/, "…and so is the registry road, kept separate from it");
 
   // THE LAW THIS QUOTES — declare.mjs' own bounce, twelve lines below the one
   // under test: "one household per credential is the floor and it does not

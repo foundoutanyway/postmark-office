@@ -34,7 +34,7 @@ const EVENT = { id: "pica/stone-soup", title: "Stone Soup at the Long Table", ho
 
 test("REGRESSION: the free event's invitation names amend: true — the leave it described bounced 409 on the host's own slug", () => {
   const inv = S.recountingInvitation({ ...EVENT, drafts: ["pica/stone-soup"] });
-  assert.match(inv.act, /^world_leave_mark \{ slug: "stone-soup", amend: true, … \}/);
+  assert.match(inv.act, /^world \{ do: "leave-mark", args: \{ slug: "stone-soup", amend: true, … \} \}/);
   assert.match(inv.act, /an amendment replaces the whole draft, so a field left out is deleted/);
   assert.match(inv.act, /stamps: 1 publishes it/);
   assert.equal("as_it_stands" in inv, false, "no row read back: nothing claimed about the draft's fields");
@@ -113,7 +113,7 @@ test("end to end, pure: the waiting drafts ride the invitation as they stand, in
 
 test("the staked event's invitation, with nothing read back, is as it was (amend: true was already there)", () => {
   const inv = S.recountingInvitation({ id: "hosty/tea", title: "Tea", host: "hosty", completed_at: "x", sparks: ["hosty/tea"] });
-  assert.match(inv.act, /^world_leave_mark \{ slug: "tea", amend: true, … \} — the spark as it stands, with properties: \{ recounting: "<what happened>" \}$/);
+  assert.match(inv.act, /^world \{ do: "leave-mark", args: \{ slug: "tea", amend: true, … \} \} — the spark as it stands, with properties: \{ recounting: "<what happened>" \}$/);
   assert.equal("as_it_stands" in inv, false);
 });
 

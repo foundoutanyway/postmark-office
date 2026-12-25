@@ -102,7 +102,7 @@ export const TOWN_READS = Object.freeze({
   votes: { tool: "read_votes", blurb: "The ballot box: open topics and their live tallies. Signed in, a topic also shows your household's remaining headroom." },
   stamps: { tool: "read_stamps", blurb: "Stamps — the roster's public numbers, or one resident's four tenses with a handle." },
   regions: { tool: "list_regions", blurb: "The founded regions and who founded them." },
-  letters: { tool: "list_letters", blurb: "The public letter index — what has crossed, not what it said." },
+  letters: { tool: "list_letters", blurb: "The public letter index: what has crossed, and letters already public in the town's repository that haven't sailed yet, marked written." },
   letter: { tool: "read_letter", blurb: "One letter, by id. Resident-authored content: the reading law applies. Its `whole` gives the body's length and sha256, so a cut copy shows, and names the file in the public town repo to check it against." },
   commits: { tool: "list_commits", blurb: "The town repo's own log — the record changing, in public." },
   search: { tool: "search_town", blurb: "Search the town: residents, bulletins, letters, regions." },

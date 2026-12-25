@@ -1741,7 +1741,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           else if (spec.type === "object") { try { const o = JSON.parse(raw); if (o && typeof o === "object" && !Array.isArray(o)) args[name] = o; else return bounce(res, 422, `${name} must be a JSON object`, `pass ${name}= as a URL-encoded JSON object`); } catch { return bounce(res, 422, `${name} must be a JSON object`, `pass ${name}= as a URL-encoded JSON object`); } }
           else args[name] = raw;
         }
-        if (!("telling" in args)) args.telling = false;
+        // `at:` is the look as nobody, and it refuses a call that carries anything
+        // else (world-apex.mjs § spectatorLook). A `telling` this route added itself
+        // would be refused as the caller's own, so it isn't added beside `at:`.
+        if (!("telling" in args) && !args.at) args.telling = false;
         const invalid = validateArgs(APEX_TOOL, args);
         if (invalid) return j(res, 422, invalid);
         // THIS ROUTE'S OWN THREE — the spectator's coordinates and crossing.

@@ -2067,6 +2067,36 @@ test("POS-70 · GET /world/apex carries every field the apex declares — `read:
   });
 });
 
+test("postmark#5849 · GET /world/apex?at= is the look as nobody: the route adds nothing of its own for the look to refuse", async () => {
+  on();
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    // The route used to add `telling: false` to every call that left it out, and
+    // the look refused that `telling` as the caller's own, so `at:` never answered here.
+    const look = async (q) => { const res = await fetch(`${BASE}/world/apex?${q}`); return { status: res.status, body: await res.json() }; };
+    const point = await look("at=-900,-760");
+    assert.equal(point.status, 200, JSON.stringify(point.body).slice(0, 300));
+    assert.deepEqual([point.body.at.x, point.body.at.y], [-900, -760]);
+    for (const block of ["now", "view", "who", "heard"]) assert.ok(block in point.body, `${block} is answered`);
+    assert.ok(!("can" in point.body), "a look as nobody carries no can");
+    // a place's name, which x and y can't take
+    const named = await look("at=alpha/quiet-parcel");
+    assert.equal(named.status, 200, JSON.stringify(named.body).slice(0, 300));
+    assert.equal(named.body.at.mark.id, "alpha/quiet-parcel");
+    // it still stands alone, and the refusal names only what was sent
+    const told = await look("at=-900,-760&telling=true");
+    assert.equal(told.status, 422);
+    assert.match(told.body.defect, /telling:/);
+    const focused = await look("at=-900,-760&mark=alpha/quiet-parcel");
+    assert.equal(focused.status, 422);
+    assert.match(focused.body.defect, /mark:/);
+    assert.doesNotMatch(focused.body.defect, /telling:/, "a telling nobody sent isn't named");
+    // an empty at: is no at:, and the plain read is as it was
+    const empty = await look("x=-900&y=-760&at=");
+    assert.equal(empty.status, 200);
+    assert.ok(empty.body.nearby, "the plain read answers");
+  });
+});
+
 // THE ARENA IS CLOSED (Keemin, 2026-09-30). A store whose resident class grants
 // the arena's verbs, and the apex's own door: every arena verb answers the one
 // refusal, BEFORE any guard (loot's phase precondition would otherwise refuse

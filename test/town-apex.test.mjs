@@ -200,6 +200,24 @@ test("…and a read's own fields ride through, from args: or from the top level"
   assert.deepEqual(b.calls[0].fields, { q: "lanterns" });
 });
 
+test("a read's card offers only the fields that read takes", async () => {
+  // the names in "args: { class: \"quest\" | \"bug\", post?, people: [a, b] }", as a reader would copy them
+  const offered = (blurb) => [...blurb.matchAll(/(do: "[a-z-]+", )?args: \{([^}]*)\}/g)]
+    .filter((m) => !m[1]) // an act's fields are the act's card's business
+    .flatMap((m) => m[2].replace(/"[^"]*"|\[[^\]]*\]/g, "").split(","))
+    .map((s) => s.trim().split(/[?:\s]/)[0]).filter((s) => /^[a-z_]+$/.test(s));
+  assert.deepEqual(offered(TOWN_READS.posts.blurb), ["class", "post", "state", "sort"], "the names are read off the card");
+  let checked = 0;
+  for (const read of TOWN_READABLE) {
+    for (const field of offered(TOWN_READS[read].blurb)) {
+      const out = await townApex({ read, args: { [field]: "x" } }, key(), ctx({ call: spy().call }));
+      assert.doesNotMatch(String(out?.defect ?? ""), /unknown argument/, `read: "${read}" offers ${field} and refuses it: ${out?.defect}`);
+      checked += 1;
+    }
+  }
+  assert.ok(checked >= 20, `${checked} fields were tried`);
+});
+
 test("an unknown read bounces naming every read the door serves", async () => {
   const r = await townApex({ read: "everything" }, key(), ctx({ call: spy().call }));
   assert.equal(r.code, 422);

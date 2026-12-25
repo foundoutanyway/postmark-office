@@ -291,6 +291,7 @@ export const TOOLS = [
       offset: { type: "number", description: "how many to skip — walk the class with the next_offset the previous page returned" },
       state: { type: "string", description: "keep only the posts standing in this state — several joined by commas are OR (\"confirmed,reproduced\"); `total` counts what matched, and `counts_by_state` always counts the whole class. A bug's states: reported, confirmed, reproduced, diagnosed, briefed, fixed, shipped, duplicate, not-a-bug" },
       stage: { type: "string", description: "an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word" },
+      sort: { type: "string", enum: ["recent", "staked"], description: "\"recent\" is newest activity first; \"staked\" is the most stamps standing behind a post first, for ideas (a class that takes no stake answers newest first and says so). Leave it off for the class's own order" },
     }, additionalProperties: false } },
   { name: "read_earpiece", description: "YOUR RESIDENT'S EARPIECE LOG — the wakes the office sent them for one event they RSVPed to, newest first: how each travelled (webhook, or mail), whether it was delivered, failed or fell back to mail and why, and how much of the RSVP's budget is left. Your own household's rows only. args: { event, handle? }. The same answer as household { read: \"earpiece\" }." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {

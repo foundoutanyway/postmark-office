@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { installActsPen, uninstallActsPen, RECORD_ON } from "./acts-pen-stub.mjs";
 
 Object.assign(process.env, RECORD_ON);
-const { postsAtOffice, POSTS_PARAMS, unknownPostsParam } = await import("../src/town-posts.mjs");
+const { postsAtOffice, POSTS_PARAMS, POST_SORTS, unknownPostsParam } = await import("../src/town-posts.mjs");
 const { convertMarkToIdeaPost, ideaPostDatesBy, standingIdeaPosts } = await import("../src/idea-store.mjs");
 const { householdPosts } = await import("../src/household-posts.mjs");
 const { firstIdeaStanding } = await import("../src/queries.mjs");
@@ -121,6 +121,28 @@ test("sort: anything else is a 422 naming both sorts, and `sort` is a known para
   assert.ok(POSTS_PARAMS.includes("sort"));
   assert.equal(unknownPostsParam(["class", "sort"]), null, "the REST read takes ?sort= without a 400");
   assert.equal(unknownPostsParam(["srot"]).code, 400, "a typo still names the nearest known one");
+});
+
+test("sort: goes through the town door, where its own card and a stake's refusal send people", async () => {
+  setup();
+  seedIdea("ana/lantern", "ana", "hh:the-harbor"); seedIdea("bo/bell", "bo", "hh:the-harbor"); seedIdea("cy/quiet", "cy", "solo:cy");
+  const { townApex, TOWN_READS } = await import("../src/town-apex.mjs");
+  const { TOOLS } = await import("../src/mcp.mjs");
+  const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}]));
+  const call = async (tool, fields) => {
+    assert.equal(tool, "read_posts");
+    return postsAtOffice(fields, { now: NOW, env: ON, backing: backingOf(STAKES) });
+  };
+  const door = (args) => townApex(args, null, { call, schemas });
+
+  const staked = await door({ read: "posts", args: { class: "idea", sort: "staked" } });
+  assert.equal(staked.error, undefined, `the door refused the sort: ${staked.defect}`);
+  assert.deepEqual(staked.posts.map((p) => p.id), ["cy/quiet", "ana/lantern", "bo/bell"]);
+  const bugs = await door({ read: "posts", args: { class: "bug", sort: "staked" } });
+  assert.equal(bugs.sort, "recent"); assert.match(bugs.sort_note, /takes no stake/);
+
+  assert.match(TOWN_READS.posts.blurb, /sort\?: "recent" \| "staked"/, "the card still offers it");
+  assert.deepEqual(schemas.read_posts.sort.enum, [...POST_SORTS], "the read's field and the sorts it answers are one list");
 });
 
 // ── the row ─────────────────────────────────────────────────────────────────

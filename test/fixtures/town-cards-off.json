@@ -387,6 +387,14 @@
      "stage": {
       "type": "string",
       "description": "an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word"
+     },
+     "sort": {
+      "type": "string",
+      "enum": [
+       "recent",
+       "staked"
+      ],
+      "description": "\"recent\" is newest activity first; \"staked\" is the most stamps standing behind a post first, for ideas (a class that takes no stake answers newest first and says so). Leave it off for the class's own order"
      }
     },
     "additionalProperties": false

@@ -201,6 +201,23 @@ test("the size: the glance is within 10,000 characters as served, on a realistic
   assert.ok(served(worst) > served(real), "and it is bigger than the realistic one, so the bound is not vacuous");
 });
 
+// ── "X of Y" where it cuts (this module's header) ───────────────────────────
+
+test("events: more on now than the glance names is said, and so is more starting today; nothing is said when all are shown", () => {
+  const on = (n) => Array.from({ length: n }, (_, i) => event(`host/on-${i}`, -30, 120));
+  const later = (n) => Array.from({ length: n }, (_, i) => event(`host/later-${i}`, 10 + i, 30)); // from 03:50Z on the same UTC day
+  const four = v2.eventsBlock({ now: on(4), coming: [] }, NOW);
+  assert.equal(four.now.length, v2.NOW_SHOWN);
+  assert.equal(four.now_shown, "2 of 4");
+  const busy = v2.eventsBlock({ now: on(2), coming: later(4) }, NOW); // one is `next`, so three others start today
+  assert.equal(busy.today.length, v2.TODAY_SHOWN);
+  assert.equal(busy.today_shown, "1 of 3");
+  assert.ok(!("now_shown" in busy), "two on, two shown");
+  assert.ok(!("today_shown" in v2.eventsBlock({ now: [], coming: later(2) }, NOW)), "one other today, and it is shown");
+  assert.equal(v2.eventsBlock({ now: [...on(2), { ...on(1)[0], cancelled: true }], coming: [] }, NOW).now_shown, undefined, "a cancelled one is not on, and is not counted");
+  for (const k of ["now_shown", "today_shown"]) assert.match(explainAnswer("town", `events.${k}`).what, /said only when there are more/, `events.${k} has an explain row of its own`);
+});
+
 // ── the shape switch, and v1 ─────────────────────────────────────────────────
 
 test("TOWN_READ_SHAPE=v2 is a shape; t0, t1 and t2 are still shapes; anything else is the control", () => {

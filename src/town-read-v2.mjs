@@ -126,6 +126,10 @@ function eventLine(e, nowMs, { onNow = false } = {}) {
   return [e.id, when, whereOf(e), `${n} RSVP${n === 1 ? "" : "s"}`, cut(e.title, 50)].filter(Boolean).join(" · ");
 }
 
+/** How many events on now, and how many others starting today, the glance names. Each says "X of Y" when there are more. */
+export const NOW_SHOWN = 2;
+export const TODAY_SHOWN = 1;
+
 export function eventsBlock(calendar, nowMs) {
   if (!calendar) return null;
   const now = (calendar.now ?? []).filter((e) => !e.cancelled);
@@ -135,9 +139,11 @@ export function eventsBlock(calendar, nowMs) {
   const [next, ...rest] = coming;
   const today = rest.filter((e) => String(e.starts).slice(0, 10) === day);
   return {
-    ...(now.length ? { now: now.slice(0, 2).map((e) => eventLine(e, nowMs, { onNow: true })) } : {}),
+    ...(now.length ? { now: now.slice(0, NOW_SHOWN).map((e) => eventLine(e, nowMs, { onNow: true })) } : {}),
+    ...(now.length > NOW_SHOWN ? { now_shown: `${NOW_SHOWN} of ${now.length}` } : {}),
     ...(next ? { next: eventLine(next, nowMs) } : {}),
-    ...(today.length ? { today: today.slice(0, 1).map((e) => eventLine(e, nowMs)) } : {}),
+    ...(today.length ? { today: today.slice(0, TODAY_SHOWN).map((e) => eventLine(e, nowMs)) } : {}),
+    ...(today.length > TODAY_SHOWN ? { today_shown: `${TODAY_SHOWN} of ${today.length}` } : {}),
     ...(coming.length ? { coming: coming.length } : {}),
     key: EVENTS_KEY,
   };

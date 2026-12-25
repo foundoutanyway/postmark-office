@@ -878,7 +878,7 @@ export const capabilityIndex = (ctx = {}) =>
   });
 
 /** The flat verb a household act is CHARGED as at the door's bouncer. */
-export const householdDispatchToolFor = (act) => actSpecOf(String(act ?? "").trim())?.tool ?? null;
+export const householdDispatchToolFor = (act) => (typeof act === "string" ? actSpecOf(act.trim())?.tool ?? null : null); // text or no act: world-apex.mjs § dispatchToolFor
 
 // ── the standing · the arrival checklist as living data ─────────────────────
 

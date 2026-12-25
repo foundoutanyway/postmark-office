@@ -1237,7 +1237,9 @@ export const RESOLVED_ACTOR_KINDS = Object.freeze(["resident", "berth", "human"]
 /** The flat tool an action dispatches to, or null. Read by the MCP door's
  *  bouncer preflight so an apex act is CHARGED as the verb it becomes — the
  *  household world-write ledger must not grow a second, uncounted door. */
-export const dispatchToolFor = (action) => DISPATCH[String(action ?? "").trim()]?.tool ?? null;
+// An act's name is text (POS-1093). Anything else names no act: this is asked at the connector's front, before a door
+// has judged the call, so it answers null and never throws, and the door says what was wrong with it.
+export const dispatchToolFor = (action) => (typeof action === "string" ? DISPATCH[action.trim()]?.tool ?? null : null);
 
 // ── the mail asymmetry, kept ────────────────────────────────────────────────
 //

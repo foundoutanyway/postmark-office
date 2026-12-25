@@ -120,6 +120,8 @@ export function workerTakes(method, path, query = null, key = null) {
  * the worker answers it and refuses anything this list does not name.
  */
 const MCP_WORKER_TOOLS = new Set(["world_orient", "world_open_your_eyes"]);
+/** A `read` that is no text names no read: the main thread takes the call, and its door says so (POS-1093). */
+const namesARead = (args) => args.read == null || typeof args.read === "string";
 export function mcpWorkerTakes(messages) {
   if (!Array.isArray(messages) || !messages.length) return false;
   return messages.every((m) => {
@@ -131,6 +133,7 @@ export function mcpWorkerTakes(messages) {
     if (name === "doorstep") return doorstepReadOnWorker(args);
     if (name !== "world" || typeof args !== "object" || Array.isArray(args)) return false;
     if (args.do != null && args.do !== "") return false;
+    if (!namesARead(args)) return false;
     return String(args.read ?? "").trim() !== "say";
   });
 }
@@ -153,6 +156,7 @@ export function mcpWorkerTakes(messages) {
 export const HOUSEHOLD_WORKER_READS = new Set(["doorstep", "stamps", "quests", "stances", "outcomes", "stakes", "waiting", "marks", "needs-you", "happened", "closer", "correspondents", "posts", "standing"]);
 function householdReadOnWorker(args) {
   if (typeof args !== "object" || Array.isArray(args)) return false;
+  if (!namesARead(args)) return false;
   if ((args.do != null && args.do !== "") || args.explain != null) return false;
   const read = String(args.read ?? "").trim();
   // the bare call is the glance (v2) or the checklist (v1): both carry the standing's world_writes
@@ -162,6 +166,7 @@ function householdReadOnWorker(args) {
 /** `doorstep` (the apex of apexes): a read, never an act; its `world` item carries `heard`, so it takes the earshot too. */
 function doorstepReadOnWorker(args) {
   if (typeof args !== "object" || Array.isArray(args)) return false;
+  if (!namesARead(args)) return false;
   if ((args.do != null && args.do !== "") || args.explain != null) return false;
   const read = String(args.read ?? "").trim();
   return read === "" || read === "bundle";

@@ -255,7 +255,7 @@ export const TOWN_DISPATCHABLE = Object.freeze(Object.keys(TOWN_ACTS));
 /** The flat verb a town act is CHARGED as at the door's bouncer — the same
  *  contract householdDispatchToolFor keeps, so an apex act is never a second,
  *  uncounted door. */
-export const townDispatchToolFor = (act) => TOWN_ACTS[String(act ?? "").trim()]?.tool ?? null;
+export const townDispatchToolFor = (act) => (typeof act === "string" ? TOWN_ACTS[act.trim()]?.tool ?? null : null); // text or no act: world-apex.mjs § dispatchToolFor
 
 // ── FUTURE, NAMED AND NOT BUILT ─────────────────────────────────────────────
 //

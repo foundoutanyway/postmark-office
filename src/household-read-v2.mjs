@@ -267,17 +267,19 @@ export function needsBlock({ stances = {}, needs = {}, tail = null } = {}) {
   const groups = all.slice(0, NEEDS_FIRST);
   const rows = (k) => needs?.[k]?.rows?.length ?? 0;
   const setDowns = rows("set_downs_awaiting");
+  const takes = rows("takes_awaiting");   // a thing of the house's someone outside it took: lent until the house says (POS-688)
   const atRisk = rows("stakes_at_risk");
   const keyAsks = rows("key_asks");
   const alerts = (needs?.alerts ?? []).length;
   // eval round 1: the count is what the key says it is; a bounce is mail, and rides there
   return {
-    count: total + setDowns + atRisk + keyAsks + alerts,
+    count: total + setDowns + takes + atRisk + keyAsks + alerts,
     marks: total,
     groups,
     // round 4: the groups past the first two are named, never dropped silently
     ...(all.length > groups.length ? { more_groups: moreGroups(all.slice(groups.length)) } : {}),
     ...(setDowns ? { set_downs: setDowns } : {}),
+    ...(takes ? { takes } : {}),
     // round 4: these are the house's own marks the next settlement takes, the ones marks.at_risk names
     marks_at_risk: atRisk, key_asks: keyAsks,
     ...(alerts ? { alerts } : {}),
@@ -290,7 +292,7 @@ export function needsBlock({ stances = {}, needs = {}, tail = null } = {}) {
 export const moreGroups = (hidden) => `+${hidden.length} more: ${hidden.slice(0, 2).map((g) => `${g.by}, ${g.count} over ${g.over}`).join("; ")}${hidden.length > 2 ? "; …" : ""} · read "waiting"`;
 
 /** The waiting block's key (eval round 1): what each count is, and the read that lists it. */
-export const WAITING_KEY = 'count = marks + set_downs + marks_at_risk + key_asks · marks_at_risk: yours, named in marks · act answers the whole group · more: read "waiting"';
+export const WAITING_KEY = 'count = marks+set_downs+takes+marks_at_risk+key_asks · marks_at_risk: yours, named in marks · act answers the whole group · more: read "waiting"';
 
 // ── marks and posts (round 4, Darko RULED 2026-10-20 15:06) ─────────────────
 //

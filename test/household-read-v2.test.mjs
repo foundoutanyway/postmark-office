@@ -153,15 +153,28 @@ test("needs grouped (Darko 2026-10-20): 60 of one author's marks over one spot a
   assert.equal(groupAct({ by: "a", over: null, count: 2 }, ["a/x", "a/y"]), 'declare-stance-on { on: ["a/x", "a/y"], stance: welcomed | neutral | opposed }');
 });
 
-test("waiting.count is what its key says (marks + set_downs + marks_at_risk + key_asks), never the page's length; a bounce is mail", () => {
+test("waiting.count is what its key says (marks+set_downs+takes+marks_at_risk+key_asks), never the page's length; a bounce is mail", () => {
   const g = glanceV2(partsFor(STARFORGE, { waiting: 61, page: 20 }), { nowMs: NOW });
   assert.equal(g.waiting.count, 62, "61 marks and the house's one at-risk mark");
   assert.equal(g.waiting.marks, 61);
   assert.ok(!("bounced" in g.waiting) && !("needs" in g), "\"needs\" said two things: what waits is `waiting`");
   assert.equal(g.mail.bounced, 1, "a letter that never arrived is mail");
-  assert.match(g.waiting.key, /^count = marks \+ set_downs \+ marks_at_risk \+ key_asks · marks_at_risk: yours, named in marks/);
+  assert.match(g.waiting.key, /^count = marks\+set_downs\+takes\+marks_at_risk\+key_asks · marks_at_risk: yours, named in marks/);
   assert.ok(!("at_risk" in g.waiting), "round 4: one at_risk name in the glance, on marks; waiting's says whose");
   assert.equal(needsBlock({ stances: { stances_awaiting: 0, awaiting: [] }, needs: null }).count, 0);
+});
+
+// A take waits on the owner's word as a set-down does (POS-688). needs-you and the doorstep said so; the glance did not (postmark#5877).
+test("a thing of the house's that someone took is said and counted, and a house with only takes waiting is not told 0", () => {
+  const taken = (n) => ({ rows: Array.from({ length: n }, (_, i) => ({ thing: `wright/cup-${i}`, act: "take", by: "sol" })) });
+  const none = { stances_awaiting: 0, awaiting: [] };
+  const only = needsBlock({ stances: none, needs: { takes_awaiting: taken(2) } });
+  assert.deepEqual([only.count, only.takes, only.marks], [2, 2, 0]);
+  const both = needsBlock({ stances: { stances_awaiting: 4, awaiting: [] }, needs: { takes_awaiting: taken(2), set_downs_awaiting: { rows: [{ thing: "wright/lamp" }] } } });
+  assert.deepEqual([both.count, both.takes, both.set_downs], [7, 2, 1], "beside the marks and the set-downs, each its own count");
+  assert.ok(!("takes" in needsBlock({ stances: none, needs: { takes_awaiting: { rows: [] } } })), "a zero is left out, as set_downs' is");
+  // whatever the glance says waits, its key adds up
+  for (const k of Object.keys(both).filter((k) => ["set_downs", "takes", "marks_at_risk", "key_asks"].includes(k))) assert.ok(both.key.includes(k), `the key names ${k}`);
 });
 
 test("D1 · each member is one string: handle · where · last act · what the papers need", () => {

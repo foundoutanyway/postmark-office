@@ -15,8 +15,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { glanceV2, sinceV2, needsBlock, needGroups, groupAct, unansweredOf, firstSteps, canBlock, memberLine, gapWord, humanPhrase, actFields, CAN_GROUPS, NEEDS_FIRST, questLines, stampsBlock,
-  closerRows, mintsByLetter, wentRows, wentKind, WENT_RETURNS_NOTE, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
+  closerRows, milestonesBy, mintsByLetter, wentRows, wentKind, WENT_RETURNS_NOTE, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
 import { DOC_NAMES } from "../src/town-index.mjs";
+import { standingJoin } from "../src/queries.mjs";
 import { memberRow } from "../src/house-bundle.mjs";
 import { HOUSEHOLD_LINES, lineFields } from "../src/door-read-shape.mjs";
 import { unexplained, explainAnswer, decodeCursor, encodeCursor } from "../src/read-grammar.mjs";
@@ -321,6 +322,21 @@ test("closer · pairs with everyone outside the house, a multi-recipient letter 
   assert.deepEqual(closerGlance(rows)[0], { with: "damaris", of: "Mayflower", letters: 2 });
   assert.equal(closerGlance([...rows, ...rows]).length, CLOSER_SHOWN);
   assert.equal(dayBefore(Date.parse("2026-10-20T02:00:00Z"), 14), "2026-10-06");
+});
+
+// The board is made by the quest board's own function, so the two cannot name a rung's number and day differently again.
+test("closer · a friendship milestone keeps its number and its day, as the quest board has them, oldest first", () => {
+  const board = (friends) => ({ quests: [{ id: "correspond-send" }, { id: "correspond-depth", ...standingJoin({ id: "correspond-depth", target: 5 }, { depth: { eachWay: 12, best: 10, since: "2026-10-15", friends } }) }] });
+  const boards = [
+    ["wright", board([{ with: "damaris", threshold: 10, date: "2026-11-12" }, { with: "damaris", threshold: 5, date: "2026-10-15" }])],
+    ["rei", board([{ with: "damaris", threshold: 5, date: "2026-10-20" }, { with: "kai", threshold: 5, date: "2026-10-01" }])],
+    ["mari", null], // a board that could not be read
+  ];
+  const by = milestonesBy(boards);
+  assert.deepEqual(by.get("damaris"), [{ by: "wright", rung: 5, day: "2026-10-15" }, { by: "rei", rung: 5, day: "2026-10-20" }, { by: "wright", rung: 10, day: "2026-11-12" }]);
+  const rows = closerRows([{ id: "l1", from_h: "wright", to_h: "damaris", delivered_at: "2026-11-13T00:06:00.000Z" }], { mine: HOUSE9, milestones: by });
+  assert.deepEqual(rows[0].milestones, by.get("damaris"), "the row carries them whole");
+  assert.equal(milestonesBy([]).size, 0);
 });
 
 test("went and mints · read by the ledger's own grammar: a giver of ours is went, a MINT to ours is a mint", () => {

@@ -608,6 +608,25 @@ export const HAPPENED_SHOWN = 5;
 export const LOOKBACK_MS = 12 * 3_600_000;
 
 /**
+ * The friendship milestones the house's residents have passed, by correspondent:
+ * `{ by, rung, day }`, oldest first, as the pair read orders them. `boards` is
+ * [[handle, quest board]]. A board names a rung's number `threshold` and its day
+ * `date` (queries.mjs § standingJoin's earned_with; pair-read.mjs reads the same).
+ */
+export function milestonesBy(boards) {
+  const out = new Map();
+  for (const [by, board] of boards ?? []) {
+    for (const q of board?.quests ?? []) for (const e of q.earned_with ?? []) {
+      const other = e.with ?? e.handle;
+      if (!other) continue;
+      out.set(other, [...(out.get(other) ?? []), { by, rung: e.threshold ?? e.rung ?? null, day: e.date ?? e.day ?? e.since ?? null }]);
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => String(a.day ?? "").localeCompare(String(b.day ?? "")) || (Number(a.rung) || 0) - (Number(b.rung) || 0) || String(a.by).localeCompare(String(b.by)));
+  return out;
+}
+
+/**
  * Pairs between the house and everyone outside it, from the letters
  * (lettersAround's rows), each as the design's typed row. A letter counts once
  * for every outside party on it, as the correspondents view counts it. D6: no

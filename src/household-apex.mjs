@@ -1633,13 +1633,11 @@ async function householdDeep(what, f, args, key, ctx) {
     const multiDay = v2.dayBefore(nowMs, Math.min(judged.all ? MULTI_DAYS : days, MULTI_DAYS));
     const letters = await ix.lettersAround([...mine], sinceDay, { multi: true, multiSinceDay: multiDay });
     const lines = await ix.stampLinesSince(judged.all ? "1970-01-01T00:00:00.000Z" : `${sinceDay}T00:00:00.000Z`, { limit: 20000 });
-    const milestones = new Map();
+    const boards = [];
     for (const h of mine) {
-      let board = null;
-      try { board = await ix.questBoard(h); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
-      for (const q of board?.quests ?? []) for (const e of q.earned_with ?? [])
-        milestones.set(e.with ?? e.handle, [...(milestones.get(e.with ?? e.handle) ?? []), { by: h, rung: e.rung ?? null, day: e.day ?? e.since ?? null }]);
+      try { boards.push([h, await ix.questBoard(h)]); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
     }
+    const milestones = v2.milestonesBy(boards);
     const reg = await hb.registryFor(clone);
     const { resolveHouse } = await import("./household-deriver.mjs");
     const houseOf = (h) => { try { const { slug } = resolveHouse(h, reg?.registry, reg?.pins); return slug ? (reg.registry.households?.[slug]?.name ?? slug) : null; } catch { return null; } };

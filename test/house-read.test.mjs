@@ -780,6 +780,7 @@ test("read: \"waiting\" and read: \"marks\" answer through the store: needs-you 
   assert.ok("decided" in m && Array.isArray(m.at_risk.rows));
   assert.ok(m.note.endsWith(` at_risk: ${FRAME_LIMIT}`), `the marks read's note states the at_risk frame: ${m.note}`); // WLD-51
   assert.ok(m.note.startsWith("drafts are your residents' own; pending is on the public docket;"), "and the note's own words are as they were");
+  assert.ok(m.note.includes('One mark whole: world { mark: "<id>" }.'), `the close look it names is the one the world door takes for a mark: ${m.note}`);
   const one = await householdApex({ read: "marks", args: { state: "standing" } }, key, ctx);
   assert.deepEqual(["drafts", "pending", "standing"].filter((k) => k in one), ["standing"], "state: narrows to one list");
   const bad = await householdApex({ read: "marks", args: { state: "retired" } }, key, ctx);

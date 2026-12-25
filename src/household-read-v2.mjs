@@ -301,7 +301,7 @@ export const WAITING_KEY = 'count = marks + set_downs + marks_at_risk + key_asks
 // second derivation. A zero is left out, and a block with nothing in it is.
 
 /** The marks block's key: what each count is, and the reads behind it. */
-export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { investigate: "<id>" } · more: read "marks"';
+export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { mark: "<id>" } · more: read "marks"';
 // round 4 (Wright's look): a refusal's cause is said whole, on one line, never cut mid-sentence
 const oneLine = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
 /** One at-risk mark, what happens and why; the keeping call is the key's `keep:`. */

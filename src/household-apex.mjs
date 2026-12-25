@@ -1777,7 +1777,7 @@ async function householdMarks(f, key, ctx) {
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { mark: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
   };
 }
 

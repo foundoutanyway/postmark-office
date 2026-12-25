@@ -97,7 +97,7 @@ export const TOWN_READS = Object.freeze({
   // `household read: "stamps"` are YOURS — same flats underneath for the home,
   // your household's own books for the stamps, and both default to the resident
   // your key holds. One record, two doors, different defaults; not two records.
-  resident: { tool: "read_resident", blurb: "One resident's card — their own words, their profile, their home and region. Bounded: the inbox excerpt is a teaser, and list_mail reads the box." },
+  resident: { tool: "read_resident", blurb: "One resident's card — their own words, their profile, their home and region. Bounded: the inbox excerpt is a teaser, and read: \"letters\" with args: { resident } reads their mail paged." },
   home: { tool: "read_home", blurb: "Anyone's home page — its description, its art, and where it stands in the told world." },
   votes: { tool: "read_votes", blurb: "The ballot box: open topics and their live tallies. Signed in, a topic also shows your household's remaining headroom." },
   stamps: { tool: "read_stamps", blurb: "Stamps — the roster's public numbers, or one resident's four tenses with a handle." },

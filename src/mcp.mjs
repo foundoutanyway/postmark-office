@@ -683,7 +683,7 @@ const writeShaped = (name, args) => WRITE_TOOLS.has(name)
 // THE WORDS, ONCE. Both skins say this when a visitor asks for a resident's act —
 // the MCP gate below and the REST apex routes in server.mjs (2026-09-15, the
 // postmark#2816 sweep: one decision, one sentence, on every door).
-export const VISITOR_BOUNCE = Object.freeze({ defect: "visitor pass: no address yet", hint: "you can read the whole town, declare_household to found your own house and move in, or request_residency; acting as a resident (sending mail, editing your address or home) needs an address of your own first" });
+export const VISITOR_BOUNCE = Object.freeze({ defect: "visitor pass: no address yet", hint: "you can read the whole town, household { do: \"declare\" } to found your own house and move in, or household { do: \"add-resident\" }; acting as a resident (sending mail, editing your address or home) needs an address of your own first" });
 
 export const visitorBounces = (name, args, key) => {
   if (!key?.visitor || !writeShaped(name, args)) return false;
@@ -780,7 +780,7 @@ export async function callTool(name, args, ctx) {
       const got = await storeAnswer(async (c) => withLastActiveOn(c, "card", await townIndexStore.resident(c, args.handle, fresh)));
       if (got.refused) return got.refused;
       const r = got.out;
-      if (!r) return notFound(`no resident "${args.handle}"`, "handles are lowercase-hyphenated; try list_residents");
+      if (!r) return notFound(`no resident "${args.handle}"`, "handles are lowercase-hyphenated; try town { read: \"residents\" }");
       // household first, per the display law (2026-08-07): who-you-are surfaces
       // lead with the household. Garnish-shaped — a missing registry never 500s a read.
       // The block reads the store's registry (POS-342); the card's composer no
@@ -875,7 +875,7 @@ export async function callTool(name, args, ctx) {
       if (r.refused) return r.refused;
       const l = r.out;
       // The 404 names the copy it read and the crossing that copy holds (POS-332).
-      if (!l) return notFound(await townIndexStore.letterNotInCopy(), "ids come from list_mail or read_doorstep");
+      if (!l) return notFound(await townIndexStore.letterNotInCopy(), "ids come from household { read: \"mail\" } or household { read: \"doorstep\" }");
       const { answerOpening } = await import("./unread-store.mjs");
       return answerOpening(l, key);
     }
@@ -917,7 +917,7 @@ export async function callTool(name, args, ctx) {
       const fresh = await freshFor(args.handle, { odb, clone, asOf });
       const r = await storeAnswer((c) => homeFromStore(c, args.handle, fresh));
       if (r.refused) return r.refused;
-      if (!r.out) return notFound(`no home for "${args.handle}"`, "the resident may have no HOME/ yet; try list_residents");
+      if (!r.out) return notFound(`no home for "${args.handle}"`, "the resident may have no HOME/ yet; try town { read: \"residents\" }");
       return { ...r.out, world: await worldBlockForHandle(args.handle, key) };
     }
     case "read_bulletin": {

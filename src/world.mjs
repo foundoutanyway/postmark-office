@@ -5244,7 +5244,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       ...(putForward ? {} : {
         privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
         to_publish: groundRefusal
-          ?? "staking it is what puts it forward: world_stake { mark, stamps } — or pass stamps: with the declaration to do both in one act. On your own household's ground, stamps: 0 is enough and is a deliberate putting-forward.",
+          ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. On your own household's ground, stamps: 0 is enough and is a deliberate putting-forward.",
         ...(groundRefusal ? { refused_the_stake: true } : {}),
       }),
     };
@@ -5283,7 +5283,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       // returned or retracted through it. Once published, the unit comes back by
       // take-back like any published unit (test/withdraw-dropped-unit.test.mjs §
       // ORIGINAL HOUSEHOLD). No visibility is widened to make it reachable.
-      throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world_my_marks");
+      throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world { read: \"leave-mark\" }");
     }
 
     // The store's answer to `holdsChildren`: a withdrawal may not strand what
@@ -6316,7 +6316,7 @@ export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, {
     if (Number(sr?.escrow) > 0) {
       const holders = (sr.holders ?? []).map((h) => `${h.handle} (${h.stamps}✦)`).join(", ");
       throw bounce(409, `${sr.escrow}✦ stand in escrow on "${mark}" — a staked mark cannot be withdrawn`,
-        `holders: ${holders || "(unreadable)"} — your own stake comes back with world_unstake; another's must be unstaked by its owner`);
+        `holders: ${holders || "(unreadable)"} — your own stake comes back with world { do: "unstake", args: { mark: "${mark}" } }; another's must be unstaked by its owner`);
     }
   } catch (e) { if (e?.code) throw e; /* ledger unreadable → the exec's gates still stand */ }
 
@@ -6452,7 +6452,7 @@ export function overhangOf({ id, kind, parent, at, extent, standing, spine, sing
     // lane prod runs, an amend moves a published mark too and carries your
     // household's marks inside it (POS-441); the git lane still refuses a
     // published move (leave-exec.mjs, #1862) and retires with the git write path.
-    remedy: `to sit inside ${standIn.id}: world_walk mark_id: "${standIn.id}", mode: "center" — then leave the mark from there. ${singleLog
+    remedy: `to sit inside ${standIn.id}: world { do: "walk", args: { mark_id: "${standIn.id}", mode: "center" } } — then leave the mark from there. ${singleLog
       ? "It can still move, draft or published: leave it again with amend: true and the new at (a move carries your household's marks inside it, and the clearing decides at the next settlement)"
       : "While it is still a draft it can move: leave it again with amend: true and the new at (a published mark cannot move)"}. Next time, preview: true says where a mark would nest before anything is written`,
   };
@@ -7193,7 +7193,7 @@ async function walkAct(worldClone, payload = {}, key = null, { approach = null }
   const standing = await residentStandpoint(who, w).catch(() => null);
   if (standing?.aboard && standing.moving)
     throw bounce(409, "you are aboard the-post-office, underway",
-      "the deck holds until the landing — she sets you down ashore and walks resume there. The whole boat is in earshot meanwhile: world_say carries across the deck.");
+      "the deck holds until the landing — she sets you down ashore and walks resume there. The whole boat is in earshot meanwhile: world { do: \"say\" } carries across the deck.");
 
   // STAGE D: a new leg starts from where the STANDPOINT says you are, which now
   // spans both eras — the frozen ledger for anyone who has not moved since the
@@ -8210,12 +8210,12 @@ export async function townPost(payload = {}, key = null, deps = {}) {
   if (!ground) {
     const open = Object.keys(POST_PLACES).map((k) => `"${k}"`).join(", ");
     throw bounce(422, klass ? `posting does not open the "${klass}" lane yet` : "post needs a class",
-      `the post lanes open one by one — today: ${open} (the Think Tank). Bounties still post at the world door (world_leave_mark class: "bounty", on the Bounty Board's ground) and listings ride the bulletin until their migrations are ruled`);
+      `the post lanes open one by one — today: ${open} (the Think Tank). Bounties still post at the world door (world { do: "leave-mark" } with class: "bounty", on the Bounty Board's ground) and listings ride the bulletin until their migrations are ruled`);
   }
   const stakeN = payload.stamps === undefined || payload.stamps === null ? 1 : Number(payload.stamps);
   if (Number.isInteger(stakeN) && stakeN === 0)
     throw bounce(422, "posting publishes — stamps: 0 is a draft",
-      "escrow is what publishes a commons mark, so this door stakes 1 unless you say more; to keep a draft, use world_leave_mark with stamps omitted");
+      "escrow is what publishes a commons mark, so this door stakes 1 unless you say more; to keep a draft, use world { do: \"leave-mark\" } with stamps omitted");
 
   const at = payload.at;
   const on = payload.on === undefined || payload.on === null ? undefined : String(payload.on).trim();
@@ -8226,7 +8226,7 @@ export async function townPost(payload = {}, key = null, deps = {}) {
   // has said WHERE, not how big. Refused by name rather than dropped in silence
   // — the world door's own habit with `tier:`, and for the same reason.
   if (payload.extent !== undefined)
-    throw bounce(422, "extent: is not a field at this door", `posting sets the footprint (1×1); to choose your own, place the mark yourself: world_leave_mark { class: "${klass}", at, extent }`);
+    throw bounce(422, "extent: is not a field at this door", `posting sets the footprint (1×1); to choose your own, place the mark yourself: world { do: "leave-mark", args: { class: "${klass}", at, extent } }`);
 
   // The seed only spreads placement; IDENTITY is judged by leaveMarkViaOffice,
   // which bounces an ambiguous or unauthorized by: before anything is written.
@@ -8268,7 +8268,7 @@ export async function townPost(payload = {}, key = null, deps = {}) {
   const cell = freeCellIn(ground, `${seedBy}/${payload.slug ?? ""}`);
   if (cell.error)
     throw bounce(503, "the ground could not be read, so nothing was placed",
-      `${cell.error} — try again shortly, or place your own mark: world_leave_mark { class: "${klass}", at, extent } on ${ground}`);
+      `${cell.error} — try again shortly, or place your own mark: world { do: "leave-mark", args: { class: "${klass}", at, extent } } on ${ground}`);
   if (cell.full)
     throw bounce(409, `${ground} is full — every one of its ${cell.cells} cells holds a mark`,
       "widening the ground is the town's act; say so in a letter to the-town and the founder pen answers");

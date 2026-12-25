@@ -289,7 +289,7 @@ export function townSummaryOf(meta, all, residents) {
     offices_total: all.length,
     offices_shown: offices.length,
     offices_complete: complete,
-    ...(complete ? {} : { offices_note: `${all.length - offices.length} further office${all.length - offices.length === 1 ? "" : "s"} not listed here — ask the roster door for all of them: GET /residents?office=true (or list_residents with office: true)` }),
+    ...(complete ? {} : { offices_note: `${all.length - offices.length} further office${all.length - offices.length === 1 ? "" : "s"} not listed here — ask the roster door for all of them: GET /residents?office=true (or town { read: "residents", args: { office: true } })` }),
     town_path_note: "index rebuilt from a clone; the repo is the constitution" };
 }
 
@@ -439,8 +439,8 @@ export function residentOf(d, pages, handle, ctx) {
   // `capped` lesson), and the reader must be told WHICH read returns the rest
   // (psaFold's `more_note` — a pointer written in prose).
   out.mail_note = withheld > 0
-    ? `the newest ${CARD_MAIL} of each box, excerpted — ${withheld} further letter${withheld === 1 ? " is" : "s are"} one read away: list_mail { handle: "${handle}", box: "inbox" | "outbox" } for the whole box paged, read_letter { id } for any one of them in full`
-    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (list_mail { handle: "${handle}" } serves the same set paged; read_letter { id } for one in full)`;
+    ? `the newest ${CARD_MAIL} of each box, excerpted — ${withheld} further letter${withheld === 1 ? " is" : "s are"} one read away: town { read: "letters", args: { resident: "${handle}" } } for all of their mail paged, town { read: "letter", args: { id } } for any one of them in full`
+    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (town { read: "letters", args: { resident: "${handle}" } } serves the same letters paged; town { read: "letter", args: { id } } for one in full)`;
   // ── THE WINDOW, WITH ITS ADDRESS (walk #5, 2026-09-06 13:53 EDT) ──────────
   //
   // MCP-FIRST: the door carries the pane's address and the site DERIVES it.
@@ -587,7 +587,7 @@ export function mailListOf(handle, box, page) {
     total: page.total, limit: page.limit, offset: page.offset, shown: page.letters.length,
     complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${page.total - next} further letter${page.total - next === 1 ? "" : "s"} in this box — call again with offset: ${next} (limit up to 200), or read_letter { id } for any one in full` }),
+      more_note: `${page.total - next} further letter${page.total - next === 1 ? "" : "s"} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full` }),
     letters: page.letters,
   };
 }
@@ -1153,7 +1153,7 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     // (foyer-shrink.test.mjs § F7c5).
     ...(tStart > 0 || threadsAll.length > threads.length ? { threads_offset: tStart } : {}),
     ...(threadsAll.length > threads.length
-      ? { threads_note: `threads ${threads.length ? tStart + 1 : tStart}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and list_mail reads the box itself` }
+      ? { threads_note: `threads ${threads.length ? tStart + 1 : tStart}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and household { read: "mail", args: { view: "inbox" } } reads the box itself` }
       : {}),
     ...(tNext < threadsAll.length ? { threads_next_offset: tNext,
       threads_more_note: `${threadsAll.length - tNext} further thread${threadsAll.length - tNext === 1 ? "" : "s"} where the other side spoke last — call again with offset: ${tNext}` } : {}),
@@ -2982,7 +2982,7 @@ export function psaFoldOf(json, { now = Date.now() } = {}) {
     // Which of the two numbers came from the record and which from a constant.
     dials: { psa_window_days: windowDial.source, psa_max: maxDial.source },
     ...(fresh.length > entries.length
-      ? { more: fresh.length - entries.length, more_note: `${fresh.length - entries.length} further entr${fresh.length - entries.length === 1 ? "y" : "ies"} landed inside the window — the whole book is one read away (read_bulletin ${PSA_SLUG})` }
+      ? { more: fresh.length - entries.length, more_note: `${fresh.length - entries.length} further entr${fresh.length - entries.length === 1 ? "y" : "ies"} landed inside the window — the whole book is one read away (town { read: "bulletin", args: { slug: "${PSA_SLUG}" } })` }
       : {}),
     ...(entries.length === 0 && parsed.length > 0
       ? { note: "no entry landed inside the window — a quiet week in the town's structure, which is a real state and not a failure to read" }
@@ -3017,7 +3017,7 @@ export function searchPage({ q, n, start, lettersTotal, residentsTotal, resident
     ...(complete ? {} : { next_offset: next,
       more_note: `${lettersTotal - next} further letter${lettersTotal - next === 1 ? "" : "s"} match "${q}" — call again with offset: ${next} (limit up to 200)` }),
     ...(residentsTotal > residents.length
-      ? { residents_note: `${residentsTotal - residents.length} further resident${residentsTotal - residents.length === 1 ? "" : "s"} match — an exact handle leads this list, then handles starting with your term, then handles containing it, then residents whose card or prose mentions it. Read the roll with list_residents` }
+      ? { residents_note: `${residentsTotal - residents.length} further resident${residentsTotal - residents.length === 1 ? "" : "s"} match — an exact handle leads this list, then handles starting with your term, then handles containing it, then residents whose card or prose mentions it. Read the roll with town { read: "residents" }` }
       : {}),
     residents,
     letters,
@@ -3101,7 +3101,7 @@ export function regionListing(r) {
     // never the number that survived this read's own budget.
     residents_total: all.length,
     ...(all.length > shown.length
-      ? { residents_note: `${all.length - shown.length} more live here — read_home or list_residents names them all` }
+      ? { residents_note: `${all.length - shown.length} more live here — town { read: "home" } or town { read: "residents" } names them all` }
       : {}),
     residents: shown };
 }

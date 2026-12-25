@@ -51,7 +51,7 @@ test("1 · a busy day: letters, public acts and stamps become plain sentences in
     "went in the-town/quay",
     "left 1 mark",
     "backed 1 mark with stamps",
-    "put up a idea",
+    "put up an idea",
     "took part in 1 post (1 act)",
     "put 5 stamps behind 1 mark",
     "put 2 stamps behind 1 ballot",
@@ -80,6 +80,21 @@ test("1b · a draft is not the day: an unpublished withdrawal and an unstaked le
   assert.equal(r.counts.marks_withdrawn, 1, "only the published withdrawal");
   assert.ok(r.sentences.includes("withdrew 1 mark"));
   assert.equal(r.counts.marks_left, 1, "only the put-forward leave-mark");
+});
+
+test("1d · a sentence counts things, not acts: eighteen bugs are eighteen, and one event joined and left is one post in two acts (postmark#5916)", () => {
+  const act = (action, cls, object) => ({ action, class: cls, object });
+  const said = (acts, stamps = []) => daySentences({ acts: { read: true, rows: acts }, stamps: { read: true, rows: stamps } });
+  const bugs = (n) => Array.from({ length: n }, (_, i) => act("post", "bug", `ada/bug-${i}`));
+  assert.deepEqual(said(bugs(1)).sentences, ["put up a bug"]);
+  assert.deepEqual(said(bugs(18)).sentences, ["put up 18 bugs"]);
+  assert.deepEqual(said([...bugs(2), act("post", "idea", "ada/i"), act("post", "event", "ada/e"), act("post", null, "ada/p")]).sentences, ["put up 2 bugs, a post, an event and an idea"]);
+  assert.deepEqual(said([act("rsvp", "event", "bo/party"), act("withdraw-rsvp", "event", "bo/party"), act("rsvp", "event", "bo/supper")]).sentences, ["took part in 2 posts (3 acts)"]);
+  assert.deepEqual(said([act("stake", "mark", "x/y"), act("stake", "mark", "x/y")], [{ kind: "mark", stamps: 1, to: "stake:world-mark/x/y" }, { kind: "mark", stamps: 2, to: "stake:world-mark/x/y" }]).sentences,
+    ["backed 1 mark with stamps", "put 3 stamps behind 1 mark"]);
+  // the counts beside the sentences are the acts, as they were
+  const { counts } = said([...bugs(18), act("rsvp", "event", "bo/party"), act("withdraw-rsvp", "event", "bo/party")]);
+  assert.deepEqual([counts.posts_put_up, counts.post_acts], [18, 2]);
 });
 
 test("1c · AN ACTIVE DAY IS NEVER CALLED QUIET: a public act the rules do not word (exit, take, give, drop, a put-forward mark amend) and a stamp kind they do not word are counted and said; an unstake is not backing", async () => {

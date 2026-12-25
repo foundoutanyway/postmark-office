@@ -34,6 +34,15 @@ export function nameList(names, show = 5) {
   return `${list.slice(0, show).join(", ")} and ${list.length - show} more`;
 }
 
+/** How many different things these rows are about: two acts on one thing are one thing. A row that names none counts for itself. */
+const things = (rows, key) => new Set(rows.map((r) => r[key] ?? r)).size;
+/** "a bug", "an idea", "18 bugs", "2 bugs and an idea": each kind once, with how many. nameList drops repeats, so the number is said here. */
+function kindsSaid(rows) {
+  const n = {};
+  for (const r of rows) { const kind = r.class ?? "post"; n[kind] = (n[kind] ?? 0) + 1; }
+  return nameList(Object.entries(n).map(([kind, k]) => (k > 1 ? `${k} ${kind}s` : `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`)));
+}
+
 /** The kinds of act a day counts, in the order the sentences say them. */
 const WALKS = new Set(["walk", "land", "ride"]);
 
@@ -80,10 +89,10 @@ export function daySentences({ letters, received, acts, stamps }) {
     if (entered.length) sentences.push(`went in ${nameList(entered.map((a) => a.object).filter(Boolean)) || plural(entered.length, "place")}`);
     if (left.length) sentences.push(`left ${plural(left.length, "mark")}`);
     if (withdrew.length) sentences.push(`withdrew ${plural(withdrew.length, "mark")}`);
-    if (backed.length) sentences.push(`backed ${plural(backed.length, "mark")} with stamps`);
+    if (backed.length) sentences.push(`backed ${plural(things(backed, "object"), "mark")} with stamps`);
     if (unstaked.length) sentences.push(`took stamps back from ${plural(unstaked.length, "stake")}`);
-    if (posted.length) sentences.push(`put up ${nameList(posted.map((a) => `a ${a.class ?? "post"}`)) || plural(posted.length, "post")}`);
-    if (moved.length) sentences.push(`took part in ${plural(moved.length, "post")} (${plural(moved.length, "act")})`);
+    if (posted.length) sentences.push(`put up ${kindsSaid(posted)}`);
+    if (moved.length) sentences.push(`took part in ${plural(things(moved, "object"), "post")} (${plural(moved.length, "act")})`);
     if (other.length) {
       const verbs = {};
       for (const a of other) verbs[a.action] = (verbs[a.action] ?? 0) + 1;
@@ -95,7 +104,7 @@ export function daySentences({ letters, received, acts, stamps }) {
     for (const r of stamps.rows) kinds[r.kind] = (kinds[r.kind] ?? 0) + r.stamps;
     const total = (...ks) => ks.reduce((n, k) => n + (kinds[k] ?? 0), 0);
     out("stamps_on_marks", total("mark")); out("stamps_on_ideas", total("idea")); out("stamps_on_ballots", total("ballot")); out("stamps_on_pots", total("pot")); out("stamps_given", total("gift"));
-    for (const [k, label] of [["idea", "an idea"], ["mark", "a mark"], ["ballot", "a ballot"], ["pot", "a pot"]]) if (kinds[k]) sentences.push(`put ${plural(kinds[k], "stamp")} behind ${plural(stamps.rows.filter((r) => r.kind === k).length, label.replace(/^an? /, ""))}`);
+    for (const [k, label] of [["idea", "an idea"], ["mark", "a mark"], ["ballot", "a ballot"], ["pot", "a pot"]]) if (kinds[k]) sentences.push(`put ${plural(kinds[k], "stamp")} behind ${plural(things(stamps.rows.filter((r) => r.kind === k), "to"), label.replace(/^an? /, ""))}`);
     const known = new Set(["idea", "mark", "ballot", "pot", "gift"]);
     const rest = stamps.rows.filter((r) => !known.has(r.kind));
     out("stamps_other", rest.reduce((n, r) => n + r.stamps, 0));

@@ -255,7 +255,8 @@ test("C4c: a card quotes a class's first paragraph whole, and never ends inside 
   assert.equal(quoted("x".repeat(150)), "x".repeat(150), "150 characters still fit");
   const long = "A mark is one claim on the world, signed by the hand that left it — geometry decides where it nests, Settlement decides whether it stands. No size cap is set on a resident's common-ground mark for now.";
   assert.equal(quoted(long), "A mark is one claim on the world, signed by the hand that left it — geometry decides where it nests, Settlement decides whether it stands. No size…");
-  assert.ok(quoted("y".repeat(400)).length <= 150, "one long word still ends in the limit");
+  assert.equal(quoted("y".repeat(400)), "…", "when no whole word fits, the quote is the ellipsis alone");
+  assert.equal(quoted(`${"y".repeat(200)} and a tail`), "…", "a first word past the limit is not cut either");
 });
 
 test("C5: the world door: explain: a class by slug and by full id; a read path answers first; an unknown name bounces with the nearest", async () => {

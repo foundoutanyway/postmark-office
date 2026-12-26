@@ -1325,13 +1325,14 @@ const BLURB_MAX = 150;
 
 /** A class's words as a card quotes them: the first paragraph, whole. A first
  *  paragraph longer than BLURB_MAX ends at a word, with "…", never inside one.
+ *  When no whole word fits, the quote is "…" alone.
  *  The class's whole text is `explain:`'s and the terms' `means.text`. */
 export function blurbOf(text) {
   const first = String(text ?? "").trim().split(/\r?\n[ \t]*\r?\n/)[0].trimEnd();
   if (first.length <= BLURB_MAX) return first;
   const cut = first.slice(0, BLURB_MAX - 1);
   const word = cut.search(/\s\S*$/);
-  return `${(word > 0 ? cut.slice(0, word) : cut).trimEnd()}…`;
+  return `${word > 0 ? cut.slice(0, word).trimEnd() : ""}…`;
 }
 
 // One gate row → the action entries it mints. A row that declares no usable

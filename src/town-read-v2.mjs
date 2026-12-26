@@ -132,8 +132,10 @@ export const TODAY_SHOWN = 1;
 
 export function eventsBlock(calendar, nowMs) {
   if (!calendar) return null;
-  const now = (calendar.now ?? []).filter((e) => !e.cancelled);
-  const coming = calendar.coming ?? [];
+  // A cancelled event stays on the calendar's own lists, marked (POS-1655). The glance names and counts only what is still happening.
+  const live = (list) => (list ?? []).filter((e) => !e.cancelled);
+  const now = live(calendar.now);
+  const coming = live(calendar.coming);
   if (!now.length && !coming.length) return null;
   const day = new Date(nowMs).toISOString().slice(0, 10);
   const [next, ...rest] = coming;

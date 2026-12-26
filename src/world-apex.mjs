@@ -4492,12 +4492,13 @@ export async function spectatorLook(args = {}, ctx = {}) {
 // Omitted (null/undefined) and "" are as they were. `since`, `since_crossing` and the other cursors are numbers, not names, and are not judged here.
 const NAME_ARGS = ["do", "read", "mark", "find", "investigate", "as", "handle", "beside", "lens", "explain", "read_shape"];
 const typeWord = (v) => (Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v === "boolean" ? "a boolean" : typeof v === "number" ? "a number" : `a ${typeof v}`);
-/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world. */
-export function nameTypeRefusal(args) {
-  for (const name of NAME_ARGS) {
+/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world.
+ *  The household door asks it of its own two names, `do` and `read` (postmark#5915). */
+export function nameTypeRefusal(args, names = NAME_ARGS, door = "world") {
+  for (const name of names) {
     const v = args?.[name];
     if (v == null || typeof v === "string") continue;
-    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in world { ${name}: "…" }. Nothing was done`);
+    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in ${door} { ${name}: "…" }. Nothing was done`);
   }
   return null;
 }

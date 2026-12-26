@@ -425,11 +425,12 @@ test("the real office's j keeps a refused write and its apex act, and not a refu
   const back = await send("POST", "/household", { read: "refusals" });
   assert.equal(back.status, 200, JSON.stringify(back.body));
   assert.deepEqual(back.body.refusals.map((x) => x.act).sort(), ["POST /letters", "world:no-such-act"]);
-  // THE REST HOOK NEVER THROWS (the review of #1074): a `do` or `handle` that will not stringify is still answered, as the base answered it
+  // THE REST HOOK NEVER THROWS (the review of #1074): a `do` or `handle` that will not stringify is still answered, as the door answers it
   const hostile = async (body) => Promise.race([send("POST", "/household", body), new Promise((ok) => setTimeout(() => ok({ none: true }), 6000))]);
   const odd = await hostile(JSON.parse('{"do":{"toString":1}}'));
   assert.equal(odd.none, undefined, "a hostile `do`: an answer arrives");
-  assert.equal(odd.status, 500, `the base's 500 bounce: ${JSON.stringify(odd.body)}`);
+  assert.equal(odd.status, 422, `the door's own refusal, by type (postmark#5915): ${JSON.stringify(odd.body)}`);
+  assert.match(odd.body.defect ?? JSON.stringify(odd.body), /do: is a name/);
   const oddHandle = await hostile(JSON.parse('{"do":"letter-note","args":{"letter":"no-such-letter","state":"no-reply","handle":{"toString":1}}}'));
   assert.equal(oddHandle.none, undefined, "a hostile `handle`: an answer arrives");
   const { callTool } = await import("../src/mcp.mjs");
@@ -437,7 +438,11 @@ test("the real office's j keeps a refused write and its apex act, and not a refu
   assert.equal(oddHandle.status, baseHandle.code, `the act's own answer with no hook in front of it: ${JSON.stringify(baseHandle)}`);
   await refusalLogSettled();
   await new Promise((r) => setTimeout(r, 400));
-  assert.equal((await rowsKept()).length, 3, "the 500 kept nothing; the refused act with the hostile handle kept one row (the handle dropped, being no name)");
+  const kept = await rowsKept();
+  assert.equal(kept.length, 4, "each refusal kept one row: the hostile `do`, and the hostile handle (dropped, being no name)");
+  const garbled = kept.find((r) => /do: is a name/.test(r.defect));
+  assert.equal(garbled?.code, 422);
+  assert.equal(garbled?.act, "household", "the row names the door alone, since the `do` names no act");
   office.child.kill();
 });
 

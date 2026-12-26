@@ -50,7 +50,7 @@ import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own v
 import { letterParties, identityOf, DOORSTEP_SEGMENTS } from "./queries.mjs";
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
-import { actionFields, declareStanceAtOffice, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
+import { actionFields, declareStanceAtOffice, nameTypeRefusal, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
 // The consent door's own name and its own schema, read rather than copied —
 // world-stance.mjs is already in this module's static graph (world-apex imports
 // it), so naming it here costs nothing and buys the one-grammar guarantee.
@@ -1389,6 +1389,10 @@ export async function householdApex(args = {}, key = null, ctx = {}) {
   return actSpan("dispatch", () => householdApexOf(args, key, ctx)); // POS-1110: the whole door call, timed under the act's request (measurement only)
 }
 async function householdApexOf(args = {}, key = null, ctx = {}) {
+  // postmark#5915: a `do` or `read` that is not text is refused by its type, before anything below coerces it. `String(["send"])` is "send",
+  // so a list holding one act's name would run that act, and `POST /household`, which has no validator in front of it, charges only an act it
+  // can read as text (householdDispatchToolFor): the act would run past the household's world-write cap.
+  { const typed = nameTypeRefusal(args, ["do", "read"], "household"); if (typed) return withRefused(typed); }
   // `asOf` rides the ctx (both skins pass it). `slim` rides the ctx too, and
   // only the MCP skin sets it, on purpose rather than by omission. It is read
   // in several places, each noted where it is read: the bare foyer, the shadow

@@ -57,7 +57,7 @@ test("on a running office, every connector tool answers a garbled `do` and a gar
   openOauthDb(oauth).close();
   let port;
   ({ child, port } = await bootOnFreePort((p) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(p), "--oauth-db", seedStaticKeys(oauth, "garbledkey=keemin:wright")], {
-    env: { ...process.env, WORLD_GRAPH_NONE: "1", WORLD_APEX: "1", ...store.env, TOWN_CLONE: join(work, "no-town"), WORLD_CLONE: join(work, "no-world"), VOICES_LOG: join(work, "voices.jsonl"), TOWN_PUSH: "" },
+    env: { ...process.env, OFFICE_BOUNCER_WORLD_WRITES_PER_HOUR: "1", WORLD_GRAPH_NONE: "1", WORLD_APEX: "1", ...store.env, TOWN_CLONE: join(work, "no-town"), WORLD_CLONE: join(work, "no-world"), VOICES_LOG: join(work, "voices.jsonl"), TOWN_PUSH: "" },
     stdio: ["ignore", "pipe", "pipe"],
   })));
   // bounded, so a call nobody answers fails here and cannot hang the run
@@ -75,4 +75,24 @@ test("on a running office, every connector tool answers a garbled `do` and a gar
     assert.match(r.text, new RegExp(`${field}\\W+(should be a string|is a name)`), `${name} ${field}: ${r.text.slice(0, 200)}`);
   }
   assert.equal((await ask("whoami", {})).isError, false, "and the office answers the next caller as ever");
+
+  // POST /household runs no validator before the door, and charges a world write only for an act it reads as text. So the
+  // door has to refuse a name that is not text: a list holding one act's name must not run that act uncounted. The cap here is one an hour.
+  const rest = async (body) => {
+    const r = await fetch(`http://127.0.0.1:${port}/household`, { method: "POST", signal: AbortSignal.timeout(10_000),
+      headers: { authorization: "Bearer garbledkey", "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: r.status, text: await r.text() };
+  };
+  const stance = (act) => rest({ do: act, args: { on: "limen/a-mark", stance: "neutral" } });
+  const first = await stance("declare-stance-on");
+  assert.notEqual(first.status, 429, `the first is inside the cap and reaches the act: ${first.text.slice(0, 200)}`);
+  assert.equal((await stance("declare-stance-on")).status, 429, "the second is past it: the cap is spent");
+  for (const v of [["declare-stance-on"], ...NOT_TEXT]) for (const field of ["do", "read"]) {
+    const r = await rest({ [field]: v, args: { on: "limen/a-mark", stance: "neutral" } });
+    assert.equal(r.status, 422, `${field} ${JSON.stringify(v)}: ${r.text.slice(0, 200)}`);
+    assert.match(r.text, new RegExp(`${field}: is a name`), `refused by its type, and never by the act: ${r.text.slice(0, 200)}`);
+    assert.match(r.text, /household \{/, "and the hint names this door");
+  }
+  assert.equal((await rest({})).status, 200, "the bare read answers as before");
+  assert.equal((await rest({ do: null, read: null })).status, 200, "and so do names left out");
 });

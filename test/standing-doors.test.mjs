@@ -426,6 +426,13 @@ test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts 
     // The spawned office reads standing from its own store.
     const LEDGER_STORE = IX.store;
     await resetStanding(LEDGER_STORE);
+    // a report is filed by a household about another, so the two are in the register, and before the
+    // office boots: it keeps its copy of the register for a minute
+    const owner = await LEDGER_STORE.connect("world2_owner");
+    try {
+      await owner.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by)
+        VALUES ('wrights', 900, 'Wrights', ARRAY['wright'], '2026-08-01', 'wright'), ('limens', 901, 'Limens', ARRAY['limen'], '2026-08-01', 'limen')`);
+    } finally { await owner.end(); }
     const odbPath = join(work, "oauth.db");
     openOauthDb(odbPath).close();
 
@@ -508,12 +515,6 @@ test("S7 · REST AND MCP: writes bounce, reads pass, lift reopens, revoke shuts 
         assert.match(r.text, /write doors are shut/);
       assert.equal(outbox().length, before, "nothing else was written");
     };
-    // a report is filed by a household about another, so the two are in the register
-    const owner = await LEDGER_STORE.connect("world2_owner");
-    try {
-      await owner.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by)
-        VALUES ('wrights', 900, 'Wrights', ARRAY['wright'], '2026-08-01', 'wright'), ('limens', 901, 'Limens', ARRAY['limen'], '2026-08-01', 'limen')`);
-    } finally { await owner.end(); }
     const filedNow = async () => {
       const c = await LEDGER_STORE.connect("world2_owner");
       try { return (await c.query("SELECT filed_by, about, state FROM reports")).rows; } finally { await c.end(); }

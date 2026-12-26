@@ -64,6 +64,14 @@ test("a key that holds nobody is still asked", async () => {
   assert.match(r.defect, /whose posts\?/);
 });
 
+test("a key of residents in no declared house is asked whose posts, not pointed at household:", async () => {
+  const r = await posts({ household: null, handles: new Set(["drifter", "wanderer"]) });
+  assert.equal(r.error, "bounce");
+  assert.equal(r.code, 422);
+  assert.match(r.defect, /^whose posts\? this key holds several residents$/);
+  assert.doesNotMatch(JSON.stringify(r), /household:/);
+});
+
 test("the reads about one person still ask which one", async () => {
   for (const read of ["address", "home", "mail", "window", "doorstep"]) {
     const r = await householdApex({ read }, PAIR, { clone, asOf: "fixture", odb: null });

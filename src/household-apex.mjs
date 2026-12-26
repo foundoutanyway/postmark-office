@@ -2351,8 +2351,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       if (!of && held.length) {
         const { houseMembers } = await import("./house-bundle.mjs");
         const mine = await houseMembers({ household: null, key, clone });
-        if (mine.refused) return bounce(...mine.refused);
-        of = mine.members.find((h) => held.includes(h)) ?? null;
+        // A 422 is "no declared house" (residents not yet housed, or who have left): that key is asked whose posts, as before.
+        if (mine.refused && mine.refused[0] !== 422) return bounce(...mine.refused);
+        of = mine.refused ? null : (mine.members.find((h) => held.includes(h)) ?? null);
       }
       if (!of) return whichResident("posts");
       const { householdPosts } = await import("./household-posts.mjs");

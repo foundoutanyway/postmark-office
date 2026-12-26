@@ -202,16 +202,18 @@ test("…and a read's own fields ride through, from args: or from the top level"
 
 test("a read's card offers only the fields that read takes", async () => {
   // the names in "args: { class: \"quest\" | \"bug\", post?, people: [a, b] }", as a reader would copy them
-  const offered = (blurb) => [...blurb.matchAll(/(do: "[a-z-]+", )?args: \{([^}]*)\}/g)]
-    .filter((m) => !m[1]) // an act's fields are the act's card's business
-    .flatMap((m) => m[2].replace(/"[^"]*"|\[[^\]]*\]/g, "").split(","))
-    .map((s) => s.trim().split(/[?:\s]/)[0]).filter((s) => /^[a-z_]+$/.test(s));
-  assert.deepEqual(offered(TOWN_READS.posts.blurb), ["class", "post", "state", "sort"], "the names are read off the card");
+  // each with the read it belongs to: a card may point at another read, as the resident card does at read: "letters" with args: { resident }
+  const offered = (own) => [...TOWN_READS[own].blurb.matchAll(/(?:(do|read): "([a-z-]+)"(?:,| with)? )?args: \{([^}]*)\}/g)]
+    .filter((m) => m[1] !== "do" && TOWN_READS[m[2] ?? own]) // an act's fields are the act's card's business, and read: "<act>" is that act's card
+    .flatMap((m) => m[3].replace(/"[^"]*"|\[[^\]]*\]/g, "").split(",").map((s) => ({ of: m[2] ?? own, field: s.trim().split(/[?:\s]/)[0] })))
+    .filter((x) => /^[a-z_]+$/.test(x.field));
+  assert.deepEqual(offered("posts").map((x) => x.field), ["class", "post", "state", "sort"], "the names are read off the card");
+  assert.ok(offered("resident").some((x) => x.of === "letters" && x.field === "resident"), "and a pointer's names go with the read it points at");
   let checked = 0;
   for (const read of TOWN_READABLE) {
-    for (const field of offered(TOWN_READS[read].blurb)) {
-      const out = await townApex({ read, args: { [field]: "x" } }, key(), ctx({ call: spy().call }));
-      assert.doesNotMatch(String(out?.defect ?? ""), /unknown argument/, `read: "${read}" offers ${field} and refuses it: ${out?.defect}`);
+    for (const { of, field } of offered(read)) {
+      const out = await townApex({ read: of, args: { [field]: "x" } }, key(), ctx({ call: spy().call }));
+      assert.doesNotMatch(String(out?.defect ?? ""), /unknown argument/, `the ${read} card offers ${field} at read: "${of}", which refuses it: ${out?.defect}`);
       checked += 1;
     }
   }

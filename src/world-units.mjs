@@ -800,7 +800,7 @@ export const STORE_ONLY = "dropped-unit-withdraw-store-only";
 export async function droppedUnitOnGitLane({ mark, by, household }, deps = null) {
   const refusal = (why) => ({ code: 409, reason: STORE_ONLY,
     defect: `"${mark}" is a set-down unit's mark, and it is withdrawn only on the store's path (${STORE_ONLY})`,
-    hint: `${why} Withdrawing it returns the unit to its dropper, and only the single-log store path (WORLD_SINGLE_LOG=1) makes that return; this office writes marks on the git lane, so nothing was written. Once it is published it is taken back instead: world_hold { thing: "${mark}" }.` });
+    hint: `${why} Withdrawing it returns the unit to its dropper, and only the single-log store path (WORLD_SINGLE_LOG=1) makes that return; this office writes marks on the git lane, so nothing was written. Once it is published it is taken back instead: world { do: "take", args: { thing: "${mark}" } }.` });
   const { world2Enabled } = await import("./world2-acts.mjs");
   if (world2Enabled()) {
     const d = deps ?? await liveUnitDeps();

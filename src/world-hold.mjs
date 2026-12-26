@@ -684,7 +684,7 @@ export async function dropStakeTerms({ thing, actor, stood, accept = false, owne
   const purse = await purseOf(actor);
   if (!purse?.unread && !(Number(purse?.liquid) >= DROP_STAKE))
     throw bounce(422, `you hold 0 stamps, and setting ${thing} down here stakes ✦${DROP_STAKE}`,
-      `this is not ${maker}'s ground, so the thing would stand on the commons, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (read_quests shows what pays). Nothing was recorded.`);
+      `this is not ${maker}'s ground, so the thing would stand on the commons, and a commons mark stands only with a stamp behind it; without one it would leave the world at the next settlement. Set it down on ${maker}'s ground, where it is free, or keep holding it until you have a stamp (household { read: "quests" } shows what pays). Nothing was recorded.`);
   if (accept === true) return { stake: DROP_STAKE };
   const confirm = `world { do: "drop", args: { thing: "${thing}", accept: true } }`;
   return { terms: {
@@ -870,7 +870,7 @@ export async function whereThingStands(thingId, {
           return { ...base, amend: null, canon_at: foldAt,
             says: `${setter} set it down here and it stands where they stood; the docket could not be read here, so whether an amend moves canon to this place is not known — canon has it at ${canonText}` };
         return { ...base, amend: null, canon_at: foldAt, move: amendCallFor(id, at),
-          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world_leave_mark with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
+          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
       }
       if (house.how === "household") {
         // THE AUTHOR'S HOUSE'S ANSWER, if it has spoken about THIS drop.

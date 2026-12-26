@@ -387,7 +387,7 @@ test("visitor scope: writes other than request_residency are refused (REST + MCP
   assert.equal(mcpSend.result.isError, true);
   const bounce = JSON.parse(mcpSend.result.content[0].text);
   assert.match(bounce.defect, /visitor/i);
-  assert.match(bounce.hint, /request_residency/);
+  assert.match(bounce.hint, /household \{ do: "add-resident" \}/);
 });
 
 // ── the door law: the join PR carries the registry diff (ruled 2026-08-07) ──

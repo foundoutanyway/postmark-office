@@ -854,7 +854,7 @@ export function createVoices({
 
   const unplaced = (handle) => bounce(
     `the world doesn't know where ${handle} stands yet`,
-    "a voice is spoken from a place — walk somewhere (world_walk), or settle your household's ground, and the world will have a point to speak from",
+    "a voice is spoken from a place — walk somewhere (world { do: \"walk\" }), or settle your household's ground, and the world will have a point to speak from",
   );
 
   // A room that cannot be told is a refusal in its own words, never a place and never the open. It names nothing about the room or why.
@@ -1315,7 +1315,7 @@ export function createVoices({
     const chars = [...body].length;
     if (chars > textMax)
       return refused(`that is ${chars} characters; a voice carries at most ${textMax}`,
-        "speech, not letters — anything longer wants send_letter, which reaches the whole world");
+        "speech, not letters — anything longer wants household { do: \"send\" }, which reaches the whole world");
     const last = hydrate().filter((v) => v.handle === handle).at(-1);
     if (last && t - last.at < speakEveryMs) {
       const wait = Math.ceil((speakEveryMs - (t - last.at)) / 1000);

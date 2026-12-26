@@ -1,8 +1,9 @@
 // hearing-window.test.mjs — where the ear's window opens (POS-226).
 //
 // A throwaway world repo with crossings dated by hand: the window is the newest
-// `settlement: sweep` commit on main (the box's publish), never the tag, never
-// the heartbeat; a refused crossing publishes nothing and so resets nothing.
+// settlement commit on main (the box's publish: `settlement: sweep` until
+// 2026-12-12, the printout's since), never the tag, never the heartbeat; a
+// refused crossing publishes nothing and so resets nothing.
 //   node --test test/hearing-window.test.mjs
 
 import test from "node:test";
@@ -11,7 +12,8 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { createHearingWindow, publishedSettlementAt, publishedSettlementsAt, blessedSettlementAt, hearable } from "../src/hearing-window.mjs";
+import { createHearingWindow, publishedSettlementAt, publishedSettlementsAt, everyPublishedSettlementAt, blessedSettlementAt, hearable, roomOpen } from "../src/hearing-window.mjs";
+import { printoutMessage } from "../world2/tools/settlement-printout.mjs";
 
 function world() {
   const repo = tempDir("postmark-hearing-");
@@ -139,4 +141,49 @@ test("settlements(): every published sweep the reader keeps, ascending — where
     blessed: async () => { throw new Error("stuck"); }, history: async () => { throw new Error("stuck"); } });
   await none.refresh();
   assert.deepEqual(none.settlements(), []);
+});
+
+// ── THE PRINTOUT IS A SETTLEMENT (postmark#5834) ────────────────────────────
+//
+// Since 2026-12-13 a settlement's commit is the printout's (POS-1025). The ear
+// went on asking for `settlement: sweep`, so it stood at 2026-12-12T18:02:37Z
+// and no room closed. The title here comes from the printout's OWN writer: if it
+// is ever reworded, these fail with it.
+
+const printout = (n, { written = 1, quiet = false } = {}) => printoutMessage({ settlement: n, window: 300 + n, snapshotId: 7, digest: "d".repeat(64), townSha: "abc1234",
+  written, removed: 0, reframed: 0, from: { sealed_settlement: n - 1, window_id: 299 + n }, quiet });
+
+test("a printout opens the ear's window, a quiet one too, and the registry's commit beside it does not", async () => {
+  const w = world();
+  w.commit("settlement: sweep 5 published, 0 unpublished", "2026-12-12T18:02:37Z");
+  w.commit("settlement: household registry re-derived from the town at 3d451565c", "2026-12-13T06:00:21Z");
+  assert.equal(new Date(await publishedSettlementAt(w.repo)).toISOString(), "2026-12-12T18:02:37.000Z", "the registry's commit is no settlement");
+  w.commit(printout(228), "2026-12-13T06:01:27Z");
+  assert.equal(new Date(await publishedSettlementAt(w.repo)).toISOString(), "2026-12-13T06:01:27.000Z");
+  w.commit(printout(229, { written: 0, quiet: true }), "2026-12-13T18:02:57Z");
+  const h = createHearingWindow({ repo: w.repo });
+  const got = await h.refresh();
+  assert.equal(new Date(got.since).toISOString(), "2026-12-13T18:02:57.000Z", "a settlement that changed nothing is still one");
+  assert.equal(got.disclosure, null);
+});
+
+test("the ear's history and the record's hold both titles, in order, so a room closes at a printout and carries across one", async () => {
+  const w = world();
+  w.commit("settlement: sweep 27 published", "2026-12-12T06:02:56Z");
+  w.commit("settlement: sweep 5 published", "2026-12-12T18:02:37Z");
+  w.commit(printout(228), "2026-12-13T06:01:27Z");
+  w.commit("crossing-save 368", "2026-12-13T12:02:00Z");
+  w.commit(printout(229), "2026-12-13T18:02:57Z");
+  const want = ["2026-12-12T06:02:56.000Z", "2026-12-12T18:02:37.000Z", "2026-12-13T06:01:27.000Z", "2026-12-13T18:02:57.000Z"];
+  const iso = (list) => list.map((ms) => new Date(ms).toISOString());
+  assert.deepEqual(iso(await publishedSettlementsAt(w.repo)).reverse(), want);
+  assert.deepEqual(iso(await everyPublishedSettlementAt(w.repo)).reverse(), want);
+  const h = createHearingWindow({ repo: w.repo });
+  await h.refresh();
+  const edges = h.settlements();
+  assert.deepEqual(iso(edges), want);
+  const at = (s) => Date.parse(s);
+  assert.equal(roomOpen(at("2026-12-13T05:00:00Z"), at("2026-12-13T06:30:00Z"), edges), true, "inside the hour after the printout it is still open");
+  assert.equal(roomOpen(at("2026-12-13T05:00:00Z"), at("2026-12-13T08:00:00Z"), edges), false, "no say in the hour: it closed");
+  assert.equal(roomOpen(at("2026-12-13T06:30:00Z"), at("2026-12-13T17:00:00Z"), edges), true, "a say in the hour carried it to the next one");
 });

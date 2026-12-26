@@ -163,7 +163,7 @@ export async function townPostEvent(args = {}, key = null, { roll = null, env = 
   }
   if (c === BALLOT_CLASS) {
     const stray = strays(args, Object.keys(args).filter((f) => !BALLOT_TAKES.includes(f) && args[f] !== undefined), "a ballot",
-      "a ballot takes topic, title, body, window, choices and handle — the town's hands put it up; a stake on it is stake_vote's");
+      "a ballot takes topic, title, body, window, choices and handle — the town's hands put it up; a stake on it is household { do: \"stake-vote\" }'s");
     if (stray) return stray;
     return answer(() => postAtTown(args, key));
   }

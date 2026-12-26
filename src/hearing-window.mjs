@@ -3,8 +3,10 @@
 // Between settlements every say stays hearable; at a settlement the hearable
 // set starts fresh (Keemin, 2026-09-25). The instant it starts is the newest
 // settlement the BOX PUBLISHED (Wright's ruling, 2026-09-28): the crossing's
-// `settlement: sweep …` commit on world main, which `deploy/settlement-auto.sh`
-// pushes at the 06:00/18:00Z heartbeat. Not the keeper's tag, which blesses
+// own commit on world main, which `deploy/settlement-auto.sh` pushes at the
+// 06:00/18:00Z heartbeat. It was titled `settlement: sweep …` until the printout
+// (POS-1025) took over on 2026-12-13, and `settlement: S<n> printout …` since;
+// both are read, because the record's oldest rooms need the old ones. Not the keeper's tag, which blesses
 // that commit later and can lag it by hours (S86: published 06:00:51Z on
 // 2026-09-28, still unblessed at noon); not the scheduled hour, because a
 // refused crossing publishes nothing and resets nothing; and not the ferry's
@@ -28,7 +30,9 @@
 
 import { execFile } from "node:child_process";
 
-export const SWEEP_SUBJECT = "^settlement: sweep";
+/** The titles a published settlement's commit has carried, oldest first (git's own basic patterns; a commit matching either is one). */
+export const SETTLEMENT_SUBJECTS = ["^settlement: sweep", "^settlement: S[0-9][0-9]* printout"];
+const SETTLEMENT_GREPS = SETTLEMENT_SUBJECTS.map((s) => `--grep=${s}`);
 export const HEARING_REFRESH_MS = 60_000;
 /** How many published sweeps the reader keeps, so an earlier instant finds its own window: two a day, about a month. */
 export const HEARING_HISTORY = 60;
@@ -74,16 +78,16 @@ const run = (repo, args) => new Promise((resolve, reject) => {
     (err, out) => (err ? reject(err) : resolve(String(out).trim())));
 });
 
-/** The instant (ms) world main's newest sweep commit was published, or null. */
+/** The instant (ms) world main's newest settlement commit was published, or null. */
 export async function publishedSettlementAt(repo) {
-  const iso = await run(repo, ["log", "-1", "--format=%cI", `--grep=${SWEEP_SUBJECT}`, ...MAIN_REFS]);
+  const iso = await run(repo, ["log", "-1", "--format=%cI", ...SETTLEMENT_GREPS, ...MAIN_REFS]);
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** The instants (ms) of world main's newest `count` sweep commits, newest first. `count: null` is every one world main holds. */
+/** The instants (ms) of world main's newest `count` settlement commits, newest first. `count: null` is every one world main holds. */
 export async function publishedSettlementsAt(repo, { count = HEARING_HISTORY } = {}) {
-  const out = await run(repo, ["log", ...(count == null ? [] : [`-${count}`]), "--format=%cI", `--grep=${SWEEP_SUBJECT}`, ...MAIN_REFS]);
+  const out = await run(repo, ["log", ...(count == null ? [] : [`-${count}`]), "--format=%cI", ...SETTLEMENT_GREPS, ...MAIN_REFS]);
   return out.split("\n").map((l) => Date.parse(l)).filter(Number.isFinite);
 }
 

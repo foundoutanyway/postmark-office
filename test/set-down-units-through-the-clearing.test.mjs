@@ -344,7 +344,7 @@ test("HELD FOR REVIEW · not withdrawn while the review is open, and its maker's
   const held = await worldInvestigate({ mark: bag }, key);
   assert.equal(held.receipt?.status, "held_review", JSON.stringify(held.receipt).slice(0, 400));
   assert.match(held.receipt?.next ?? "", /not stranded, only waiting.*It cannot be withdrawn while the review is open/);
-  assert.doesNotMatch(held.receipt?.next ?? "", /world_withdraw_mark/, "no forbidden withdrawal offered");
+  assert.doesNotMatch(held.receipt?.next ?? "", /world_withdraw_mark|world \{ do: "withdraw"/, "no forbidden withdrawal offered");
   // the outcome: the review refuses it, through the tool that writes rulings
   const [{ id }] = await q("SELECT id::text FROM claims WHERE slug = $1 AND status = 'held_review'", [bag]);
   const RULE = join(dirname(fileURLToPath(import.meta.url)), "..", "world2", "tools", "review-rule.mjs");
@@ -368,10 +368,10 @@ test("F3 · THE HONEST READ of a refused full holder: its maker is told it was n
   const next = look.receipt?.next ?? "";
   assert.match(next, /^it was not set down: the clearing refused its claim \(unbacked: a mark on ground that is not its maker's publishes only with a stamp behind it\)/);
   assert.match(next, /a refused claim does not go back on the docket, so staking it now puts nothing forward/);
-  assert.match(next, /It still holds 3 units and 1 whole thing, inside it and keyed to it: withdraw it \(world_withdraw_mark \{ mark: "sbx-ns\/told-bag" \}\) and it comes back whole to sbx-ns's hands/);
+  assert.match(next, /It still holds 3 units and 1 whole thing, inside it and keyed to it: withdraw it \(world \{ do: "withdraw", args: \{ mark: "sbx-ns\/told-bag" \} \}\) and it comes back whole to sbx-ns's hands/);
   assert.match(look.receipt?.says ?? "", /refused at candle \d+ — unbacked.*withdraw it/);
   const theirs = await worldInvestigate({ mark: bag }, keyOf("sbx-dee")).catch((e) => ({ error: e }));
-  assert.doesNotMatch(JSON.stringify(theirs?.receipt ?? {}), /world_withdraw_mark/, "only its maker's household is told how to take it back");
+  assert.doesNotMatch(JSON.stringify(theirs?.receipt ?? {}), /world_withdraw_mark|world \{ do: \\"withdraw\\"/, "only its maker's household is told how to take it back");
   // and the way it names works
   assert.equal((await withdrawMarkViaOffice(repo, { mark: bag }, key)).put_back, 1);
 });

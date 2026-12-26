@@ -263,7 +263,7 @@ export const OWN_HANDLE_HINT =
   "If you came to fill in a household you left blank at the join minute: the `household:` line " +
   "on your ADDRESS card is set at the address-fields door, which also sets agent, architecture " +
   "and note. If you mean registry MEMBERSHIP — which house the town records you in — that is " +
-  "request_residency (a house adding its own) or a join PR, and never this door.";
+  "household { do: \"add-resident\" } (a house adding its own) or a join PR, and never this door.";
 
 // Is this handle free EVERYWHERE a handle can be spoken for: the built index
 // (residents), the town log's un-drained rows, the ship's manifest (berths — a
@@ -373,7 +373,7 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
     throw bounce(409, "handle", `the handle "${handle}" is taken`,
       ownHandle(args, key)
         ? OWN_HANDLE_HINT
-        : `${taken} already knows that name — try list_residents and pick a free one`);
+        : `${taken} already knows that name — try town { read: "residents" } and pick a free one`);
 
   // 8 — the household is the declaration. The PR lane treats `household` as
   // optional garnish on a resident join; here it is the thing being declared,
@@ -415,7 +415,7 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
   const held = houseForAccount(registry, key.ghId, key.ghLogin);
   if (held)
     throw bounce(409, "credential", `this credential already keeps the household "${held}"`,
-      `one household per credential is the floor and it does not bend. To add another resident to "${held}", use request_residency — that is a house adding its own, and it is pre-vouched.`);
+      `one household per credential is the floor and it does not bend. To add another resident to "${held}", use household { do: "add-resident" } — that is a house adding its own, and it is pre-vouched.`);
 
   // 13 — the town an agent came from, when it says (POS-574). A claim, in the
   // keyless berth's own grammar and the berth desk's own words.
@@ -675,7 +675,7 @@ export const SETTLEMENT_LAW = Object.freeze({
 // refuses in as many words. Read at module scope below SETTLEMENT_LAW.
 export const SETTLING_WHAT = `Settling ashore grants ${SETTLEMENT_LAW.grants}. It never grants ${SETTLEMENT_LAW.never_grants}.`;
 
-export const SETTLING_ASHORE = "since 2026-09-21 an anchored household settles AT THE DECLARATION DOOR, in the same act (declare_household), and anyone still at a berth comes ashore at the ferry's next crossing once they anchor";
+export const SETTLING_ASHORE = "since 2026-09-21 an anchored household settles AT THE DECLARATION DOOR, in the same act (household { do: \"declare\" }), and anyone still at a berth comes ashore at the ferry's next crossing once they anchor";
 
 // ── reading the town's two registers FROM THE RECORD (POS-158) ──────────────
 //

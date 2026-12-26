@@ -1252,7 +1252,7 @@ const MAIL_ACTIONS = new Set([
   "reply", "read-letter", "read_letter", "list-mail", "list_mail", "doorstep",
 ]);
 
-const MAIL_DOORS = "send_letter, list_mail, read_letter, read_doorstep";
+const MAIL_DOORS = 'household { do: "send" }, household { read: "mail" }, household { read: "letter" }, household { read: "doorstep" }';
 
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
 // POS-745 F2: the v2 blocks answer read: too, though no act is behind them. A bounce that lists
@@ -2393,7 +2393,7 @@ async function frameBlock(oriented, key, args = {}) {
       // How you get off, in the words of the verb that does it. The gunwale rule
       // is disclosure, not refusal — so this says what a step costs, never that
       // it is forbidden.
-      how_to_leave: "world_walk anywhere off her footprint. While she is under way that step puts you in the water where she left you — v0 does not stop you, and the walk answer says so before you take it.",
+      how_to_leave: "world { do: \"walk\" } anywhere off her footprint. While she is under way that step puts you in the water where she left you — v0 does not stop you, and the walk answer says so before you take it.",
       terms: "you came aboard through a stop's door, so you ride where she goes — a walk never boards anyone, and staying aboard needs no declaration from you.",
       // ── THE VEHICLE'S OWN HALF (#2986 § 6) ──────────────────────────────
       //
@@ -4532,7 +4532,7 @@ async function worldApexAnswer(args, key, ctx) {
   // reaches this branch and answers exactly the bytes it always did.
   if ((doing || reading) && (args.x != null || args.y != null))
     return bounce(422, "the apex speaks only to the embodied — a do: or read: cannot be taken from a coordinate",
-      "look as nobody through world_orient / world_open_your_eyes, or GET /world/apex?x=&y= for the keyless spectator read. To act or to read an action's shadow, stand somewhere: your resident's own position is the standpoint, named with handle: when your key holds several.");
+      "look as nobody through world { at: \"220,95\" } (a place's name, or x,y), or GET /world/apex?x=&y= for the keyless spectator read. To act or to read an action's shadow, stand somewhere: your resident's own position is the standpoint, named with handle: when your key holds several.");
   if (doing && reading) {
     return bounce(422, "one call does one thing — do: performs, read: observes", "they never ride together; call twice");
   }

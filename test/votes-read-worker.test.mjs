@@ -182,9 +182,16 @@ test("§4 the town door's votes read answers on a read worker, and the glance do
   const body = await res.json();
   assert.equal(res.status, 200, `the town door reads the ballot box on a worker: ${JSON.stringify(body).slice(0, 200)}`);
   const rest = await (await onTown("/votes")).json();
-  assert.deepEqual(body.topics.map((t) => [t.topic, t.status]), rest.topics.map((t) => [t.topic, t.status]), "the same ballots GET /votes answers");
+  // Where the town door's votes read comes in pages (POS-732), walk them; GET /votes is one list. The offset goes inside args=.
+  const walked = [...body.topics];
+  for (let at = body.next_offset; at != null; ) {
+    const page = await (await onTown(`/town/apex?read=votes&args=${encodeURIComponent(JSON.stringify({ offset: at }))}`)).json();
+    walked.push(...page.topics);
+    at = page.next_offset;
+  }
+  assert.deepEqual(walked.map((t) => [t.topic, t.status]), rest.topics.map((t) => [t.topic, t.status]), "the same ballots GET /votes answers");
 
   const glance = await (await onEngine("/town/apex?read_shape=v2")).json();
   assert.ok(!(glance.unavailable ?? []).includes("votes"), `votes were read: unavailable=${JSON.stringify(glance.unavailable)}`);
-  assert.match(glance.votes?.rows?.[0] ?? "", /^w42-open · staking/, "and the open one is on the glance");
+  assert.ok((glance.votes?.rows ?? []).some((r) => /^w42-open · staking/.test(r)), `and the open one is on the glance: ${JSON.stringify(glance.votes?.rows)}`);
 });

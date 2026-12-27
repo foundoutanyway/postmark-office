@@ -319,6 +319,7 @@ test("FALSIFIER 3 · the batch adopts ALL three houses (the over-cap one too, li
       const c = S.claims.find((x) => x.id === adoptionClaimId(was.id, want[was.household]));
       assert.ok(c, `the version is in the log as its own claim row (${was.slug})`);
       assert.deepEqual([c.status, String(c.supersedes)], ["locked", was.id]);
+      assert.deepEqual(c.data._place_from, { act: was.data?._act_id ?? null }, "an adoption gives no place: whichever act gave this one, before (POS-1941)");
     } else {
       assert.equal(now.household, was.household, `${was.slug} is not held by a house and stands as it was`);
     }

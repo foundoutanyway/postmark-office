@@ -40,7 +40,7 @@
 //     exited unit's draft never puts it forward.
 //
 // LOCK ORDER, everywhere: the town flock → the candle (shared) → a drop's lock
-// → a mark's lock. The exec holds the flock and then only the mark's; the
+// → a mark's lock → its claims' order (world2-claims.mjs § orderOnMark). The exec holds the flock and then only the mark's; the
 // exit's reads, the promotion and the withdrawal never wait on the flock while
 // holding the mark's; the tick takes only drops' locks.
 

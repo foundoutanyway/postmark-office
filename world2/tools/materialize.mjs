@@ -681,7 +681,8 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * THE PLUMBING STAYS BEHIND. A mark's `data` carries the docket's and the
  * file's bookkeeping beside what its author declared. `_act_id` and
  * `_journal_seq` pair a claim with the ACT that filed it (the closure
- * falsifier counts exactly one claim per act), `_deferred_act` is a draft's
+ * falsifier counts exactly one claim per act), `_place_from` names the act
+ * that gave the mark its place (POS-1798), `_deferred_act` is a draft's
  * held deed, `_carried_by` and `_ingested_from` name how a version arrived, and
  * `_fileAt`/`_origin` are file numbers (068 drops them for the same reason).
  * None is true of a draft nobody has filed yet.
@@ -689,7 +690,7 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * @returns `{ returned, kept, unreturned }`: `returned` `{ slug, household }`,
  *          `kept` `{ slug }`, `unreturned` `{ slug, why }`.
  */
-export const RETURN_DROPS = Object.freeze(["_act_id", "_journal_seq", "_deferred_act", "_carried_by", "_ingested_from", "_fileAt", "_origin", "_returned"]);
+export const RETURN_DROPS = Object.freeze(["_act_id", "_place_from", "_journal_seq", "_deferred_act", "_carried_by", "_ingested_from", "_fileAt", "_origin", "_returned"]);
 
 export async function returnToDrafts(q, { slugs, windowId, cause = "settlement-unpublish" }) {
   if (!Number.isInteger(windowId)) throw new Error(`returnToDrafts needs the window the drafts are written in; got ${JSON.stringify(windowId)}`);

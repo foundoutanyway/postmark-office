@@ -30,6 +30,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
+import { standMarks } from "./helpers/walk-store.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { townClone } from "./fixture-paths.mjs";
 import { copyTownTools } from "./helpers/town-tools.mjs";
@@ -114,7 +115,8 @@ async function setup() {
   const { reloadLawSnapshot, LAW_REFRESH_SQLS } = await import("../src/law-snapshot.mjs");
   await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
   (await import("../src/world-classes.mjs")).resetClassRosterCache();
-  await owner.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (300,now()-interval '1 day',now()+interval '1 day','open') ON CONFLICT DO NOTHING");
+  await owner.query(`INSERT INTO windows (id,opens_at,closes_at,status,cleared_at) VALUES (299,now()-interval '2 days',now()-interval '1 day','closed',now()-interval '1 day'),
+    (300,now()-interval '1 day',now()+interval '1 day','open',NULL) ON CONFLICT DO NOTHING`);
   await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
     VALUES ($1, 'event', 'a chosen supper', '', $2, $3, NULL, 0, 0, now() - interval '3 days', now() - interval '2 days', 'announced', $4::jsonb, 0, 1, 1)`,
   [CHOSEN, HOST, HOUSE, JSON.stringify({ doors_open: new Date(Date.now() - 3 * 86_400_000).toISOString(), stake: { by: HOST, n: 20 },
@@ -122,6 +124,8 @@ async function setup() {
   door = await import("../src/world.mjs");
   S = await import("../src/event-sparks.mjs");
   canon = door.canonForGuards();
+  // the host's own parcel stands in the store the settlement's walk reads (POS-625), so "own ground, minimum 0" is the walk's answer here
+  await standMarks(owner, [canon.byId.get(PARCEL)], { window: 299, keyOf: () => `hh:${HOUSE}` });
 }
 const here = () => { const p = canon.byId.get(PARCEL); return { x: p.at.x, y: p.at.y }; };
 const leave = (payload, opts) => door.leaveMarkViaOffice(process.env.WORLD_CLONE, payload, KEY, opts);
@@ -129,7 +133,9 @@ const leave = (payload, opts) => door.leaveMarkViaOffice(process.env.WORLD_CLONE
 test("1 · A FUNDED KEEP LENDS: stamps: 1 on the host's own parcel moves one of the host's stamps behind the spark, and the offer leaves the list", { skip }, async () => {
   await setup();
   assert.equal(canon.byId.get(PARCEL)?.kind, "parcel", "the pinned canon holds the parcel");
-  assert.equal((await leave(spark("kept", here(), CHOSEN))).put_forward, false, "the offer's draft, made unstaked");
+  const made = await leave(spark("kept", here(), CHOSEN));
+  assert.equal(made.put_forward, false, "the offer's draft, made unstaked");
+  assert.deepEqual(made.ground_forecast, { standing: "home", stake_needed: 0 }, "on ground where the walk asks no stake of it");
   assert.ok((await listed()).includes(`${HOST}/kept`), "on the host's list");
   const before = liquid();
   assert.ok(before >= 1, `the scratch town gives the host a stamp to lend: ${before}`);
@@ -216,7 +222,7 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
   assert.match(out.offer_not_restored, /not on your list now, nor on the docket/);
   assert.doesNotMatch(out.offer_not_restored, /stands (there|on the docket)|withdraw it/i, "no claim to withdraw, and none said to stand");
   assert.equal(out.taken_back?.claim, "retracted");
-  assert.equal(out.re_leave?.tool, "world_leave_mark");
+  assert.deepEqual([out.re_leave?.do, out.re_leave?.tool], ["leave-mark", "world_leave_mark"], "the world door's act, and the tool it goes to");
   const args = out.re_leave.args;
   for (const k of ["stamps", "amend", "preview"]) assert.equal(k in args, false, `the call carries no ${k} (an explicit stamps: 0 would put it forward on own ground)`);
   // THE NAMED TOOL'S OWN VALIDATOR (src/validate-args.mjs, as src/mcp.mjs runs it before world_leave_mark): the copy is a call that
@@ -234,7 +240,10 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
   assert.ok((await statusesOf(`${HOST}/${slug}`)).includes("retracted"));
   // the handed-back call, sent as it stands under the same two-resident key, files the draft again AS THAT RESIDENT, back on the
   // list with the edits and event
-  const again = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, structuredClone(args), KEY2);
+  // as the world door hands it to the leave door (POS-1859: the one call the connector lists): the envelope's handle beside the args.
+  // The handle is in the answer because that door asks a key holding two which one stands, before it reads `by`
+  assert.equal(out.re_leave.handle, HOST, "the envelope's handle, for the world door");
+  const again = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, { ...structuredClone(args), handle: out.re_leave.handle }, KEY2);
   assert.equal(again.put_forward, false, `filed again unstaked, a draft: ${JSON.stringify(again)}`);
   assert.equal(again.id, `${HOST}/${slug}`, "as the resident it names");
   const c = (await owner.query("SELECT status, body, data, claimant FROM claims WHERE slug = $1 AND status IN ('draft', 'pending')", [`${HOST}/${slug}`])).rows[0];

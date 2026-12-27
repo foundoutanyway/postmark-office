@@ -29,7 +29,7 @@ import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
 import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
-import { keepsAllSparks } from "./events.mjs"; // POS-1808: the host's one switch, read in one place (events.mjs is pure and imports nothing)
+import { keepsAllSparks } from "./events.mjs"; // POS-1808: the host's one switch, read in one place (events.mjs is pure)
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -933,7 +933,7 @@ export async function recountingsAwaitingAtOffice(handles, { env = process.env }
 //   · WHICH: the host's spark drafts that name the event (`data.event`), still drafts — by status and association alone, never by
 //     their words. Editing one keeps it here (the recounting reminder above filters on unchanged words; this list does not); keeping
 //     one (the ordinary leave with one CURRENT stamp) moves it off the shelf and off this list; letting one go (the ordinary
-//     withdraw) deletes the draft, and it leaves the list. No new act: `world_leave_mark` and `world_withdraw_mark` are both named.
+//     withdraw) deletes the draft, and it leaves the list. No new act: the world door's `leave-mark` and `withdraw` are both named.
 //   · NOT A DEBT: nothing here is owed, late or overdue, and choosing none is a fine answer. The words say so.
 //   · NOTHING SILENT: rooms an event formed past the cap are counted (`rooms_not_offered`, from its public rooms), and events past
 //     the list's own line are counted too (`not_shown`).
@@ -956,8 +956,8 @@ export function sparksOffer(r) {
     event: r.id, title: r.title ?? null, host: r.host, completed_at: r.completed_at, drafts,
     cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your drafts, one per room — not the town's canon: they live only in your own reading of the world. Keep the ones you want, let go of any you don't; leaving them as they are, or editing them, is fine too`
       + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : ""),
-    keep: `world_leave_mark { slug: "${leaf(drafts[0])}", amend: true, … , stamps: 1 } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment replaces the whole draft, so a field left out is deleted. One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
-    let_go: `world_withdraw_mark { mark: "${drafts[0]}" } — lets that draft go: it leaves your drafts and this list`,
+    keep: `world { do: "leave-mark", args: { slug: "${leaf(drafts[0])}", amend: true, …, stamps: 1 } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]). One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
+    let_go: `world { do: "withdraw", args: { mark: "${drafts[0]}" } } — lets that draft go: it leaves your drafts and this list`,
     ...(over ? { rooms_not_offered: over } : {}),
     ...(stands.length ? { as_it_stands: stands } : {}),
   };
@@ -987,7 +987,7 @@ export async function sparksToChooseVia(events, draftsOf, { own = null } = {}) {
 
 /** The same, through the office's own pens (house-bundle § needsYou's default reader). Every failure is thrown: unknown, never empty. */
 export async function sparksToChooseAtOffice(handles, { env = process.env } = {}) {
-  const pen = await import("./world2-pen.mjs");
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
   const list = [...(handles ?? [])].map(String);
   if (!list.length) return { rows: [], not_shown: 0 };
   let own = null;

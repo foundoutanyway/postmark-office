@@ -470,7 +470,7 @@ export const KEEP_ALL_SPARKS_HINT = "true keeps every room's spark for you at th
  * WHAT A HOST KNOWS BEFORE THEY POST, in Wright's order (POS-1808, his addition 4): what is held and that it all comes home; that
  * at the end they choose; that a kept spark has one stamp LENT behind it (never "spent"), home again if the spark is taken back;
  * and the switch that does it for them. One sentence set for the household's host card and the town's post card alike. Its 20 is
- * event-sparks.mjs § EVENT_STAKE (and EVENT_SPARKS_MAX), written here because this file imports nothing; test/host-card.test.mjs
+ * event-sparks.mjs § EVENT_STAKE (and EVENT_SPARKS_MAX), written here because this file imports no store module; test/host-card.test.mjs
  * holds the two equal. WRIGHT'S FINAL WORDS (2026-12-24 02:14Z, approved), with the one phrase he asked to be made true of the build:
  * an event in which nobody spoke still makes one spark at its own place (event-sparks.mjs § sparkDeclarations, confirmed silence),
  * so "one for each conversation it held" carries "(or one, if nobody spoke)".

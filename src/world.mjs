@@ -7229,8 +7229,8 @@ async function nestingParent(candidate, marks) {
 
 // ── AN EVENT OFFER'S OWN DRAFT (POS-1808; Wright's fit, 2026-12-23: "keeping one always lends a stamp, on any ground") ──
 // The offer (event-sparks.mjs § sparksOffer, needs-you's sparks_to_choose) promises that keeping one of its drafts lends one current
-// stamp behind it, and that editing one leaves it waiting. The ordinary road would put such a draft forward with no stamp on its
-// host's own parcel (minimum 0) or the Town Centre (POS-952's backing), so for these drafts alone the verdict asks for a stamp
+// stamp behind it, and that editing one leaves it waiting. The ordinary road would put such a draft forward with no stamp wherever
+// the settlement's walk asks none (its host's own parcel, a ground that welcomes it: POS-625), so for these drafts alone the verdict asks for a stamp
 // actually lent. The drafts are the offer list's own: a draft spark claim whose `event` is a completion its host chose, filed by that
 // host (event-sparks.mjs § EVENT_DRAFTS_SQL, CHOSEN_COMPLETED_SQL). Ground minima, other marks and other drafts are unchanged.
 export const EVENT_OFFER_WAITS = "a spark your event offered you is kept only with one of your current stamps lent behind it, on any ground — send stamps: 1 with the amendment to keep it; without one it stays your draft, waiting on your list (household { read: \"needs-you\" } → sparks_to_choose).";
@@ -7242,7 +7242,7 @@ export const EVENT_OFFER_WAITS = "a spark your event offered you is kept only wi
 export function eventOfferVerdict(verdict, { offerDraft = false, staking = false, stamps = 0 } = {}) {
   if (!offerDraft) return verdict;
   if (staking === true && Number(stamps) >= 1) return { ...verdict, event_offer: true, event_offer_keep: true };
-  const { backed_by: _b, ground_backing: _g, refiled: _r, ground_min: _m, ...rest } = verdict;
+  const { refiled: _r, ground_min: _m, ...rest } = verdict;
   return { ...rest, put_forward: false, carried_by: null, event_offer: true };
 }
 
@@ -7273,18 +7273,18 @@ const stakeMoneyOnly = (staked) => {
 async function keepOfferWaiting(result, clean, by) {
   const id = result.id;
   const keep = { act: result.seq ?? null, crossing: result.crossing ?? null, log: result.log ?? null };
-  const call = (tool, args) => `${tool} ${JSON.stringify(args)}`;
+  const withdrawIt = `world { do: "withdraw", args: { mark: "${id}" } }`, lendOne = `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`; // POS-1859: the calls the connector lists
   // 1. the keep's claim, as the docket holds it now
   let windowId;
   try {
-    const { officeRead } = await import("./world2-pen.mjs");
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world); // POS-1697
     windowId = await officeRead(async (c) => (await c.query(
       "SELECT window_id FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [id, by])).rows[0]?.window_id ?? null,
     { by: "keepOfferWaiting" });
   } catch (e) {
     console.error(`[world] an event offer's keep that lent nothing: its claim could not be read (${id}): ${String(e?.message ?? e)}`);
     return Object.assign(result, { put_forward: null, offer_not_restored:
-      `no stamp was lent behind it, and the office could not read whether the keep's claim stands on the docket, so it cannot say where it is. Look at your marks (read_marks) before you act: if it stands on the docket with nothing behind it, withdraw it (${call("world_withdraw_mark", { mark: id })}) or lend it a stamp (${call("world_stake", { mark: id, stamps: 1 })}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
+      `no stamp was lent behind it, and the office could not read whether the keep's claim stands on the docket, so it cannot say where it is. Look at your marks (world { read: "leave-mark" }) before you act: if it stands on the docket with nothing behind it, withdraw it (${withdrawIt}) or lend it a stamp (${lendOne}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
   }
   // 2. take it back (none pending: the stake door already took an unbacked commons promotion back, world-stake.mjs § A STAKE THAT
   //    HOLDS NOTHING IS NEVER FILED)
@@ -7293,7 +7293,7 @@ async function keepOfferWaiting(result, clean, by) {
     try { undone = await (await import("./world2-claims.mjs")).retractPendingClaim(null, { windowId: Number(windowId), slug: id, claimant: by }); }
     catch (e) { console.error(`[world] an event offer's keep that lent nothing could not be taken back (${id}): ${String(e?.message ?? e)}`); }
     if (!undone) return Object.assign(result, { offer_not_restored:
-      `no stamp was lent behind it, and the office could not take the keep's claim back: as last read it stands on the docket with nothing behind it. Withdraw it (${call("world_withdraw_mark", { mark: id })}) or lend it a stamp (${call("world_stake", { mark: id, stamps: 1 })}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
+      `no stamp was lent behind it, and the office could not take the keep's claim back: as last read it stands on the docket with nothing behind it. Withdraw it (${withdrawIt}) or lend it a stamp (${lendOne}) before the close. Tell the postmaster: this is the office's defect, not yours.` });
   }
   for (const k of KEEP_PROMOTION_FIELDS) delete result[k];
   if (result.staked) result.staked = stakeMoneyOnly(result.staked);
@@ -7317,11 +7317,13 @@ async function keepOfferWaiting(result, clean, by) {
     // apex's top-level `handle`) world_leave_mark refuses. The resident the keep was left as rides as `by`, the tool's own name for
     // it; a spark is named by its class in `kind` (the tool's `class` takes bounty or thing); its own fields, `event` included, ride
     // `properties`; no stamps (an explicit 0 on own ground puts forward), no amend (the mark is gone: this files it new).
+    // Through the world door, the call the connector lists (POS-1859), that resident is also the envelope's `handle`: a key that holds
+    // two is asked which one stands before `by` is read.
     const copy = draftAsItStands({ slug: id, body: clean.body, geometry: { at: clean.at, extent: clean.extent }, data: { ...clean, kind: clean.class ?? clean.kind } });
     const { amend: _ca, ...args } = copy ?? {};
-    return Object.assign(result, { put_forward: false, taken_back, ...(copy ? { re_leave: { tool: "world_leave_mark", args: { ...args, by } } } : {}),
+    return Object.assign(result, { put_forward: false, taken_back, ...(copy ? { re_leave: { do: "leave-mark", handle: by, tool: "world_leave_mark", args: { ...args, by } } } : {}),
       offer_not_restored: `no stamp was lent behind it, so it was taken back off the docket, but it could not be filed again as your draft (${e?.defect ?? "the office's record did not take it"}): it is not on your list now, nor on the docket. `
-        + (copy ? "Its whole declaration, your edits and its event included, is in re_leave: send that call as it stands (no stamps) and it stands as your draft again, back on your list."
+        + (copy ? "Its whole declaration, your edits and its event included, is in re_leave: send world { do: \"leave-mark\", handle, args } with its handle and args as they stand (no stamps) and it stands as your draft again, back on your list."
           : "Its declaration could not be handed back here: leave it again from your offer's as_it_stands, without amend and without stamps.")
         + " Tell the postmaster: this is the office's defect, not yours." });
   }

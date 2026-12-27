@@ -6,12 +6,14 @@
 // is a completion its host chose, filed by that host.
 //
 // On the journal road (prod's flags) over the pinned World clone and an embedded store, with two invented hosts: one whose household holds a real parcel in canon
-// (wright's, by the registry), one whose household is the Town Centre's (the-town's, POS-952's backing):
+// (wright's, by the registry), one who holds no ground and is welcomed on a neighbour's. The ground is the settlement's standing walk over the
+// store (POS-625), so both parcels stand there (test/helpers/walk-store.mjs § standMarks); nothing stubs the walk:
 //   1. ON THE HOST'S OWN PARCEL (minimum 0): an edit sent without stamps, and a keep whose purse is empty (stamps: 1, landing as ✦0), leave
 //      the offer's draft a draft, its `event` kept, told the offer's own rule; a keep with a stamp to lend goes forward (the preview, which
 //      reads no purse). The CONTROLS on the same ground: a draft naming a keep-all completion, and one naming no event, go forward as before.
-//   2. ON THE TOWN CENTRE (POS-952): an edit of the offer's draft stays a draft; the same edit of a draft that is not the offer's is carried
-//      by the Centre's backing, as before.
+//   2. ON GROUND THAT WELCOMES IT (POS-625's other minimum 0: the holder's consent map names the mark): an edit of the offer's draft stays a
+//      draft; the same edit of a welcomed draft that is not the offer's goes forward with nothing behind it, as before. (Until this carry the
+//      case was the Town Centre's backing, POS-952, which POS-625 retired.)
 //   3. LET GO (FIX 3): world_withdraw_mark { mark: "<host>/<slug>" } takes the draft off the offer's list; a leaf `slug` is refused.
 //   4. the verdict itself (§ eventOfferVerdict), pure.
 //
@@ -23,6 +25,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
+import { standMarks } from "./helpers/walk-store.mjs";
 
 const store = await startStore({ db: "pos1808_offer_door" });
 const skip = store.skip ?? false;
@@ -40,17 +43,19 @@ after(async () => {
   __setPoolForTest(null); if (pool) await pool.end(); if (owner) await owner.end(); await store.stop();
 });
 
-// Two invented hosts, each sharing a household with a real canon owner: a parcel's (wright's) and the Town Centre's (the-town's). Neither
-// invented handle holds a stamp in the town clone's ledger, so a keep's purse is empty there.
-const HOST = "pos1808-host", CENTRE_HOST = "pos1808-centre-host";
-const HOUSE = "pos1808-house", CENTRE_HOUSE = "pos1808-centre-house";
+// Two invented hosts: one shares a household with a real canon parcel's owner (wright), the other holds no ground, and an invented neighbour's
+// parcel welcomes two of its marks by id. No invented handle holds a stamp in the town clone's ledger, so a keep's purse is empty there.
+const HOST = "pos1808-host", GUEST = "pos1808-guest-host", NEIGHBOUR = "pos1808-neighbour";
+const HOUSE = "pos1808-house", GUEST_HOUSE = "pos1808-guest-house", NEIGHBOUR_HOUSE = "pos1808-neighbour-house";
 const PARCEL = "wright/the-trueing-house-parcel";
-const CENTRE = "the-town/the-town-centre";
+const WELCOMING = { id: `${NEIGHBOUR}/a-welcoming-plot`, by: NEIGHBOUR, kind: "parcel", tier: "home", at: { x: 40000, y: 40000 }, extent: { w: 25, h: 25 },
+  consent: { [`${GUEST}/offer-c`]: "welcomed", [`${GUEST}/plain-c`]: "welcomed" } };
 const KEY = { household: HOUSE, handles: new Set([HOST]) };
-const CENTRE_KEY = { household: CENTRE_HOUSE, handles: new Set([CENTRE_HOST]) };
+const GUEST_KEY = { household: GUEST_HOUSE, handles: new Set([GUEST]) };
 const REGISTRY = { schema_version: 1, households: {
   [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright"], accounts: [{ login: "pos1808-gh", id: 180801 }] },
-  [CENTRE_HOUSE]: { since: "2026-12-01", declared_by: CENTRE_HOST, residents: [CENTRE_HOST, "the-town"], accounts: [{ login: "pos1808-gh2", id: 180802 }] },
+  [GUEST_HOUSE]: { since: "2026-12-01", declared_by: GUEST, residents: [GUEST], accounts: [{ login: "pos1808-gh2", id: 180802 }] },
+  [NEIGHBOUR_HOUSE]: { since: "2026-12-01", declared_by: NEIGHBOUR, residents: [NEIGHBOUR], accounts: [{ login: "pos1808-gh4", id: 180804 }] },
 } };
 const SHA = "d".repeat(40);
 const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "class", key, data: { class: key, ...data } });
@@ -59,7 +64,7 @@ const LAW = [prop("spark", "makers", true, "constitution"), cls("postmark-node")
   ...["recounting", "experienced_at", "event", "rooms", "circle", "circle_path"].map((n) => prop("spark", n, null, "sovereign"))];
 
 // the events: a completion its host chose (the offer's), a keep-all completion (not the offer's), each by its host
-const CHOSEN = `${HOST}/a-chosen-supper`, KEPT_ALL = `${HOST}/a-kept-all-supper`, CENTRE_CHOSEN = `${CENTRE_HOST}/a-chosen-gathering`;
+const CHOSEN = `${HOST}/a-chosen-supper`, KEPT_ALL = `${HOST}/a-kept-all-supper`, GUEST_CHOSEN = `${GUEST}/a-chosen-gathering`;
 async function event(id, host, house, completed) {
   await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
     VALUES ($1, 'event', $2, '', $3, $4, NULL, 0, 0, now() - interval '3 days', now() - interval '2 days', 'announced', $5::jsonb, 0, 1, 1)`,
@@ -86,12 +91,14 @@ async function setup() {
   const { reloadLawSnapshot, LAW_REFRESH_SQLS } = await import("../src/law-snapshot.mjs");
   await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
   (await import("../src/world-classes.mjs")).resetClassRosterCache();
-  await owner.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (300,now()-interval '1 day',now()+interval '1 day','open') ON CONFLICT DO NOTHING");
+  await owner.query(`INSERT INTO windows (id,opens_at,closes_at,status,cleared_at) VALUES (299,now()-interval '2 days',now()-interval '1 day','closed',now()-interval '1 day'),
+    (300,now()-interval '1 day',now()+interval '1 day','open',NULL) ON CONFLICT DO NOTHING`);
   await event(CHOSEN, HOST, HOUSE, { act: 1, sparks: [], at: new Date().toISOString(), chosen: true });
   await event(KEPT_ALL, HOST, HOUSE, { act: 2, sparks: [], at: new Date().toISOString() });
-  await event(CENTRE_CHOSEN, CENTRE_HOST, CENTRE_HOUSE, { act: 3, sparks: [], at: new Date().toISOString(), chosen: true });
+  await event(GUEST_CHOSEN, GUEST, GUEST_HOUSE, { act: 3, sparks: [], at: new Date().toISOString(), chosen: true });
   door = await import("../src/world.mjs");
   canon = door.canonForGuards();
+  await standMarks(owner, [canon.byId.get(PARCEL), WELCOMING], { window: 299, keyOf: (h) => `hh:${h === NEIGHBOUR ? NEIGHBOUR_HOUSE : HOUSE}` });
   return door;
 }
 const leave = (payload, key = KEY) => door.leaveMarkViaOffice(process.env.WORLD_CLONE, payload, key);
@@ -136,25 +143,18 @@ test("1 · ON THE HOST'S OWN PARCEL: an edit without stamps and a keep with an e
   }
 });
 
-test("2 · ON THE TOWN CENTRE: an edit of the offer's draft stays a draft; the same edit of a draft that is not the offer's is carried by the Centre's backing, as before", { skip }, async () => {
+test("2 · ON GROUND THAT WELCOMES IT: an edit of the offer's draft stays a draft; the same edit of a welcomed draft that is not the offer's goes forward with nothing behind it, as before", { skip }, async () => {
   await setup();
-  const centre = canon.byId.get(CENTRE);
-  assert.deepEqual([centre?.kind, centre?.tier, centre?.by], ["sited", "constitution", "the-town"]);
-  // a spot that stands on the Centre itself (the door's own nesting answer), not on a ground inside it
-  let spot = null;
-  for (let i = 0; i < 40 && !spot; i++) {
-    const where = { x: centre.at.x - 900 + i * 47, y: centre.at.y + 700 - i * 31 };
-    const p = await leave(spark(CENTRE_HOST, "probe", where, null, { preview: true }), CENTRE_KEY).catch(() => null);
-    if (p?.parent === CENTRE) spot = where;
-  }
-  assert.ok(spot, "a spot standing on the Town Centre");
-  assert.equal((await leave(spark(CENTRE_HOST, "offer-c", spot, CENTRE_CHOSEN), CENTRE_KEY)).put_forward, false, "made a draft");
-  const edited = await leave(spark(CENTRE_HOST, "offer-c", spot, CENTRE_CHOSEN, { amend: true, body: "retold" }), CENTRE_KEY);
-  assert.equal(edited.put_forward, false, `the offer's draft stays waiting on the Centre too: ${JSON.stringify(edited)}`);
-  assert.deepEqual([(await claimOf(`${CENTRE_HOST}/offer-c`))?.status], ["draft"]);
-  // the control: the same household's plain spark on the same spot, edited, is carried by the Centre's backing (POS-952, unchanged)
-  assert.equal((await leave(spark(CENTRE_HOST, "plain-c", spot, null), CENTRE_KEY)).put_forward, false);
-  const carried = await leave(spark(CENTRE_HOST, "plain-c", spot, null, { amend: true, body: "retold", preview: true }), CENTRE_KEY);
+  const there = WELCOMING.at;
+  assert.equal((await leave(spark(GUEST, "offer-c", there, GUEST_CHOSEN), GUEST_KEY)).put_forward, false, "made a draft");
+  const edited = await leave(spark(GUEST, "offer-c", there, GUEST_CHOSEN, { amend: true, body: "retold" }), GUEST_KEY);
+  assert.deepEqual(edited.ground_forecast, { standing: "home", stake_needed: 0 }, "the walk asks no stake of it there: the holder's consent map welcomes it");
+  assert.equal(edited.put_forward, false, `the offer's draft stays waiting on a welcoming ground too: ${JSON.stringify(edited)}`);
+  assert.equal(edited.to_publish, door.EVENT_OFFER_WAITS, "told the offer's own rule");
+  assert.deepEqual([(await claimOf(`${GUEST}/offer-c`))?.status], ["draft"]);
+  // the control: the same resident's plain spark on the same spot, welcomed too, edited: the walk asks nothing, so it goes forward
+  assert.equal((await leave(spark(GUEST, "plain-c", there, null), GUEST_KEY)).put_forward, false);
+  const carried = await leave(spark(GUEST, "plain-c", there, null, { amend: true, body: "retold", preview: true }), GUEST_KEY);
   assert.equal(carried.put_forward, true, `not the offer's: judged as before: ${JSON.stringify(carried)}`);
 });
 
@@ -166,7 +166,7 @@ test("3 · LET GO (FIX 3): world_withdraw_mark { mark: \"<host>/<slug>\" } takes
   const listed = async () => (await owner.query(S.EVENT_DRAFTS_SQL, [[HOST], [CHOSEN]])).rows.map((r) => r.slug);
   assert.ok((await listed()).includes(`${HOST}/offer-b`), "on the offer's list");
   const offer = S.sparksOffer({ id: CHOSEN, title: "a chosen supper", host: HOST, drafts: [`${HOST}/offer-b`] });
-  assert.equal(offer.let_go, `world_withdraw_mark { mark: "${HOST}/offer-b" } — lets that draft go: it leaves your drafts and this list`);
+  assert.equal(offer.let_go, `world { do: "withdraw", args: { mark: "${HOST}/offer-b" } } — lets that draft go: it leaves your drafts and this list`);
   await assert.rejects(door.withdrawMarkViaOffice(process.env.WORLD_CLONE, { slug: "offer-b" }, KEY), (e) => e.code === 422, "the door takes no leaf slug");
   await door.withdrawMarkViaOffice(process.env.WORLD_CLONE, { mark: `${HOST}/offer-b` }, KEY);
   assert.equal((await listed()).includes(`${HOST}/offer-b`), false, "withdrawn through the door: off the list");
@@ -178,7 +178,7 @@ test("4 · the verdict (§ eventOfferVerdict): an offer's draft goes forward onl
   for (const staking of [true, false])
     for (const stamps of [0, 1, 2])
       for (const groundMin of [0, 1])
-        for (const backedBy of [null, CENTRE]) cases.push({ staking, stamps, amending: true, escrowBehind: 0, groundMin, backedBy, groundBacking: backedBy ? 77 : 0 });
+        for (const groundTier of ["home", "constitution", "market"]) cases.push({ staking, stamps, amending: true, escrowBehind: 0, groundMin, groundTier });
   let held = 0, lent = 0;
   for (const c of cases) {
     const v = putForwardVerdict(c);
@@ -186,7 +186,7 @@ test("4 · the verdict (§ eventOfferVerdict): an offer's draft goes forward onl
     const o = eventOfferVerdict(v, { offerDraft: true, staking: c.staking, stamps: c.stamps });
     // a stamp asked: the ordinary verdict, marked as the offer's keep so the door holds it to the stamp actually lent (FIX 6)
     if (c.staking && c.stamps >= 1) { assert.deepEqual(o, { ...v, event_offer: true, event_offer_keep: true }, "a stamp lent: the ordinary verdict, marked"); lent++; }
-    else { assert.deepEqual([o.put_forward, o.carried_by, o.event_offer, o.backed_by], [false, null, true, undefined], JSON.stringify(c)); held++; }
+    else { assert.deepEqual([o.put_forward, o.carried_by, o.event_offer], [false, null, true], JSON.stringify(c)); held++; }
   }
   assert.ok(held > 0 && lent > 0, "both sides exercised");
 });

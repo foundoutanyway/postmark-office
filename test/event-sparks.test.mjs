@@ -1728,9 +1728,9 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   assert.deepEqual(offer?.drafts, [row.id, `${row.id}-2`]);
   assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your drafts, one per room — not the town's canon/);
   assert.match(offer.cause, /leaving them as they are, or editing them, is fine too/);
-  assert.match(offer.keep, /world_leave_mark .* stamps: 1 .* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
+  assert.match(offer.keep, /^world \{ do: "leave-mark", args: \{ slug: .* stamps: 1 .*an amendment keeps every field it does not send.*clear names it.* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
   // POS-1808 FIX 3: the withdraw door takes the mark's full id (world.mjs § withdrawMarkViaOffice reads args.mark alone)
-  assert.equal(offer.let_go, `world_withdraw_mark { mark: "${row.id}" } — lets that draft go: it leaves your drafts and this list`);
+  assert.equal(offer.let_go, `world { do: "withdraw", args: { mark: "${row.id}" } } — lets that draft go: it leaves your drafts and this list`);
   assert.equal(offer.as_it_stands.length, 2, "each draft handed back as it stands, to send back whole");
   assert.doesNotMatch(JSON.stringify(offer), /\bowed\b|\blate\b|\boverdue\b/i, "told, not nagged");
   assert.equal(await offerFor("ada", row.id), null, "another household's list holds none of it");

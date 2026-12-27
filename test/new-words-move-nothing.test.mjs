@@ -102,7 +102,7 @@ const owner = async (fn) => fn(ownerClient ??= await store.connect("world2_owner
 const box = (at, e) => `((${at.x - e.w / 2},${at.y - e.h / 2}),(${at.x + e.w / 2},${at.y + e.h / 2}))`;
 // for the tests after the walk: a thing unless it says otherwise, and standing unless it is new
 const EXTRA = [["a settlement"], ["a set-down"], ["a draft"], ["a minute"], ["the gap"], ["a running settlement"], ["a move"], ["a classless piece", "sited"], ["a note", "note"], ["a table", "sited"], ["a table left alone", "sited"],
-  ...["words first", "refile first", "a move since"].flatMap((w) => [[`${w}, waiting`, "thing", true], [`${w}, private`, "thing", true]]), ["a withdrawal", "thing", true], ["a stake", "thing", true]]
+  ...["words first", "refile first", "a move since"].flatMap((w) => [[`${w}, waiting`, "thing", true], [`${w}, private`, "thing", true]]), ["an adoption"], ["a withdrawal", "thing", true], ["a stake", "thing", true]]
   .map(([why, kind = "thing", fresh = false], k) => ({ why, kind, fresh, n: HISTORIES.length * 2 + k, slug: `extra-${k}` }));
 /** A mark of ash's, standing since the window before the first. */
 async function stand(c, slug, kind, { at, extent, points }) {
@@ -390,6 +390,18 @@ test("POS-1798 · THE MAKER'S OWN MOVE, landing while new words are being writte
   const moved = await whileWriting(() => leave({ slug, amend: true, body: "and here", at: to }), () => leave({ slug, amend: true, body: "words" }), THE_ORDER);
   assert.equal(moved.amended, true, JSON.stringify(moved).slice(0, 300));
   assert.deepEqual(moved.at, to);
+});
+
+test("POS-1941 · A HOUSE THAT ADOPTS A PIECE somebody has just set down leaves it where it was set down", { skip }, async () => {
+  const { slug, n } = extra("an adoption"), at = placeFor(n, 0, OTHER);
+  const { CEREMONY_ADOPT_SQL } = await import("../src/solo-adoption.mjs");
+  const { rows: [m] } = await owner((c) => c.query("UPDATE marks SET household = 'solo:ash', data = data || '{\"_act_id\": \"900\"}' WHERE slug = $1 RETURNING id::text", [`ash/${slug}`]));
+  await birch(slug); await birch(slug, at);
+  const { rows } = await pool.query(CEREMONY_ADOPT_SQL, ["ash", "hh:ash", "{}", "the house ash adopts 1 mark", [m.id]]);
+  assert.equal(rows.length, 1, "control: adopted, by an act later than the set-down");
+  await settle();
+  const { rows: [after] } = await owner((c) => c.query("SELECT household, geometry->'at' AS at, data->'_place_from' AS given FROM marks WHERE slug = $1 AND status = 'standing'", [`ash/${slug}`]));
+  assert.deepEqual([after.household, after.at, after.given], ["hh:ash", at, { act: "900" }]);
 });
 
 // ── a piece not yet published, set down by its own house ─────────────────────

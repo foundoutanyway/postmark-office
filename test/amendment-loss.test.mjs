@@ -1201,6 +1201,10 @@ test("POS-1798 SET DOWN AND NOT YET PRINTED: new words file a copy of the maker'
   // a place that IS sent is the maker's word, now, and carries no such note
   const sent = await amendSaucer({ at: MINE }, { rows: placedBy });
   assert.deepEqual([filedPlace(sent), sent.out.at], [[MINE, undefined], MINE]);
+  // so is an outline sent by itself, which says where the thing is; clearing one says nothing about it
+  const drawn = await amendSaucer({ points: [[99, 95], [101, 95], [101, 97]] }, { rows: placedBy });
+  assert.deepEqual([filedPlace(drawn), drawn.out.at], [[MINE, undefined], MINE], "an outline sent is a place sent");
+  assert.deepEqual(filedPlace(await amendSaucer({ clear: ["points"] }, { rows: placedBy })), [HOME, { act: "650" }]);
 });
 
 test("POS-1798 THE MAKER'S OWN PRIVATE DRAFT of a published thing keeps the draft's place, whoever set the thing down since", { skip }, async () => {

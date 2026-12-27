@@ -304,7 +304,7 @@ const wordsWhile = (slug, during, before) => whileWriting(() => leave({ slug, am
 const refusedAsChanged = async (out, slug) => {
   assert.equal(out.code, 409, JSON.stringify(out).slice(0, 300));
   assert.match(out.defect, /changed while your change was being judged/);
-  assert.match(out.hint, /nothing was changed.*You can send it again/);
+  assert.match(out.hint, /Nothing was changed.*You can send your change again/);
   const { rows } = await owner((c) => c.query("SELECT 1 FROM claims WHERE slug = $1 AND status IN ('draft', 'pending') AND body = 'new words'", [`ash/${slug}`]));
   assert.equal(rows.length, 0);
 };
@@ -343,10 +343,12 @@ const birch = async (slug, at = { x: 0, y: 0 }, { arrived = null } = {}) => (awa
   key: { household: "birch", handles: new Set(["birch"]) }, deps: { witnessStamp: async () => { await arrived?.(); return { at: { dx: at.x, dy: at.y }, witnesses: [] }; } } });
 const soon = (p, what, ms = 20_000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: still waiting after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 const beat = (ms) => new Promise((ok) => setTimeout(ok, ms));
+/** Birch takes it and sets it down at `at`, given a second to land: a hold act that had to wait for the change's own write would never end here. */
+const quickly = (slug, at) => Promise.race([birch(slug).then(() => birch(slug, at)), beat(1000)]);
 
 test("POS-1798 · A SET-DOWN BETWEEN THE LAST READ AND THE WRITE stands, though the words are written after it", { skip }, async () => {
   const { slug, n } = extra("the gap"), at = placeFor(n, 0, OTHER);
-  await bothStand(await soon(wordsWhile(slug, async () => { await birch(slug); await birch(slug, at); }, THE_ACT), "the change"), slug, at);
+  await bothStand(await soon(wordsWhile(slug, () => quickly(slug, at), THE_ACT), "the change"), slug, at);
 });
 
 test("POS-1798 · A PIECE THAT IS NOT A THING keeps its set-down too, before the words and in the gap: a classless piece, and a note", { skip }, async () => {
@@ -357,7 +359,7 @@ test("POS-1798 · A PIECE THAT IS NOT A THING keeps its set-down too, before the
     assert.deepEqual(out.at, first, `${why}: the answer says where it is`);
     await settle();
     assert.deepEqual([(await seen(slug)).row.body, (await seen(slug)).row.at], ["words", first], why);
-    await bothStand(await wordsWhile(slug, async () => { await birch(slug); await birch(slug, then); }, THE_ACT), slug, then);
+    await bothStand(await wordsWhile(slug, () => quickly(slug, then), THE_ACT), slug, then);
   }
 });
 

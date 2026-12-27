@@ -142,7 +142,7 @@ export function earlierToKeep(read, { priorCanon = null, priorLive = null } = {}
 
 /** What an amend answers when what it kept is no longer what the mark has: a 409, and nothing written. `stale` is for the office's own retry. */
 export const MOVED_ON = Object.freeze({ code: 409, stale: true, defect: "this mark changed while your change was being judged",
-  hint: "nothing was changed: something your change leaves as it is was changed by somebody in that moment. You can send it again, and it keeps what the mark has now." });
+  hint: "Nothing was changed. Something about this mark that you did not send was changed at the same moment. You can send your change again, and it keeps what the mark has now." });
 
 /** What an amend answers when the mark could not be read as it stands: a 503, and nothing written. */
 export const UNREAD_EARLIER = Object.freeze({ code: 503, defect: "the office could not read this mark as it stands, so it cannot keep what this amend does not send",

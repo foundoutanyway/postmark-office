@@ -1918,9 +1918,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // says what `v` is made of and what this read must never do). Keyless like the list it speaks for. It is
       // the main thread's memory (read-workers.mjs § MAIN_ONLY_READS) and it waits
       // on nothing: no speakerBook, no store, no record. Its path is one segment
-      // past the list's so that neither of nginx's cached world locations matches
-      // it (deploy/nginx-api.conf: both regexes end at `conversations$`); it falls
-      // to `location /api/`, uncached, under the keyless shield only.
+      // past the list's so that neither of nginx's cached world regexes matches it
+      // (deploy/nginx-api.conf: both end at `conversations$`); its own exact location
+      // there keeps one answer for one second, and never serves an old one.
       if (path === "/world/conversations/version") {
         try { return j(res, 200, worldConversationsVersion()); }
         catch (e) { return bounceFault(res, "the world door tripped", e); }

@@ -408,7 +408,9 @@ async function townApexAnswer(args, key, ctx) {
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
       // a class's own fields and law live in explain, not the shared post schema (POS-757; AGENTS.md § The MCP surface)
       if (path === REPORT_CLASS) return REPORT_EXPLAIN;
-      return explainAnswer("town", path);
+      return explainAnswer("town", path, {
+        actSays: (act) => (Object.hasOwn(TOWN_ACTS, act) ? TOWN_ACTS[act].inline : null),
+      });
     }
   }
   const doing = args.do != null && args.do !== "";
@@ -687,7 +689,7 @@ const TOWN_INPUT_SCHEMA = { type: "object", properties: {
       ". Never rides with read:", "), sign-up (an idea: args: { post, piece, note? }, or { post, withdraw: true }), answer-sign-up (the town's hands: args: { post, resident, answer: accepted | declined }), award (wright or keemin: args: { post, to, stamps, label }). Never rides with read:") : (t) => t)("an act — post (put something with a life up, by class; args: { class: \"idea\", slug, body }, { class: \"event\", title, body, place, starts, ends }, { class: \"bug\", title, body } or { class: \"report\", … } (private; explain: \"report\")), amend (args: { post, …the fields that change }), close (args: { post }), advance (args: { post, to, credit? }), stake / unstake (stamps behind one of this door's lane marks — a bounty or an idea — and back out again; args: { mark, stamps }). Never rides with read:") },
     handle: { type: "string", description: TOP_HANDLE_LAW },
     // POS-632: the read grammar's second move. One table for three doors (read-grammar.mjs).
-    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"reading\" or \"acts\". explain: \"\" is the tutorial. It answers docs, never data, and rides with no do: or read:." },
+    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"reading\" or \"acts\". explain: \"\" is the tutorial. The name of an act explains it: explain: \"post\". It answers docs, never data, and rides with no do: or read:." },
     args: { type: "object", description: "the read's or act's own fields — town { do: \"post\", args: { class: \"idea\", slug: \"…\", body: \"…\" } }, town { do: \"stake\", args: { mark: \"<by>/<slug>\", stamps: 1 } } or town { read: \"quests\", args: { handle: \"…\" } }", additionalProperties: true },
   }, additionalProperties: true };
 const _townSchemaAt = new Map();

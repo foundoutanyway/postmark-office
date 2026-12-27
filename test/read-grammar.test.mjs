@@ -17,7 +17,9 @@ const { EXPLAIN, EXPLAIN_DOORS, TUTORIAL, explainAnswer, explainRow, explainPath
 const { liveLines, LIVE_KINDS, LIVE_SCAN, LIVE_HW_SQL, LIVE_AFTER_SQL, LIVE_NEWEST_SQL } = await import("../src/world-happened.mjs");
 const { shapeV2 } = await import("../src/world-read-v2.mjs");
 const { worldApex } = await import("../src/world-apex.mjs");
-const { townApex } = await import("../src/town-apex.mjs");
+const { townApex, TOWN_DISPATCHABLE } = await import("../src/town-apex.mjs");
+const { householdApex, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED } = await import("../src/household-apex.mjs");
+const { TOOLS } = await import("../src/mcp.mjs");
 
 const NOW = Date.parse("2026-10-15T00:08:00Z");
 
@@ -191,9 +193,49 @@ test("POS-778: explain: \"posts\" names state as the canonical word, stage as it
   assert.ok(explainAnswer("town", "posts.counts_by_state").what);
 });
 
-const { TOOLS } = await import("../src/mcp.mjs");
+// ── an act, asked by its name, at the two doors whose acts are the office's own (postmark#5776) ──
+// The household door had a row for four of its acts and refused the rest; the town door had none.
+// The world's acts are the law's: test/class-read.test.mjs § C10.
 const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}]));
 const schemaRequired = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.required ?? []]));
+const DOORS = {
+  town: { ask: townApex, acts: TOWN_DISPATCHABLE },
+  household: { ask: householdApex, acts: [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED] },
+};
+
+test("postmark#5776: every act the town and household doors offer is explained by its name, in the one shape", async () => {
+  for (const [door, { ask, acts }] of Object.entries(DOORS)) {
+    assert.ok(acts.length >= 7, `${door}: the door's own list of acts (${acts.length})`);
+    for (const act of acts) {
+      const r = await ask({ explain: act }, null, {});
+      assert.ok(!r.error, `${door} ${act}: ${r.defect ?? ""}`);
+      assert.equal(r.explains, act);
+      assert.ok(typeof r.what === "string" && r.what.length > 0, `${door} ${act} says what it does`);
+      assert.ok(["live", "settled", "weekly"].includes(r.changes));
+      if (r.act) assert.equal(r.deeper, `${door} { read: "${act}" } is its card, every field it takes`);
+    }
+  }
+  assert.equal((await householdApex({ explain: "block" }, null, {})).act, undefined, "a row written for an act still answers, unchanged");
+  assert.equal((await townApex({ explain: "send" }, null, {})).code, 422, "a household act is not a town act");
+});
+
+test("postmark#5776: the call each act's explanation names is made, and it answers with that act's card", async () => {
+  const call = async () => ({ stakes: [] });
+  for (const act of TOWN_DISPATCHABLE) {
+    const named = /^town \{ read: "([^"]+)" \}/.exec((await townApex({ explain: act }, null, {})).deeper)[1];
+    assert.equal((await townApex({ read: named }, null, { schemas, schemaRequired, call })).card?.act, act, `town ${act}`);
+  }
+});
+
+test("postmark#5776: an operator act is not told to anyone who asks: it answers as a name the door has never heard", async () => {
+  const never = await householdApex({ explain: "never-heard-of-it" }, null, {});
+  for (const act of ["settle-join", "gangway"]) {
+    const r = await householdApex({ explain: act }, null, {});
+    assert.deepEqual(r, JSON.parse(JSON.stringify(never).replaceAll("never-heard-of-it", act)), act);
+  }
+  // `standing` is an operator act and also everyone's read: never the act
+  assert.ok(!("act" in await householdApex({ explain: "standing" }, null, {})));
+});
 
 test("a name every object has (constructor, toString) is no part of a read, and no town read or act: refused in words, never answered empty", async () => {
   for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"]) {

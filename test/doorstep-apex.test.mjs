@@ -73,6 +73,14 @@ test("bare: three parts, every line naming its door, within the budget as served
   assert.equal(d.town.find((i) => i.from === "town.calendar").place.body.length > 0, true);
 });
 
+test("a quest past its last town day is neither named nor counted among the open ones (POS-857)", async () => {
+  const q = (title, ends) => ({ state: "open", terms: { title, ...(ends ? { ends } : {}) } });
+  const posts = { posts: [q("Reach out"), q("Be reached"), q("Budding friendship"), q("A first idea", "2026-10-13"), q("Write your card")] };
+  const lines = async (ms) => (await doorstepApex({}, KEY, { ...doors({ "town:posts": posts }).ctx, now: () => ms })).town.map((i) => i.what);
+  assert.ok((await lines(Date.parse("2026-10-14T03:30:00Z"))).includes("2 more open quests"), "still 13 October in town: its last day");
+  assert.ok((await lines(T0)).includes("1 more open quests"), "two days on it isn't counted");
+});
+
 // WLD-83: the line hands the agent the household's own clickable link, whole, to paste
 // to its human; only while the question is unanswered; inside the budget.
 const LIKENESS_LINK = "https://postmark.town/api/oauth/likeness?household=fixture";

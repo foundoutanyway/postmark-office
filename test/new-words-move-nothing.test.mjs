@@ -8,6 +8,7 @@
 // private draft, somebody taking it, somebody else setting it down, its maker setting it down, and a settlement that carries it along
 // inside something its household moved. Every one of those, and every ordered pair of them, is a history here, with and without a
 // settlement between, and with one after the pair wherever something outlives it (a draft, or a set-down a settlement has printed over).
+// The maker's own set-down is walked alone and not in the pairs: nothing asks who set a thing down, so there it is the other's again.
 // Each hand writes its own place, and each of the maker's versions its own size and outline too, so a value kept from the wrong one is a
 // number no other history has. The hold record is read just before every settlement, so an answer remembered across one shows.
 //
@@ -29,6 +30,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -54,7 +56,8 @@ const HISTORIES = [[], ...HANDS.flatMap((a) => [false, true].map((settled) => [{
   // only a settlement carries; it carries nothing with its own change waiting; and a pair settled at its end is here when something outlives that
   .filter((h) => h.every(({ hand, settled }) => settled || hand !== CARRIED))
   .filter(([a, b]) => !(b?.hand === CARRIED && a.hand === WAITING && !a.settled))
-  .filter(([a, b]) => !b?.settled || (b.hand === CARRIED ? true : !a.settled && (a.hand === DRAFT || b.hand === DRAFT || ([OTHER, MAKER].includes(a.hand) && b.hand === WAITING))));
+  .filter(([a, b]) => !b?.settled || (b.hand === CARRIED ? true : !a.settled && (a.hand === DRAFT || b.hand === DRAFT || (a.hand === OTHER && b.hand === WAITING))))
+  .filter((h) => h.length < 2 || h.every(({ hand }) => hand !== MAKER));
 const nameOf = (h) => (h.length ? h.map((s) => `${s.hand}${s.settled ? ", settled" : ""}`).join(" → ") : "published");
 
 // every copy's own ground: `n` the copy, `j` the step
@@ -97,7 +100,7 @@ function standsAfter(h, n) {
 let ownerClient = null; // one connection for the whole walk
 const owner = async (fn) => fn(ownerClient ??= await store.connect("world2_owner"));
 const box = (at, e) => `((${at.x - e.w / 2},${at.y - e.h / 2}),(${at.x + e.w / 2},${at.y + e.h / 2}))`;
-const EXTRA = ["a settlement", "a set-down", "a draft", "a minute"].map((why, k) => ({ why, n: HISTORIES.length * 2 + k, slug: `extra-${k}` })); // for the tests after the walk
+const EXTRA = ["a settlement", "a set-down", "a draft", "a minute", "the gap", "a turn", "a running settlement"].map((why, k) => ({ why, n: HISTORIES.length * 2 + k, slug: `extra-${k}` })); // for the tests after the walk
 /** A mark of ash's, standing since the window before the first. */
 async function stand(c, slug, kind, { at, extent, points }) {
   const id = randomUUID(), g = JSON.stringify({ at, extent, ...(points ? { points } : {}) }), d = JSON.stringify({ tier: "home", date: "2026-08-26" });
@@ -235,7 +238,9 @@ const seen = async (slug) => {
 test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place, alone and in every ordered pair, across the settlements between and after", { skip }, async () => {
   const names = new Set(HISTORIES.map(nameOf));
   assert.equal(names.size, HISTORIES.length, "no history twice");
-  for (const a of HANDS) for (const b of HANDS) assert.ok([...names].some((n) => n.startsWith(a) && n.includes("→") && n.replace(/, settled/g, "").endsWith(`→ ${b}`)), `${a} → ${b} is walked`);
+  assert.ok(names.has(MAKER) && names.has(`${MAKER}, settled`), "the maker's own set-down is walked");
+  const paired = HANDS.filter((x) => x !== MAKER);
+  for (const a of paired) for (const b of paired) assert.ok([...names].some((n) => n.startsWith(a) && n.includes("→") && n.replace(/, settled/g, "").endsWith(`→ ${b}`)), `${a} → ${b} is walked`);
   // three rounds, a settlement after the first two. A history settled at its end takes the second and says its new words straight after it,
   // before anybody's hands move again: whatever was remembered from before that settlement is still remembered then.
   const rounds = [[], [], []];
@@ -273,16 +278,18 @@ test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place
 
 // ── in the middle of a request ───────────────────────────────────────────────
 //
-// The door reads the mark, judges the change, and then writes. \`during\` runs at the last moment before the write's transaction asks for the
-// candle's lock: after everything the door judged, before anything is held.
-async function wordsWhile(slug, during) {
-  const { default: pg } = await import("pg"), query = pg.Client.prototype.query;
+// The door reads the mark, judges the change, and then writes. `during` runs at one moment of that, as somebody else's request: by default
+// the last one before the write's transaction asks for the candle's lock, after everything the door judged and before anything is held.
+const CANDLE = "world2:candle", THE_ACT = "INSERT INTO acts";
+async function wordsWhile(slug, during, before = CANDLE) {
+  const { default: pg } = await import("pg"), query = pg.Client.prototype.query, elsewhere = AsyncLocalStorage.snapshot(), reading = new Set();
   let done = false;
   pg.Client.prototype.query = function (...a) {
     const text = typeof a[0] === "string" ? a[0] : a[0]?.text ?? "";
-    if (done || this === ownerClient || !text.includes("world2:candle")) return query.apply(this, a);
+    if (text.startsWith("BEGIN")) reading[text.includes("READ ONLY") ? "add" : "delete"](this); // the write's own transaction, never a read's
+    if (done || this === ownerClient || reading.has(this) || !text.includes(before)) return query.apply(this, a);
     done = true;
-    return Promise.resolve(during()).then(() => query.apply(this, a));
+    return Promise.resolve(elsewhere(during)).then(() => query.apply(this, a));
   };
   try { return await leave({ slug, amend: true, body: "new words" }).catch((e) => e); }
   finally { pg.Client.prototype.query = query; assert.ok(done, "it ran inside the request"); }
@@ -315,6 +322,56 @@ test("POS-1798 · A SET-DOWN IN THE MIDDLE OF THE REQUEST: refused, and another 
   const { slug, n } = extra("a set-down"), at = placeFor(n, 0, OTHER);
   await refusedAsChanged(await wordsWhile(slug, async () => { await hold(slug, "birch", "take"); await hold(slug, "birch", "drop", at); }), slug);
   await thenLands(slug, at);
+});
+
+// The hold door's own write, as the town's server makes it: birch takes the thing, or lets go of it at `at`.
+const birch = async (slug, at = { x: 0, y: 0 }, { arrived = null } = {}) => (await import("../src/world-hold.mjs")).declareHoldingFlipped({ db: null, thing: `ash/${slug}`, actor: "birch",
+  key: { household: "birch", handles: new Set(["birch"]) }, deps: { witnessStamp: async () => { await arrived?.(); return { at: { dx: at.x, dy: at.y }, witnesses: [] }; } } });
+const soon = (p, what, ms = 20_000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: still waiting after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
+const beat = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+test("POS-1798 · A SET-DOWN BETWEEN THE LAST READ AND THE WRITE stands: it waits for the write, and so comes after it", { skip }, async () => {
+  const { slug, n } = extra("the gap"), at = placeFor(n, 0, OTHER);
+  let down = null;
+  // the change has read who holds the thing for the last time, and is about to write: it is given a second for the set-down to land, if it can
+  const out = await soon(wordsWhile(slug, () => { down = birch(slug).then(() => birch(slug, at)); return Promise.race([down, beat(1000)]); }, THE_ACT), "the change");
+  assert.equal(out.amended, true, JSON.stringify(out).slice(0, 300));
+  assert.equal((await soon(down, "the set-down")).did, "drop");
+  await settle();
+  const { row } = await seen(slug);
+  assert.deepEqual([row.body, row.at, row.holder], ["new words", at, null], "the words changed, and it is where birch set it down");
+});
+
+test("POS-1798 · A HOLD ACT AND NEW WORDS AT THE SAME MOMENT both finish, whichever has the turn", { skip }, async () => {
+  const { slug } = extra("a turn");
+  // birch is taking it, inside the turn, when the words arrive and are judged; the take is let go on once they have had time to
+  let judging;
+  const take = birch(slug, undefined, { arrived: () => new Promise((ok) => { judging = ok; }) });
+  while (!judging) await beat(5);
+  const words = leave({ slug, amend: true, body: "new words" }).catch((e) => e);
+  await beat(500);
+  judging();
+  assert.equal((await soon(take, "the take")).did, "take");
+  const out = await soon(words, "the change");
+  assert.ok(out.amended === true || out.code === 409, JSON.stringify(out).slice(0, 300));
+  if (out.code) assert.equal((await leave({ slug, amend: true, body: "new words" })).amended, true);
+  await settle();
+  const { row } = await seen(slug);
+  assert.deepEqual([row.body, row.holder, row.placed], ["new words", "birch", false]);
+});
+
+test("POS-1798 · NEW WORDS WAITING FOR A SETTLEMENT TO FINISH hold nobody's hands up", { skip }, async () => {
+  const { slug } = extra("a running settlement"), { CLEARING_TAKES_THE_CANDLE } = await import("../world2/tools/candle-lock.mjs");
+  await owner(async (c) => { await c.query("BEGIN"); await c.query(CLEARING_TAKES_THE_CANDLE); });
+  let words, landed = false;
+  try {
+    words = leave({ slug, amend: true, body: "new words" }).catch((e) => e).finally(() => { landed = true; });
+    for (let i = 0; i < 400 && !(await owner((c) => c.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))).rows.length; i += 1) await beat(25);
+    assert.equal((await soon(birch(slug), "the take, while the settlement runs", 5000)).did, "take");
+    assert.equal(landed, false, "control: the words were waiting all the while");
+  } finally { await owner((c) => c.query("COMMIT")); }
+  const out = await soon(words, "the change");
+  assert.ok(out.amended === true || out.code === 409, JSON.stringify(out).slice(0, 300));
 });
 
 // ── the same hands, through their own door ───────────────────────────────────

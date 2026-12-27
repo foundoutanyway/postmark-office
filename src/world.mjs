@@ -71,7 +71,7 @@ import { askedCrossing } from "./crossings.mjs"; // WLD-29: one rule for the cro
 import { readHouseholdActivity, litOf, lightsUnknownWhy, houseFocus, lightsAnswer } from "./household-activity.mjs"; // WLD-29: a shown house's porch light
 import { dialsDigestOf, DIALS_MEANS } from "./read-digests.mjs"; // WLD-29: GET /world/dials, the page's stride
 import { lawSnapshot } from "./law-snapshot.mjs"; // WLD-29: the blessing the class layer's dials answer from
-import { HOLD_TOOLS, callHoldTool } from "./world-hold.mjs"; // the object primitive: who holds what
+import { HOLD_TOOLS, callHoldTool, holdTurn } from "./world-hold.mjs"; // the object primitive: who holds what
 import { createVoices, EARSHOT_M, HEAR_MAX, HEARING_WINDOW, RECORD_KEPT_AT } from "./voices.mjs";
 import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the conversations read
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
@@ -5262,7 +5262,7 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
-export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false } = {}) {
+export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, turn = null, plan = false } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
   const canon = canonForGuards();
@@ -5648,9 +5648,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // record.
     let row;
     try {
-      row = await actSpan("m_write", () => (laneFlipped("mark") // POS-1221: the write itself
-        ? appendActFlipped(null, entry, guard ? { guard } : {})
-        : appendJournal(null, entry, guard ? { guard } : {})));
+      const write = () => (laneFlipped("mark") ? appendActFlipped : appendJournal)(null, entry, guard ? { guard } : {});
+      row = await actSpan("m_write", () => (turn ? turn(write) : write())); // POS-1221: the write itself, and its wait for a turn (POS-1798)
     } catch (err) {
       if (err?.name === "PenUnreachableError")
         throw bounce(503, err.message,
@@ -5919,6 +5918,12 @@ async function placingOnBehalf(by, payload, key, bounce) {
  * lock (no settlement runs until it commits): the same function, over everything that can have changed since (held-view.mjs § heldNow). Anything
  * but the answer the door judged, and the change is refused with nothing written. The read here only says what to judge.
  *
+ * `turn` IS THE WRITE'S PLACE AMONG THE HOLD ACTS, for a thing whose place is kept: the candle's lock keeps settlements out and not other doors,
+ * so the whole write is one turn of the holding queue (world-hold.mjs § holdTurn), and no set-down lands between that last look and the act.
+ * The turn first and the candle inside it, as every hold act takes them. A settlement already running is waited out BEFORE the turn, or
+ * everybody's takes and set-downs would wait for it too. The queue is this process's, which is enough: the only hold acts written from outside
+ * it are the settlement's returns, which the candle covers, and the town's own gives, which a settlement prints whatever a change said.
+ *
  * THE GIT LANE (WORLD_SINGLE_LOG off, which prod does not run) keeps what it did: this office cannot read a household's
  * sketchbook here, so only a held thing's last place is filled in, and the rest is asked for.
  */
@@ -5946,7 +5951,13 @@ async function keptForAmend(payload, { id, household, actor, priorLive, priorCan
     if (!carry.sameKept(judged, settled)) throw bounce(409, "this mark changed while your change was being judged",
       "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
   };
-  return { ...judged, guard };
+  const turn = judged.fill.at == null || !thingIn(standing?.read) ? null : async (write) => {
+    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world);
+    const { DOOR_SHARES_THE_CANDLE } = await import("../world2/tools/candle-lock.mjs");
+    await officeRead((c) => c.query(DOOR_SHARES_THE_CANDLE)).catch(() => {}); // only a wait: the write takes the lock itself, and says what went wrong
+    return holdTurn(write);
+  };
+  return { ...judged, guard, turn };
 }
 
 /** A detail is laid on a mark that stands on the ground, never on one made in hand (POS-766), whether its parent was sent or kept. */
@@ -6737,7 +6748,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // the unit is in hands or on the ground, never both.
     const dropGuard = dropUnit != null && payload.dropped === `act:${dropUnit.actId}`
       ? (await import("./drop-recovery.mjs")).dropLiveGuard({ actId: dropUnit.actId }) : null;
-    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { guard: dropGuard ?? kept?.guard ?? null })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
+    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { guard: dropGuard ?? kept?.guard ?? null, turn: kept?.turn ?? null })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {

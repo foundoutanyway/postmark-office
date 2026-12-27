@@ -354,6 +354,7 @@ const LAW = [
   prop("thing", "min", 1, "constitution", "capacity"), prop("thing", "max", 120, "constitution", "capacity"),
   prop("thing", "open", true, "sovereign", "holder"), prop("thing", "portable", true, "sovereign"),
   cls("bounty", { extends: "sited" }),
+  prop("mark", "outline-point-cap", 256, "constitution"), // POS-1126, so a kept outline meets the same cap as a sent one (POS-1798)
 ];
 if (!skip) await reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
 after(() => resetLawSnapshot());
@@ -841,4 +842,301 @@ test("#5732 lossOf leaves out the two fields the settlement prints, and only tho
   // the settlement's own print still writes both: they are the record's, and never in mark-record.mjs § DERIVED
   assert.match(markRecord(before), /held_by: beta/);
   assert.match(markRecord(before), /owned_by: beta/);
+});
+
+// ═════════════════════════════════════════════════════════════════════
+// POS-1798 — A CHANGE KEEPS THE KIND, PLACE, SIZE AND OUTLINE IT LEAVES OUT
+// ═════════════════════════════════════════════════════════════════════
+//
+// LAW (Darko, 2026-12-23, `POS-1798/keep-what-is-left-out`, "8-11 yes"): "when a maker changes a mark and leaves out its kind, place,
+// size or outline, should the town keep what was there? The recommendation was yes. So: keep all four, and go on asking for the words
+// every time, with this issue's three cases: a new place moves the outline with the mark; a new size with no outline sent is asked
+// about; and an outline can be taken off on purpose."
+//
+// The lantern has an outline (its box is 2×2 about 118,112). The post is the lantern with none. Both stand on alpha's own parcel.
+
+const POST = row({ geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 } } });
+const RING = LANTERN_ROW.geometry.points;
+const WORDS = { slug: "the-lantern", amend: true, body: "new words" };
+const persisted = (store, i = 0) => (typeof store.acts[i].payload === "string" ? JSON.parse(store.acts[i].payload) : store.acts[i].payload);
+const shapeOf = (r) => ({ kind: r.kind, at: r.at, extent: r.extent, points: r.points });
+const refusedBy = (p) => p.then((r) => assert.fail(`expected a refusal, got ${JSON.stringify(r.out ?? r).slice(0, 300)}`), (e) => e);
+
+test("POS-1798 WORDS ONLY, a mark with no outline: kind, place and size stay, and the answer names them kept", { skip }, async () => {
+  const { out, store } = await amend(WORDS, [POST]);
+  assert.equal(out.amended, true);
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, points: undefined });
+  assert.equal(persisted(store).body, "new words");
+  assert.deepEqual(out.fields_kept, [...KEPT.filter((k) => k !== "points"), "at", "extent", "kind"].sort());
+  assert.match(out.fields_kept_note, /kind/);
+  assert.deepEqual(out.fields_dropped, []);
+  assert.equal("fields_moved" in out, false, "nothing moved, so nothing is said to have");
+  assert.deepEqual([out.at, out.extent, out.kind], [{ x: 118, y: 112 }, { w: 2, h: 2 }, "sited"]);
+});
+
+test("POS-1798 WORDS ONLY, a mark with an outline: the outline stays point for point, on the preview and the written answer", { skip }, async () => {
+  for (const preview of [true, false]) {
+    const { out, store } = await amend({ ...WORDS, ...(preview ? { preview } : {}) });
+    assert.deepEqual(out.fields_kept, [...KEPT, "at", "extent", "kind"].sort());
+    assert.ok(out.fields_kept.includes("points"));
+    assert.deepEqual(out.fields_dropped, []);
+    if (preview) assert.equal(store.acts.length, 0);
+    else assert.deepEqual(shapeOf(persisted(store)), { kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, points: RING });
+  }
+});
+
+test("POS-1798 THE WORDS ARE STILL ASKED FOR every time", { skip }, async () => {
+  const e = await refusedBy(amend(without(WORDS, "body")));
+  assert.equal(e.code, 422);
+  assert.match(e.defect, /a mark needs a body/);
+});
+
+test("POS-1798 A PARCEL: its place stays, and its size is the town's as ever, never kept or named", { skip }, async () => {
+  const { out, store } = await amend({ slug: "alpha-parcel", amend: true, body: "alpha's ground, swept" }, []);
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "parcel", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 }, points: undefined });
+  assert.deepEqual(out.fields_kept, ["at", "kind"]);
+  const moved = await amend({ slug: "alpha-parcel", amend: true, body: "alpha's ground, moved", at: { x: 111, y: 105 } }, []);
+  assert.deepEqual(persisted(moved.store).at, { x: 111, y: 105 });
+  const sized = await refusedBy(amend({ slug: "alpha-parcel", amend: true, body: "bigger", extent: { w: 30, h: 30 } }, []));
+  assert.match(sized.defect, /a parcel carries no extent/);
+});
+
+test("POS-1798 A NEW PLACE, NO OUTLINE SENT: the outline moves with the mark, as a set-down's does, and the answer says so", { skip }, async () => {
+  const { out, store } = await amend({ ...WORDS, at: { x: 116, y: 110 } });
+  const p = persisted(store);
+  assert.deepEqual(p.points, RING.map(([x, y]) => [x - 2, y - 2]), "every point by the same step");
+  assert.deepEqual([p.at, p.extent], [{ x: 116, y: 110 }, { w: 2, h: 2 }]);
+  assert.deepEqual(out.fields_moved, ["points"]);
+  assert.match(out.fields_moved_note, /your outline moved with it: its centre from \{118,112\} to \{116,110\}/);
+  assert.equal(out.fields_kept.includes("points"), false, "moved is not said to be as it was");
+  assert.deepEqual(out.fields_dropped, []);
+  assert.ok(out.carries, "the move is judged as a move: the answer forecasts what it carries");
+});
+
+test("POS-1798 A NEW SIZE, NO OUTLINE SENT, on a mark that has one: the door says the two disagree and asks for one or the other", { skip }, async () => {
+  for (const at of [undefined, { x: 118, y: 112 }, { x: 116, y: 110 }]) {
+    const store = withStanding(guardStore(), [LANTERN_ROW]);
+    const e = await refusedBy(amend({ ...WORDS, ...(at ? { at } : {}), extent: { w: 6, h: 6 } }, [LANTERN_ROW], {}, store));
+    assert.equal(e.code, 422);
+    assert.match(e.defect, /size you sent \(6×6\).*outline.*\(2×2\)/);
+    assert.match(e.hint, /send points/);
+    assert.match(e.hint, /leave extent off/);
+    assert.match(e.hint, /clear: \["points"\]/);
+    assert.match(e.hint, /Nothing was written/);
+    assert.equal(store.acts.length + store.claims.length, 0);
+  }
+  const plain = await amend({ ...WORDS, extent: { w: 6, h: 6 } }, [POST]);
+  assert.deepEqual([persisted(plain.store).at, persisted(plain.store).extent], [{ x: 118, y: 112 }, { w: 6, h: 6 }], "control: a plain box takes its new size where it stands");
+});
+
+test("POS-1798 THE SIZE IT ALREADY HAS is not a new size: at and extent sent back as they read keep the outline (until 2026-12-27 it was dropped)", { skip }, async () => {
+  const { out, store } = await amend(LANTERN);
+  assert.deepEqual(persisted(store).points, RING);
+  assert.deepEqual(out.fields_kept, KEPT);
+  assert.deepEqual(out.fields_dropped, []);
+  const near = await refusedBy(amend({ ...LANTERN, extent: { w: 3, h: 2 } }));
+  assert.equal(near.code, 422, "a metre wider is a new size, though the lint's half metre a side would pass it");
+});
+
+test("POS-1798 CLEAR THE OUTLINE: it comes off on purpose and is named dropped; the place and size stay, or are the ones sent", { skip }, async () => {
+  const off = await amend({ ...WORDS, clear: ["points"] });
+  assert.deepEqual(shapeOf(persisted(off.store)), { kind: "sited", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, points: undefined });
+  assert.equal("clear" in persisted(off.store), false);
+  assert.deepEqual(off.out.fields_dropped, ["points"]);
+  assert.ok(["at", "extent", "kind"].every((k) => off.out.fields_kept.includes(k)) && !off.out.fields_kept.includes("points"));
+  const resized = await amend({ ...WORDS, clear: ["points"], extent: { w: 6, h: 6 }, at: { x: 117, y: 110 } });
+  assert.deepEqual(shapeOf(persisted(resized.store)), { kind: "sited", at: { x: 117, y: 110 }, extent: { w: 6, h: 6 }, points: undefined });
+  const both = await refusedBy(amend({ ...WORDS, clear: ["points"], points: RING }));
+  assert.match(both.defect, /points is both sent and cleared/);
+  for (const k of ["at", "extent", "kind"]) assert.match((await refusedBy(amend({ ...WORDS, clear: [k] }))).defect, new RegExp(`${k} cannot be cleared`), `${k} still cannot`);
+});
+
+test("POS-1798 A NEW OUTLINE sent alone still says the place and size, which are derived from it and never kept beside it", { skip }, async () => {
+  const points = [[110, 100], [120, 100], [120, 106]];
+  const { out, store } = await amend({ ...WORDS, points });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "sited", at: { x: 115, y: 103 }, extent: { w: 10, h: 6 }, points });
+  assert.match(out.outline, /at\/extent derived from your outline/);
+  assert.equal(out.fields_kept.some((k) => ["at", "extent", "points"].includes(k)), false);
+});
+
+test("POS-1798 EVERYTHING SENT gives what it gave: none of the four is named kept or moved, and what was sent is what is written", { skip }, async () => {
+  const points = [[115, 109], [119, 109], [119, 113]];
+  const { out, store } = await amend({ ...LANTERN, at: { x: 117, y: 111 }, extent: { w: 4, h: 4 }, points });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "sited", at: { x: 117, y: 111 }, extent: { w: 4, h: 4 }, points });
+  assert.deepEqual(out.fields_kept, KEPT.filter((k) => k !== "points"));
+  assert.equal("fields_moved" in out, false);
+  assert.equal("outline" in out, false);
+});
+
+test("POS-1798 A DRAFT keeps its own place, not the published one: the four come from the one earlier version Carry reads", { skip }, async () => {
+  const claims = [draftClaim("the-lantern", { body: "moved in my draft", geometry: { at: { x: 114, y: 100 }, extent: { w: 3, h: 3 } } })];
+  const { out, store } = await amend(WORDS, [LANTERN_ROW], { claims });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "sited", at: { x: 114, y: 100 }, extent: { w: 3, h: 3 }, points: undefined }, "never a union: the published outline is not laid on the draft's box");
+  assert.deepEqual([out.at, out.extent], [{ x: 114, y: 100 }, { w: 3, h: 3 }]);
+});
+
+test("POS-1798 THE OLD SPELLING keeps its class with its kind: a bounty notice changed by its words alone is still a notice", { skip }, async () => {
+  const notice = row({ geometry: POST.geometry }, { class: "bounty", ask: "Mend the lantern", reward: 4, status: "done", image: undefined, entry: undefined, into: undefined, legacy_note: undefined, lit: undefined, slot: undefined, value: undefined });
+  const { out, store } = await amend({ ...WORDS, body: "still wanted" }, [notice]);
+  assert.deepEqual([persisted(store).kind, persisted(store).class ?? null, persisted(store).ask], ["bounty", null, "Mend the lantern"], "written in the form the class tree says, as a sent kind and class are");
+  assert.ok(out.fields_kept.includes("kind"));
+});
+
+test("POS-1798 A NAMING MARK: its kind is kept; the mark it names and its value are still asked for", { skip }, async () => {
+  const claims = [draftClaim("the-name", { class: "naming", geometry: {}, data: { by: "alpha", kind: "naming", parent_id: "alpha/alpha-parcel", value: "Lamp" } })];
+  const e = await refusedBy(amend({ slug: "the-name", amend: true, body: "new words" }, [], { claims }));
+  assert.match(e.defect, /a naming mark needs parent_id/, "asked as a naming mark, so its kind was kept");
+  const { store } = await amend({ slug: "the-name", amend: true, body: "new words", parent_id: "alpha/alpha-parcel", value: "Lamp" }, [], { claims });
+  assert.deepEqual([persisted(store).kind, persisted(store).at], ["naming", undefined]);
+});
+
+test("POS-1798 THE GROUND JUDGES A KEPT PLACE exactly as it judges the same place sent, at home and on the commons", { skip }, async () => {
+  const far = (points) => row({ geometry: { slug: "alpha/the-lantern", at: { x: 300, y: 250 }, extent: { w: 2, h: 2 }, ...(points ? { points } : {}) } });
+  const farRing = RING.map(([x, y]) => [x + 182, y + 138]);
+  const out = await walkedHeld("amendment_loss_1798_walk", async () => ({
+    home: (await amend({ ...WORDS, preview: true })).out,
+    homeSent: (await amend({ ...LANTERN, body: "new words", points: RING, preview: true })).out,
+    market: (await amend({ ...WORDS, preview: true }, [far(farRing)])).out,
+    marketSent: (await amend({ ...LANTERN, body: "new words", at: { x: 300, y: 250 }, points: farRing, preview: true }, [far(farRing)])).out,
+    marketZero: (await amend({ ...WORDS, stamps: 0, preview: true }, [far()])).out,
+  }));
+  assert.deepEqual([out.home.ground_forecast, out.home.put_forward], [{ standing: "home", stake_needed: 0 }, true]);
+  assert.deepEqual([out.market.ground_forecast?.standing, out.market.put_forward], ["market", false], "kept on the commons with no stamp behind it, it stays a draft");
+  for (const [kept, sent] of [[out.home, out.homeSent], [out.market, out.marketSent]])
+    for (const k of ["ground_forecast", "put_forward", "parent", "overlaps", "contains", "at", "extent", "publishing", "carries"]) assert.deepEqual(kept[k], sent[k], k);
+  assert.equal(out.marketZero.put_forward, false, "✦0 on the commons is refused the stake, whoever named the place");
+});
+
+test("POS-1798 THE OUTLINE CAP judges a kept outline as it judges a sent one", { skip }, async () => {
+  const n = 300;
+  const ring = Array.from({ length: n }, (_, i) => [118 + Math.cos((2 * Math.PI * i) / n), 112 + Math.sin((2 * Math.PI * i) / n)]);
+  const big = row({ geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, points: ring } });
+  const sent = await refusedBy(amend({ ...LANTERN, points: ring }, [big]));
+  const kept = await refusedBy(amend(WORDS, [big]));
+  assert.match(sent.defect, /an outline holds at most 256 points; this one has 300/, "control: the cap is law in this fixture");
+  assert.deepEqual([kept.code, kept.defect], [sent.code, sent.defect]);
+  const off = await amend({ ...WORDS, clear: ["points"] }, [big]);
+  assert.equal(off.out.amended, true, "and clear is the way past it");
+});
+
+test("POS-1798 IF_VERSION is about the maker's words, as before: a kept place takes the version read, and a stale one still refuses first", { skip }, async () => {
+  const { versionOf } = await import("../src/amend-carry.mjs");
+  const now = versionOf({ ...LANTERN_ROW.data, kind: "sited", by: "alpha", body: LANTERN_ROW.body });
+  assert.equal((await amend({ ...WORDS, if_version: now })).out.amended, true);
+  const stale = await refusedBy(amend({ ...WORDS, if_version: "v1-0000000000000000" }));
+  assert.deepEqual([stale.code, stale.current_version], [409, now]);
+});
+
+test("POS-1798 MOVED WHILE IT WAS BEING JUDGED: a kept place that is no longer the mark's is refused, and never puts the mark back", { skip }, async () => {
+  const store = withStanding(guardStore(), []);
+  const ask = store.client.query;
+  let reads = 0;
+  store.client.query = async (sql, args = []) => {
+    if (/FROM marks WHERE slug = \$1 AND status = 'standing'/.test(sql)) return { rows: [(reads += 1) === 1 ? POST : row({ geometry: { at: { x: 105, y: 95 }, extent: { w: 2, h: 2 } } })] };
+    return ask(sql, args);
+  };
+  const e = await refusedBy(amend(WORDS, [], {}, store));
+  assert.ok(reads >= 2, "the mark was read again where the change is composed");
+  assert.equal(e.code, 409);
+  assert.match(e.defect, /changed while/);
+  assert.equal(store.acts.length, 0);
+});
+
+test("POS-1798 UNREAD AND ABSENT are said as themselves: 503 where the mark could not be read, 404 where there is none", { skip }, async () => {
+  const unread = await refusedBy(amend(WORDS, [LANTERN_ROW], { unreadable: true }));
+  assert.equal(unread.code, 503);
+  assert.match(unread.hint, /nothing was written/);
+  const absent = await refusedBy(amend({ ...WORDS, slug: "never-left" }));
+  assert.equal(absent.code, 404);
+  assert.match(absent.defect, /no mark "alpha\/never-left" to amend/);
+  const fresh = await refusedBy(amend({ slug: "brand-new", body: "a new mark" }));
+  assert.equal(fresh.code, 422, "a first leave still says its kind and place");
+  assert.match(fresh.defect, /kind must be sited/);
+});
+
+// ── a thing that changes hands: held, set down, and waiting ──────────────────
+
+/** The hold record's own reads: `last` is the saucer's newest hold act, `drops` the set-downs with the place each witnessed. */
+const withHoldActs = (store, acts, { from = "400", through = "600" } = {}) => {
+  const ask = store.client.query.bind(store.client);
+  const rows = acts.map((a) => ({ crossing: 260, witnesses: null, class: "holding", effect: null, household: null, at_anchor: null, at_dx: null, at_dy: null, ...a, at: new Date(a.at),
+    payload: { thing: a.object, holder: a.action === "drop" ? null : a.actor, previous_holder: null, made_by: "alpha", policy: a.action === "drop" ? "detach" : "cascade" } }));
+  store.client.query = async (sql, args = []) => {
+    const flat = sql.replace(/\s+/g, " ");
+    if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: rows.at(-1).id }] };
+    if (/class = 'stance'/.test(sql)) return { rows: [] };
+    if (/FROM acts WHERE (action = ANY\(\$1\)|class = \$1)/.test(flat)) return { rows };
+    if (/hold_through/.test(sql)) return { rows: [{ from, through }] };
+    return ask(sql, args);
+  };
+  return store;
+};
+const SET_DOWN = { id: "700", at: "2026-10-23T00:00:00Z", actor: "beta", action: "drop", object: "alpha/the-saucer", at_dx: 105, at_dy: 100 };
+const SAUCER_RING = { ...SAUCER, geometry: { ...SAUCER.geometry, points: [[113.5, 109.5], [114.5, 109.5], [114.5, 110.5]] } };
+const amendSaucer = (payload, { acts = [SET_DOWN], rows = [SAUCER_RING], claims = [], cut } = {}) =>
+  amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped", ...payload }, rows, {}, withHoldActs(withStanding(guardStore({ claims }), rows), acts, cut));
+
+test("POS-1798 A HELD THING: its kind may be left out too, and its last place is not called kept", { skip }, async () => {
+  const { out, store } = await amendHeld({ slug: "the-cup", kind: undefined });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", at: { x: 114, y: 110 }, extent: { w: 1, h: 1 }, points: undefined });
+  assert.deepEqual(out.fields_kept, ["image", "kind"], "it stands nowhere, so no place is said to have stayed");
+  assert.equal(/held_by|owned_by/.test(JSON.stringify(out)), false);
+});
+
+test("POS-1798 A HELD THING WITH AN OUTLINE: a place sent moves the outline with it, a size sent alone is asked about, and clear takes it off by name", { skip }, async () => {
+  const ring = [[113.5, 109.5], [114.5, 109.5], [114.5, 110.5]];
+  const rows = [heldRow("alpha/the-cup", { x: 114, y: 110 }, { _placed: { at: { x: 114, y: 110 }, extent: { w: 1, h: 1 }, points: ring } })];
+  const moved = await amendHeld({ slug: "the-cup", at: { x: 112, y: 108 } }, { rows });
+  assert.deepEqual(persisted(moved.store).points, ring.map(([x, y]) => [x - 2, y - 2]));
+  assert.deepEqual(moved.out.fields_moved, ["points"]);
+  assert.equal((await refusedBy(amendHeld({ slug: "the-cup", extent: { w: 4, h: 4 } }, { rows }))).code, 422);
+  const off = await amendHeld({ slug: "the-cup", clear: ["points"] }, { rows });
+  assert.equal(persisted(off.store).points, undefined);
+  assert.deepEqual(off.out.fields_dropped, ["points"], "the outline is on the town's note of where it last stood, and its loss is still named");
+});
+
+test("POS-1798 SET DOWN AND NOT YET PRINTED: the place kept is where it was set down, so new words never take the set-down back", { skip }, async () => {
+  const { out, store } = await amendSaucer({});
+  const p = persisted(store);
+  assert.deepEqual([p.at, p.extent], [{ x: 105, y: 100 }, { w: 1, h: 1 }]);
+  assert.deepEqual(p.points, [[104.5, 99.5], [105.5, 99.5], [105.5, 100.5]], "its outline with it");
+  assert.deepEqual(out.at, { x: 105, y: 100 });
+  // the maker's own waiting word: the later of the two is where the maker left it standing
+  const waiting = (submitted_at) => [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing" }, submitted_at: new Date(submitted_at) })];
+  assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-22T00:00:00Z") })).store).at, { x: 105, y: 100 }, "set down after the draft: where it was set down");
+  assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-24T00:00:00Z") })).store).at, { x: 100, y: 96 }, "moved after the set-down: where the maker put it");
+});
+
+test("POS-1798 SET DOWN AND PRINTED: the standing row has it, and an older waiting draft does not send it back", { skip }, async () => {
+  const cut = { from: "400", through: "800" }, acts = [{ ...SET_DOWN, id: "701" }];
+  const printed = { ...SAUCER, geometry: { at: { x: 105, y: 100 }, extent: { w: 1, h: 1 } } };
+  assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts })).store).at, { x: 105, y: 100 });
+  const claims = [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing" }, submitted_at: new Date("2026-10-22T00:00:00Z") })];
+  assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts, claims })).store).at, { x: 105, y: 100 });
+});
+
+test("POS-1798 A SET-DOWN FROM BEFORE THE FIRST PRINTOUT leaves the maker's place where canon has it", { skip }, async () => {
+  const { store } = await amendSaucer({}, { acts: [{ ...SET_DOWN, id: "702" }], cut: { from: "900", through: "950" } });
+  assert.deepEqual(persisted(store).at, { x: 114, y: 110 });
+});
+
+test("POS-1798 COULD NOT LOOK IS NOT NOBODY: a thing whose hold record cannot be read is asked for its place, and told why", { skip }, async () => {
+  const e = await refusedBy(amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped" }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true })));
+  assert.equal(e.code, 422);
+  assert.match(e.defect, /need at \{x,y\}/);
+  assert.match(e.hint, /could not read who holds this thing/);
+  const said = await amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped", at: { x: 114, y: 110 } }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true }));
+  assert.equal(said.out.amended, true, "control: with its place sent it goes through, its size and kind kept");
+});
+
+test("POS-1798 THE CARD AND THE SCHEMA ask an amend for its slug and words alone, and a first leave for the rest at the door", { skip }, async () => {
+  const [{ WORLD_TOOLS }, { validateArgs }] = await Promise.all([import("../src/world.mjs"), import("../src/validate-args.mjs")]);
+  const tool = WORLD_TOOLS.find((t) => t.name === "world_leave_mark");
+  assert.equal(validateArgs(tool, { ...WORDS }), null, "the tool's own check lets a words-only amend reach the door");
+  const { amend: a, clear } = tool.inputSchema.properties;
+  assert.match(a.description, /its kind, place, size and outline/);
+  assert.match(a.description, /outline moves with it/);
+  assert.doesNotMatch(a.description, /an outline left out is dropped|asks for every time: kind/);
+  assert.match(clear.description, /\["points"\]/);
+  assert.doesNotMatch(clear.description, /sent again or dropped/);
 });

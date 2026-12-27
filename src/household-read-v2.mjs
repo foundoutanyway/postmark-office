@@ -144,8 +144,9 @@ export const FIRST_STEPS = Object.freeze({
   window: 'household { do: "window", handle, args: { html } }',
   address: 'household { do: "address", handle, args: { body } }',
   // eval round 2: parcels publish free (RULED 09-27: min stake 0, everyone), so no stake step;
-  // eval round 3: a placeholder that says where the spot comes from, never a copyable place
-  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { read_shape: "v2" }>, body: "…" } }: free',
+  // eval round 3: a placeholder that says where the spot comes from, never a copyable place;
+  // `stamps: 0` is what puts it forward: a call without it leaves a draft (postmark#5837)
+  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { }>, body: "…", stamps: 0 } }: free',
   // POS-947/c (Darko 2026-11-08: "acts should be reserved for always-relevant verbs; not one-offs"; Wright 19:34Z):
   // the one-off naming of a household's inviter, offered here only while its record names none (`naming` below),
   // gone once named, never in `can`. The house's, not a member's, so no handle; the card is read: "invited-by".

@@ -220,12 +220,14 @@ test("with no --on, every other tag's day is New York's: it turns at 05:00 UTC i
     assert.equal(base(midnight, last), null, `${last} at ${midnight}`);
     assert.equal(base(midnight, next), launched, `${next} at ${midnight}`);
   }
+  // the second call, the check on the tag's name, reads the same day: in UTC, week 54 would already be last year's
+  assert.equal(at("2027-01-10T01:00:00Z", "release/2026-w54.4").status, 0, "a hotfix of week 54 before week 31 launches");
 });
 
 test("nobody else's tag moves in those hours: a hotfix, last week's train, the next train (POS-1919)", () => {
   const base = (train, on) => { const r = run("--tag-for", train, "--on", on); return r.status === 0 ? r.stdout.trim() : null; };
   for (const on of ["2027-01-16T23:59Z", "2027-01-17T00:00Z", "2027-01-17T04:59Z"]) {
-    assert.equal(run("release/y1-w31.7", "--on", on).status, 0, `a hotfix keeps the week's next number at ${on}`);
+    assert.equal(run("release/y1-w31.7", "--on", on).status, 0, `a hotfix cut before the launch has its name at ${on}`);
     assert.equal(base("train/y1-w31", on), "release/y1-w31", `a patch from the week's own train at ${on}`);
     assert.equal(run("release/y1-w33", "--on", on).status, 1, `a week whose launch hasn't come at ${on}`);
   }

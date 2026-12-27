@@ -69,10 +69,11 @@
 // which is still Saturday evening in New York. From that hour the train that launches that day,
 // and a tag of its week, are judged as on the Sunday: `train/y1-w31` merged at 00:00 UTC on
 // 10 January 2027 is tagged `release/y1-w31`. Before the hour it has no tag of its own, as ever.
-// No other name moves: a hotfix keeps the live week's next number until New York's midnight.
-// This clock can't see whether the launch has happened, so in those hours it takes both a patch
-// of the week before and one of the launch (the workflow asks for that when the launching train
-// merges twice). See `tagDay`.
+// No other name moves. A HOTFIX TAGGED BY HAND IS THE PERSON'S PICK: until the launch's own tag is
+// cut, even after 00:00 UTC, it is the week before's next number (`release/2026-w54.N`); once that
+// tag is cut, the launch's (`release/y1-w31.N`). The launch decides it, not the hour, and this
+// clock can't see the launch, so in those hours it takes both names and won't catch the wrong one.
+// (The workflow asks for the launch's `.N` too, when the launching train merges twice.) See `tagDay`.
 
 import { parseWeekName, townWeekOf, townWeekNumber, townWeekFromNumber, TOWN_EPOCH } from "./week-names.mjs";
 

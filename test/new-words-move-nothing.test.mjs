@@ -2,7 +2,8 @@
 //
 // LAW (Darko, 2026-12-23, `POS-1798/keep-what-is-left-out`): when a maker changes a mark and leaves out its kind, place, size or outline,
 // "keep all four, and go on asking for the words every time". POS-1322: the kept fields come from the maker's own newest waiting version,
-// else the published one.
+// else the published one. A place it kept is a copy, and says which act gave it: "a later change that sent a place wins over an earlier
+// set-down; one that didn't send a place says nothing about it" (Wright, 2026-12-27). So a set-down stands whenever the words came.
 //
 // THE WALK. After it is published, a thing's place can be written by six hands: its maker's change waiting for the settlement, its maker's
 // private draft, somebody taking it, somebody else setting it down, its maker setting it down, and a settlement that carries it along
@@ -17,9 +18,8 @@
 //
 // TWO COPIES OF EACH HISTORY. One is given new words through the real leave door (world.mjs § leaveMarkViaOffice), sending its slug and
 // body and nothing more. The other is left alone. Both are settled by the real clearing (world2/tools/clearing-job.mjs) over one real
-// store. Then: the words changed; what stands is what the history says, outline too; and place, size and holder are the untouched copy's.
-// The outline is not compared between the copies: a settlement that prints a set-down drops it (hold-through.mjs), which is older than
-// this change, and new words sent before that settlement keep it. A maker's private draft is not in the untouched copy's settlement at
+// store. Then: the words changed; what stands is what the history says; and place, size, outline and holder are the untouched copy's.
+// A maker's private draft of a published thing keeps its own place, whoever has set the thing down since (Rivet, 2026-12-27). It is not in the untouched copy's settlement at
 // all, so there the draft is read, and the standing mark must be the untouched copy's, words included.
 //
 // Every thing has a parcel of its maker's to itself, so a change there goes forward with no stamp; a private draft stands on the commons.
@@ -88,11 +88,11 @@ function standsAfter(h, n) {
     const waits = mine && !mine.draft ? mine : behind;
     if (waits) { row = { at: waits.at, extent: waits.extent, points: waits.points }; fixed = false; }
     if (down) fixed = true;
-    if (down) row = { ...row, at: down, points: null }; // a settlement that prints a set-down prints no outline
+    if (down) row = { ...row, at: down, points: row.points && ringMovedTo(row.points, down) }; // the outline goes with it
     if (mine && !mine.draft) { mine = null; over = null; }
     behind = down = null; placed = holder == null;
   });
-  const own = mine ?? row, at = holder ? own.at : (mine ? over : down) ?? own.at;
+  const own = mine ?? row, at = holder || mine?.draft ? own.at : (mine ? over : down) ?? own.at;
   return { at, extent: own.extent, points: at === own.at ? own.points : own.points && ringMovedTo(own.points, at), holder, draft: mine?.draft === true };
 }
 
@@ -100,7 +100,10 @@ function standsAfter(h, n) {
 let ownerClient = null; // one connection for the whole walk
 const owner = async (fn) => fn(ownerClient ??= await store.connect("world2_owner"));
 const box = (at, e) => `((${at.x - e.w / 2},${at.y - e.h / 2}),(${at.x + e.w / 2},${at.y + e.h / 2}))`;
-const EXTRA = ["a settlement", "a set-down", "a draft", "a minute", "the gap", "a turn", "a running settlement"].map((why, k) => ({ why, n: HISTORIES.length * 2 + k, slug: `extra-${k}` })); // for the tests after the walk
+// for the tests after the walk: a thing unless it says otherwise, and standing unless it is new
+const EXTRA = [["a settlement"], ["a set-down"], ["a draft"], ["a minute"], ["the gap"], ["a running settlement"], ["a move"], ["a classless piece", "sited"], ["a note", "note"], ["a table", "sited"], ["a table left alone", "sited"],
+  ...["words first", "refile first", "a move since"].flatMap((w) => [[`${w}, waiting`, "thing", true], [`${w}, private`, "thing", true]])]
+  .map(([why, kind = "thing", fresh = false], k) => ({ why, kind, fresh, n: HISTORIES.length * 2 + k, slug: `extra-${k}` }));
 /** A mark of ash's, standing since the window before the first. */
 async function stand(c, slug, kind, { at, extent, points }) {
   const id = randomUUID(), g = JSON.stringify({ at, extent, ...(points ? { points } : {}) }), d = JSON.stringify({ tier: "home", date: "2026-08-26" });
@@ -113,7 +116,8 @@ const things = HISTORIES.flatMap((h, i) => ["left alone", "new words"].map((arm,
 const SHA = "e".repeat(40), TOWN_SHA = "t".repeat(40);
 const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "class", key, data: { class: key, ...data } });
 const prop = (klass, name, dflt, tier) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "property", key: `${klass}/${name}`, data: { class: klass, parent: null, name, tier, default: dflt, id: `the-town/${klass}-${name}` } });
-const LAW = [cls("postmark-node"), cls("mark", { extends: "postmark-node" }), cls("sited", { extends: "mark" }), cls("thing", { extends: "sited" }), prop("thing", "makers", true, "constitution")];
+const LAW = [cls("postmark-node"), cls("mark", { extends: "postmark-node" }), cls("sited", { extends: "mark" }), cls("thing", { extends: "sited" }), prop("thing", "makers", true, "constitution"),
+  cls("note", { extends: "sited" }), prop("note", "makers", true, "constitution")];
 const FLAGS = { WORLD_SINGLE_LOG: "1", WORLD_POOL: "0", WORLD2_PG: "1", WORLD2_CANDLE: "1", W2_PEN: "hold,mark", W2_GUARDS: "1" };
 const saved = Object.fromEntries([...Object.keys(FLAGS), "WORLD_CLONE", "WORLD2_PG_URL"].map((k) => [k, process.env[k]]));
 let pool, leave, resetLaw, win = WIN;
@@ -126,7 +130,8 @@ if (!skip) {
   const everything = [...things, ...EXTRA];
   const homes = everything.map(({ n }) => ({ id: `ash/home-${n}`, by: "ash", slug: `home-${n}`, kind: "parcel", tier: "home", at: homeOf(n), extent: { w: 25, h: 25 } }));
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
-  const canon = everything.map(({ slug, n }) => { const { holder: _h, ...g } = BASE(n); return { id: `ash/${slug}`, by: "ash", slug, kind: "thing", tier: "home", body: "as published", ...g }; });
+  const standing = everything.filter((x) => !x.fresh);
+  const canon = standing.map(({ slug, n, kind = "thing" }) => { const { holder: _h, ...g } = BASE(n); return { id: `ash/${slug}`, by: "ash", slug, kind, tier: "home", body: "as published", ...g }; });
   put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, ...homes, ...canon] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json"));
   put("WORLD/walk-ledger.md", "");
@@ -158,7 +163,7 @@ if (!skip) {
     await c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ('ash', 0, 'Ash', ARRAY['ash'], '2026-08-01', 'ash'), ('birch', 1, 'Birch', ARRAY['birch'], '2026-08-01', 'birch')");
     await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('ash', 'ash', 301, '2026-08-01'), ('birch', 'birch', 302, '2026-08-01')");
     for (const p of homes) await stand(c, p.id, "parcel", { at: p.at, extent: p.extent });
-    for (const { slug, n } of everything) await stand(c, `ash/${slug}`, "thing", BASE(n));
+    for (const { slug, n, kind = "thing" } of standing) await stand(c, `ash/${slug}`, kind, BASE(n));
     await c.query("SELECT setval(pg_get_serial_sequence('acts', 'id'), 1000)");
   });
 }
@@ -258,7 +263,7 @@ test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place
   }
   await settle();
 
-  const wrong = [], fromHome = (r, n) => r && ({ ...r, at: { x: r.at.x - homeOf(n).x, y: r.at.y - homeOf(n).y }, points: null }); // the two copies stand on two grounds
+  const wrong = [], fromHome = (r, n) => r && ({ ...r, at: { x: r.at.x - homeOf(n).x, y: r.at.y - homeOf(n).y }, points: tidy(r.points?.map(([x, y]) => [x - homeOf(n).x, y - homeOf(n).y])) }); // the two copies stand on two grounds
   for (const { h, i, n, slug } of things.filter((x) => x.arm === "new words")) {
     const words = await seen(slug), alone = await seen(slug.replace(/-w$/, "-c")), want = standsAfter(h, n), commons = want.at.y < 0;
     try {
@@ -268,7 +273,7 @@ test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place
       assert.deepEqual(mine.points, tidy(want.points), "points: the same outline, where it stands");
       assert.equal(words.row.holder, want.holder, "holder: as its history says");
       if (commons) assert.deepEqual(fromHome(words.row, n), fromHome(alone.row, n - 1), "and what stands is the untouched copy's, words included");
-      else if (!want.draft) for (const k of ["at", "extent", "holder", "placed"]) assert.deepEqual(fromHome(words.row, n)[k], fromHome(alone.row, n - 1)[k], `${k}: as the untouched copy settled`);
+      else if (!want.draft) for (const k of ["at", "extent", "points", "holder", "placed"]) assert.deepEqual(fromHome(words.row, n)[k], fromHome(alone.row, n - 1)[k], `${k}: as the untouched copy settled`);
       assert.deepEqual(said.get(i).fields_dropped, [], "the answer names nothing dropped");
       assert.equal("fields_moved" in said.get(i), false, "nor moved");
     } catch (e) { wrong.push(`${nameOf(h)}: ${e.message.split("\n").slice(0, 12).join(" ")}`); }
@@ -281,23 +286,25 @@ test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place
 // The door reads the mark, judges the change, and then writes. `during` runs at one moment of that, as somebody else's request: by default
 // the last one before the write's transaction asks for the candle's lock, after everything the door judged and before anything is held.
 const CANDLE = "world2:candle", THE_ACT = "INSERT INTO acts";
-async function wordsWhile(slug, during, before = CANDLE) {
+const THE_ORDER = "mark-claims:"; // the lock that puts one mark's claims in order: from here to the write, nothing else is written on it
+async function whileWriting(request, during, before = CANDLE) {
   const { default: pg } = await import("pg"), query = pg.Client.prototype.query, elsewhere = AsyncLocalStorage.snapshot(), reading = new Set();
   let done = false;
   pg.Client.prototype.query = function (...a) {
     const text = typeof a[0] === "string" ? a[0] : a[0]?.text ?? "";
     if (text.startsWith("BEGIN")) reading[text.includes("READ ONLY") ? "add" : "delete"](this); // the write's own transaction, never a read's
-    if (done || this === ownerClient || reading.has(this) || !text.includes(before)) return query.apply(this, a);
+    if (done || this === ownerClient || reading.has(this) || !`${text} ${Array.isArray(a[1]) ? a[1][0] : ""}`.includes(before)) return query.apply(this, a);
     done = true;
     return Promise.resolve(elsewhere(during)).then(() => query.apply(this, a));
   };
-  try { return await leave({ slug, amend: true, body: "new words" }).catch((e) => e); }
+  try { return await request().catch((e) => e); }
   finally { pg.Client.prototype.query = query; assert.ok(done, "it ran inside the request"); }
 }
+const wordsWhile = (slug, during, before) => whileWriting(() => leave({ slug, amend: true, body: "new words" }), during, before);
 const refusedAsChanged = async (out, slug) => {
   assert.equal(out.code, 409, JSON.stringify(out).slice(0, 300));
   assert.match(out.defect, /changed while your change was being judged/);
-  assert.match(out.hint, /nothing was written/);
+  assert.match(out.hint, /nothing was changed.*You can send it again/);
   const { rows } = await owner((c) => c.query("SELECT 1 FROM claims WHERE slug = $1 AND status IN ('draft', 'pending') AND body = 'new words'", [`ash/${slug}`]));
   assert.equal(rows.length, 0);
 };
@@ -318,10 +325,17 @@ test("POS-1798 · A SETTLEMENT IN THE MIDDLE OF THE REQUEST that carries the mar
   await thenLands(slug, at);
 });
 
-test("POS-1798 · A SET-DOWN IN THE MIDDLE OF THE REQUEST: refused, and another household's act stands", { skip }, async () => {
+/** The words are written and the set-down stands, whichever came first. */
+const bothStand = async (out, slug, at) => {
+  assert.equal(out.amended, true, JSON.stringify(out).slice(0, 300));
+  await settle();
+  const { row } = await seen(slug);
+  assert.deepEqual([row.body, row.at, row.holder], ["new words", at, null], "the words changed, and it is where birch set it down");
+};
+
+test("POS-1798 · A SET-DOWN IN THE MIDDLE OF THE REQUEST stands, and the words are written", { skip }, async () => {
   const { slug, n } = extra("a set-down"), at = placeFor(n, 0, OTHER);
-  await refusedAsChanged(await wordsWhile(slug, async () => { await hold(slug, "birch", "take"); await hold(slug, "birch", "drop", at); }), slug);
-  await thenLands(slug, at);
+  await bothStand(await wordsWhile(slug, async () => { await hold(slug, "birch", "take"); await hold(slug, "birch", "drop", at); }), slug, at);
 });
 
 // The hold door's own write, as the town's server makes it: birch takes the thing, or lets go of it at `at`.
@@ -330,34 +344,107 @@ const birch = async (slug, at = { x: 0, y: 0 }, { arrived = null } = {}) => (awa
 const soon = (p, what, ms = 20_000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what}: still waiting after ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 const beat = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-test("POS-1798 · A SET-DOWN BETWEEN THE LAST READ AND THE WRITE stands: it waits for the write, and so comes after it", { skip }, async () => {
+test("POS-1798 · A SET-DOWN BETWEEN THE LAST READ AND THE WRITE stands, though the words are written after it", { skip }, async () => {
   const { slug, n } = extra("the gap"), at = placeFor(n, 0, OTHER);
-  let down = null;
-  // the change has read who holds the thing for the last time, and is about to write: it is given a second for the set-down to land, if it can
-  const out = await soon(wordsWhile(slug, () => { down = birch(slug).then(() => birch(slug, at)); return Promise.race([down, beat(1000)]); }, THE_ACT), "the change");
-  assert.equal(out.amended, true, JSON.stringify(out).slice(0, 300));
-  assert.equal((await soon(down, "the set-down")).did, "drop");
-  await settle();
-  const { row } = await seen(slug);
-  assert.deepEqual([row.body, row.at, row.holder], ["new words", at, null], "the words changed, and it is where birch set it down");
+  await bothStand(await soon(wordsWhile(slug, async () => { await birch(slug); await birch(slug, at); }, THE_ACT), "the change"), slug, at);
 });
 
-test("POS-1798 · A HOLD ACT AND NEW WORDS AT THE SAME MOMENT both finish, whichever has the turn", { skip }, async () => {
-  const { slug } = extra("a turn");
-  // birch is taking it, inside the turn, when the words arrive and are judged; the take is let go on once they have had time to
-  let judging;
-  const take = birch(slug, undefined, { arrived: () => new Promise((ok) => { judging = ok; }) });
-  while (!judging) await beat(5);
-  const words = leave({ slug, amend: true, body: "new words" }).catch((e) => e);
-  await beat(500);
-  judging();
-  assert.equal((await soon(take, "the take")).did, "take");
-  const out = await soon(words, "the change");
-  assert.ok(out.amended === true || out.code === 409, JSON.stringify(out).slice(0, 300));
-  if (out.code) assert.equal((await leave({ slug, amend: true, body: "new words" })).amended, true);
+test("POS-1798 · A PIECE THAT IS NOT A THING keeps its set-down too, before the words and in the gap: a classless piece, and a note", { skip }, async () => {
+  for (const why of ["a classless piece", "a note"]) {
+    const { slug, n } = extra(why), first = placeFor(n, 0, OTHER), then = placeFor(n, 1, OTHER);
+    await birch(slug); await birch(slug, first);
+    const out = await leave({ slug, amend: true, body: "words" });
+    assert.deepEqual(out.at, first, `${why}: the answer says where it is`);
+    await settle();
+    assert.deepEqual([(await seen(slug)).row.body, (await seen(slug)).row.at], ["words", first], why);
+    await bothStand(await wordsWhile(slug, async () => { await birch(slug); await birch(slug, then); }, THE_ACT), slug, then);
+  }
+});
+
+test("POS-1798 · THE LAMP ON THE TABLE: new words on a table somebody set down move the table no further, and nothing that stood on it", { skip }, async () => {
+  const lamp = {};
+  for (const why of ["a table", "a table left alone"]) {
+    const { slug, n } = extra(why);
+    await owner((c) => c.query("UPDATE marks SET geometry = $2, bbox = $3::box WHERE slug = $1", [`ash/${slug}`, JSON.stringify({ at: BASE(n).at, extent: { w: 6, h: 6 } }), box(BASE(n).at, { w: 6, h: 6 })]));
+    lamp[why] = `lamp-${n}`;
+    await owner((c) => stand(c, `ash/lamp-${n}`, "sited", { at: { x: BASE(n).at.x + 1, y: BASE(n).at.y + 1 }, extent: { w: 1, h: 1 } }));
+    await birch(slug); await birch(slug, placeFor(n, 0, OTHER));
+  }
+  assert.equal((await leave({ slug: extra("a table").slug, amend: true, body: "new words" })).amended, true);
   await settle();
-  const { row } = await seen(slug);
-  assert.deepEqual([row.body, row.holder, row.placed], ["new words", "birch", false]);
+  for (const why of ["a table", "a table left alone"]) {
+    const { slug, n } = extra(why);
+    assert.deepEqual((await seen(slug)).row.at, placeFor(n, 0, OTHER), `${why}: where birch set it down`);
+    assert.deepEqual((await seen(lamp[why])).row.at, { x: BASE(n).at.x + 1, y: BASE(n).at.y + 1 }, `${why}: the lamp stays`);
+  }
+});
+
+test("POS-1798 · THE MAKER'S OWN MOVE, landing while new words are being written, is not undone: the words are refused, and sent again they land", { skip }, async () => {
+  const { slug, n } = extra("a move"), at = placeFor(n, 0, WAITING);
+  await refusedAsChanged(await wordsWhile(slug, () => leave({ slug, amend: true, body: "over here", at }), THE_ORDER), slug);
+  await thenLands(slug, at);
+  // the other way round: a change that sends its place is not refused for words that came first
+  const to = placeFor(n, 1, WAITING);
+  const moved = await whileWriting(() => leave({ slug, amend: true, body: "and here", at: to }), () => leave({ slug, amend: true, body: "words" }), THE_ORDER);
+  assert.equal(moved.amended, true, JSON.stringify(moved).slice(0, 300));
+  assert.deepEqual(moved.at, to);
+});
+
+// ── a piece not yet published, set down by its own house ─────────────────────
+//
+// No settlement has a row of it to print, so the hold door moves the claim itself with a second write (world-hold.mjs § refileSetDownClaim),
+// which copies the maker's words. That write and the maker's own can meet either way round.
+const LEFT = { waiting: (n) => placeFor(n, 0, WAITING), private: (n) => placeFor(n, 0, DRAFT) };
+/** Ash's new piece, picked up and set down again by ash's own house at `at`: answers the hold door's second write, not yet made. */
+async function setDownNew(why, state) {
+  const { slug, n } = extra(`${why}, ${state}`), at = { x: LEFT[state](n).x + 2, y: LEFT[state](n).y + 1 }, extent = { w: 2, h: 1 };
+  const left = await leave({ slug, kind: "thing", body: "first words", at: LEFT[state](n), extent, points: tri(LEFT[state](n), extent), ...(state === "waiting" ? { stamps: 0 } : {}) });
+  assert.equal(left.put_forward, state === "waiting", "control: put forward, or private");
+  const { declareHoldingFlipped, refileSetDownClaim } = await import("../src/world-hold.mjs");
+  const act = (p) => declareHoldingFlipped({ db: null, thing: `ash/${slug}`, actor: "ash", key: KEY, deps: { witnessStamp: async () => ({ at: { dx: p.x, dy: p.y }, witnesses: [] }) } });
+  await act(at);
+  const down = await act(at);
+  assert.equal(down.did, "drop");
+  return { slug, n, at, refile: () => refileSetDownClaim({ thing: `ash/${slug}`, stood: at, key: KEY, actor: "ash", actId: down.seq, writtenAt: down.at }) };
+}
+const live = async (slug) => (await owner((c) => c.query("SELECT body, status, geometry FROM claims WHERE slug = $1 AND status IN ('draft', 'pending')", [`ash/${slug}`]))).rows.map((r) => [r.body, r.status, r.geometry.at]);
+const STATUS = { waiting: "pending", private: "draft" };
+
+test("POS-1798 · A NEW PIECE SET DOWN, and new words written while the set-down moves its claim: it moves with the new words, never the old", { skip }, async () => {
+  for (const state of ["waiting", "private"]) {
+    const { slug, at, refile } = await setDownNew("words first", state);
+    const out = await whileWriting(refile, () => leave({ slug, amend: true, body: "new words" }), THE_ORDER);
+    assert.equal(out.filed, true, `${state}: ${JSON.stringify(out)}`);
+    assert.equal("stale" in out, false, "the retry is the office's own business");
+    assert.deepEqual(await live(slug), [["new words", STATUS[state], at]], state);
+  }
+});
+
+test("POS-1798 · A NEW PIECE SET DOWN while new words are being written: the words are refused, and sent again they keep the set-down", { skip }, async () => {
+  for (const state of ["waiting", "private"]) {
+    const { slug, at, refile } = await setDownNew("refile first", state);
+    let refiled = null;
+    await refusedAsChanged(await wordsWhile(slug, async () => { refiled = await refile(); }, THE_ORDER), slug);
+    assert.equal(refiled.filed, true, `${state}: ${JSON.stringify(refiled)}`);
+    assert.deepEqual((await leave({ slug, amend: true, body: "new words" })).at, at);
+    assert.deepEqual(await live(slug), [["new words", STATUS[state], at]], state);
+  }
+});
+
+test("POS-1798 · A NEW PIECE THE MAKER MOVES after setting it down, before the set-down has moved its claim, stays where the maker put it", { skip }, async () => {
+  const { setDownNote } = await import("../src/world-hold.mjs");
+  for (const state of ["waiting", "private"]) {
+    const { slug, n, refile } = await setDownNew("a move since", state), to = { x: LEFT[state](n).x - 3, y: LEFT[state](n).y };
+    await leave({ slug, amend: true, body: "over here", at: to });
+    await leave({ slug, amend: true, body: "new words" }); // which gave no place, and does not make the move look older or newer
+    const out = await refile();
+    assert.deepEqual([out.filed, out.moved_since], [false, true], state);
+    assert.match(setDownNote({ claim: out }), /You have put it somewhere else since/);
+    assert.deepEqual(await live(slug), [["new words", STATUS[state], to]], state);
+  }
+  await settle();
+  const { slug, n } = extra("a move since, waiting");
+  assert.deepEqual((await seen(slug)).row.at, { x: LEFT.waiting(n).x - 3, y: LEFT.waiting(n).y }, "and it publishes there");
 });
 
 test("POS-1798 · NEW WORDS WAITING FOR A SETTLEMENT TO FINISH hold nobody's hands up", { skip }, async () => {

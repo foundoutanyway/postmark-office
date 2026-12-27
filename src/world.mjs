@@ -51,7 +51,7 @@ import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CL
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
 // POS-1196: where a mark is actually filed and which mark encloses it, read the way the crossing reads it.
 import { markFilingSource } from "./mark-filing-source.mjs";
-import { amendmentBeforeRecord, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
+import { amendmentBeforeRecord, amendmentBeforeVia, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
 import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
@@ -71,7 +71,8 @@ import { askedCrossing } from "./crossings.mjs"; // WLD-29: one rule for the cro
 import { readHouseholdActivity, litOf, lightsUnknownWhy, houseFocus, lightsAnswer } from "./household-activity.mjs"; // WLD-29: a shown house's porch light
 import { dialsDigestOf, DIALS_MEANS } from "./read-digests.mjs"; // WLD-29: GET /world/dials, the page's stride
 import { lawSnapshot } from "./law-snapshot.mjs"; // WLD-29: the blessing the class layer's dials answer from
-import { HOLD_TOOLS, callHoldTool, holdTurn } from "./world-hold.mjs"; // the object primitive: who holds what
+import { HOLD_TOOLS, callHoldTool } from "./world-hold.mjs"; // the object primitive: who holds what
+import { PLACE_FROM } from "./held.mjs"; // POS-1798: which act gave a mark its place
 import { createVoices, EARSHOT_M, HEAR_MAX, HEARING_WINDOW, RECORD_KEPT_AT } from "./voices.mjs";
 import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the conversations read
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
@@ -5262,7 +5263,7 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
-export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, turn = null, plan = false } = {}) {
+export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false, keeps = null } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
   const canon = canonForGuards();
@@ -5288,8 +5289,10 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     let amendRead = null;
     let carryEarlier = null;
     let carriedWords = {};
+    let fresh = null; // set below, for an amend
     if (amending) {
-      try { amendRead = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { amendRead = null; }
+      // one read for the whole change: the one the leave door already kept from, or the set-down's refile already copied (`keeps`)
+      try { amendRead = keeps?.read ?? await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { amendRead = null; }
       const { earlierToKeep, keptAnswer, classOfRecord } = await import("./amend-carry.mjs");
       // The authored read first (the maker's newest waiting declaration, else the published row). A published mark the
       // store holds no standing row for (canon from the clone with no row yet; POS-1284's "absent standing row") is read
@@ -5302,6 +5305,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         const { code, defect, hint, ...more } = carried.refusal;
         throw Object.assign(bounce(code, defect, hint), more); // a stale if_version also names current_version
       }
+      fresh = stillAsRead(id, { sent: { ...clean }, earlier, carried, keeps, priorCanon }, bounce);
       for (const k of Object.keys(clean)) delete clean[k];
       Object.assign(clean, carried.declaration);
       carriedWords = keptAnswer(carried.kept);
@@ -5551,7 +5555,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       : null;
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
-    const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}) };
+    const declaration = { ...rest, ...(staking ? { stamps: stakeN } : {}), ...(putForward ? { put_forward: true } : {}),
+      ...(keeps?.from ? { [PLACE_FROM]: keeps.from } : {}) }; // the act that gave the place, on a change that sent none (POS-1798; held.mjs)
     // ── WHAT THIS AMENDMENT WOULD DELETE (POS-1284; Darko 2026-11-30: "Warn"), UNDER CARRY (postmark#5105) ──
     // Carry (above) and the leave door (POS-1798) have already kept every field the amend does not send, so what is named here
     // is what it cleared on purpose, and what its new kind or class does not carry. The preview and the written answer both NAME them,
@@ -5571,8 +5576,9 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // The write used to echo `parent_id`, which a sited or parcel mark never
     // carries, so wildcat's previewed parcel answered "the Gloaming" and the same
     // geometry written answered null, with an overhang note riding on the null.
-    const parent = await actSpan("m_nest", () => nestingParent({ ...declaration, id }, [...canon.marks, ...live])); // POS-1221: the placement, against every mark
-    const relations = await actSpan("m_relations", () => placementRelationsOf({ ...declaration, id }, [...canon.marks, ...live])); // POS-1221: overlaps and contains, against every mark // POS-1156: overlaps + contains, the same snapshot
+    const stands = { ...declaration, id, ...(keeps?.shown ?? {}) }; // where it is now, if somebody set it down since that place was given (POS-1798)
+    const parent = await actSpan("m_nest", () => nestingParent(stands, [...canon.marks, ...live])); // POS-1221: the placement, against every mark
+    const relations = await actSpan("m_relations", () => placementRelationsOf(stands, [...canon.marks, ...live])); // POS-1221: overlaps and contains, against every mark // POS-1156: overlaps + contains, the same snapshot
     // ── PREVIEW (founder-ruled 2026-09-14, postmark#2692): SAY IT, WRITE NOTHING.
     // Every guard above has run and the verdict is computed; what a real leave
     // would do from here is stamp the witness line, append the row and hand the
@@ -5597,7 +5603,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       });
       return {
         preview: true, id, kind: clean.kind, parent, ...(relations ?? {}), would: amending ? "amend" : "leave",
-        at: clean.at ?? null, extent: clean.extent ?? null,
+        at: stands.at ?? null, extent: clean.extent ?? null,
         dir: landing ? String(landing).replace(/^WORLD[/]marks[/]/, "").replace(/[/]mark[.]md$/, "") : null,
         branch: draftBranch(household), put_forward: putForward,
         ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
@@ -5648,8 +5654,10 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // record.
     let row;
     try {
-      const write = () => (laneFlipped("mark") ? appendActFlipped : appendJournal)(null, entry, guard ? { guard } : {});
-      row = await actSpan("m_write", () => (turn ? turn(write) : write())); // POS-1221: the write itself, and its wait for a turn (POS-1798)
+      const asks = [guard, fresh].filter(Boolean), inWrite = asks.length ? { guard: async (client) => { for (const ask of asks) await ask(client); } } : {};
+      row = await actSpan("m_write", () => (laneFlipped("mark") // POS-1221: the write itself
+        ? appendActFlipped(null, entry, inWrite)
+        : appendJournal(null, entry, inWrite)));
     } catch (err) {
       if (err?.name === "PenUnreachableError")
         throw bounce(503, err.message,
@@ -5685,7 +5693,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     });
     return {
       id, kind: clean.kind, parent, ...(relations ?? {}),
-      at: clean.at ?? null, extent: clean.extent ?? null,
+      at: stands.at ?? null, extent: clean.extent ?? null,
       dir: willLandAt ? String(willLandAt).replace(/^WORLD\/marks\//, "").replace(/\/mark\.md$/, "") : null,
       branch: draftBranch(household),
       // Which store is the RECORD for this act, as every flipped lane's answer
@@ -5907,57 +5915,63 @@ async function placingOnBehalf(by, payload, key, bounce) {
 
 /**
  * WHAT AN AMEND LEAVES OUT OF ITS KIND, PLACE, SIZE AND OUTLINE, READ OFF THE MARK AS IT STANDS (POS-1798; amend-carry.mjs §
- * keepLeftOut is the rule, § standsForAmend the place). Null when nothing is left out, or there is no mark to read.
+ * keepLeftOut is the rule). Null when nothing is left out, or there is no mark to read.
  *
- * Answers the rule's own answer, with `earlier` (the version it was read from) and `placeUnread`: this is a thing, and who holds it or
- * where it was set down could not be read, so nobody can say where it stands. Its place is then asked for, as it was before; its kind,
- * size and outline are kept.
- *
- * `guard` IS WHERE THE ANSWER IS SETTLED. The ground, the stake and every other check take time, and meanwhile a settlement can carry the
- * mark along inside something that moved, or somebody can set it down. So the write asks again, on its own transaction, after the candle's
- * lock (no settlement runs until it commits): the same function, over everything that can have changed since (held-view.mjs § heldNow). Anything
- * but the answer the door judged, and the change is refused with nothing written. The read here only says what to judge.
- *
- * `turn` IS THE WRITE'S PLACE AMONG THE HOLD ACTS, for a thing whose place is kept: the candle's lock keeps settlements out and not other doors,
- * so the whole write is one turn of the holding queue (world-hold.mjs § holdTurn), and no set-down lands between that last look and the act.
- * The turn first and the candle inside it, as every hold act takes them. A settlement already running is waited out BEFORE the turn, or
- * everybody's takes and set-downs would wait for it too. The queue is this process's, which is enough: the only hold acts written from outside
- * it are the settlement's returns, which the candle covers, and the town's own gives, which a settlement prints whatever a change said.
+ * Answers the rule's own answer, with `earlier` and `read` (the version it was read from, and the read it came off), and for a change that
+ * sent no place:
+ *   from    which act gave the place it copies (amend-carry.mjs § placeFromOf), written on the change. The settlement orders a set-down
+ *           against that act and not against this one, so a change that sent no place says nothing about where the thing is
+ *   shown   where the thing is now, if somebody has set it down since that act. For the answer only: nothing is judged or written on it
+ * and `same(read)`, whether another read of the mark would have been answered the same (§ stillAsRead).
  *
  * THE GIT LANE (WORLD_SINGLE_LOG off, which prod does not run) keeps what it did: this office cannot read a household's
  * sketchbook here, so only a held thing's last place is filled in, and the rest is asked for.
  */
-async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }, bounce) {
+async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }) {
   if (["kind", "at", "extent", "points"].every((k) => payload[k] != null) || (!priorLive && !priorCanon)) return null;
-  const [carry, { isThingMark }, guards] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./world2-guards.mjs")]);
-  const thingIn = (read) => isThingMark(read?.live?.[0] ?? read?.settled ?? priorCanon, { classOf: markClassOf, extendsOf: classExtendsOf() });
-  const answer = (standing, hadLive) => {
-    const read = standing?.read ?? null;
-    const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive: hadLive }) : null;
-    if (!earlier && singleLogEnabled()) return { refusal: carry.UNREAD_EARLIER };
-    const stands = carry.standsForAmend(id, standing?.view ?? null, { read, earlier, thing: thingIn(read) });
-    return { ...carry.keepLeftOut({ sent: payload, earlier, stands }), earlier, placeUnread: stands?.unread === true };
+  const [carry, { lastPlaceOfHeld }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
+  const one = singleLogEnabled(), view = await heldView();
+  const answer = (read, hadLive) => {
+    const earlier = one ? carry.earlierToKeep(read, { priorCanon, priorLive: hadLive }) : null;
+    if (!earlier && one) return { refusal: carry.UNREAD_EARLIER };
+    const last = one ? null : view && lastPlaceOfHeld(id, view, read?.settled ?? null);
+    const stands = one ? carry.standsForAmend(id, view, earlier) : last && { ...last, held: true };
+    const kept = carry.keepLeftOut({ sent: payload, earlier, stands });
+    const from = one && kept.fill?.at != null ? carry.placeFromOf(earlier, { waiting: earlier === read?.live?.[0] }) : null;
+    return { ...kept, earlier, from, stands };
   };
-  let standing = null;
-  try { standing = await guards.amendmentStanding(id, { household, actor, isThing: thingIn }); } catch { standing = null; }
-  const judged = answer(standing, Boolean(priorLive));
-  if (judged.refusal) return judged;
-  const guard = async (client) => {
-    await client.query((await import("../world2/tools/candle-lock.mjs")).DOOR_SHARES_THE_CANDLE);
-    const now = await guards.amendmentStandingVia(client, id, { keys: standing?.keys ?? [], seen: standing?.seen ?? null, isThing: thingIn });
-    const settled = answer(now, now.read.live.length > 0);
-    const unread = settled.refusal ?? (settled.placeUnread && !judged.placeUnread ? carry.UNREAD_EARLIER : null);
-    if (unread) throw bounce(unread.code, unread.defect, unread.hint);
-    if (!carry.sameKept(judged, settled)) throw bounce(409, "this mark changed while your change was being judged",
-      "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
+  let read = null;
+  try { read = await amendmentBeforeRecord(id, { household, actor }); } catch { read = null; }
+  const judged = answer(read, Boolean(priorLive));
+  if (judged.refusal || !one) return judged;
+  return { ...judged, read, shown: judged.from && carry.setDownSince(id, view, judged.stands, judged.from),
+    same: (now) => { const again = answer(now, now.live.length > 0); return !again.refusal && carry.sameKept(judged, again); } };
+}
+
+/**
+ * IS IT STILL WHAT THIS CHANGE READ? (POS-1798) Asked inside the write's own transaction, once no settlement can run (the candle's lock) and no
+ * other claim on this mark can be written (world2-claims.mjs § orderOnMark) until it commits. A change keeps what it does not send, and the
+ * ground, the stake and every other check take time: the maker may have moved the mark in another call, a settlement may have carried it, a
+ * set-down may have re-filed it. If what this change keeps is no longer what the mark has, nothing is written and the answer says so.
+ *
+ * Only what it KEEPS is compared, so a change that sends a place is never refused over a place. A set-down's refile (`keeps.whole`) copied
+ * every word of the maker's, so all of it is.
+ */
+function stillAsRead(id, { sent, earlier, carried, keeps, priorCanon }, bounce) {
+  return async (client) => {
+    const [carry, { DOOR_SHARES_THE_CANDLE }, { orderOnMark }] = await Promise.all([import("./amend-carry.mjs"), import("../world2/tools/candle-lock.mjs"), import("./world2-claims.mjs")]);
+    const refuse = ({ code, defect, hint, ...more }) => { throw Object.assign(bounce(code, defect, hint), more); };
+    await client.query(DOOR_SHARES_THE_CANDLE);
+    await orderOnMark(client, id);
+    const now = await amendmentBeforeVia(client, id);
+    const newer = carry.earlierToKeep(now, { priorCanon, priorLive: now.live.length > 0 });
+    if (!newer) refuse(carry.UNREAD_EARLIER);
+    const again = await carriedFrom(sent, newer);
+    if (again.refusal) refuse(again.refusal);
+    const same = keeps?.whole ? carry.sameVersion(earlier, newer)
+      : carry.versionOf(carried.declaration) === carry.versionOf(again.declaration) && (keeps?.same?.(now) ?? true);
+    if (!same) refuse(carry.MOVED_ON);
   };
-  const turn = judged.fill.at == null || !thingIn(standing?.read) ? null : async (write) => {
-    const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.world);
-    const { DOOR_SHARES_THE_CANDLE } = await import("../world2/tools/candle-lock.mjs");
-    await officeRead((c) => c.query(DOOR_SHARES_THE_CANDLE)).catch(() => {}); // only a wait: the write takes the lock itself, and says what went wrong
-    return holdTurn(write);
-  };
-  return { ...judged, guard, turn };
 }
 
 /** A detail is laid on a mark that stands on the ground, never on one made in hand (POS-766), whether its parent was sent or kept. */
@@ -6111,10 +6125,12 @@ export async function leaveMarkViaOffice(worldClone, payload = {}, key = null, o
 // draft keeps the made thing's own name, which every other leave is refused (G2). No payload can set it.
 // `operator` IS THE REPAIR DOOR'S, AND ONLY ITS AMEND PASSES IT (POS-1025/b; mark-repair.mjs § repairMarkAtOffice): the
 // mark's own author and household, judged by every guard below as their own amend; no payload can set it.
+// `copied` is the hold door's too, with its refile of a claim somebody set down (world-hold.mjs § refileSetDownClaim): `{ read, whole: true }`, the
+// record it copied the maker's words from, which must still be the newest when this is written (§ stillAsRead).
 // `stake` is the inline stake's door, injectable for world-stake.mjs § `deps`'s reason (postmark#4772): the bounce
 // that stranded mari's idea was the town lock, which only linux's flock can hold, so a falsifier stands in for that one
 // collaborator and drives everything else for real. Default: the real stake door. No payload can set it either.
-async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, operator = null, stake = null } = {}) {
+async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = null, mistsCrossing = null, dropUnit = null, fromHand = false, operator = null, stake = null, copied = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   // ── MARKS MADE INTO A HOLDER (LOGOS v2, lane O2; 16:02 items 1–2) ─────────
@@ -6221,7 +6237,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // the outline and its cap, the stake) reads the whole mark as it will stand, exactly as if the maker had sent it back.
   // The words are still asked for every time. A set-down files its own whole declaration, so it is not asked here.
   const kept = payload.amend === true && !setDown && household
-    ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }, bounce) : null;
+    ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }) : null;
   if (kept?.refusal) throw bounce(kept.refusal.code, kept.refusal.defect, kept.refusal.hint);
   if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon)
     throw bounce(404, `no mark "${by}/${slug}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
@@ -6352,9 +6368,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // a spark is neither sited nor a parcel (WLD-173 call 22): its at is its frame's centre, and the words say so
     if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw isSpark
       ? bounce(422, "a spark needs at {x,y}, its frame's centre", "the room's centre, or the place you name with no conversation")
-      : bounce(422, "sited/parcel marks need at {x,y}", kept?.placeUnread
-        ? "an amend keeps the place it does not send, but the town could not read who holds this thing, or where it was set down, just now, so it cannot say where it stands: send at (grid meters east/south of the Origin), or try again shortly. Nothing was written."
-        : "grid meters east/south of the Origin");
+      : bounce(422, "sited/parcel marks need at {x,y}", "grid meters east/south of the Origin");
     // A SPARK'S FRAME MAY BE A POINT OR A LINE (POS-1035 frozen frame; Bevel 16:25:14Z): a real single-point room keeps its explicit
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
@@ -6714,8 +6728,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     let box = extent, dialUnread = null;
     if (kind === "parcel") { try { box = await parcelDial(); } catch (e) { dialUnread = e; } }
     const hw = (Number(box?.w) || 0) / 2, hh = (Number(box?.h) || 0) / 2;
-    const ground = ringOf(points) ? ringOf(points)
-      : [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([dx, dy]) => ({ x: Number(at.x) + dx, y: Number(at.y) + dy }));
+    const { at: here, points: ring } = kept?.shown ? { points: undefined, ...kept.shown } : { at, points };
+    const ground = ringOf(ring) ? ringOf(ring)
+      : [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([dx, dy]) => ({ x: Number(here.x) + dx, y: Number(here.y) + dy }));
     // An amend is forecast for its WHOLE new ground: a warning, unlike the old
     // veto, has no reason to spare ground the mark already held.
     let w = null, worldUnread = null;
@@ -6748,7 +6763,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // the unit is in hands or on the ground, never both.
     const dropGuard = dropUnit != null && payload.dropped === `act:${dropUnit.actId}`
       ? (await import("./drop-recovery.mjs")).dropLiveGuard({ actId: dropUnit.actId }) : null;
-    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { guard: dropGuard ?? kept?.guard ?? null, turn: kept?.turn ?? null })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
+    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { guard: dropGuard, keeps: kept ?? copied })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {

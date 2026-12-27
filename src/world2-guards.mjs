@@ -314,20 +314,10 @@ export async function amendmentBeforeRecord(id, { household = undefined, actor =
     port.pgAmendmentBefore(client, id, { keys: key == null ? [] : keys }));
 }
 
-/**
- * WHAT AN AMEND KEEPS FROM (POS-1798): the before-record above, and, for a thing, who holds it and where it was set down (held-view.mjs §
- * heldNow). `isThing(read)` says whether the mark can change hands at all; `seen` is what the office knew of its hold record first (§
- * holdSeen, read before any lock). Two callers ask it, and they must ask the same thing: the leave door before it judges, and the write
- * itself, on its own transaction, after the candle's lock (`amendmentStandingVia`, handed the pen's client and the first answer).
- */
-export async function amendmentStandingVia(client, id, { keys = [], seen = null, isThing = () => true } = {}) {
-  const read = await port.pgAmendmentBefore(client, id, { keys });
-  return { read, keys, seen, view: isThing(read) ? await (await import("./held-view.mjs")).heldNow(client, id, seen) : null };
-}
-export async function amendmentStanding(id, { household = undefined, actor = undefined, isThing = undefined } = {}) {
-  const seen = await (await import("./held-view.mjs")).holdSeen(id);
-  return scoped(actor ? { actor, household } : household ?? null, async (client, key, keys) =>
-    amendmentStandingVia(client, id, { keys: key == null ? [] : keys, seen, isThing }));
+/** The same record read inside a write's own transaction, which has already declared the house it writes for (POS-1798; world.mjs § journalLeaveMark). */
+export async function amendmentBeforeVia(client, id) {
+  const { declaredKeys } = await import("./world2-claims.mjs");
+  return port.pgAmendmentBefore(client, id, { keys: await declaredKeys(client, null) });
 }
 
 /**

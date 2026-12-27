@@ -1187,30 +1187,46 @@ test("POS-1798 A HELD THING WITH AN OUTLINE: a place sent moves the outline with
   assert.deepEqual(off.out.fields_dropped, ["points"], "the outline is on the town's note of where it last stood, and its loss is still named");
 });
 
-test("POS-1798 SET DOWN AND NOT YET PRINTED: the place kept is where it was set down, so new words never take the set-down back", { skip }, async () => {
-  const { out, store } = await amendSaucer({});
-  const p = persisted(store);
-  assert.deepEqual([p.at, p.extent], [{ x: 105, y: 100 }, { w: 1, h: 1 }]);
-  assert.deepEqual(p.points, [[104.5, 99.5], [105.5, 99.5], [105.5, 100.5]], "its outline with it");
-  assert.deepEqual(out.at, { x: 105, y: 100 });
-  // the maker's own waiting word: the later of the two is where the maker left it standing
-  const waiting = (date) => [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date }, submitted_at: new Date("2026-10-01T00:00:00Z") })]; // first written long before: that is no clock (review of 60db053c)
-  assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-22T00:00:00Z") })).store).at, { x: 105, y: 100 }, "set down after the draft: where it was set down");
-  assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-24T00:00:00Z") })).store).at, { x: 100, y: 96 }, "moved after the set-down: where the maker put it");
+/** What a change filed about its place: the copy, and which act (or private draft) gave it. */
+const filedPlace = ({ store }) => { const p = persisted(store); return [p.at, p._place_from]; };
+const HOME = { x: 114, y: 110 }, DOWN = { x: 105, y: 100 }, MINE = { x: 100, y: 96 };
+
+test("POS-1798 SET DOWN AND NOT YET PRINTED: new words file a copy of the maker's place and say which act gave it, and the answer says where the thing is", { skip }, async () => {
+  const placedBy = [{ ...SAUCER_RING, data: { ...SAUCER_RING.data, _act_id: "650" } }];
+  const run = await amendSaucer({}, { rows: placedBy });
+  assert.deepEqual(filedPlace(run), [HOME, { act: "650" }], "never the set-down's place, and never as a place the maker gave now");
+  assert.deepEqual(persisted(run.store).points, SAUCER_RING.geometry.points, "its outline as it was");
+  assert.deepEqual(run.out.at, DOWN, "for anyone looking it is where it was set down");
+  assert.deepEqual(filedPlace(await amendSaucer({}, {})), [HOME, { act: null }], "no act on record gave it: any set-down is later");
+  // a place that IS sent is the maker's word, now, and carries no such note
+  const sent = await amendSaucer({ at: MINE }, { rows: placedBy });
+  assert.deepEqual([filedPlace(sent), sent.out.at], [[MINE, undefined], MINE]);
 });
 
-test("POS-1798 A CLAIM PUT FORWARD IS ORDERED BY ITS ACT, as the settlement orders it, whatever its dates say", { skip }, async () => {
-  const pending = (act) => [draftClaim("the-saucer", { status: "pending", class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date: "2026-10-23T00:00:00.000Z", _act_id: act } })];
-  assert.deepEqual(persisted((await amendSaucer({}, { claims: pending("699") })).store).at, { x: 105, y: 100 }, "put forward before the set-down (act 700)");
-  assert.deepEqual(persisted((await amendSaucer({}, { claims: pending("701") })).store).at, { x: 100, y: 96 }, "and after it");
+test("POS-1798 THE MAKER'S OWN PRIVATE DRAFT of a published thing keeps the draft's place, whoever set the thing down since", { skip }, async () => {
+  for (const date of ["2026-10-22T00:00:00Z", "2026-10-24T00:00:00Z"]) { // before the set-down, and after it
+    const claims = [draftClaim("the-saucer", { class: "thing", geometry: { at: MINE, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date }, submitted_at: new Date("2026-10-01T00:00:00Z") })];
+    const run = await amendSaucer({}, { claims });
+    assert.deepEqual([filedPlace(run), run.out.at], [[MINE, { draft: date }], MINE], date);
+  }
 });
 
-test("POS-1798 SET DOWN AND PRINTED: the standing row has it, and an older waiting draft does not send it back", { skip }, async () => {
-  const cut = { from: "400", through: "800" }, acts = [{ ...SET_DOWN, id: "701" }];
-  const printed = { ...SAUCER, geometry: { at: { x: 105, y: 100 }, extent: { w: 1, h: 1 } } };
-  assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts })).store).at, { x: 105, y: 100 });
-  const claims = [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date: "2026-10-22T00:00:00.000Z" } })];
-  assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts, claims })).store).at, { x: 105, y: 100 });
+test("POS-1798 A CLAIM PUT FORWARD: the copy names the act that put it there, and an earlier copy's act is passed on, never replaced by the words' own", { skip }, async () => {
+  const pending = (data) => [draftClaim("the-saucer", { status: "pending", class: "thing", geometry: { at: MINE, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date: "2026-10-23T00:00:00.000Z", ...data } })];
+  const before = await amendSaucer({}, { claims: pending({ _act_id: "699" }) });
+  assert.deepEqual([filedPlace(before), before.out.at], [[MINE, { act: "699" }], DOWN], "put forward before the set-down (act 700)");
+  const later = await amendSaucer({}, { claims: pending({ _act_id: "701" }) });
+  assert.deepEqual([filedPlace(later), later.out.at], [[MINE, { act: "701" }], MINE], "and after it");
+  const again = await amendSaucer({}, { claims: pending({ _act_id: "705", _place_from: { act: "650" } }) });
+  assert.deepEqual([filedPlace(again), again.out.at], [[MINE, { act: "650" }], DOWN], "new words over new words: still the act that gave the place");
+  const staked = await amendSaucer({}, { claims: pending({ _act_id: "705", _place_from: { draft: "2026-10-22T00:00:00Z" } }) });
+  assert.deepEqual(filedPlace(staked), [MINE, { act: "705", draft: "2026-10-22T00:00:00Z" }], "a draft a stake put forward: by that act, and chosen when the draft was written");
+});
+
+test("POS-1798 SET DOWN AND PRINTED: the standing row has it", { skip }, async () => {
+  const printed = { ...SAUCER, geometry: { at: DOWN, extent: { w: 1, h: 1 } } };
+  const run = await amendSaucer({}, { rows: [printed], cut: { from: "400", through: "800" }, acts: [{ ...SET_DOWN, id: "701" }] });
+  assert.deepEqual([persisted(run.store).at, run.out.at], [DOWN, DOWN]);
 });
 
 test("POS-1798 A SET-DOWN FROM BEFORE THE FIRST PRINTOUT leaves the maker's place where canon has it", { skip }, async () => {
@@ -1218,68 +1234,34 @@ test("POS-1798 A SET-DOWN FROM BEFORE THE FIRST PRINTOUT leaves the maker's plac
   assert.deepEqual(persisted(store).at, { x: 114, y: 110 });
 });
 
-test("POS-1798 COULD NOT LOOK IS NOT NOBODY: a thing whose hold record cannot be read is asked for its place, and told why", { skip }, async () => {
-  const e = await refusedBy(amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped" }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true })));
-  assert.equal(e.code, 422);
-  assert.match(e.defect, /need at \{x,y\}/);
-  assert.match(e.hint, /could not read who holds this thing, or where it was set down/);
-  const said = await amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped", at: { x: 114, y: 110 } }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true }));
-  assert.equal(said.out.amended, true, "control: with its place sent it goes through, its size and kind kept");
+test("POS-1798 A HOLD RECORD THAT CANNOT BE READ, or a set-down whose place cannot be worked out, stops no new words: the copy says which act gave it, so nothing is guessed", { skip }, async () => {
+  const words = { slug: "the-saucer", amend: true, body: "a saucer, chipped" };
+  const unread = await amend(words, [SAUCER_RING], {}, withHands(withStanding(guardStore(), [SAUCER_RING]), { unread: true }));
+  const nowhere = await amendSaucer({}, { acts: [{ ...SET_DOWN, id: "707", at_anchor: "alpha/nowhere-now" }] });
+  for (const run of [unread, nowhere]) assert.deepEqual([run.out.amended, ...filedPlace(run)], [true, HOME, { act: null }]);
 });
 
 // ── the review of #1710 (d6042228): new words never undo the maker's own waiting size, and never guess a place ──
 //
-// The waiting saucer is 3×3 with a new picture; the published one is 1×1. Only its PLACE may come from the hold record.
+// The waiting saucer is 3×3 with a new picture; the published one is 1×1.
 const BIGGER = { at: { x: 100, y: 96 }, extent: { w: 3, h: 3 }, points: [[98.5, 94.5], [101.5, 94.5], [101.5, 97.5]] };
 const madeBigger = () => [draftClaim("the-saucer", { class: "thing", body: "a saucer, made bigger", geometry: BIGGER, data: { by: "alpha", kind: "thing", image: "https://media.example/new.png", date: "2026-10-22T00:00:00.000Z" } })];
-const movedRing = (dx, dy) => BIGGER.points.map(([x, y]) => [x + dx, y + dy]);
 
-test("POS-1798 THE MAKER'S WAITING SIZE AND OUTLINE STAY after somebody sets the thing down, printed or not: only the place is the set-down's", { skip }, async () => {
-  const { out, store } = await amendSaucer({}, { claims: madeBigger(), acts: [{ ...SET_DOWN, id: "703" }] });
-  assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", at: { x: 105, y: 100 }, extent: { w: 3, h: 3 }, points: movedRing(5, 4) });
+test("POS-1798 THE MAKER'S WAITING SIZE AND OUTLINE STAY after somebody sets the thing down, printed or not", { skip }, async () => {
+  const waiting = () => [{ ...madeBigger()[0], status: "pending", data: { ...madeBigger()[0].data, _act_id: "690" } }];
+  const { out, store } = await amendSaucer({}, { claims: waiting(), acts: [{ ...SET_DOWN, id: "703" }] });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", ...BIGGER });
   assert.equal(persisted(store).image, "https://media.example/new.png", "one version: the picture and the size from the same one");
-  assert.deepEqual(out.extent, { w: 3, h: 3 });
-  const printed = { ...SAUCER, geometry: { at: { x: 105, y: 100 }, extent: { w: 1, h: 1 } } };
-  const after = await amendSaucer({}, { rows: [printed], cut: { from: "400", through: "800" }, acts: [{ ...SET_DOWN, id: "704" }], claims: madeBigger() });
-  assert.deepEqual(shapeOf(persisted(after.store)), { kind: "thing", at: { x: 105, y: 100 }, extent: { w: 3, h: 3 }, points: movedRing(5, 4) });
+  assert.deepEqual([out.at, out.extent], [DOWN, { w: 3, h: 3 }], "where it is, at the size its maker is giving it");
+  const printed = { ...SAUCER, geometry: { at: DOWN, extent: { w: 1, h: 1 } } };
+  const after = await amendSaucer({}, { rows: [printed], cut: { from: "400", through: "800" }, acts: [{ ...SET_DOWN, id: "704" }], claims: waiting() });
+  assert.deepEqual(shapeOf(persisted(after.store)), { kind: "thing", ...BIGGER });
 });
 
 test("POS-1798 THE SAME FOR A HELD THING (#5732): its maker's waiting size and outline stay while it is in somebody's hands", { skip }, async () => {
   const taken = { id: "705", at: "2026-10-23T00:00:00Z", actor: "beta", action: "take", object: "alpha/the-saucer" };
   const { store } = await amendSaucer({}, { claims: madeBigger(), acts: [taken] });
   assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", ...BIGGER });
-});
-
-test("POS-1798 NEVER A GUESS: with the settlement's cutoffs unread, or a set-down whose place cannot be worked out, the door asks for the place", { skip }, async () => {
-  const cutoffsGone = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [{ ...SET_DOWN, id: "706" }]), ask = cutoffsGone.client.query;
-  cutoffsGone.client.query = async (sql, args = []) => { if (/hold_through/.test(sql)) throw new Error("connection lost"); return ask(sql, args); };
-  // and the first cutoff alone, which the office reads before the lock and the newest one after it
-  const firstGone = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [{ ...SET_DOWN, id: "708" }]), rest = firstGone.client.query;
-  firstGone.client.query = async (sql, args = []) => { if (/min\(\(receipts/.test(sql)) throw new Error("connection lost"); return rest(sql, args); };
-  const words = { slug: "the-saucer", amend: true, body: "words" };
-  for (const run of [() => amend(words, [SAUCER_RING], {}, cutoffsGone), () => amend(words, [SAUCER_RING], {}, firstGone), () => amendSaucer({}, { acts: [{ ...SET_DOWN, id: "707", at_anchor: "alpha/nowhere-now" }] })]) {
-    const e = await refusedBy(run());
-    assert.equal(e.code, 422);
-    assert.match(e.defect, /need at \{x,y\}/);
-    assert.match(e.hint, /could not read who holds this thing, or where it was set down/);
-  }
-  assert.equal(cutoffsGone.acts.length + cutoffsGone.claims.length, 0);
-});
-
-test("POS-1798 SET DOWN WHILE IT WAS BEING JUDGED is refused: another household's act is never undone by new words", { skip }, async () => {
-  const acts = [{ id: "390", at: "2026-10-20T00:00:00Z", actor: "beta", action: "drop", object: "alpha/the-crate", at_dx: 1, at_dy: 1 }];
-  let store = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), acts, { from: "300", through: "600" });
-  const ask = store.client.query;
-  let reads = 0, live = false;
-  const later = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [...acts, { ...SET_DOWN, id: "731" }], { from: "300", through: "600" }).client.query;
-  store.client.query = async (sql, args = []) => {
-    if (/FROM marks WHERE slug = \$1 AND status = 'standing'/.test(sql) && (reads += 1) === 2) live = true; // it lands after the door has read
-    return live && /FROM acts/.test(sql) && !/^INSERT/.test(sql.trim()) ? later(sql, args) : ask(sql, args);
-  };
-  const e = await refusedBy(amend({ slug: "the-saucer", amend: true, body: "words" }, [], {}, store));
-  assert.equal(e.code, 409);
-  assert.match(e.defect, /changed while/);
-  assert.equal(store.acts.length + store.claims.length, 0);
 });
 
 test("POS-1798 THE SMALL ONES: a tiny outline's size is not rounded away, and a cap refusal on a change names clear", { skip }, async () => {

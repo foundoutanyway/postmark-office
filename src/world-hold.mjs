@@ -1426,7 +1426,8 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
       const [{ leaveMarkViaOffice }, { WORLD_CLONE }] = await Promise.all([import("./world.mjs"), import("./world-store.mjs")]);
       return leaveMarkViaOffice(WORLD_CLONE, payload, k, opts);
     });
-    const res = await leave(built.payload, key, { setDown: { ...built.setDown, ...extra, ...(moved ? { moves_claim: moved.claim } : {}) } });
+    const res = await leave(built.payload, key, { setDown: { ...built.setDown, ...extra, ...(moved ? { moves_claim: moved.claim } : {}) },
+      ...(deps.copied ? { copied: { read: deps.copied, whole: true } } : {}) });
     if (res?.error) return { filed: false, ...(moved ? { put_forward_unpublished: true } : {}), why: `the amend door answered: ${res.defect ?? res.error}` };
     return {
       filed: true, mark: res?.id ?? String(thing), seq: res?.seq ?? null, put_forward: res?.put_forward === true,
@@ -1437,7 +1438,7 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
       ...(res?.put_forward === true ? {} : { to_publish: res?.to_publish ?? null }),
     };
   } catch (e) {
-    return { filed: false, why: `the amend door refused: ${String(e?.defect ?? plainReason(e, "record", "a set-down's amend")).slice(0, 200)}` };
+    return { filed: false, ...(e?.stale ? { stale: true } : {}), why: `the amend door refused: ${String(e?.defect ?? plainReason(e, "record", "a set-down's amend")).slice(0, 200)}` };
   }
 }
 
@@ -1454,13 +1455,37 @@ export async function fileAuthorsAmend({ thing, stood, key, actor, actId = null,
  * Null when the dropper's house has no live claim on it (a published mark,
  * none, or unread): the printout is the one writer of a published thing's
  * place. Never throws.
+ *
+ * THE MAKER MAY BE SPEAKING TOO (POS-1798). This copies their words, so it is
+ * written only while they are still the newest: the authored record is read
+ * BEFORE the claim it copies, and asked again under the claim's own order
+ * (world.mjs § stillAsRead). Words that came meanwhile are read and copied in
+ * their turn. A place the maker gave after the set-down is theirs, and stays.
  */
 export async function refileSetDownClaim({ thing, stood, key, actor, actId = null, writtenAt = null }, deps = {}) {
-  const live = deps.liveClaim !== undefined ? deps.liveClaim : await ownLiveClaim(thing, key, actor);
-  const draft = live?.claim_status === "draft";
-  if (!(draft || live?.claim_status === "pending" || live?.put_forward === true)) return null;
-  const out = await fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live } });
-  return draft ? { ...out, draft: true } : out;
+  for (let tries = 1; ; tries += 1) {
+    const copied = deps.liveClaim !== undefined ? null : await recordNow(thing, key, actor);
+    const live = deps.liveClaim !== undefined ? deps.liveClaim : await ownLiveClaim(thing, key, actor);
+    const draft = live?.claim_status === "draft";
+    if (!(draft || live?.claim_status === "pending" || live?.put_forward === true)) return null;
+    if (await placedSince(copied, { actId, writtenAt })) return { filed: false, moved_since: true, ...(draft ? { draft: true } : {}), why: "you have put it somewhere else since" };
+    const { stale, ...out } = await fileAuthorsAmend({ thing, stood, key, actor, actId, writtenAt, deps: { ...deps, liveClaim: live, copied } });
+    if (stale && tries < 3) continue;
+    return draft ? { ...out, draft: true } : out;
+  }
+}
+
+/** The authored record of a mark as its maker's next change would read it (world2-guards.mjs § amendmentBeforeRecord), or null when unread. */
+async function recordNow(thing, key, actor) {
+  try { return await (await import("./world2-guards.mjs")).amendmentBeforeRecord(String(thing), { household: key?.household, actor }); } catch { return null; }
+}
+
+/** Did the maker give the waiting claim its place after this set-down? By act id, or by the clock for a place given in a private draft: the stake a set-down asked for puts that draft forward, and moves nothing. */
+async function placedSince(record, { actId, writtenAt }) {
+  if (!record?.live?.length) return false;
+  const from = (await import("./amend-carry.mjs")).placeFromOf(record.live[0], { waiting: true });
+  if (from.draft !== undefined) return Date.parse(from.draft) > Date.parse(writtenAt);
+  return actId != null && Number(from.act) > Number(actId);
 }
 
 /** The author's own live claim on `thing` (draft or pending), or null when none or unreadable. */
@@ -1548,6 +1573,7 @@ export function setDownNote(setDown) {
   if (!setDown) return `${lead}.`;
   // A CLAIM PUT FORWARD AND NOT YET PUBLISHED (POS-990/a): what happened to the claim is the receipt's sentence
   const claim = setDown.claim;
+  if (claim?.moved_since) return `${lead}. You have put it somewhere else since, so your ${claim.draft ? "draft" : "claim"} stays where you put it.`;
   // STILL A DRAFT (postmark#3663): no settlement prints it until it is put forward, so the sentence promises none
   if (claim?.draft === true && claim.put_forward !== true)
     return claim.filed === true

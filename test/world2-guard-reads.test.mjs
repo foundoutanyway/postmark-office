@@ -246,8 +246,8 @@ test("pgAmendmentBefore: the standing row and the household's own live claim, as
       { slug: "alfa/another", class: "sited", body: "not this one", geometry: {}, data: { nope: 1 } }] };
   } };
   const { settled, live } = await guards.pgAmendmentBefore(client, "alfa/the-shed", { keys: ["gh:1", "hh:alfa"] });
-  assert.deepEqual(settled, { date: "2026-08-01", image: "https://m/x.png", lit: false, kind: "sited", by: "alfa", body: "the old shed", at: { x: 1, y: 2 }, extent: { w: 3, h: 4 }, points: [[0, 0]] },
-    "columns over `data`; the pen's plumbing keys are gone and the geometry's own `slug` is not a field");
+  assert.deepEqual(settled, { date: "2026-08-01", image: "https://m/x.png", lit: false, kind: "sited", by: "alfa", body: "the old shed", at: { x: 1, y: 2 }, extent: { w: 3, h: 4 }, points: [[0, 0]], _act_id: "4" },
+    "columns over `data`; the pen's plumbing keys are gone but the act that gave the place (POS-1798) and the geometry's own `slug` is not a field");
   assert.deepEqual(live, [{ by: "alfa", only_live: 0, kind: "sited", body: "a draft", at: { x: 1, y: 2 } }], "only the asked slug, and the docket pen's plumbing keys are gone");
   const claims = asked.find((a) => /FROM claims/.test(a.sql));
   assert.deepEqual(claims.args, [["draft", "pending"], ["gh:1", "hh:alfa"], "alfa/the-shed"], "the live statuses and the household's whole spelling set, as pgLiveMarks asks");

@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
-import { carryAmendment, earlierVersion, keepLeftOut, standsForAmend } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
+import { carryAmendment, earlierVersion, keepLeftOut, placeFromOf, standsForAmend } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
 import { heldViewFrom } from "../src/held-view.mjs";
 import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
@@ -513,7 +513,7 @@ async function printedFirst(acts) {
 }
 
 /** The maker's change, composed by Carry from the version the store holds, filed as the docket pen files it. */
-async function carried({ body, at, act }) {
+async function carried({ body, at, act, from = null }) {
   const c = await store.connect("world2_owner");
   try {
     const earlier = earlierVersion(await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] }), { hadSettled: true });
@@ -530,7 +530,7 @@ async function carried({ body, at, act }) {
     await c.query(
       `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
        VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', $2, $3, $4::box, 0, $5, $6, $7)`,
-      [NEXT, words, JSON.stringify({ slug: CONE, at: place, extent }), box(place, extent), JSON.stringify({ ...rest, _act_id: String(act) }), CONE, id]);
+      [NEXT, words, JSON.stringify({ slug: CONE, at: place, extent }), box(place, extent), JSON.stringify({ ...rest, _act_id: String(act), ...(from ? { _place_from: from } : {}) }), CONE, id]);
     return { earlier, kept, filed: rest };
   } finally { await c.end(); }
 }
@@ -606,15 +606,15 @@ test("#5732 · the maker's new words on a held, given thing: the clearing prints
 
 // ── POS-1798 · NEW WORDS KEEP A SET-DOWN WHERE IT IS ─────────────────────────
 //
-// A words-only change keeps the mark's place, and an amend filed after a set-down stands over it ("the author's word stands"). So the place kept
-// has to be where the thing was set down: kept from the standing row, new words alone would carry the cone back to where it was before.
+// A words-only change files a copy of the mark's place, and says which act gave it. An amend filed after a set-down stands over it only when it
+// sent a place ("the author's word stands"), so the copy says nothing and the set-down prints.
 //
-// THE FLIP: make amend-carry.mjs § standsForAmend answer `earlier` always, and this reds: the cone is printed back at its old ground.
+// THE FLIP: make held.mjs § placeActOf answer the row's own act always, and this reds: the cone is printed back at its old ground.
 test("POS-1798 · the maker's new words, sent with no place after sb-ash moved the cone, leave it where sb-ash set it down", { skip }, async () => {
   const placed = await printedFirst([take(101, "2026-10-19T01:00:00Z"), drop(102, "2026-10-19T02:00:00Z", 223, 96)]);
   assert.deepEqual(placed.geometry?.at, { x: 223, y: 96 }, "the first clearing printed it on the ground");
   const c = await store.connect("world2_owner");
-  let fill;
+  let fill, from;
   try {
     for (const [id, action, holder, at] of [[1100, "take", "sb-ash", null], [1101, "drop", null, { x: 196, y: -352 }]])
       await c.query(
@@ -624,12 +624,13 @@ test("POS-1798 · the maker's new words, sent with no place after sb-ash moved t
     // the door's own reads and its own rule, over the store as it stands
     const read = await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] });
     const earlier = earlierVersion(read, { hadSettled: true });
-    const stands = standsForAmend(CONE, await heldViewFrom(c), { read, earlier });
+    const stands = standsForAmend(CONE, await heldViewFrom(c), earlier);
+    from = placeFromOf(earlier);
     ({ fill } = keepLeftOut({ sent: { slug: "a-cone", amend: true, body: "a cone, chipped." }, earlier, stands }));
     assert.deepEqual(earlier.at, { x: 223, y: 96 }, "control: the standing row still says the old ground");
   } finally { await c.end(); }
-  assert.deepEqual(fill, { kind: "thing", at: { x: 196, y: -352 }, extent: { w: 1, h: 1 } });
-  await carried({ body: "a cone, chipped.", at: fill.at, act: 1102 });
+  assert.deepEqual(fill, { kind: "thing", at: { x: 223, y: 96 }, extent: { w: 1, h: 1 } }, "the row's own place, as a copy");
+  await carried({ body: "a cone, chipped.", at: fill.at, act: 1102, from });
   const r = clear(NEXT);
   assert.equal(r.code, 0, r.out);
   const row = await standing();

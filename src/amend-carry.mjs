@@ -30,7 +30,7 @@
 // hand it here, so the store lane and the git lane cannot carry by two different rules.
 
 import { createHash } from "node:crypto";
-import { actIdOf, HELD_BY, lastPlaceOfHeld, PLACED, placeOf } from "./held.mjs";
+import { actIdOf, HELD_BY, heldBy, PLACE_FROM, PLACED, placeActOf, placeOf } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
 import { OWNED_BY } from "./ownership.mjs";
 import { ringBox, ringMovedTo } from "./ring-box.mjs";
@@ -140,6 +140,10 @@ export function earlierToKeep(read, { priorCanon = null, priorLive = null } = {}
     ?? (read && !priorLive && !read.settled && priorCanon ? foldedRecord(priorCanon) : null);
 }
 
+/** What an amend answers when what it kept is no longer what the mark has: a 409, and nothing written. `stale` is for the office's own retry. */
+export const MOVED_ON = Object.freeze({ code: 409, stale: true, defect: "this mark changed while your change was being judged",
+  hint: "nothing was changed: something your change leaves as it is was changed by somebody in that moment. You can send it again, and it keeps what the mark has now." });
+
 /** What an amend answers when the mark could not be read as it stands: a 503, and nothing written. */
 export const UNREAD_EARLIER = Object.freeze({ code: 503, defect: "the office could not read this mark as it stands, so it cannot keep what this amend does not send",
   hint: "nothing was written. An amend keeps every field it does not send, and the earlier version is where they are read from: try again shortly" });
@@ -155,45 +159,39 @@ const sameSide = (sent, has) => Math.abs(Number(sent) - Number(has)) <= Math.min
 const sameSize = (sent, has) => finite(sent, "w", "h") && finite(has, "w", "h") && sameSide(sent.w, has.w) && sameSide(sent.h, has.h);
 
 /**
- * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held?, unread? }`.
+ * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held? }`, off the one earlier version
+ * every other field is kept from (POS-1322), or the place the settlement noted when it was taken (held.mjs § PLACED).
  *
- * SIZE AND OUTLINE ARE ALWAYS THE EARLIER VERSION'S, the one every other field is kept from (POS-1322). Nobody but the maker writes them.
- * Only the PLACE has another writer: a thing changes hands without its maker, so that version can name a place the thing has since left,
- * and kept, it would read as the maker moving it back. So the place is, in order:
- *   held       the earlier version's, or where the settlement noted it last stood (held.mjs § PLACED), marked `held`: it stands nowhere,
- *              and the settlement prints it so
- *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with it.
- *              Which came later is asked on the settlement's own clock, the act ids, for a claim put forward; a private draft has no act,
- *              and its `date` is when its maker last wrote it (`submitted_at` is when they first did)
- *   otherwise  the earlier version's own, which is every mark that never changed hands
- * A set-down moves only a thing with a standing row (hold-through.mjs prints no other), and one from before the first printout moves
- * nothing in canon (POS-138, D2).
- *
- * NEVER A GUESS. `unread`, with no `at`, when the hold record, the settlement's cutoffs or the set-down's own place cannot be read: the
- * door asks the maker instead. `thing` says the mark can change hands at all; `read` is world2-guards.mjs § amendmentBeforeRecord's
- * `{ settled, live }`, `earlier` the version Carry keeps from. PURE.
+ * IT IS A COPY, AND SAYS SO. A thing changes hands without its maker, so somebody may have set it down since, or be about to. The change
+ * does not look for that and does not need to: it is filed with which act gave the place it copies (§ placeFromOf), and the settlement
+ * prints a set-down made after THAT act, whenever the words came (hold-through.mjs). `held`: in somebody's hands, so it stands nowhere and
+ * the answer never calls its place kept. PURE.
  */
-export function standsForAmend(id, view, { read, earlier, thing = true }) {
-  const settled = read?.settled ?? null, waiting = read?.live?.[0] ?? null;
+export function standsForAmend(id, view, earlier) {
   const own = finite(earlier?.at, "x", "y") ? earlier : earlier?.[PLACED] ?? earlier;
-  const { at: _left, ...shape } = own ?? {};
-  if (!thing) return own;
-  if (!view) return { ...shape, unread: true };
-  const held = lastPlaceOfHeld(id, view, earlier ?? settled);
-  if (held) return { ...held, held: true };
-  const row = view.last.get(String(id));
-  if (row?.policy !== "detach" || !settled) return own;
-  if (waiting) {
-    const [said, down] = waiting._act_id != null ? [Number(waiting._act_id), actIdOf(row)] : [Date.parse(waiting.date), Date.parse(row.born_at)];
-    if (!Number.isFinite(said) || !Number.isFinite(down)) return { ...shape, unread: true };
-    if (said > down) return own;
-  }
-  if (view.from == null) return { ...shape, unread: true };
-  if (actIdOf(row) <= view.from) return own;
-  const printed = view.through != null && actIdOf(row) <= view.through && finite(settled.at, "x", "y") ? settled.at : null;
-  const at = placeOf(id, view, settled)?.at ?? printed;
-  if (!at) return { ...shape, unread: true };
-  return { ...shape, at, ...(ringBox(shape.points) && !samePoint(at, own.at) ? { points: ringMovedTo(shape.points, at) } : {}) };
+  return (view ? placeOf(id, view, earlier)?.[HELD_BY] : heldBy(earlier)) != null ? { ...own, held: true } : own;
+}
+
+/**
+ * WHICH ACT GAVE THE PLACE a change copies (held.mjs § PLACE_FROM): the one the version it keeps from already names, else that version's own
+ * act. A private draft that gave its own place has no act until it is put forward, so its date is kept too: a stake long after says nothing
+ * about when the maker chose the place. `waiting` says the version is a waiting one, never published. PURE.
+ */
+export function placeFromOf(version, { waiting = false } = {}) {
+  const from = version?.[PLACE_FROM], act = placeActOf(version), said = act == null && waiting && !(from && "act" in from);
+  const draft = from?.draft ?? (said ? version?.date ?? null : undefined);
+  return { ...(said ? {} : { act: act == null ? null : String(act) }), ...(draft === undefined ? {} : { draft }) };
+}
+
+/**
+ * Where a mark is for anyone looking now, when somebody has set it down after the act that gave the place a change copies: the answer says
+ * that, never the copy. Null when nobody has, when it cannot be told, and for a private draft, whose place is its maker's. PURE.
+ */
+export function setDownSince(id, view, stands, from) {
+  if (!view || !from || !("act" in from)) return null;
+  const now = placeOf(id, view, stands);
+  if (now?.at == null || now.before_printout || actIdOf(view.last.get(String(id))) <= Number(from?.act ?? 0)) return null;
+  return { at: now.at, ...(ringBox(stands?.points) ? { points: ringMovedTo(stands.points, now.at) } : {}) };
 }
 
 /**
@@ -261,10 +259,14 @@ export const outlineMovedWords = (from, to) => `your outline moved with it: its 
  * By value, since one may come from the store and the other from the published fold.
  */
 export const sameKept = (a, b) => {
-  const read = ({ fill: f }) => JSON.stringify([f.kind ?? null, f.class ?? null, f.at ? [Number(f.at.x), Number(f.at.y)] : null, f.extent ? [Number(f.extent.w), Number(f.extent.h)] : null,
+  const read = ({ fill: f, from }) => JSON.stringify([from ?? null, f.kind ?? null, f.class ?? null, f.at ? [Number(f.at.x), Number(f.at.y)] : null, f.extent ? [Number(f.extent.w), Number(f.extent.h)] : null,
     f.points ? f.points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y])) : null, f.parent_id ?? null, f.slot ?? null, f.value ?? null]);
   return read(a) === read(b);
 };
+
+/** Whether two reads of a mark are one version whole: its words and fields (§ versionOf), what it is, where it stands and which act put it there. */
+export const sameVersion = (a, b) => versionOf(a) === versionOf(b)
+  && sameKept(...[a, b].map((v) => ({ fill: v, from: placeFromOf(v, { waiting: true }) })));
 
 /**
  * Carry an amend. `sent` is the declaration the door built from what the author sent; `earlier` is the one

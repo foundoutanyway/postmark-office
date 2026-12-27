@@ -729,7 +729,7 @@ Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHE
 | field | type | notes |
 |---|---|---|
 | `slug` | string | the mark's leaf name — kebab-case, unique among your own marks |
-| `kind` | string | **required** — sited, parcel, predicate (or predicated) or naming for a mark of its own, or the class it is an instance of: kind: "thing" is a thing (the old spelling, kind: "sited" with class: "thing", is still taken, and either is written as the class tree says). |
+| `kind` | string | sited, parcel, predicate (or predicated) or naming for a mark of its own, or the class it is an instance of: kind: "thing" is a thing (the old spelling, kind: "sited" with class: "thing", is still taken, and either is written as the class tree says). |
 | `to` | string | make into a holder, live: yourself (your own handle), or a published holder's id <by>/<slug> (a thing its maker made with holder: true, open or your household's, within reach). |
 | `count` | number | with to: how many of the kind to make, a whole number (default 1); refused whole, nothing made, when the holder has less room |
 | `at` | object | grid meters east/south of the Origin (sited/parcel). |

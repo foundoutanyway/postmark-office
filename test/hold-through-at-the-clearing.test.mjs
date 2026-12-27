@@ -22,7 +22,9 @@ import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
-import { carryAmendment, earlierVersion } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry
+import { carryAmendment, earlierVersion, keepLeftOut } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
+import { standsForAmend } from "../src/held.mjs";
+import { heldViewFrom } from "../src/held-view.mjs";
 import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -601,4 +603,37 @@ test("#5732 · the maker's new words on a held, given thing: the clearing prints
   assert.equal(row.data.held_by, "sb-ash", "nobody sent the holder, and the settlement wrote it");
   assert.equal(row.data.owned_by, "sb-ash", "nor the owner");
   assert.deepEqual([row.data._placed.at, row.data._placed.extent], [{ x: 221, y: 95.5 }, { w: 1, h: 1 }], "where it last stood is kept, so a drop has its extent");
+});
+
+// ── POS-1798 · NEW WORDS KEEP A SET-DOWN WHERE IT IS ─────────────────────────
+//
+// A words-only change keeps the mark's place, and an amend filed after a set-down stands over it ("the author's word stands"). So the place kept
+// has to be where the thing was set down: kept from the standing row, new words alone would carry the cone back to where it was before.
+//
+// THE FLIP: make held.mjs § standsForAmend answer `earlier` always, and this reds: the cone is printed back at its old ground.
+test("POS-1798 · the maker's new words, sent with no place after sb-ash moved the cone, leave it where sb-ash set it down", { skip }, async () => {
+  const placed = await printedFirst([take(101, "2026-10-19T01:00:00Z"), drop(102, "2026-10-19T02:00:00Z", 223, 96)]);
+  assert.deepEqual(placed.geometry?.at, { x: 223, y: 96 }, "the first clearing printed it on the ground");
+  const c = await store.connect("world2_owner");
+  let fill;
+  try {
+    for (const [id, action, holder, at] of [[1100, "take", "sb-ash", null], [1101, "drop", null, { x: 196, y: -352 }]])
+      await c.query(
+        `INSERT INTO acts (id, at, crossing, actor, action, object, at_dx, at_dy, class, payload) OVERRIDING SYSTEM VALUE
+         VALUES ($1, $2, $3, 'sb-ash', $4, $5, $6, $7, 'holding', $8)`,
+        [id, `2026-10-19T13:0${id - 1100}:00Z`, NEXT + 0.1, action, CONE, at?.x ?? null, at?.y ?? null, JSON.stringify({ thing: CONE, holder, policy: holder ? "cascade" : "detach", made_by: "berthillon" })]);
+    // the door's own reads and its own rule, over the store as it stands
+    const read = await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] });
+    const earlier = earlierVersion(read, { hadSettled: true });
+    const stands = standsForAmend(CONE, await heldViewFrom(c), { read, earlier });
+    ({ fill } = keepLeftOut({ sent: { slug: "a-cone", amend: true, body: "a cone, chipped." }, earlier, stands }));
+    assert.deepEqual(earlier.at, { x: 223, y: 96 }, "control: the standing row still says the old ground");
+  } finally { await c.end(); }
+  assert.deepEqual(fill, { kind: "thing", at: { x: 196, y: -352 }, extent: { w: 1, h: 1 } });
+  await carried({ body: "a cone, chipped.", at: fill.at, act: 1102 });
+  const r = clear(NEXT);
+  assert.equal(r.code, 0, r.out);
+  const row = await standing();
+  assert.equal(row.body, "a cone, chipped.");
+  assert.deepEqual([row.geometry?.at, row.geometry?.extent], [{ x: 196, y: -352 }, { w: 1, h: 1 }], "where sb-ash set it down, with the maker's new words");
 });

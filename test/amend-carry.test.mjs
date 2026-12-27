@@ -306,3 +306,28 @@ test("#5732 THE MOVE STANDS: a thing set down by somebody, then moved by its mak
   assert.deepEqual(prints, [], "not put back where friend left it");
   assert.match(notes.join(" "), /the author's word stands/);
 });
+
+// ── POS-1798 · the kind, place, size and outline an amend leaves out (the door's own runs are test/amendment-loss.test.mjs) ──
+
+test("POS-1798 keepLeftOut: null counts as left out, a malformed place or size is left to the door, and a description has no place to keep", async () => {
+  const { keepLeftOut } = await import("../src/amend-carry.mjs");
+  const ring = [[0, 0], [4, 0], [4, 2]];
+  const earlier = { kind: "sited", at: { x: 2, y: 1 }, extent: { w: 4, h: 2 }, points: ring };
+  const run = (sent, over = {}) => keepLeftOut({ sent, earlier: { ...earlier, ...over }, stands: { ...earlier, ...over } });
+  assert.deepEqual(run({ kind: null, at: null, extent: null, points: null }).fill, earlier, "an empty value never deletes");
+  assert.deepEqual(run({ at: { x: "a" } }).fill, { kind: "sited", extent: { w: 4, h: 2 } }, "a place that is no place is the door's to refuse, and no outline is moved to it");
+  assert.deepEqual(run({ extent: { w: "wide" } }).refusal, undefined, "nor is a size that is no size compared with the outline");
+  assert.deepEqual(run({ extent: { w: 4.05, h: 2 } }).kept.includes("points"), true, "a size read back to the nearest tenth is the size it has");
+  assert.equal(run({ extent: { w: 4.5, h: 2 } }).refusal.code, 422);
+  assert.deepEqual(keepLeftOut({ sent: {}, earlier: { kind: "predicate", slot: "color" }, stands: null }).fill, { kind: "predicate" });
+  assert.deepEqual(run({ kind: "naming" }).fill, {}, "a mark made a description leaves its place behind, and the loss names it");
+  assert.deepEqual(earlier.points, [[0, 0], [4, 0], [4, 2]], "nothing read is written over");
+});
+
+test("POS-1798 keepLeftOut: a parcel's outline moves with it, and its size is never filled in", async () => {
+  const { keepLeftOut } = await import("../src/amend-carry.mjs");
+  const parcel = { kind: "parcel", at: { x: 0, y: 0 }, extent: { w: 25, h: 25 }, points: [[-12.5, -12.5], [12.5, -12.5], [12.5, 12.5], [-12.5, 12.5]] };
+  const r = keepLeftOut({ sent: { at: { x: 10, y: 0 } }, earlier: parcel, stands: parcel });
+  assert.deepEqual(r.fill, { kind: "parcel", points: [[-2.5, -12.5], [22.5, -12.5], [22.5, 12.5], [-2.5, 12.5]] });
+  assert.deepEqual([r.kept, r.moved], [["kind"], ["points"]]);
+});

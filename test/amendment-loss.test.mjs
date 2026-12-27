@@ -946,6 +946,14 @@ test("POS-1798 CLEAR THE OUTLINE: it comes off on purpose and is named dropped; 
   for (const k of ["at", "extent", "kind"]) assert.match((await refusedBy(amend({ ...WORDS, clear: [k] }))).defect, new RegExp(`${k} cannot be cleared`), `${k} still cannot`);
 });
 
+test("POS-1798 MADE A PARCEL: an outline that does not fill the town's 25×25 is refused, and the refusal names the way past it", { skip }, async () => {
+  const e = await refusedBy(amend({ ...WORDS, kind: "parcel" }));
+  assert.equal(e.code, 422);
+  assert.match(e.hint, /take off the one this mark has with clear: \["points"\]/);
+  const { store } = await amend({ ...WORDS, kind: "parcel", clear: ["points"] });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "parcel", at: { x: 118, y: 112 }, extent: { w: 25, h: 25 }, points: undefined });
+});
+
 test("POS-1798 A NEW OUTLINE sent alone still says the place and size, which are derived from it and never kept beside it", { skip }, async () => {
   const points = [[110, 100], [120, 100], [120, 106]];
   const { out, store } = await amend({ ...WORDS, points });

@@ -829,7 +829,7 @@ export function amendCallFor(thingId, at) {
   return {
     do: "leave-mark", tool: "world_leave_mark",
     args: { by: id.slice(0, cut), slug: id.slice(cut + 1), amend: true, at: { x: Number(at.x), y: Number(at.y) }, preview: true },
-    note: "the author's own pen: send every other line of the mark as it stands (kind, extent, body, and class if it carries one: a thing is kind: thing now, and the old kind: sited with class: thing is still taken), read the preview, then send it again without preview: true",
+    note: "the author's own pen: add the mark's body, as it stands or changed. The amend keeps the rest (a thing stays kind: thing, and an outline moves with it). Read the preview, then send it again without preview: true",
   };
 }
 
@@ -925,7 +925,7 @@ export async function whereThingStands(thingId, {
           return { ...base, amend: null, canon_at: foldAt,
             says: `${setter} set it down here and it stands where they stood; the docket could not be read here, so whether an amend moves canon to this place is not known — canon has it at ${canonText}` };
         return { ...base, amend: null, canon_at: foldAt, move: amendCallFor(id, at),
-          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true and at ${placeText(at)}, every other line of the mark as it stands (preview: true first)` };
+          says: `${setter} set it down here and it stands where they stood, but no amend from this set-down is on the docket, so canon keeps the mark at ${canonText}. ${madeBy === setter ? setter : `${madeBy}'s house`} can move it here with one amend in ${madeBy}'s name: world { do: "leave-mark" } with amend: true, at ${placeText(at)} and its body: the amend keeps the rest (preview: true first)` };
       }
       if (house.how === "household") {
         // THE AUTHOR'S HOUSE'S ANSWER, if it has spoken about THIS drop.

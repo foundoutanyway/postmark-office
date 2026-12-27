@@ -260,3 +260,40 @@ test("POS-1422 · the legacy chest path refuses a sent accepts rather than silen
     assert.doesNotMatch(await sentence(chest()), /accepts|closed/, "a chest that sends no accepts is judged exactly as before");
   } finally { if (was == null) delete process.env.WORLD_CHESTS_CANDY; else process.env.WORLD_CHESTS_CANDY = was; }
 });
+
+// POS-1798 (Darko, 2026-12-23): a change keeps the kind, place, size and outline it leaves out, whichever door it comes by. The rule's
+// cases are test/amendment-loss.test.mjs's; here the four roads in are walked over one real store, each on the row the last one left.
+test("POS-1798 · EVERY DOOR KEEPS WHAT IS LEFT OUT: the apex, the flat tool, POST /world/marks and the leave door itself, over one real store", { skip }, async () => {
+  await seed();
+  const { callWorldTool, WORLD_TOOLS } = await import("../src/world.mjs");
+  const { judgeRoute } = await import("../src/one-contract.mjs");
+  const { validateArgs } = await import("../src/validate-args.mjs");
+  const flat = WORLD_TOOLS.find((t) => t.name === "world_leave_mark");
+  const row = async () => owner(async (c) => {
+    const { rows } = await c.query("SELECT class, body, geometry, data FROM claims WHERE slug = 'sbx-vermillion/kite' AND status IN ('draft', 'pending') ORDER BY submitted_at DESC");
+    return { rows: rows.length, kind: rows[0].class, body: rows[0].body, at: rows[0].geometry.at, extent: rows[0].geometry.extent, points: rows[0].geometry.points };
+  });
+  const ring = [[1010, 10], [1014, 10], [1012, 14]];
+  const apex = async (args) => { const r = await worldApex({ do: "leave-mark", args }, KEY); return r.result ?? r; };
+  const made = await apex({ slug: "kite", kind: "thing", points: ring, body: "a kite" });
+  assert.equal(made.id, "sbx-vermillion/kite", JSON.stringify(made).slice(0, 300));
+  const stands = { kind: "thing", at: { x: 1012, y: 12 }, extent: { w: 4, h: 4 }, points: ring };
+  const roads = {
+    apex,
+    flat: (args) => { assert.equal(validateArgs(flat, args), null, "the flat's own check"); return callWorldTool("world_leave_mark", args, KEY); },
+    rest: (args) => { const j = judgeRoute("POST /world/marks", args, { schemas: { world_leave_mark: flat.inputSchema.properties } }); assert.ok(j.fields, JSON.stringify(j)); return leaveMarkViaOffice(repo, j.fields, KEY); },
+    door: (args) => leaveMarkViaOffice(repo, args, KEY),
+  };
+  for (const [road, send] of Object.entries(roads)) {
+    const out = await send({ slug: "kite", amend: true, body: `a kite, by the ${road}` });
+    assert.equal(out.amended, true, `${road}: ${JSON.stringify(out).slice(0, 300)}`);
+    assert.deepEqual(out.fields_kept, ["at", "extent", "kind", "points"], road);
+    assert.deepEqual(await row(), { rows: 1, body: `a kite, by the ${road}`, ...stands }, road);
+  }
+  const moved = await roads.apex({ slug: "kite", amend: true, body: "a kite, further on", at: { x: 1015, y: 13 } });
+  assert.deepEqual([moved.fields_moved, moved.fields_kept], [["points"], ["extent", "kind"]]);
+  assert.deepEqual((await row()).points, ring.map(([x, y]) => [x + 3, y + 1]));
+  const off = await roads.flat({ slug: "kite", amend: true, body: "a kite, plain", clear: ["points"], extent: { w: 2, h: 2 } });
+  assert.deepEqual(off.fields_dropped, ["points"]);
+  assert.deepEqual(await row(), { rows: 1, kind: "thing", body: "a kite, plain", at: { x: 1015, y: 13 }, extent: { w: 2, h: 2 }, points: undefined });
+});

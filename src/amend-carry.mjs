@@ -145,6 +145,11 @@ export const UNREAD_EARLIER = Object.freeze({ code: 503, defect: "the office cou
   hint: "nothing was written. An amend keeps every field it does not send, and the earlier version is where they are read from: try again shortly" });
 
 const leftOut = (v) => v === undefined || v === null;
+/** The mark a description hangs on: the door's `parent_id`, or `parent` as the published fold spells it. */
+const hungOn = (record) => record?.parent_id ?? record?.parent ?? null;
+/** The fields `keepLeftOut` may fill in. */
+const KEPT_BY_THE_DOOR = Object.freeze(["kind", "at", "extent", "points", "parent_id", "slot", "value"]);
+export const leftOutOf = (sent) => KEPT_BY_THE_DOOR.filter((k) => leftOut(sent?.[k]));
 const finite = (o, a, b) => o != null && Number.isFinite(Number(o[a])) && Number.isFinite(Number(o[b]));
 // a size read back may be rounded to a tenth of a metre: that is the size the mark has, not a new one
 const SAME_SIZE_M = 0.1;
@@ -188,7 +193,10 @@ export function standsForAmend(id, view, { read, earlier }) {
  *     which is meant. A size that is the one the mark already has is not a new size;
  *   - `clear: ["points"]` takes the outline off, and the box stays;
  *   - an outline that is sent says the place and size of a sited mark by itself, so neither is filled in beside it;
- *   - a parcel's size is the town's dial, never kept; a naming or predicated mark has no place of its own.
+ *   - a parcel's size is the town's dial, never kept;
+ *   - a naming or predicated mark has no place of its own: the mark it hangs on is its place, so `parent_id` is kept, and its
+ *     `slot` and `value` like any written field (POS-1322: "a change to a mark keeps everything it does not mention"). They are
+ *     filled in here because the door asks for all three before the carry runs. One that `clear` names is left to that ask.
  * A held thing's last place is filled in and never named as kept: it stands nowhere (postmark#5732). PURE.
  */
 export function keepLeftOut({ sent, earlier, stands = null }) {
@@ -199,6 +207,11 @@ export function keepLeftOut({ sent, earlier, stands = null }) {
     kept.push("kind");
   }
   const kind = fill.kind ?? sent.kind;
+  if (PREDICATE_KINDS.has(kind) && PREDICATE_KINDS.has(earlier?.kind)) {
+    const gone = clearNames(sent.clear).names ?? [];
+    const has = { parent_id: hungOn(earlier), value: earlier.value, ...(kind === "naming" ? {} : { slot: earlier.slot }) }; // a naming mark's slot is implicit
+    for (const [k, v] of Object.entries(has)) if (leftOut(sent[k]) && !leftOut(v) && !gone.includes(k)) { fill[k] = v; kept.push(k); }
+  }
   if (leftOut(kind) || PREDICATE_KINDS.has(kind)) return { fill, kept, moved, movedWords: null, cleared };
 
   const parcel = kind === "parcel";
@@ -229,10 +242,13 @@ export function keepLeftOut({ sent, earlier, stands = null }) {
 /** The one sentence for an outline that moved with its mark, a set-down's and an amend's alike. */
 export const outlineMovedWords = (from, to) => `your outline moved with it: its centre from {${from.x},${from.y}} to {${to.x},${to.y}}`;
 
-/** Whether two reads of one mark agree on the four fields `keepLeftOut` keeps, so a kept place is never one the mark has left. */
-export const sameKeptShape = (a, b) => {
-  const four = (r) => JSON.stringify([r?.kind ?? null, r?.class ?? null, r?.at ?? null, r?.extent ?? null, r?.points ?? null]);
-  return four(a) === four(b);
+/**
+ * Whether two reads of one mark agree on the fields a change left out (`leftOutOf`), so what is kept is never something the mark
+ * has since lost. What the change sent is not asked: it is applied to what is current (POS-1322).
+ */
+export const sameWhereLeftOut = (a, b, fields) => {
+  const read = (r) => JSON.stringify(fields.map((k) => (k === "kind" ? [r?.kind ?? null, r?.class ?? null] : k === "parent_id" ? hungOn(r) : r?.[k] ?? null)));
+  return read(a) === read(b);
 };
 
 /**

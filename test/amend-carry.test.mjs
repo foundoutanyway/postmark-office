@@ -309,7 +309,7 @@ test("#5732 THE MOVE STANDS: a thing set down by somebody, then moved by its mak
 
 // ── POS-1798 · the kind, place, size and outline an amend leaves out (the door's own runs are test/amendment-loss.test.mjs) ──
 
-test("POS-1798 keepLeftOut: null counts as left out, a malformed place or size is left to the door, and a description has no place to keep", async () => {
+test("POS-1798 keepLeftOut: null counts as left out, a malformed place or size is left to the door, and a description keeps what it hangs on", async () => {
   const { keepLeftOut } = await import("../src/amend-carry.mjs");
   const ring = [[0, 0], [4, 0], [4, 2]];
   const earlier = { kind: "sited", at: { x: 2, y: 1 }, extent: { w: 4, h: 2 }, points: ring };
@@ -319,7 +319,10 @@ test("POS-1798 keepLeftOut: null counts as left out, a malformed place or size i
   assert.deepEqual(run({ extent: { w: "wide" } }).refusal, undefined, "nor is a size that is no size compared with the outline");
   assert.deepEqual(run({ extent: { w: 4.05, h: 2 } }).kept.includes("points"), true, "a size read back to the nearest tenth is the size it has");
   assert.equal(run({ extent: { w: 4.5, h: 2 } }).refusal.code, 422);
-  assert.deepEqual(keepLeftOut({ sent: {}, earlier: { kind: "predicate", slot: "color" }, stands: null }).fill, { kind: "predicate" });
+  // a description's place is the mark it hangs on, in the store's spelling or the published fold's
+  for (const spelled of ["parent_id", "parent"])
+    assert.deepEqual(keepLeftOut({ sent: { value: "blue" }, earlier: { kind: "predicate", slot: "color", value: "red", [spelled]: "a/b" }, stands: null }).fill, { kind: "predicate", parent_id: "a/b", slot: "color" });
+  assert.deepEqual(keepLeftOut({ sent: {}, earlier: { kind: "naming", slot: "name", value: "Lamp", parent: "a/b" }, stands: null }).fill, { kind: "naming", parent_id: "a/b", value: "Lamp" }, "a naming mark's slot is implicit, and the carry keeps the word");
   assert.deepEqual(run({ kind: "naming" }).fill, {}, "a mark made a description leaves its place behind, and the loss names it");
   assert.deepEqual(earlier.points, [[0, 0], [4, 0], [4, 2]], "nothing read is written over");
 });

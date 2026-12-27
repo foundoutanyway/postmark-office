@@ -5260,8 +5260,8 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint: r.hint });
 }
 
-// `keptFrom` (POS-1798) is the version the leave door kept a place, size, kind or outline from: this pass reads the mark again, and a
-// mark that has since moved is refused rather than put back where it was.
+// `keptFrom` (POS-1798) is what the leave door kept: `earlier`, the version it kept from, and `leftOut`, the fields the maker did not send.
+// This pass reads the mark again, and one that has since changed in any of those is refused rather than put back as it was.
 export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false, keptFrom = null } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
@@ -5290,16 +5290,16 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     let carriedWords = {};
     if (amending) {
       try { amendRead = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { amendRead = null; }
-      const { earlierToKeep, keptAnswer, sameKeptShape, classOfRecord } = await import("./amend-carry.mjs");
+      const { earlierToKeep, keptAnswer, sameWhereLeftOut, classOfRecord } = await import("./amend-carry.mjs");
       // The authored read first (the maker's newest waiting declaration, else the published row). A published mark the
       // store holds no standing row for (canon from the clone with no row yet; POS-1284's "absent standing row") is read
       // from the published fold instead, which IS the mark as it stands: refusing it would leave the mark un-amendable,
       // and the fold's own plumbing never carries (amend-carry.mjs § earlierToKeep). Only nothing readable at all refuses.
       const earlier = earlierToKeep(amendRead, { priorCanon, priorLive });
       carryEarlier = earlier;
-      if (keptFrom && earlier && !sameKeptShape(keptFrom, earlier))
+      if (keptFrom && earlier && !sameWhereLeftOut(keptFrom.earlier, earlier, keptFrom.leftOut))
         throw bounce(409, "this mark changed while your change was being judged",
-          "nothing was written: what your change left out (its kind, place, size or outline) is no longer what the mark has. Send it again, and it keeps what stands now.");
+          "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
       const carried = await carriedFrom(clean, earlier);
       if (carried.refusal) {
         const { code, defect, hint, ...more } = carried.refusal;
@@ -5921,8 +5921,9 @@ async function placingOnBehalf(by, payload, key, bounce) {
  * sketchbook here, so only a held thing's last place is filled in, and the rest is asked for.
  */
 async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }) {
-  if (["kind", "at", "extent", "points"].every((k) => payload[k] != null) || (!priorLive && !priorCanon)) return null;
   const [carry, { isThingMark }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
+  const leftOut = carry.leftOutOf(payload);
+  if (["kind", "at", "extent", "points"].every((k) => !leftOut.includes(k)) || (!priorLive && !priorCanon)) return null;
   let read = null;
   try { read = await amendmentBeforeRecord(id, { household, actor }); } catch { read = null; }
   const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive }) : null;
@@ -5932,7 +5933,14 @@ async function keptForAmend(payload, { id, household, actor, priorLive, priorCan
   const placeUnread = thing && !view;
   const stands = carry.standsForAmend(id, view, { read, earlier });
   const { at, ...unplaced } = stands ?? {};
-  return { ...carry.keepLeftOut({ sent: payload, earlier, stands: placeUnread && payload.at == null ? unplaced : stands }), earlier, placeUnread };
+  return { ...carry.keepLeftOut({ sent: payload, earlier, stands: placeUnread && payload.at == null ? unplaced : stands }), earlier, leftOut, placeUnread };
+}
+
+/** A detail is laid on a mark that stands on the ground, never on one made in hand (POS-766), whether its parent was sent or kept. */
+function refuseMadeParent(parentId, made, bounce) {
+  if (parentId != null && made.has(String(parentId)))
+    throw bounce(422, `${parentId} was made in hand, and a detail is laid on a mark that stands on the ground`,
+      "a predicated or naming mark is filed against its parent at the settlement, and a thing held in hand is not printed there, so nothing can be laid on it yet. Nothing was written.");
 }
 
 /** An amend's whole declaration, carried from the one earlier version (amend-carry.mjs § carryAmendment). */
@@ -5945,7 +5953,7 @@ async function carriedFrom(sent, earlier) {
 
 /**
  * THE ANSWER SAYS WHAT THE DOOR KEPT, MOVED AND CLEARED (POS-1798), in the lists the carry already answers: `fields_kept` takes the
- * four by name, `fields_moved` an outline that went with its mark, and `fields_dropped` an outline cleared off a held thing, whose
+ * door's own by name, `fields_moved` an outline that went with its mark, and `fields_dropped` an outline cleared off a held thing, whose
  * record holds it where the loss is not read (held.mjs § PLACED).
  */
 async function sayKept(result, kept) {
@@ -6147,7 +6155,8 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     throw bounce(422, "consent and placed_by are for a placement on another resident's behalf",
       `"${by}" is your own resident — leave the mark without them`);
 
-  const { slug, body, tier, slot, value, parent_id } = payload;
+  const { slug, body, tier } = payload;
+  let { slot, value, parent_id } = payload;
   if (!slug || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) throw bounce(422, "slug must be kebab-case", `lowercase letters, digits, single hyphens — got "${slug}"`);
   // ── A THING MADE IN HAND IS NOT LEFT, AMENDED OR DESCRIBED HERE (POS-766: G2, G6, G7) ──
   // Its name stays taken for good, its words are set when it is made, and a
@@ -6160,9 +6169,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       throw bounce(t.code, payload.amend === true ? `${by}/${slug} was made in hand, and a thing made in hand is not amended` : t.defect,
         payload.amend === true ? "its words are set when it is made. Make a new one under another slug if the words should change. Nothing was written." : t.hint);
     }
-    if (parent_id != null && made.has(String(parent_id)))
-      throw bounce(422, `${parent_id} was made in hand, and a detail is laid on a mark that stands on the ground`,
-        "a predicated or naming mark is filed against its parent at the settlement, and a thing held in hand is not printed there, so nothing can be laid on it yet. Nothing was written.");
+    refuseMadeParent(parent_id, made, bounce);
   }
   // THE ACT'S HOUSEHOLD. A placement on a resident's behalf lands under the
   // RESIDENT'S household, never the placer's (POS-233): it is their act, their
@@ -6171,11 +6178,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // AN AMEND'S RECORD AS IT STANDS is the live layer's, else canon's: the order the journal pass reads it in. A live layer that
   // cannot be read is the record unreachable (503), never a mark with no draft: canon answers only after a lookup that read the
   // live layer and found nothing there. The door's own question below and what the amend keeps are both asked of it.
-  let priorLive = null, priorCanon = null;
+  let priorLive = null, priorCanon = null, live = [];
   if (payload.amend === true) {
     const id = `${by}/${slug}`;
     if (singleLogEnabled() && household) {
-      let live;
       try { live = await guardedLiveMarks(null, { household, actor: by }); } catch (e) {
         if (e?.code) throw e; // GuardsUnreachableError: the record's own 503, its words
         throw bounce(503, "the office could not read your household's drafts, so it cannot tell what this amend supersedes",
@@ -6196,6 +6202,17 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon)
     throw bounce(404, `no mark "${by}/${slug}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
   if (kept) payload = { ...payload, ...kept.fill };
+  // THE MARK A DESCRIPTION HANGS ON, KEPT, MEETS WHAT A SENT ONE MEETS. The made-in-hand question above read only what was sent; every
+  // other check (that it may be hung on, whose ground it is) reads the filled-in `parent_id` below. One that has left the World is
+  // said as that: the maker never named it on this change, so "no mark to describe" would read as somebody else's mistake.
+  if (kept?.fill.parent_id != null) {
+    const parent = String(kept.fill.parent_id);
+    refuseMadeParent(parent, await madeMarksOrRefuse([parent], bounce), bounce);
+    if (!live.some((m) => m.id === parent) && !canonForGuards().byId.has(parent))
+      throw bounce(422, `the mark ${by}/${slug} hangs on, ${parent}, is no longer in the World`,
+        "a change keeps the mark this one hangs on unless you send another, and that one is gone: send parent_id with the mark it should hang on now, or withdraw this one. Nothing was written.");
+  }
+  ({ slot, value, parent_id } = payload);
   // W2's spelling is taken at the door (`kind: predicate`, WLD-73 G10) and judged as the old one; the file writer writes the new
   let kind = payload.kind === "predicate" ? "predicated" : payload.kind;
   let klass = payload.class;
@@ -6702,7 +6719,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // the unit is in hands or on the ground, never both.
     const dropGuard = dropUnit != null && payload.dropped === `act:${dropUnit.actId}`
       ? (await import("./drop-recovery.mjs")).dropLiveGuard({ actId: dropUnit.actId }) : null;
-    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { ...(dropGuard ? { guard: dropGuard } : {}), ...(kept?.earlier ? { keptFrom: kept.earlier } : {}) })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
+    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { ...(dropGuard ? { guard: dropGuard } : {}), ...(kept?.earlier ? { keptFrom: kept } : {}) })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {
@@ -8554,8 +8571,8 @@ export const WORLD_TOOLS = [
       // began bouncing it — live contract drift, caught by a resident
       // (Rei, 2026-08-15). The runtime bounce STAYS for callers holding cached
       // schemas; this comment stays so the field is not helpfully re-added.
-      slot: { type: "string", description: "REQUIRED for predicated: the freeform rivalry key; naming omits it or uses \"name\"; forbidden on sited/parcel" },
-      value: { type: "string", description: "REQUIRED for predicated and naming; forbidden on sited/parcel" },
+      slot: { type: "string", description: "REQUIRED for a new predicated mark: the freeform rivalry key; naming omits it or uses \"name\"; forbidden on sited/parcel" },
+      value: { type: "string", description: "REQUIRED for a new predicated or naming mark; forbidden on sited/parcel" },
       parent_id: { type: "string", description: "predicated/naming: the mark this describes, <by>/<slug>" },
       by: { type: "string", description: "which of your handles authors it (omit if your key holds exactly one). The town's placers (illuminator, worldkeeper, wright) may instead name another resident, for that resident's FIRST parcel only, with consent: — it lands as the resident's own act" },
       consent: { type: "string", description: "placers only: the id of the letter in which the resident or their household asked for this placement — required for a placement on their behalf, recorded in the act log" },
@@ -8576,7 +8593,7 @@ export const WORLD_TOOLS = [
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
-      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry), its kind, place, size and outline too (POS-1798), so send body, which is asked for every time, and what changes. A predicated mark also sends parent_id, slot and value again, and a naming mark parent_id and value. If the mark has an outline (points): a new at with no points moves it, and the outline moves with it; a new extent with no points is refused, because the two disagree (send points at the new size, or leave extent off); clear: [\"points\"] takes the outline off. New words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped, and fields_moved when the outline moved. An amend may change the words or MOVE the mark, draft or published (a thing somebody is holding stands nowhere: leave at and extent off to change its words): a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
+      amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry), its kind, place, size and outline too (POS-1798), and the parent_id, slot and value of a predicated or naming mark, so send body, which is asked for every time, and what changes. If the mark has an outline (points): a new at with no points moves it, and the outline moves with it; a new extent with no points is refused, because the two disagree (send points at the new size, or leave extent off); clear: [\"points\"] takes the outline off. New words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped, and fields_moved when the outline moved. An amend may change the words or MOVE the mark, draft or published (a thing somebody is holding stands nowhere: leave at and extent off to change its words): a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
       clear: { type: "array", items: { type: "string" }, description: "with amend: true only: the fields this amend REMOVES on purpose, one name each, e.g. [\"image\"] or [\"properties.event\"] (a class's properties are the mark's own fields). [\"points\"] takes off an outline and leaves the plain box. A cleared field falls back to its class's default and is named in fields_dropped. A mark's identity, body, place and size, and a door's entry, into, lands_at and requires, cannot be cleared; naming a field you also send is refused. Everything else you neither send nor clear is kept." },
       if_version: { type: "string", description: "with amend: true only, and only if you want it: the declaration_version an earlier answer gave you. The amend is refused, and nothing is written, if the mark has changed since that version; leave it off to apply your change to the mark as it stands." },
       // LOGOS v2 (16:03; review-610 S8): a thing's own sovereign holding word

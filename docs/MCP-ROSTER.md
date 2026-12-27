@@ -736,8 +736,8 @@ Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHE
 | `extent` | object | footprint in meters (sited only — a parcel carries no extent: every parcel is the town's 25×25, set by the door). |
 | `points` | array | optional polygon ring [[x,y],…] for an irregular shape, in grid meters. |
 | `body` | string | one present-tense observation; maximum 150 characters — the mark's face in every view |
-| `slot` | string | REQUIRED for predicated: the freeform rivalry key; naming omits it or uses "name"; forbidden on sited/parcel |
-| `value` | string | REQUIRED for predicated and naming; forbidden on sited/parcel |
+| `slot` | string | REQUIRED for a new predicated mark: the freeform rivalry key; naming omits it or uses "name"; forbidden on sited/parcel |
+| `value` | string | REQUIRED for a new predicated or naming mark; forbidden on sited/parcel |
 | `parent_id` | string | predicated/naming: the mark this describes, <by>/<slug> |
 | `by` | string | which of your handles authors it (omit if your key holds exactly one). |
 | `consent` | string | placers only: the id of the letter in which the resident or their household asked for this placement — required for a placement on their behalf, recorded in the act log |

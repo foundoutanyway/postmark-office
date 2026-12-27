@@ -801,7 +801,15 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
     return declared;
   };
   const settledRows = (await client.query(
-    "SELECT kind, owner, body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [id])).rows;
+    "SELECT kind, owner, body, geometry, data, (SELECT p.slug FROM marks p WHERE p.id = marks.parent) AS parent_slug FROM marks WHERE slug = $1 AND status = 'standing'", [id])).rows;
+  // THE MARK A DESCRIPTION HANGS ON (POS-1798), under the door's own name for it. The row's edge first, in the order the fold reads it
+  // (src/world2-fold.mjs § CONTINUED); a parent that has left the World is still named, so the door can say which it was.
+  // A live claim carries the door's `parent_id` in its data already.
+  const parentOf = (r) => {
+    if (!["predicated", "predicate", "naming"].includes(r.kind)) return {};
+    const d = r.data ?? {}, parent = r.parent_slug ?? d._parent_is_law ?? d._explicitParent ?? d._parentMarkId ?? d.parent_id ?? null;
+    return parent == null ? {} : { parent_id: parent };
+  };
   // The same WHERE `pgLiveMarks` asks (statuses, then the household's spellings) with the identity added; the
   // identity is also checked in JS, the way `pgLiveChildrenOf` keeps its predicate in one language.
   const liveRows = keys.length === 0 ? [] : (await client.query(
@@ -815,7 +823,7 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
   // unstaked amendment stays private while an earlier pending claim stands, world2-claims § the supersession), and
   // the next amendment replaces both — so a field only the other row carries would be hidden by taking one.
   return {
-    settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry) } : null,
+    settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry), ...parentOf(s) } : null,
     // `_submitted_at` is when the maker sent it, so a set-down that came later can be told from one that came before
     // (src/amend-carry.mjs § standsForAmend, POS-1798). Underscored: it is never authored, kept or compared.
     live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry),

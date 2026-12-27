@@ -1029,6 +1029,27 @@ test("POS-1798 A KEPT PARENT MEETS EVERY CHECK A SENT ONE DOES: whose ground it 
   assert.deepEqual([kept.code, kept.defect], [sent.code, sent.defect]);
 });
 
+test("POS-1798 A PARENT SINCE PUT BACK IN HAND is refused kept as it is sent: nothing can be laid on it there (POS-766)", { skip }, async () => {
+  const { MADE_NAMES_SQL, madeRecordOf } = await import("../src/named-making.mjs");
+  const bench = madeRecordOf({ by: "alpha", slug: "the-bench", kind: "thing", body: "a bench" });
+  const inHand = (rows) => {
+    const store = withStanding(guardStore(), rows), ask = store.client.query;
+    store.client.query = async (sql, args = []) => (sql === MADE_NAMES_SQL
+      ? { rows: args[2].includes("alpha/the-bench") ? [{ id: "900", action: "make", object: "alpha/the-bench", payload: { made: bench, thing: "alpha/the-bench", holder: "alpha" } }] : [] } : ask(sql, args));
+    return store;
+  };
+  const was = process.env.W2_PEN;
+  process.env.W2_PEN = "hold"; // the hold lane is on the record, as on prod, so the made names are asked
+  try {
+    const rows = [nameRow({ parent_slug: "alpha/the-bench" })];
+    const sent = await refusedBy(amend({ ...HANGS, kind: "naming", value: "Lamp", parent_id: "alpha/the-bench" }, [], {}, inHand(rows)));
+    assert.match(sent.defect, /alpha\/the-bench was made in hand/, "control: sent, it is refused");
+    const store = inHand(rows), kept = await refusedBy(amend(HANGS, [], {}, store));
+    assert.deepEqual([kept.code, kept.defect], [sent.code, sent.defect]);
+    assert.equal(store.acts.length + store.claims.length, 0);
+  } finally { if (was === undefined) delete process.env.W2_PEN; else process.env.W2_PEN = was; }
+});
+
 test("POS-1798 A PARENT THAT HAS LEFT THE WORLD is said plainly, with the ways on, and nothing is written", { skip }, async () => {
   const store = withStanding(guardStore(), [nameRow({ parent_slug: "beta/long-gone" })]);
   const e = await refusedBy(amend(HANGS, [], {}, store));

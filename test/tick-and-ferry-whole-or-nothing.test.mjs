@@ -315,6 +315,22 @@ const ledger = join(clone, "${LEDGER}");
 if (a.includes("--prepare")) {
   if (process.env.STUB_CALLS) appendFileSync(process.env.STUB_CALLS, "mint-run --prepare\\n");
   const plan = a[a.indexOf("--prepare") + 1];
+  // POS-1912: STUB_PREPARE_STAKED is another writer's row landing on the shared clone after the snapshot was cut (every time; with
+  // STUB_PREPARE_STAKED_ONCE, only the first). The store is then ahead of the snapshot, and the runner's contract is: told of the
+  // shared clone (--shared), it sees the town carries the row and answers 4; not told, it refuses, exit 1. STUB_PREPARE_LOST is a
+  // row the store holds and the town does not: exit 1 either way. The real judgment is tested in test/stamp-mint-run.test.mjs.
+  const lost = () => { console.error("FATAL: the stamp ledger's export holds 1 lines and the store 2: the export lost lines the store recorded. Nothing was written."); process.exit(1); };
+  if (process.env.STUB_PREPARE_LOST) lost();
+  const town = process.env.TOWN_CLONE, stakedOnce = town + ".staked-once";
+  if (process.env.STUB_PREPARE_STAKED && !(process.env.STUB_PREPARE_STAKED_ONCE && existsSync(stakedOnce))) {
+    writeFileSync(stakedOnce, "staked\\n");
+    appendFileSync(join(town, "${LEDGER}"), process.env.STUB_PREPARE_STAKED + "\\n");
+    execFileSync("git", ["-C", town, "commit", "-qam", "a stake"]);
+    execFileSync("git", ["-C", town, "push", "-q"]);
+    if (!a.includes("--shared") || a[a.indexOf("--shared") + 1] !== town) lost();
+    console.error("FATAL: the town's record moved after this snapshot was taken");
+    process.exit(4);
+  }
   const rows = process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
   const arrived = readFileSync(ledger, "utf8");
   for (const r of rows) appendFileSync(ledger, r + "\\n");
@@ -981,6 +997,53 @@ test("ferry · POS-1320 STAMP_LINES=store: a chain that keeps moving is verified
   assert.ok(!calls(fx).includes("ballot --land"), calls(fx).join(", "));
   assert.equal(ledgerAt(fx), "row 1\n" + "the other writer's row\n".repeat(4), "only the other writer's lines stand: no planned row was moved onto any of them");
   assert.equal(existsSync(join(fx.town, "WHITE_PAGES", "office", "outbox", "ballot-receipt.md")), false);
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+// POS-1912: THE RECORD MOVED BEFORE THE MINT WAS PLANNED. Crossing 396 (26 December 2026) stopped at its mint because a resident
+// staked between the snapshot and the plan. The issue: "take a new snapshot and plan again, as the landing already does, within the
+// same limit of tries", and "a ledger that really lost lines must still stop the crossing". THE CAN-FAIL FLIPS: drop the exit-4
+// branch after --prepare, or `--shared` (the first two go red); read every exit as 4 (the third goes red); drop the landing hold's
+// `overtook` line (the view check behind it still catches a moved clone, so the message in the first two is what goes red).
+test("ferry · POS-1912 STAMP_LINES=store: a stake that lands between the snapshot and the mint's plan is planned again from a new snapshot, and the crossing finishes and pays once", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, [ferryScript(fx)], { ...STORE, STUB_FERRY_DELIVER: "letter-1", STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3",
+    STUB_QUESTS: "quests moved", STUB_SEAL: "resealed", STUB_PREPARE_STAKED: "a resident's stake", STUB_PREPARE_STAKED_ONCE: "1" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /\[ferry\] stamp lines landed on the town while the crossing prepared its mint \(another writer; planned on [0-9a-f]{40}\): nothing landed; verifying again from a snapshot of the commit that now stands/);
+  assert.deepEqual(calls(fx).filter((c) => /^(mint-run|ballot)/.test(c)),
+    ["mint-run --prepare", "mint-run --prepare", "ballot --plan", "mint-run --land", "ballot --land"], "the stale snapshot is prepared and nothing more: no ballot is planned on it, and one plan lands");
+  assert.equal(ledgerAt(fx), "row 1\na resident's stake\nmint row 2\nballot row 3\n", "the stake stands, and the mint is paid after it, once");
+  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-6").trim().split("\n"),
+    ["seal: re-seal at the crossing", "quests: crossing leaderboard", "ballot: crossing pass (stub-letter)", "mint: crossing pass", "a stake", FERRY_SUBJECT]);
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+test("ferry · POS-1912 STAMP_LINES=store: a record that moves before every plan is planned at most three times more, and the crossing ends as the landing's limit ends it", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, [ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_QUESTS: "quests moved", STUB_SEAL: "resealed",
+    STUB_PREPARE_STAKED: "a resident's stake" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /nothing landed, and the crossing does not verify again \(attempt 3 of 3\); the keep tick pays the mints from the new head/);
+  assert.deepEqual(calls(fx).filter((c) => /^(mint-run|ballot)/.test(c)), Array(4).fill("mint-run --prepare"), "the first plan and three more, and nothing lands");
+  assert.equal(ledgerAt(fx), "row 1\n" + "a resident's stake\n".repeat(4), "only the other writer's lines stand");
+  assert.deepEqual(fx.g("-C", fx.town, "log", "--format=%s", "-2").trim().split("\n"), ["seal: re-seal at the crossing", "quests: crossing leaderboard"],
+    "the quests and the seal still run, as after the landing's limit");
+  assert.equal(status(fx), "");
+  assert.equal(head(fx), originHead(fx));
+});
+
+test("ferry · POS-1912 STAMP_LINES=store: a line the store holds and the town lost stops the crossing at its mint, as before, and is never planned again", { skip: fskip }, () => {
+  const fx = fixture(["row 1"]);
+  const r = run(fx, [ferryScript(fx)], { ...STORE, STUB_APPEND: "mint row 2", STUB_BALLOT: "ballot row 3", STUB_QUESTS: "quests moved", STUB_PREPARE_LOST: "1" });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /the export lost lines the store recorded\. Nothing was written\./);
+  assert.match(r.stderr, /\[ferry\] the crossing stopped \(exit 1\) at stage mint/);
+  assert.doesNotMatch(r.stderr, /verifying again/);
+  assert.deepEqual(calls(fx).filter((c) => /^(mint-run|ballot|quests)/.test(c)), ["mint-run --prepare"], "one plan, and nothing after it");
+  assert.equal(ledgerAt(fx), "row 1\n");
   assert.equal(status(fx), "");
   assert.equal(head(fx), originHead(fx));
 });

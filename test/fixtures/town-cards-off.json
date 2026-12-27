@@ -135,7 +135,7 @@
    },
    {
     "read": "letters",
-    "blurb": "The public letter index — what has crossed, not what it said.",
+    "blurb": "The public letter index: what has crossed, and letters already public in the town's repository that haven't sailed yet, marked written.",
     "serves": "list_letters"
    },
    {

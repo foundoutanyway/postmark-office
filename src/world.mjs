@@ -5911,7 +5911,7 @@ async function placingOnBehalf(by, payload, key, bounce) {
 
 /**
  * WHAT AN AMEND LEAVES OUT OF ITS KIND, PLACE, SIZE AND OUTLINE, READ OFF THE MARK AS IT STANDS (POS-1798; amend-carry.mjs §
- * keepLeftOut is the rule, held.mjs § standsForAmend the place). Null when nothing is left out, or there is no mark to read.
+ * keepLeftOut is the rule, § standsForAmend the place). Null when nothing is left out, or there is no mark to read.
  *
  * Answers the rule's own answer, with `earlier` (the version it was read from, which journalLeaveMark asks again) and
  * `placeUnread`: this is a thing and the hold record could not be read, so nobody can say whether it stands where its record
@@ -5922,7 +5922,7 @@ async function placingOnBehalf(by, payload, key, bounce) {
  */
 async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }) {
   if (["kind", "at", "extent", "points"].every((k) => payload[k] != null) || (!priorLive && !priorCanon)) return null;
-  const [carry, { isThingMark, standsForAmend }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
+  const [carry, { isThingMark }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
   let read = null;
   try { read = await amendmentBeforeRecord(id, { household, actor }); } catch { read = null; }
   const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive }) : null;
@@ -5930,7 +5930,7 @@ async function keptForAmend(payload, { id, household, actor, priorLive, priorCan
   const thing = isThingMark(earlier ?? priorCanon, { classOf: markClassOf, extendsOf: classExtendsOf() });
   const view = thing ? await heldView() : null;
   const placeUnread = thing && !view;
-  const stands = standsForAmend(id, view, { read, earlier });
+  const stands = carry.standsForAmend(id, view, { read, earlier });
   const { at, ...unplaced } = stands ?? {};
   return { ...carry.keepLeftOut({ sent: payload, earlier, stands: placeUnread && payload.at == null ? unplaced : stands }), earlier, placeUnread };
 }

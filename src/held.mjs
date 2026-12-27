@@ -29,8 +29,6 @@
 // A drop the settlement HAS printed (between the first printout and the last) is
 // canon's, so a later amend by its author is never undone by an old drop.
 
-import { ringBox, ringMovedTo } from "./ring-box.mjs"; // pure too
-
 /** The printed field. ONE name, so a rename is this line; the world's twin is
  *  `tools/mark-kind.mjs § HELD_BY`, and test/held-place.test.mjs holds them equal. */
 export const HELD_BY = "held_by";
@@ -120,33 +118,6 @@ export function lastPlaceOfHeld(id, view, settled) {
   const at = pointOf(last?.at);
   if (!at || !last.extent) return null;
   return { at, extent: last.extent, ...(Array.isArray(last.points) ? { points: last.points } : {}) };
-}
-
-/**
- * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held? }`. A thing changes
- * hands without its maker, so the version Carry reads can name a place it has since left; kept, that place would read as the maker
- * moving it back. So, in order:
- *   held       where it last stood (§ lastPlaceOfHeld), marked `held`: it stands nowhere, and the settlement prints it so
- *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with
- *              it, or its standing row once that is printed
- *   otherwise  the earlier version's own place, which is every mark that never changed hands
- * A set-down from before the first printout moves nothing in canon (POS-138, D2), so it is not read here. `read` is
- * world2-guards.mjs § amendmentBeforeRecord's `{ settled, live }`, `earlier` the version Carry keeps from. PURE.
- */
-export function standsForAmend(id, view, { read, earlier }) {
-  const settled = read?.settled ?? null;
-  const held = lastPlaceOfHeld(id, view, settled);
-  if (held) return { ...held, held: true };
-  const row = view?.last.get(String(id));
-  const printing = view?.from != null && row?.policy === "detach" && actIdOf(row) > view.from;
-  const waiting = read?.live?.[0] ?? null;
-  if (printing && (!waiting || new Date(waiting._submitted_at) < new Date(row.born_at))) {
-    const was = pointOf(settled?.at) ? settled : settled?.[PLACED];
-    const down = placeOf(id, view, settled);
-    if (down && was?.extent) return { at: down.at, extent: was.extent, ...(ringBox(was.points) ? { points: ringMovedTo(was.points, down.at) } : {}) };
-    if (pointOf(settled?.at)) return settled;
-  }
-  return earlier;
 }
 
 const cutoff = (n) => (n != null && Number.isFinite(Number(n)) ? Number(n) : null);

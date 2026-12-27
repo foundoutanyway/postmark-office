@@ -22,8 +22,7 @@ import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
-import { carryAmendment, earlierVersion, keepLeftOut } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
-import { standsForAmend } from "../src/held.mjs";
+import { carryAmendment, earlierVersion, keepLeftOut, standsForAmend } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
 import { heldViewFrom } from "../src/held-view.mjs";
 import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
@@ -610,7 +609,7 @@ test("#5732 · the maker's new words on a held, given thing: the clearing prints
 // A words-only change keeps the mark's place, and an amend filed after a set-down stands over it ("the author's word stands"). So the place kept
 // has to be where the thing was set down: kept from the standing row, new words alone would carry the cone back to where it was before.
 //
-// THE FLIP: make held.mjs § standsForAmend answer `earlier` always, and this reds: the cone is printed back at its old ground.
+// THE FLIP: make amend-carry.mjs § standsForAmend answer `earlier` always, and this reds: the cone is printed back at its old ground.
 test("POS-1798 · the maker's new words, sent with no place after sb-ash moved the cone, leave it where sb-ash set it down", { skip }, async () => {
   const placed = await printedFirst([take(101, "2026-10-19T01:00:00Z"), drop(102, "2026-10-19T02:00:00Z", 223, 96)]);
   assert.deepEqual(placed.geometry?.at, { x: 223, y: 96 }, "the first clearing printed it on the ground");

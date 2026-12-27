@@ -30,7 +30,7 @@
 // hand it here, so the store lane and the git lane cannot carry by two different rules.
 
 import { createHash } from "node:crypto";
-import { HELD_BY } from "./held.mjs";
+import { actIdOf, HELD_BY, lastPlaceOfHeld, PLACED, placeOf } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
 import { OWNED_BY } from "./ownership.mjs";
 import { ringBox, ringMovedTo } from "./ring-box.mjs";
@@ -152,9 +152,36 @@ const sameSize = (a, b) => finite(a, "w", "h") && finite(b, "w", "h")
   && Math.abs(Number(a.w) - Number(b.w)) <= SAME_SIZE_M && Math.abs(Number(a.h) - Number(b.h)) <= SAME_SIZE_M;
 
 /**
+ * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held? }`. A thing changes
+ * hands without its maker, so the version Carry reads can name a place it has since left; kept, that place would read as the maker
+ * moving it back. So, in order:
+ *   held       where it last stood (held.mjs § lastPlaceOfHeld), marked `held`: it stands nowhere, and the settlement prints it so
+ *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with
+ *              it, or its standing row once that is printed
+ *   otherwise  the earlier version's own place, which is every mark that never changed hands
+ * A set-down from before the first printout moves nothing in canon (POS-138, D2), so it is not read here. `read` is
+ * world2-guards.mjs § amendmentBeforeRecord's `{ settled, live }`, `earlier` the version Carry keeps from. PURE.
+ */
+export function standsForAmend(id, view, { read, earlier }) {
+  const settled = read?.settled ?? null;
+  const held = lastPlaceOfHeld(id, view, settled);
+  if (held) return { ...held, held: true };
+  const row = view?.last.get(String(id));
+  const printing = view?.from != null && row?.policy === "detach" && actIdOf(row) > view.from;
+  const waiting = read?.live?.[0] ?? null;
+  if (printing && (!waiting || new Date(waiting._submitted_at) < new Date(row.born_at))) {
+    const was = finite(settled?.at, "x", "y") ? settled : settled?.[PLACED];
+    const down = placeOf(id, view, settled);
+    if (down && was?.extent) return { at: down.at, extent: was.extent, ...(ringBox(was.points) ? { points: ringMovedTo(was.points, down.at) } : {}) };
+    if (finite(settled?.at, "x", "y")) return settled;
+  }
+  return earlier;
+}
+
+/**
  * THE KIND, PLACE, SIZE AND OUTLINE AN AMEND LEAVES OUT (POS-1798; Darko 2026-12-23). `sent` is the call as it came,
  * `earlier` the one earlier version (null: only a place is known), and `stands` where the mark stands now
- * (`{ at, extent, points, held }`, held.mjs § standsForAmend). Left out means unsent or null. Answers
+ * (`{ at, extent, points, held }`, § standsForAmend). Left out means unsent or null. Answers
  * `{ fill, kept, moved, movedWords, cleared }`, where `fill` is what the door judges as if it had been sent, or `{ refusal }`:
  *   - a new place with no outline sent moves the outline, its box centre onto the place, as a set-down does (POS-322);
  *   - a new size with no outline sent, on a mark that has one, is refused: the two disagree, and only the maker knows

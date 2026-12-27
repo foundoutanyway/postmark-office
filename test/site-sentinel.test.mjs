@@ -1343,7 +1343,7 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
 //                         keeps the mtime it had in the outbox, so its mtime says when it was written, not when it moved.
 // Real clones, real renames, and the real tick with its state carried through JSON, as the box's state file does.
 
-import { renameSync as _mv, appendFileSync as _af } from "node:fs";
+import { renameSync as _mv, appendFileSync as _af, chmodSync as _ch } from "node:fs";
 
 const _gitIn = (clone, ...args) => _ex("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { encoding: "utf8" }).trim();
 
@@ -1533,6 +1533,72 @@ test("§8 A DELETED FILE WITH NO CROSSING barks one board later than an edit, an
   const c = await cloneBoard(town.clone, JSON.parse(JSON.stringify(gone.nextState)), T0 + 2 * BOARD_MS);
   assert.equal(c.verdict, "DOWN");
   assert.match(c.reason, /at least 20m ago/);
+});
+
+/** The whole CLI over this clone, its state file real: what the board on disk says, what was sent, and how the run ended. */
+async function cloneRun(clone, dir, nowMs) {
+  const sent = [];
+  let threw = null;
+  await run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")], env: {},
+    fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ townTip: _gitIn(clone, "rev-parse", "HEAD") }), nowMs, log: () => {}, errLog: (m) => sent.push(String(m)),
+    readDisk: GREEN_DISK, config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: clone }] },
+  }).catch((e) => { threw = e; });
+  const board = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
+  return { ...board.probes.find((p) => p.key === "town_clone"), notes: board.alerting.notes, said: sent.join("\n"), threw };
+}
+
+for (const shape of SHAPES) {
+  test(`§8 A STATE FILE THAT CANNOT BE WRITTEN never quiets the probe: moved files are DOWN on the first look, on every board, and it says why: ${shape.name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unwritable-"), statePath = join(dir, "state.json");
+    assert.equal((await cloneRun(town.clone, dir, T0 - 2 * BOARD_MS)).threw, null);
+    _ch(statePath, 0o444);
+    try {
+      const quiet = await cloneRun(town.clone, dir, T0 - BOARD_MS);
+      assert.equal(quiet.verdict, "OK", "a clean clone is clean with or without a memory");
+      assert.ok(quiet.notes.some((n) => /cannot remember/.test(n)), "and the board says so before it matters");
+      assert.ok(quiet.threw, "the run still fails, as it did, so the unit shows it");
+      shape.make(town);
+      for (const at of [T0, T0 + BOARD_MS, T0 + 2 * BOARD_MS]) {
+        const b = await cloneRun(town.clone, dir, at);
+        assert.equal(b.verdict, "DOWN", b.reason);
+        assert.match(b.reason, /This watch cannot remember one board to the next \(its state file .*state\.json cannot be written: E[A-Z]+\)/);
+        assert.match(b.reason, /mail crossing/);
+        assert.match(b.said, /DOWN — the office's town clone/, "and the alert goes out before the save fails");
+      }
+    } finally { _ch(statePath, 0o644); }
+  });
+}
+
+for (const [name, spoil] of [["cut short, as a full disk leaves it", ""], ["not a state at all", "null"]]) {
+  test(`§8 A STATE FILE THAT CANNOT BE READ BACK is DOWN on that board, and stays DOWN on the next, which remembers: ${name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unreadable-");
+    town.move();
+    _wf(join(dir, "state.json"), spoil);
+    const first = await cloneRun(town.clone, dir, T0);
+    assert.equal(first.verdict, "DOWN", first.reason);
+    assert.match(first.reason, /cannot remember one board to the next \(its state file .* could not be read back/);
+    const second = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "never OK in between: the first board left the time it saw them");
+    assert.match(second.reason, /at least 10m ago/);
+    assert.doesNotMatch(second.reason, /cannot remember/);
+    town.stage();
+    town.commit();
+    assert.equal((await cloneRun(town.clone, dir, T0 + 2 * BOARD_MS)).verdict, "OK");
+  });
+}
+
+test("§8 A FIRST BOARD EVER has no memory either: moved files are DOWN, and a clean clone is OK", async () => {
+  const town = mailTown(), dir = tempDir("sentinel-first-");
+  assert.equal((await cloneRun(town.clone, dir, T0)).verdict, "OK");
+  town.move();
+  const fresh = await cloneRun(town.clone, tempDir("sentinel-first-"), T0);
+  assert.equal(fresh.verdict, "DOWN");
+  assert.match(fresh.reason, /there is no state file at/);
+  // CONTROL: the same moved letters, with a memory that works, are the crossing's few seconds
+  const kept = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+  assert.equal(kept.verdict, "OK", kept.reason);
+  assert.ok(!kept.notes.some((n) => /cannot remember/.test(n)));
 });
 
 test("§8 the box's own cadence is longer than the grace, so a clone still dirty on the next board always barks", () => {

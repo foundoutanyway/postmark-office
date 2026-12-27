@@ -175,11 +175,16 @@ const waiting = (id, said, kind = "thing") => owner(async (c) => {
   await c.query("DELETE FROM claims WHERE slug = $1 AND status = 'draft'", [id]);
   await file(c, id, said, "pending", { by: "ash", kind, date: d.date, _act_id: act.id });
 });
-/** The maker's private draft, as the pen files one: no act; written again, the row keeps the moment it was first written (world2-claims.mjs). */
+/**
+ * The maker's private draft, as the pen leaves one written again: no act, and the row keeps the moment it was first written
+ * (world2-claims.mjs), which here is the day before anything else in the history. Its `date` is when it was last written. In front of a
+ * change already waiting it is always the newer row: putting that one forward took any older draft with it.
+ */
 const draft = (id, said) => owner(async (c) => {
   const data = { by: "ash", kind: "thing", date: declaration(id, said).date };
   const { rowCount } = await c.query("UPDATE claims SET body = $2, geometry = $3, bbox = $4::box, data = $5 WHERE slug = $1 AND status = 'draft'", [id, said.body, geometry(id, said), box(said.at, said.extent), JSON.stringify(data)]);
   if (!rowCount) await file(c, id, said, "draft", data);
+  await c.query("UPDATE claims SET submitted_at = now() - interval '1 day' WHERE slug = $1 AND status = 'draft' AND NOT EXISTS (SELECT 1 FROM claims w WHERE w.slug = $1 AND w.status = 'pending')", [id]);
 });
 const geometry = (id, { at, extent, points }) => JSON.stringify({ slug: id, at, extent, ...(points ? { points } : {}) });
 const file = (c, id, said, status, data) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, submitted_at, body, geometry, bbox, stake, data, slug, supersedes)
@@ -224,19 +229,20 @@ test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place
   const names = new Set(HISTORIES.map(nameOf));
   assert.equal(names.size, HISTORIES.length, "no history twice");
   for (const a of HANDS) for (const b of HANDS) assert.ok([...names].some((n) => n.startsWith(a) && n.includes("→") && n.replace(/, settled/g, "").endsWith(`→ ${b}`)), `${a} → ${b} is walked`);
-  // three rounds, a settlement after the first two; a history settled at its end takes the second, so its new words come straight after one
+  // three rounds, a settlement after the first two. A history settled at its end takes the second and says its new words straight after it,
+  // before anybody's hands move again: whatever was remembered from before that settlement is still remembered then.
   const rounds = [[], [], []];
   for (const t of things) t.h.forEach(({ settled }, j) => rounds[!t.h.at(-1).settled ? (settled ? 0 : 2) : j === 0 && t.h.length === 2 && settled ? 0 : 1].push([t, j]));
+  const said = new Map();
   for (const [n, round] of rounds.entries()) {
     round.sort((a, b) => a[1] - b[1]);
     for (const [t, j] of round) await act(t, j);
     if (n < 2) await settle();
-  }
-  const said = new Map();
-  for (const t of things.filter((x) => x.arm === "new words")) {
-    const out = await leave({ slug: t.slug, amend: true, body: `new words ${t.i}` });
-    assert.equal(out.amended, true, `${nameOf(t.h)}: ${JSON.stringify(out).slice(0, 300)}`);
-    said.set(t.i, out);
+    if (n > 0) for (const t of things.filter((x) => x.arm === "new words" && (x.h.at(-1)?.settled === true) === (n === 1))) {
+      const out = await leave({ slug: t.slug, amend: true, body: `new words ${t.i}` });
+      assert.equal(out.amended, true, `${nameOf(t.h)}: ${JSON.stringify(out).slice(0, 300)}`);
+      said.set(t.i, out);
+    }
   }
   await settle();
 

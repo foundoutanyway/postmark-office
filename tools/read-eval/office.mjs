@@ -20,7 +20,8 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // The round's World is this tree's pinned clone, older than the World the office's
@@ -38,6 +39,20 @@ const g = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "u
 // tree's. Everything the office runs (the stand-in, the hydration, the keys'
 // import, the server) is loaded from the served checkout.
 const from = (office, rel) => import(pathToFileURL(join(office, rel)).href);
+
+/**
+ * The World a round reads: the tree's clone at its pin, with only the settlement
+ * tags its pin holds. A pool tree's clone gathers newer tags from the lanes that
+ * use it, and the office reads the newest one, whose tools the pin's aren't.
+ */
+export function worldAtPin(source) {
+  const dir = join(mkdtempSync(join(tmpdir(), "read-eval-world-")), "world-clone");
+  execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", "--no-tags", source, dir], { stdio: "ignore" });
+  g(dir, "checkout", "-q", "-B", "main", g(source, "rev-parse", "HEAD"));
+  const tags = g(source, "for-each-ref", "--merged", "HEAD", "--format=create %(refname) %(objectname)", "refs/tags");
+  if (tags) execFileSync("git", ["-C", dir, "update-ref", "--stdin"], { input: `${tags}\n` });
+  return dir;
+}
 
 // THE READ SHAPE PROD SERVES (POS-790): the box sets WORLD_READ_SHAPE=v2 and
 // HOUSEHOLD_READ_SHAPE=v2 and leaves the town's unset (deploy/DEPLOY.md § the
@@ -69,7 +84,7 @@ const envOf = (file) => Object.fromEntries(readFileSync(file, "utf8").trim().spl
 export async function prepareRound({ handle, dir, seed = null, office = OFFICE, ingest = false, log = () => {} }) {
   const { localDevTarget, withTownPins } = await from(office, "test/helpers/dev-target.mjs");
   // the sources are this tree's clones, whichever office is served (run.mjs § officeAt)
-  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: join(OFFICE, "world-clone"), log });
+  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: worldAtPin(join(OFFICE, "world-clone")), log });
   try {
     // the world graph snapshot, written the way the box's hydration writes it
     const rows = join(dev.dir, "world-rows.json");

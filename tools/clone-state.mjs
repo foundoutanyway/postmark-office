@@ -163,7 +163,7 @@ function firstLine(e) {
  * written: "changed 11h25m ago", 2026-11-30, on a healthy crossing. A caller
  * that remembers from one read to the next passes `movedSince`, the moment it
  * first saw moved or deleted files (null: this is the first time), and that is
- * their age. `moved_since` comes back for it to keep, absent or null once there are none.
+ * their age. It passes only a time `believedSince` accepts. `moved_since` comes back for it to keep, absent or null once there are none.
  * A caller with no memory (the roll-call) passes nothing and is judged as before.
  */
 export function judgeDirt(state, { nowMs, graceMs = DIRTY_GRACE_MS, movedSince } = {}) {
@@ -189,6 +189,12 @@ export function judgeDirt(state, { nowMs, graceMs = DIRTY_GRACE_MS, movedSince }
     moved_since: seenMoved,
   };
 }
+
+/**
+ * A remembered time, believed only when it can be one: a number from 1970 to now. A clock that stepped back, or a damaged
+ * state file, leaves one that cannot; it counts as never seen (null), since a time still to come would hold the grace open until then.
+ */
+export const believedSince = (at, nowMs) => (Number.isFinite(at) && at >= 0 && at <= nowMs ? at : null);
 
 /** A path whose mtime cannot say when it changed: deleted (there is none), or renamed and staged with nothing edited since. */
 const isMove = (d) => !Number.isFinite(d.mtime_ms) || d.xy === "R ";

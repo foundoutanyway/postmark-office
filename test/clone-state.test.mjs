@@ -151,7 +151,9 @@ test("a STAGED change and a deleted tracked file are dirt too — the deletion's
   const deleted = readCloneState(c2, { remoteTip: "x" });
   const first = sentinelOn(deleted);
   assert.equal(first.verdict, "OK", first.reason);
-  assert.equal(sentinelOn(deleted, first.seen, NOW + DIRTY_GRACE_MS - 1000).verdict, "OK", "inside the grace");
+  const inside = sentinelOn(deleted, first.seen, NOW + DIRTY_GRACE_MS - 1000);
+  assert.equal(inside.verdict, "OK", "inside the grace");
+  assert.match(inside.reason, /first seen 4m ago/);
   const s = sentinelOn(deleted, first.seen, NOW + DIRTY_GRACE_MS);
   assert.equal(s.verdict, "DOWN");
   assert.match(s.reason, /at least 5m ago/);
@@ -215,7 +217,8 @@ test("moved files are never called clean when the town's tip cannot be read, and
   rmSync(join(clone, ".gitignore"));
   const first = sentinelOn(readCloneState(clone));
   assert.equal(first.verdict, "UNKNOWN");
-  assert.doesNotMatch(first.reason, /is clean/);
+  assert.match(first.reason, /is not clean \(1 tracked file moved or deleted, first seen on this board/);
+  assert.doesNotMatch(first.reason, /mid-write|under 5m old|write in flight/);
   assert.equal(sentinelOn(readCloneState(clone), first.seen, NOW + 10 * MINUTE).verdict, "DOWN");
   // and a board that finds the clone clean ends it, tip or no tip: the next moved file starts a clock of its own
   git(clone, "checkout", "-q", "--", ".gitignore");

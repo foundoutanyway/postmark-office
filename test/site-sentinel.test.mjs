@@ -1402,8 +1402,9 @@ for (const shape of SHAPES) {
     const during = await cloneBoard(town.clone, before.state, T0);
     assert.equal(during.verdict, "OK", during.reason);
     assert.deepEqual(during.alerts, []);
-    assert.match(during.reason, /12 tracked changes/);
+    assert.match(during.reason, /12 tracked files moved or deleted, first seen on this board, so how long ago is not known/);
     assert.match(during.reason, /mail crossing/, "the board says what this looks like");
+    assert.doesNotMatch(during.reason, /under 5m old|write in flight/, "and claims no age it cannot read");
     assert.doesNotMatch(during.reason, /is clean/, "and never calls a clone with moved letters clean");
     town.stage();
     town.commit();
@@ -1457,6 +1458,63 @@ test("§8 AN EDIT LEFT IN THE CLONE barks on the first board that sees it, as be
   const b = await cloneBoard(beside.clone, {}, T0);
   assert.equal(b.verdict, "DOWN", "moved letters never excuse an edit older than the grace");
   assert.match(b.reason, /13m ago/);
+
+  // a letter renamed, staged, then edited (RM): the edit's own mtime is the clock again
+  const after = mailTown();
+  after.move();
+  after.stage();
+  const letter = join(after.clone, "WHITE_PAGES", "bo", "inbox", "ada-letter-3.md");
+  _af(letter, "one more line\n");
+  _ut(letter, new Date(T0 - 13 * MINUTE), new Date(T0 - 13 * MINUTE));
+  assert.deepEqual(after.codes(), ["R", "RM"]);
+  const c = await cloneBoard(after.clone, {}, T0);
+  assert.equal(c.verdict, "DOWN", c.reason);
+  assert.match(c.reason, /the oldest changed 13m ago/);
+});
+
+test("§8 A FRESH EDIT BESIDE MOVED LETTERS: each is said in its own words, and only the edit is given an age", async () => {
+  const town = mailTown();
+  town.move();
+  town.editLedger(T0, 20 * 1000);
+  const { verdict, reason } = await cloneBoard(town.clone, {}, T0);
+  assert.equal(verdict, "OK");
+  assert.match(reason, /\(1 tracked change under 5m old — a write in flight; 12 tracked files moved or deleted, first seen on this board/);
+});
+
+for (const [name, bad] of [["an hour ahead", T0 + HOUR], ["thirty days ahead", T0 + 720 * HOUR], ["a word", "abc"], ["an object", {}], ["a number no date can hold", -1e300]]) {
+  test(`§8 A REMEMBERED TIME THAT CANNOT BE TRUE counts as never seen: ${name}`, async () => {
+    const town = mailTown();
+    town.move();
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const first = await cloneBoard(town.clone, state, T0);
+    assert.equal(first.verdict, "OK");
+    assert.match(first.reason, /first seen on this board/);
+    assert.equal(first.state.stamps.town_clone.moved_since, T0, "the bad value is replaced in the state file");
+    const second = await cloneBoard(town.clone, first.state, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "one fresh grace, never silence until the remembered time comes");
+    assert.match(second.reason, /at least 10m ago/);
+  });
+
+  test(`§8 and it does not outlive a board that cannot read the clone, or one that finds it clean: ${name}`, async () => {
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const at = (path) => tick({
+      token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state, nowMs: T0,
+      config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path }] }, readDisk: GREEN_DISK,
+    });
+    for (const path of [join(tempDir("sentinel-no-clone-"), "gone"), mailTown().clone]) {
+      const { stamps } = (await at(path)).nextState;
+      assert.equal("moved_since" in stamps.town_clone, false);
+    }
+  });
+}
+
+test("§8 A CLOCK THAT STEPS BACK between boards costs one fresh grace, not an hour's silence", async () => {
+  const town = mailTown();
+  town.move();
+  const ahead = await cloneBoard(town.clone, {}, T0 + HOUR);
+  const back = await cloneBoard(town.clone, ahead.state, T0);
+  const next = await cloneBoard(town.clone, back.state, T0 + BOARD_MS);
+  assert.deepEqual([ahead.verdict, back.verdict, next.verdict], ["OK", "OK", "DOWN"]);
 });
 
 test("§8 A DELETED FILE WITH NO CROSSING barks one board later than an edit, and a board that could not read the clone does not reset it", async () => {

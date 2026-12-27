@@ -241,7 +241,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // this?" gets the arithmetic without a second copy of it, and there stays
 // exactly one place the ruling lives.
 import { CROSSING_EPOCH_UTC, CROSSING_MS } from "../src/crossings.mjs";
-import { DIRTY_GRACE_MS, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
+import { DIRTY_GRACE_MS, believedSince, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
 import { readSlot, SLOT_DIR as SHADOW_SLOT_DIR } from "../src/settlement-shadow/verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1062,6 +1062,11 @@ export function classifySiteRefresh({
 // whoever left it. It reads no lock and no crossing's marker, on purpose: a stale
 // one can hide nothing, and crossing-snapshot/commit is cut only after that commit.
 export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_GRACE_MS, behindAfterMs, label = "the clone" }) {
+  // a remembered time that cannot be true is dropped here, so no return below, the unread clone's included, hands it back to be kept
+  if (seen?.moved_since != null && believedSince(seen.moved_since, nowMs) == null) {
+    const { moved_since: _untrue, ...rest } = seen;
+    seen = rest;
+  }
   if (!state || state.exists === false) {
     return { verdict: "UNKNOWN", reason: `there is no clone at ${state?.path ?? "the configured path"} — this probe reads the office box's own clone (TOWN_CLONE in the sentinel's unit)`, seen };
   }
@@ -1090,9 +1095,14 @@ export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_
     };
   }
 
-  const inFlight = !dirt.dirty ? "" : ` (${dirt.files.length} tracked change${dirt.files.length > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight${dirt.moved ? `; ${dirt.moved} of them moved or deleted, which is how a mail crossing looks before it commits its letters, and DOWN if the next ten-minute board still sees it` : ""})`;
+  // an edit's age is read off its mtime; moved and deleted files have none, so they are said as what was seen, and when
+  const edits = dirt.dirty ? dirt.files.length - dirt.moved : 0;
+  const said = [];
+  if (edits) said.push(`${edits} tracked change${edits > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight`);
+  if (dirt.moved) said.push(`${dirt.moved} tracked file${dirt.moved > 1 ? "s" : ""} moved or deleted, first seen ${dirt.moved_since === nowMs ? "on this board" : `${humanDuration(nowMs - dirt.moved_since)} ago`}, so how long ago is not known: a mail crossing looks like this before it commits its letters, and it is DOWN if the next ten-minute board still sees it`);
+  const inFlight = said.length ? ` (${said.join("; ")})` : "";
   if (!state.remote_tip) {
-    return { verdict: "UNKNOWN", reason: `${state.path} is ${dirt.dirty ? `mid-write${inFlight}` : "clean"}, but the town's main tip could not be read to say whether it is current`, seen: clock.seen };
+    return { verdict: "UNKNOWN", reason: `${state.path} is ${dirt.dirty ? `not clean${inFlight}` : "clean"}, but the town's main tip could not be read to say whether it is current`, seen: clock.seen };
   }
   const side = state.against_remote;
   const at = String(state.head).slice(0, 10);

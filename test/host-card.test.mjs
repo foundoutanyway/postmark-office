@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { EVENT_STAKE } from "../src/event-sparks.mjs";
+import { EVENT_STAKE, EVENT_SPARKS_MAX } from "../src/event-sparks.mjs";
+import { HOSTING_CARD } from "../src/events.mjs";
 import { householdApex, capabilityIndex } from "../src/household-apex.mjs";
 import { townApex, TOWN_TOOL } from "../src/town-apex.mjs";
 import { TOOLS } from "../src/mcp.mjs";
@@ -15,13 +16,25 @@ test("the household host card discloses the creation stake before any write (#56
   rmdirSync(dir);
   const index = capabilityIndex().find(({ act }) => act === "host");
   assert.equal(card.blurb, card.teaches);
-  assert.equal(index.teaches, card.teaches);
-  assert.ok(card.blurb.startsWith("Hosting a new event automatically stakes " + EVENT_STAKE +
-    " of your own stamps until the event ends or is cancelled."));
-  assert.match(card.teaches, /Cancellation returns all 20/);
-  assert.match(card.teaches, /one stamp per spark.*rest comes back/);
+  // POS-1808/keep-the-limit-shorter-line (Darko): the slim bare index carries his exact host line; the whole card stays at read: "host"
+  assert.equal(index.teaches, `Put an event on the calendar: a title, a place (a standing mark, or a point), a start and an end. ${EVENT_STAKE} of your own stamps are held until it ends, then all come home. You choose which sparks to keep, one stamp lent behind each, or switch on keep_all_sparks. With event: "<id>" it amends one you host. The whole card: read: "host".`);
+  assert.ok(card.teaches.includes(HOSTING_CARD), "the whole card, not the index line");
+  // POS-1808 (Wright's addition 4): the card, in his order — what is held and that all of it comes home; at the end the host
+  // chooses; each kept spark has one stamp LENT behind it, home if it is taken back; or keep_all_sparks does it for them
+  assert.ok(card.blurb.startsWith(`Hosting a new event: ${EVENT_STAKE} of your own stamps are held while the event runs, and all ${EVENT_STAKE} come home when it ends (or if it is cancelled).`));
+  assert.equal(HOSTING_CARD.match(/\d+/g).filter((n) => n === String(EVENT_STAKE)).length, 3, "the card's 20s are EVENT_STAKE's (held, home) and EVENT_SPARKS_MAX's");
+  assert.equal(EVENT_SPARKS_MAX, EVENT_STAKE, "the card's one 'up to 20' is the spark cap");
+  const order = ["are held while the event runs", "you choose which to keep", "one of your stamps lent behind it", "comes home if you take the spark back", "keep_all_sparks"]
+    .map((words) => card.teaches.indexOf(words));
+  assert.ok(order.every((at) => at >= 0), `every part of the card is there: ${order}`);
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "in Wright's order");
+  assert.doesNotMatch(card.teaches, /\bspent\b|\bspend\b/, "a kept spark's stamp is lent, never spent");
+  assert.match(card.teaches, /one of your stamps lent behind it, wherever it stands/, "Wright's fitted clause (POS-1808 FIX 2), in his final words");
+  // Wright's final words, made true of the build: one spark per conversation, and one at the event's place when nobody spoke
+  assert.match(card.teaches, /one for each conversation it held \(or one, if nobody spoke\), up to 20, and you choose which to keep/);
+  assert.doesNotMatch(card.teaches, /private/i, "a draft is not called private (POS-752)");
   assert.match(card.teaches, /event: "<id>".*without a new stake/);
-  assert.deepEqual(Object.keys(card.fields).sort(), ["doors_open", "ends", "event", "handle", "invitation", "place", "starts", "title"]);
+  assert.deepEqual(Object.keys(card.fields).sort(), ["doors_open", "ends", "event", "handle", "invitation", "keep_all_sparks", "place", "starts", "title"]);
 });
 
 test("the town door's card for the same act discloses the same stake: post, class \"event\"", async () => {

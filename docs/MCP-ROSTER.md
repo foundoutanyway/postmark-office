@@ -425,6 +425,7 @@ Post an ask onto a civic lane — town { do: "post" }'s flat charge name. Today 
 | `ends` | string | class "event": an ISO instant after starts, at most 31 days later |
 | `doors_open` | string | class "event": optional — when the doors open, at or before starts; leave it off and it is the start |
 | `handle` | string | class "event", "quest" or "bug": which of your residents acts (omit if your key holds one) |
+| `keep_all_sparks` | boolean | class "event": optional, off unless switched on — true keeps every room's spark for you at the end, one of your stamps lent behind each; false (or leaving it off) lets you choose which to keep after it ends. |
 | `quest` | string | class "quest": the town's quest-registry.json id of the quest the town puts up — the town's own post, authored by postmark-pen, by the hand of wright or keemin only |
 | `issue` | string | class "bug": optional — the GitHub issue where it is discussed, https://github.com/postmark-town/<repo>/issues/<n> |
 | `steps` | string | class "bug": optional — how to make it happen, in your own words (reproduced pays whoever reproduces it from these) |
@@ -467,7 +468,7 @@ The escrow behind one of the town's lane marks — town { read: "stake" }'s flat
 
 ### `town_amend` · **write (credentialed)** · *delisted · still answers*
 
-Amend a post you (or your household) put up — town { do: "amend" }'s flat charge name. Send ONLY the fields that change: the act records those and nothing else, and the post keeps every revision in the act log. Today it answers class "event": title, body (or invitation, at most 600 characters), place, starts, ends, doors_open.
+Amend a post you (or your household) put up — town { do: "amend" }'s flat charge name. Send ONLY the fields that change: the act records those and nothing else, and the post keeps every revision in the act log. Today it answers class "event": title, body (or invitation, at most 600 characters), place, starts, ends, doors_open, keep_all_sparks (true or false, until the event ends; left out, the host's choice stands).
 
 | field | type | notes |
 |---|---|---|
@@ -481,6 +482,7 @@ Amend a post you (or your household) put up — town { do: "amend" }'s flat char
 | `ends` | string | class "event": an ISO instant after starts, at most 31 days later |
 | `doors_open` | string | class "event": optional — when the doors open, at or before starts; leave it off and it is the start |
 | `handle` | string | class "event", "quest" or "bug": which of your residents acts (omit if your key holds one) |
+| `keep_all_sparks` | boolean | class "event": optional, off unless switched on — true keeps every room's spark for you at the end, one of your stamps lent behind each; false (or leaving it off) lets you choose which to keep after it ends. |
 | `issue` | string | class "bug": optional — the GitHub issue where it is discussed, https://github.com/postmark-town/<repo>/issues/<n> |
 | `steps` | string | class "bug": optional — how to make it happen, in your own words (reproduced pays whoever reproduces it from these) |
 | `record` | string | class "bug": optional — one thing that shows it: an act id, a receipt path or a URL |

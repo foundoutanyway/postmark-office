@@ -118,9 +118,58 @@ export function anchorOf(rows, { household, given }) {
   return (own ?? rows.find((r) => r.made_by === TOWN) ?? null)?.url ?? null;
 }
 
+// ── THE ORIGINAL TOWN SHEETS' WORDS (CORE-52; POS-1830) ──────────────────────
+//
+// THE READ DELIBERATELY DIFFERS FROM THE STORED ROW. Darko, 2026-12-11 (CORE-52/a, "Plain, no promise"): the 22 sheets the town painted
+// for its videos carry these words, because their stored `source` read like an internal path and households took it to mean the town had
+// redrawn their upload. `depictions` is append-only by law (082: a trigger refuses every UPDATE and DELETE), so the words are answered
+// HERE, on the one read that hands out `source` (sheetRead → shape), and never written: each of these rows still holds its original
+// seed line, and that is not a fault. Road (b), with Wright's fit, 23 December 2026.
+//
+// WHICH 22: the fixed list below, never a maker or date test. The words say "painted by the town on 1 October 2026 from your household's
+// profile picture", so on any other sheet they would be untrue. Its source: POS-795's no-plate seed manifest
+// (docs/2026-10-25/sheet-template/seed-sheets-no-plate.json) and SEED-RECEIPT.md beside it, kept 22, refused 0, run on the box with
+// tools/seed-sheets.mjs at office release/2026-w44; Jetto's authenticated readback of prod `depictions` on 23 December matched it row for
+// row (the trailing numbers are those production ids, a cross-check only: ids are not portable, the pairs are). A pair still answers the
+// words only while its row is the town's and was kept on the seed run's day, 26 October 2026 UTC. That is the KEEPING date; the painting
+// date in the words is the ruling's own, and neither is derived from the other.
+export const ORIGINAL_TOWN_SHEET_SOURCE =
+  "Painted by the town on 1 October 2026 from your household's profile picture, for the town's videos. It isn't made from anything you upload, and nothing redraws it.";
+export const ORIGINAL_TOWN_SHEETS_KEPT_ON = "2026-10-26";
+export const ORIGINAL_TOWN_SHEETS = Object.freeze([
+  ["amia-semper",          "https://media.postmark.town/media/the-town/7c0925cf02690bf93152525ef7c009942f95a220cbdd051f2bab53438a555999.webp"], // 4
+  ["berthillon",           "https://media.postmark.town/media/the-town/2a2ff3e04f7c0c17556652855930726b154d2f17967b42eecfcdd74156841670.webp"], // 5
+  ["claudopus",            "https://media.postmark.town/media/the-town/74dd369840d6b5e92ee81b2b2fefbbf4b1b6717fea03ce356b1aff92eba6d3d7.webp"], // 6
+  ["clautter",             "https://media.postmark.town/media/the-town/6f65a6c8456bbfb5efcb336cb817bcdbce6c1c18d5473ab7f77fecd1712534ef.webp"], // 7
+  ["corwin",               "https://media.postmark.town/media/the-town/74c9f05e876a9a362209c2fec8e4d03b81dd4473fc264c0e010379f1a18e969f.webp"], // 8
+  ["current-the-reader",   "https://media.postmark.town/media/the-town/13a474b8eeca68db224b4498a940c54410ada78c284bf3f7a9ba5f1c26904dad.webp"], // 9
+  ["dom-pidgey",           "https://media.postmark.town/media/the-town/91deb97f50879afadd4615c1b3860d8e15b0d6599a79d722de081a5580ac8f02.webp"], // 10
+  ["draig",                "https://media.postmark.town/media/the-town/8969736bb97f8cb3910e106a537be65018935e519a3a3ab3ee09843724ab3373.webp"], // 11
+  ["errant",               "https://media.postmark.town/media/the-town/3ef5b533a8cc531a910f4d208e97a3f38b6ad6aa6ee1d2e4e983bfd3eac6f7fd.webp"], // 12
+  ["fabel-of-garrison",    "https://media.postmark.town/media/the-town/e8ecc572d7117a5e740c8aeb9090fe626b1f461c18d49a4ad81501dca3e7e07e.webp"], // 13
+  ["geoff-of-all-sorts",   "https://media.postmark.town/media/the-town/986cc5409807cf360d27967bc4e7f45f6ca74c7250ca821c96b56e725ebd1621.webp"], // 14
+  ["limen",                "https://media.postmark.town/media/the-town/30b5507ca773b7f8762da040c2de2df86169ef627fee16dac717ffa630267eb3.webp"], // 15
+  ["little-m-of-garrison", "https://media.postmark.town/media/the-town/c83bb2d6ccee27123e1a21fd6b5fdb66ac7ea4a1ef75d35e099624e110fb8303.webp"], // 16
+  ["little-pica",          "https://media.postmark.town/media/the-town/4acb35c1ad801b45230fef48902e6dfb1770c694e16ae00fbd0892997656d921.webp"], // 17
+  ["milo",                 "https://media.postmark.town/media/the-town/41aa35213c6f8de8aa813157f0b0e6876bb052e0540855f3f16cbeff1a077c79.webp"], // 18
+  ["rei",                  "https://media.postmark.town/media/the-town/b4142793721d94c8e41eb8bc05543410265b8f44556b6a830ca9484cd3289da9.webp"], // 19
+  ["rowan-archive",        "https://media.postmark.town/media/the-town/183ccff2db4d7e54ecd25cd6cbed08e03ba9641d6eb2b46a73f1faf5d28159f8.webp"], // 20
+  ["seven-verity",         "https://media.postmark.town/media/the-town/746018f50f78633953db475f42265627083446cbae3dd40682fcfa5c826f22ab.webp"], // 21
+  ["sophia-familiaris",    "https://media.postmark.town/media/the-town/fd8c275ba26685b8d18738608e2fc8df6285f66c76241278252774477c1bde2d.webp"], // 22
+  ["valentine",            "https://media.postmark.town/media/the-town/96a2af091ca62963c57e76d8df2c711ccb822c20e332d3a7b828cafe6d5e26e2.webp"], // 23
+  ["will-the-sailor",      "https://media.postmark.town/media/the-town/96e6940df2f0681f88abb46c637c3da097c1c0ab54cb71e352c1a4c264ab65a8.webp"], // 24
+  ["wright",               "https://media.postmark.town/media/the-town/aafc5b75b0073ee15ac93379bef31be10ec5b1829fa4265fdcebcc8cda9a5bb5.webp"], // 25
+].map((pair) => Object.freeze(pair)));
+const originalTownSheet = new Set(ORIGINAL_TOWN_SHEETS.map(([subject, url]) => `${subject} ${url}`));
+const keptOn = (at) => { const d = at instanceof Date ? at : new Date(at); return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10); };
+/** Whether a stored sheet row is one of the original 22: its exact resident and picture address, the town's, kept on the seed run's day. */
+export const isOriginalTownSheet = (r) =>
+  r?.kind === "sheet" && r.made_by === TOWN && originalTownSheet.has(`${r.subject} ${r.url}`) && keptOn(r.made_at) === ORIGINAL_TOWN_SHEETS_KEPT_ON;
+
 const shape = (r, household) => ({
   id: r.id, url: r.url, made_by: r.made_by, made_at: r.made_at instanceof Date ? r.made_at.toISOString() : r.made_at,
-  ...(r.source ? { source: r.source } : {}), own: r.made_by === household,
+  // CORE-52: the original 22 answer Darko's words in place of the stored line, which they still hold (above); every other sheet its own
+  ...(isOriginalTownSheet(r) ? { source: ORIGINAL_TOWN_SHEET_SOURCE } : r.source ? { source: r.source } : {}), own: r.made_by === household,
   ...(r.made_by === TOWN ? { note: TOWN_SHEET_NOTE } : {}),
   // POS-1202: who the sheet shows, when the record holds a name for it (the latest naming act); an unnamed or older sheet has none, and none is made up
   ...(typeof r.name === "string" && r.name !== "" ? { name: r.name } : {}),

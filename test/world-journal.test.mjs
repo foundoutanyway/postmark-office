@@ -188,6 +188,13 @@ put("WORLD/marks/let-there-be-light/the-neighbour-parcel/mark.md", ["---", "kind
 put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }));
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: PUBLISHED, parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }, { id: "neighbour/the-neighbour-parcel", household: "neighbour", at: { x: -300, y: 300 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 
+// THE GROUND THE LEAVE DOOR'S WALK READS (POS-625): the door's minimum stake is the settlement's standing walk over the store, so the
+// canon above stands in a real store of its own for it, the roll holding alpha's house as the guard store below does (alpha and
+// alphamate one house, POS-545). The guard store stays this suite's record; nothing stubs the walk (test/helpers/walk-store.mjs).
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "world_journal_walk",
+  houses: { "alpha-house": ["alpha", "alphamate"], "beta-house": ["beta"] }, marks: PUBLISHED });
+after(() => walk.stop());
+
 // THE FROZEN FILING MANIFEST (the freeze, 2026-08-25) — seeded on MAIN, before
 // any sketchbook branch exists, because that is where the real one lives and
 // every draft branch has to inherit it. It names the two pre-freeze filings this

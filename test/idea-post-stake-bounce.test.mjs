@@ -208,11 +208,31 @@ test("B · the same commons idea when the stake lands → both receipt fields de
 
 test("C · an idea on the poster's own parcel whose stake bounces → still the promise: nothing needs buying there, so it publishes free", { skip }, async () => {
   await seedWindow();
-  const r = await post("an-idea-at-home", YARD, lockBusy);
-  assert.equal(r.put_forward, true);
-  assert.ok(r.stake_bounce, "control: the stake bounced here too");
-  assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
-  assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  // POS-625: the door's ground is the settlement's standing walk over the store, so the poster's house and parcel stand THERE, as the
+  // settlement holds them (the roll names mari's house; the yard is a standing parcel of it), for this case only
+  const yardId = "c0000000-0000-4000-8000-0000000000c1", geometry = JSON.stringify({ slug: `${WHO}/yard`, at: YARD, extent: { w: 25, h: 25 } });
+  const bbox = `((${YARD.x - 12.5},${YARD.y - 12.5}),(${YARD.x + 12.5},${YARD.y + 12.5}))`;
+  await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, 0, 'Mari', ARRAY[$1], '2026-08-01', $1)`, [WHO]);
+    await c.query(`INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, 601, '2026-08-01')`, [WHO]);
+    await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'locked', now(), 'A synthetic parcel.', $5, $6::box, 0, '{}', $7)`, [yardId, WINDOW, WHO, `hh:${WHO}`, geometry, bbox, `${WHO}/yard`]);
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'A synthetic parcel.', $5, $6::box, 'standing', $7, '{"tier":"home"}')`, [yardId, `${WHO}/yard`, WHO, `hh:${WHO}`, geometry, bbox, WINDOW]);
+  });
+  try {
+    const r = await post("an-idea-at-home", YARD, lockBusy);
+    assert.equal(r.put_forward, true);
+    assert.ok(r.stake_bounce, "control: the stake bounced here too");
+    assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
+    assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  } finally {
+    await owner(async (c) => {
+      await c.query("DELETE FROM marks WHERE id = $1", [yardId]);
+      await c.query("DELETE FROM household_pins WHERE handle = $1", [WHO]);
+      await c.query("DELETE FROM households WHERE slug = $1", [WHO]);
+    });
+  }
 });
 
 // The line's second road, driven: once the candle has refused the unbacked claim (written as the clearing writes it, by its

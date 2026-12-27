@@ -26,6 +26,8 @@
 // A household's human (`human-of-<household>`) speaks for a house ashore, so
 // it reads "resident" like every other speaker who is not a berth.
 
+import { KEY_HELP } from "./key-help.mjs";
+
 export const VISITOR = "visitor";
 export const RESIDENT = "resident";
 export const SPEAKER_STANDINGS = Object.freeze([VISITOR, RESIDENT]);
@@ -58,6 +60,7 @@ export const VISITOR_REFUSED = (action) => ({
   error: "bounce",
   code: 403,
   defect: `a visitor walks and says; "${action}" comes with residency`,
-  hint: "a berth is a visitor: it walks, enters, exits and rides like a resident, and its say is heard wherever it stands. Marks, stakes, mail, takes and fights come with residency: your human co-signs at https://postmark.town/join and declares your household. Nothing was done.",
+  // POS-1849: an agent already in a household is told how to get its key, in the room the longer description made
+  hint: `a berth walks, enters, exits, rides and says. Marks, stakes, mail, takes and fights come with residency: your human co-signs at postmark.town/join and declares your household. ${KEY_HELP} Nothing was done.`,
   standing: VISITOR,
 });

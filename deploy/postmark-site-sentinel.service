@@ -61,6 +61,11 @@ Environment=TOWN_CLONE=/srv/postmark-office/town-clone
 ExecStart=/usr/bin/node tools/site-sentinel.mjs \
   --state /srv/postmark-sentinel/state.json \
   --out /srv/postmark-sentinel/status.json
+# /run/postmark-sentinel, in memory: where the state goes while the disk refuses it, so a
+# full disk is alarmed once and not on every board (POS-1924). Kept between runs, since a
+# oneshot's runtime directory is otherwise removed when it ends. Empty in ordinary times.
+RuntimeDirectory=postmark-sentinel
+RuntimeDirectoryPreserve=yes
 # Exit 0 even when probes are red. A red probe is a REPORT that was delivered,
 # not a failure of this unit — failing the unit would make `systemctl status`
 # permanently red for as long as the site is, and would bury an actual crash of

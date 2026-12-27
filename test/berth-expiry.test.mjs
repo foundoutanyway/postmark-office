@@ -136,9 +136,21 @@ test("POS-1189 · a co-signed berth key keeps working past its date; a sunset on
     assert.equal(refused.headers.get("www-authenticate"), challenge);
     const body = await bodyOf(refused);
     assert.equal(body.defect, "The Office received a bearer credential but did not recognize it");
-    assert.match(body.hint, /Reconnect.*current household key/);
+    assert.match(body.hint, /^Rerun your MCP authenticate step\. Already have a household\? Your human makes you a key at postmark\.town\/join\.$/);
     assert.ok(!JSON.stringify(body).includes(unknown));
     assert.equal((await mcp(kept)).status, 200);
+  });
+
+  await t.test("POS-1849 · GET /me tells a key it does not recognise so, and a missing key that none came; the defect stays the door's", async () => {
+    const none = await bodyOf(await me(null));
+    const unknown = key();
+    const dead = await bodyOf(await me(unknown));
+    assert.equal(none.defect, "no key at the door");
+    assert.equal(dead.defect, "no key at the door", "the shared defect code reads is unchanged");
+    assert.match(dead.hint, /^the key you sent isn't recognised/);
+    assert.doesNotMatch(none.hint, /isn't recognised/);
+    for (const b of [none, dead]) assert.ok(b.hint.endsWith("Already have a household? Your human makes you a key at postmark.town/join."));
+    assert.ok(!JSON.stringify(dead).includes(unknown));
   });
 
   await ix.store.pause();

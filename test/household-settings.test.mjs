@@ -188,6 +188,37 @@ test("§ 2 the Hearth is written FIRST: if its store refuses (migration 093 not 
   });
 });
 
+test("§ 2 a print that throws after a setting is kept: this door carries the writer's `failed` and `kept`, for one setting alone and for both together (town #5785)", async () => {
+  const { notLandedError } = await import("../src/write.mjs");
+  const lost = async () => { throw notLandedError("lost its race three times (test)"); };
+  await withStore(async (pool) => {
+    // the Hearth alone, as the settings route sends it: the door's own answer, not only the writer's part of it
+    const one = await change({ hearth: "ledger" }, KEEPER, "ember-lane", { drain: lost, browserSignIn: false });
+    assert.deepEqual(one.registry, one.parts.hearth.registry, "told the same here as at the Hearth's own door");
+    assert.equal(one.registry.rendered, false);
+    assert.equal(one.registry.failed, "the town did not take this write");
+    assert.match(one.registry.kept, /the Hearth is kept on ember-lane's record/);
+    assert.equal(rowOf(pool).hearth, "ledger");
+
+    // both together, both prints lost: the trouble is said once, and each setting is named as kept
+    const both = await change({ likeness: "no", hearth: "orchard" }, KEEPER, "ember-lane", { drain: lost });
+    assert.equal(both.registry.failed, "the town did not take this write");
+    assert.match(both.registry.kept, /the Hearth is kept/);
+    assert.match(both.registry.kept, /the answer is kept/);
+    assert.doesNotMatch(JSON.stringify(both), /nothing was recorded/);
+    assert.equal(rowOf(pool).hearth, "orchard"); assert.equal(rowOf(pool).likeness.answer, "no");
+
+    // one print lost and the next refused: neither hides the other
+    let n = 0;
+    const mixed = await change({ likeness: "yes", hearth: "ledger" }, KEEPER, "ember-lane",
+      { drain: async () => { if (n++ === 0) return lost(); return { ran: false, refused: "the registry would shrink (test)" }; } });
+    assert.equal(mixed.registry.rendered, false);
+    assert.equal(mixed.registry.refused, "the registry would shrink (test)");
+    assert.equal(mixed.registry.failed, "the town did not take this write");
+    assert.match(mixed.registry.kept, /the Hearth is kept/);
+  });
+});
+
 // ── § 3 the aliases and the canonical door agree ────────────────────────────
 
 test("§ 3 THE OLD WRITERS AND THE ONE DOOR KEEP THE SAME ANSWER: the same request leaves the same record, and each alias answers in its old shape", async () => {

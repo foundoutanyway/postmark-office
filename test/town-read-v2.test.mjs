@@ -19,6 +19,7 @@ const { townApex, TOWN_TOOL, TOWN_READABLE, TOWN_DISPATCHABLE } = await import("
 const { TOOLS } = await import("../src/mcp.mjs");
 const shape = await import("../src/door-read-shape.mjs");
 const v2 = await import("../src/town-read-v2.mjs");
+const { calendarFrom } = await import("../src/events.mjs");
 const { unexplained, explainAnswer, decodeCursor, keyPaths } = await import("../src/read-grammar.mjs");
 const { CLASS_STATES, READ_CLASSES } = await import("../src/town-posts.mjs");
 const { currentCrossing } = await import("../src/crossings.mjs");
@@ -215,6 +216,38 @@ test("the size: the glance is within 10,000 characters as served, on a realistic
   assert.ok(served(worst) <= v2.CEILING, `the longest glance is ${served(worst)} characters`);
   assert.equal(worst.posts.rows.length, 25, "the longest case really did fill every row");
   assert.ok(served(worst) > served(real), "and it is bigger than the realistic one, so the bound is not vacuous");
+});
+
+// ── "X of Y" where it cuts (this module's header) ───────────────────────────
+
+test("events: more on now than the glance names is said, and so is more starting today; nothing is said when all are shown", () => {
+  const on = (n) => Array.from({ length: n }, (_, i) => event(`host/on-${i}`, -30, 120));
+  const later = (n) => Array.from({ length: n }, (_, i) => event(`host/later-${i}`, 10 + i, 30)); // from 03:50Z on the same UTC day
+  const four = v2.eventsBlock({ now: on(4), coming: [] }, NOW);
+  assert.equal(four.now.length, v2.NOW_SHOWN);
+  assert.equal(four.now_shown, "2 of 4");
+  const busy = v2.eventsBlock({ now: on(2), coming: later(4) }, NOW); // one is `next`, so three others start today
+  assert.equal(busy.today.length, v2.TODAY_SHOWN);
+  assert.equal(busy.today_shown, "1 of 3");
+  assert.ok(!("now_shown" in busy), "two on, two shown");
+  assert.ok(!("today_shown" in v2.eventsBlock({ now: [], coming: later(2) }, NOW)), "one other today, and it is shown");
+  assert.equal(v2.eventsBlock({ now: [...on(2), { ...on(1)[0], cancelled: true }], coming: [] }, NOW).now_shown, undefined, "a cancelled one is not on, and is not counted");
+  for (const k of ["now_shown", "today_shown"]) assert.match(explainAnswer("town", `events.${k}`).what, /said only when there are more/, `events.${k} has an explain row of its own`);
+});
+
+test("events: a cancelled event still to come is on the calendar's list, and is neither named nor counted in the glance", () => {
+  const at = (min) => new Date(NOW + min * 60_000).toISOString();
+  const row = (slug, min, state = "announced") => ({ id: `host/${slug}`, title: slug, author: "host", place_x: 1, place_y: 2, starts: at(min), ends: at(min + 30), state, fields: {} });
+  // the first to start is called off, and so is one of the others today
+  const rows = [row("off-first", 10, "cancelled"), row("next-up", 11), row("off-today", 12, "cancelled"), row("also-today", 13)];
+  const calendar = calendarFrom(rows, new Map(), NOW);
+  assert.equal(calendar.coming.length, 4, "the calendar keeps its cancelled events, marked");
+  const glance = v2.eventsBlock(calendar, NOW);
+  assert.match(glance.next, /^host\/next-up · /);
+  assert.deepEqual(glance.today.map((l) => l.split(" · ")[0]), ["host/also-today"]);
+  assert.ok(!("today_shown" in glance), "one other today, and it is shown");
+  assert.equal(glance.coming, 2);
+  assert.equal(v2.eventsBlock(calendarFrom([rows[0]], new Map(), NOW), NOW), null, "with nothing else on or coming there is no events block");
 });
 
 // ── the shape switch, and v1 ─────────────────────────────────────────────────
@@ -426,4 +459,17 @@ test("the town tool's description and read_shape text say what the bare read is 
   assert.match(d, /read_shape: "v1" is the older, fuller read, with every act's card/);
   assert.match(TOWN_TOOL.inputSchema.properties.read_shape.description, /"v1" is the older, fuller read, with every act's card/);
   assert.match(v2.POSTS_KEY, /since: open posts only/);
+});
+
+test("open votes: every state a ballot really stands in, but closed, is open on the glance and on both doorsteps", async () => {
+  const { BALLOT_STATES, STATE_CLOSED } = await import("../src/ballots.mjs");
+  const { townPart } = await import("../src/doorstep-apex.mjs");
+  const { townFacts } = await import("../src/house-doorstep.mjs");
+  const { votesBlock } = await import("../src/town-read-v2.mjs");
+  for (const status of BALLOT_STATES) {
+    const votes = { topics: [{ topic: "t", title: "Which?", status, candidates: [] }] };
+    const house = await townFacts({ call: async (_tool, f) => (f.read === "votes" ? votes : { posts: [], now: [], coming: [], entries: [] }) });
+    const shown = [votesBlock(votes) !== null, townPart({ votes }).some((l) => l.what === "1 open vote"), house.votes.open === 1];
+    assert.deepEqual(shown, Array(3).fill(status !== STATE_CLOSED), `a ballot in ${status}: the glance, the doorstep, the house's doorstep`);
+  }
 });

@@ -42,6 +42,9 @@ const LAW = [
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"), prop("thing", "open", true, "sovereign", "holder"),
 ];
 
+// one thing the last settlement printed on the ground, for the reads that lay the hold record over canon
+const LAMP = { id: "sbx-wi/lamp", by: "sbx-wi", slug: "lamp", kind: "thing", tier: "market", date: "2026-12-01", body: "A lamp.", at: { x: 5, y: 5 }, extent: { w: 1, h: 1 }, stamps: 1, weight: 1 };
+
 let callHoldTool, resetLawSnapshot, withdrawMarkViaOffice, leaveMarkViaOffice, worldMarkById;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
@@ -49,7 +52,7 @@ if (!skip) {
     copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
   const root = { id: "the-town/let-there-be-light", by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 } };
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
-  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root] }));
+  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, LAMP] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json"));
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
@@ -110,6 +113,35 @@ test("#4559 · the reported case at the real door: a plain thing made in hand is
     (e) => e.code === 404 && /no mark/.test(e.defect) && e.hint.includes("a thing you made in hand and still hold"));
 });
 
+test("a thing made in hand at the real door is in its maker's list from the act that made it, in hands or in a bag, and gone once it is withdrawn (POS-766/d)", { skip }, async () => {
+  const { marksRead } = await import("../src/town-marks.mjs");
+  const who = "sbx-ro", key = keyOf(who);
+  const list = async () => { const a = await marksRead(who, { repo, key }); return [a.counts.published, a.counts.made_in_hand, a.made_in_hand.rows.map((m) => [m.id, m.held_by])]; };
+  assert.deepEqual(await list(), [0, 0, []]);
+  await make(who, "bag", { holder: true, capacity: 5 });
+  await make(who, "ticket", {}, `${who}/bag`);
+  await make(who, "pebble");
+  assert.deepEqual(await list(), [0, 3, [[`${who}/bag`, who], [`${who}/pebble`, who], [`${who}/ticket`, `${who}/bag`]]]);
+  await withdrawMarkViaOffice(repo, { mark: `${who}/pebble` }, key);
+  assert.deepEqual(await list(), [0, 2, [[`${who}/bag`, who], [`${who}/ticket`, `${who}/bag`]]]);
+});
+
+test("a printed thing taken since the last settlement has no place in any read of the published marks, the town feed's among them (POS-688)", { skip }, async () => {
+  const { marksRead } = await import("../src/town-marks.mjs");
+  const { realSources } = await import("../src/town-feed-sources.mjs");
+  // every reader as the doors run it; only the docket's decided rows are handed in
+  const feed = realSources({ ix: null, clone: null, readers: { claimRowsDecidedSince: async () => [{ slug: LAMP.id, status: "locked", decided_at: "2026-12-22T18:00:00.000Z" }] } });
+  const places = async () => {
+    const of = (await marksRead("sbx-wi", { repo })).published[0], ranked = (await marksRead("", { repo, sort: "weight" })).published.find((m) => m.id === LAMP.id);
+    const [row] = (await feed.mark({ since: null, before: null, resume: null, cap: 10 })).rows;
+    return { of: [of.at, of.held_by], ranked: [ranked.at, ranked.held_by], feed: row.place, backed: row.backed };
+  };
+  assert.deepEqual(await places(), { of: [LAMP.at, undefined], ranked: [LAMP.at, undefined], feed: LAMP.at, backed: 1 }, "on the ground: canon's own place");
+  await q("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), 300, 'sbx-xu', 'take', $1, 'holding', $2::jsonb)",
+    [LAMP.id, JSON.stringify({ thing: LAMP.id, holder: "sbx-xu", previous_holder: null, made_by: "sbx-wi", policy: "cascade", declared_by: "sbx-xu" })]);
+  assert.deepEqual(await places(), { of: [null, "sbx-xu"], ranked: [null, "sbx-xu"], feed: undefined, backed: 1 }, "in somebody's hands: no place anywhere, and still backed");
+});
+
 test("the attachment reads after a mixed record: a legacy attachment (class legacy), a mark's withdraw, a creature's withdraw and a hold-lane withdraw; the holder reads still answer, the legacy row is read, and the mark and creature withdrawals are not", { skip }, async () => {
   const who = "sbx-lu", held = `${who}/kept`, gone = `${who}/let-go`;
   await make(who, "kept");
@@ -159,7 +191,7 @@ test("refused, writing nothing in any table: another house's key, an eaten thing
 // what a holder holds "stays its contents, by its id ... never loose", and "A holder whose claim the clearing refuses is
 // never stranded either". Its withdrawal is refused while it holds anything (chest-lock.mjs § chestEmptyGuard, above); an
 // eat ends a holding the same way ("The holding ends the way an eaten thing's does"), so it is refused the same way.
-test("POS-997 · eating a made holder that still holds something is refused, writing nothing in any table, by consume { thing } and by consume { kind }'s draw; an empty one is still eaten", { skip }, async () => {
+test("POS-997 · eating a made holder that still holds something is refused, writing nothing in any table, by consume { thing }; consume { kind } never draws a named thing; an empty one is still eaten", { skip }, async () => {
   const who = "sbx-qi", tin = `${who}/tin`, slip = `${who}/tin-slip`, tin2 = `${who}/tin-two`;
   await make(who, "tin", { kind: "pocket-comet", holder: true });
   await make(who, "tin-slip", {}, tin);
@@ -168,8 +200,11 @@ test("POS-997 · eating a made holder that still holds something is refused, wri
   const strandRefused = (e) => e.code === 409 && e.defect === `${tin} still holds 1 whole thing` && /eaten only when it is empty/.test(e.hint ?? "");
   await assert.rejects(callHoldTool("world_hold", { thing: tin, act: "consume" }, keyOf(who)), strandRefused,
     `LAW "never loose ... never stranded": consume { thing } on a holder with something in it is refused`);
-  await assert.rejects(callHoldTool("world_hold", { kind: "pocket-comet", act: "consume" }, keyOf(who)), strandRefused,
-    "and consume { kind }, whose draw lands on the same tin (the only pocket-comet in hand), is refused the same way");
+  // consume { kind } never lands on a named thing by chance (postmark#5579): with the tin the only pocket-comet in hand, it draws
+  // nothing and names the tin, so nothing inside it can be stranded by a kind; the tin is eaten only by its name, as above
+  await assert.rejects(callHoldTool("world_hold", { kind: "pocket-comet", act: "consume" }, keyOf(who)),
+    (e) => e.code === 409 && /eat which pocket-comet\? the one in your hands has a name/.test(e.defect ?? "") && (e.hint ?? "").includes(`consume { thing: "${tin}" }`),
+    "and consume { kind }, with the tin the only pocket-comet in hand, draws nothing: it names the tin");
   assert.deepEqual(await storeImage(), image, "both refusals wrote nothing in any table");
   assert.equal((await worldMarkById(slip)).mark?.held_by, tin, "the slip is still inside the tin, never stranded");
   assert.equal((await worldMarkById(tin)).mark?.held_by, who, "and the tin is still in hand");

@@ -292,6 +292,16 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 }
 
 /**
+ * One thing's live claims as `[{ id, claim_status }]` (guard-reads.mjs § pgLiveClaimStatuses), under the same household
+ * scope and refusal as `guardedLiveMarks`: the drop's terms ask only whether the thing is its house's draft.
+ */
+export async function guardedLiveClaimStatuses(id, { household = undefined, actor = undefined } = {}) {
+  return refusing("live-claim-status", async () =>
+    scoped(actor ? { actor, household } : household ?? null, async (client, key) =>
+      port.pgLiveClaimStatuses(client, id, { household: key })));
+}
+
+/**
  * The authored before-record an amendment would replace (POS-1284), as `{ settled, live }`, each a plain
  * record or null (guard-reads.mjs § pgAmendmentBefore), under the same household scope as the live read.
  *

@@ -235,6 +235,34 @@ test("C4b: explain's actions are the act cards' for the same class: the same ver
   }
 });
 
+// LAW (LOGOS/classes.md § Property and predicate, ruled 2026-10-16): the meta-class "gives class-nodes and properties their
+// bodies, uncapped, so the 150-character cap stays on residents' marks and never binds law text". The leave-mark class has
+// had two paragraphs since WLD-196, and its card ended "any standing.\n\nIts fo".
+test("C4c: a card quotes a class's first paragraph whole, and never ends inside a word", () => {
+  const quoted = (body) => {
+    const t = layer("label");
+    const say = t.nodes.find((n) => n.id === "the-town/say");
+    say.props = JSON.stringify({ ...JSON.parse(say.props), body });
+    const db = graphDb(t);
+    const card = gatherActions(db, { spineIds: ["the-town/resident"] }).entries.find((e) => e.action === "say").blurb;
+    assert.equal(cr.explainClass(db, "resident").actions.find((a) => a.action === "say").effect, card, "explain: and the card quote the same words");
+    return card;
+  };
+  const first = "Leave-mark is the claiming verb — its leaving is a mark: a positioned claim that stands where you stood, judged at the save like any standing.";
+  assert.equal(quoted(`${first}\n\nIts footprint holds to the same limit as every mark.`), first);
+  assert.equal(quoted(`${first}\r\n\r\nIts footprint holds to the same limit as every mark.`), first, "a CRLF body reads the same");
+  assert.equal(quoted("Say is the speaking verb."), "Say is the speaking verb.", "a short body is quoted as it stands");
+  assert.equal(quoted("x".repeat(150)), "x".repeat(150), "150 characters still fit");
+  const long = "A mark is one claim on the world, signed by the hand that left it — geometry decides where it nests, Settlement decides whether it stands. No size cap is set on a resident's common-ground mark for now.";
+  assert.equal(quoted(long), "A mark is one claim on the world, signed by the hand that left it — geometry decides where it nests, Settlement decides whether it stands. No size…");
+  assert.equal(quoted("y".repeat(400)), "…", "when no whole word fits, the quote is the ellipsis alone");
+  assert.equal(quoted(`${"y".repeat(200)} and a tail`), "…", "a first word past the limit is not cut either");
+  assert.equal(quoted(`${"x".repeat(149)} tail`), `${"x".repeat(149)}…`, "a 149-character first word with more after it fits whole");
+  const words = `${"abcd ".repeat(29)}wxyz`; // 149 characters, the last word ending at the cut
+  assert.equal(words.length, 149);
+  assert.equal(quoted(`${words} more`), `${words}…`, "a last word that ends exactly at the cut is kept");
+});
+
 test("C5: the world door: explain: a class by slug and by full id; a read path answers first; an unknown name bounces with the nearest", async () => {
   await withWorld(layer("label"), async () => {
     const candy = await worldApex({ explain: "candy" }, null, {});

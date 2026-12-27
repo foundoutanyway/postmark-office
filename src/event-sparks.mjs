@@ -15,7 +15,7 @@
 //
 // THE SPARK'S FRAME (POS-1035-room-spark-frame.md, frozen). A real room's absolute bounds become the record's centred frame —
 // `at` the exact midpoint (halves kept), `extent` the exact differences (zero kept) — with no rounding, padding or minimum. With
-// NO conversation the frame is the event's place and the ruled 60 m radius (120 × 120). A room that cannot be read is NOT "no
+// NO conversation the frame is the event's place and the ruled 60 m radius (120 × 120, the default and, since POS-1743, the most). A room that cannot be read is NOT "no
 // conversation": it is unavailable, and nothing falls back to the radius on its account.
 
 import { spawnSync } from "node:child_process";
@@ -192,7 +192,12 @@ export function recordLossHint(field, lost, v) {
   return parts.join("; ");
 }
 
-/** The ruled no-conversation extent (WLD-173 Q1, Darko 09:37 EST: "an extent locked at 60 radius (base earshot)"). */
+/**
+ * The no-conversation extent when nobody names one (WLD-173 Q1, Darko 09:37 EST: "60 radius (base earshot)"), 120 × 120. Since POS-1743/v
+ * (Darko, 2026-12-20: "as small as the moment it remembers … with 120 m as the most it can be, not the only size") it is the default and
+ * the most, no longer the only size: a maker may name a smaller one (§ placeFrame). Whether a size is lawful is the World's to say (its
+ * tools/spark.mjs § sparkProblems, read off the class's own radius), never this number's.
+ */
 export const SPARK_RADIUS_M = 60;
 /** How near the event's place a public act must be to count as there, and a room's voice to be the event's room: earshot. */
 export const EVENT_PLACE_M = 60;
@@ -246,9 +251,13 @@ export function roomWithFrame(thread) {
   return { ...header, frame: roomFrame(header), ...(flag ? { frame_flag: flag } : {}) };
 }
 
-/** The frame with no conversation: the maker's resolved place (an event's canonical place) and the 60 m radius. */
-export function placeFrame(place) {
-  return { at: { x: Number(place.x), y: Number(place.y) }, extent: { w: 2 * SPARK_RADIUS_M, h: 2 * SPARK_RADIUS_M } };
+/**
+ * The frame with no conversation: the maker's resolved place (an event's canonical place) and the extent the maker names (POS-1743),
+ * or, naming none, the 60 m radius's 120 × 120. The extent is carried as given, never rounded, clamped or enlarged: the World judges it.
+ */
+export function placeFrame(place, extent = null) {
+  return { at: { x: Number(place.x), y: Number(place.y) },
+    extent: extent ? { w: extent.w, h: extent.h } : { w: 2 * SPARK_RADIUS_M, h: 2 * SPARK_RADIUS_M } };
 }
 
 const near = (p, place, m = EVENT_PLACE_M) => Math.hypot(p.x - place.x, p.y - place.y) <= m;
@@ -631,7 +640,7 @@ export async function stakedCancel({ handle, id, door, now = Date.now(), date },
 // EACH ROOM GETS ITS OWN SPARK (Darko 23:10 EST via Wright 04:11Z): at its end a staked event becomes a COLLECTION of put-forward
 // sparks through the mark road — one per room its talk formed at its place in its window, each tied to the event and frozen to its
 // own room's frame, at most EVENT_SPARKS_MAX in the rooms' own start order (no ranking, no default, no chosen room); with confirmed
-// silence, ONE spark on the locked circle. Its 20 come home whole and each spark is backed by 1 of them (POS-1035/c, Darko 23:14
+// silence, ONE spark on the 60 m circle (120 × 120, the default no-room frame). Its 20 come home whole and each spark is backed by 1 of them (POS-1035/c, Darko 23:14
 // EST: one room 1 kept and 19 home, five rooms 5 and 15) — in ONE locked, signed batch and ONE store transaction, or not at all:
 //   1 · read (no transaction): the event's evidence. Rooms that cannot be told are HELD before anything is signed or written —
 //       unknown is never silence, and never the no-conversation radius.
@@ -931,7 +940,7 @@ export function sparkNoteOf(row, evidence, { now = Date.now() } = {}) {
  *     no chosen room. `beyond` names the rooms past the cap. The place is the WORLD's one rule (`roomsPlace`, tools/spark.mjs,
  *     handed in from the engine: world.mjs § sparkRoomsPlace) over that room's absolute bounds — never the office's own arithmetic.
  *     An engine without it, or its null for any room (bounds it will not place), HOLDS the whole collection: never "no room";
- *   · CONFIRMED silence (a complete history with no room) makes ONE spark: the event's place and the locked circle, no room.
+ *   · CONFIRMED silence (a complete history with no room) makes ONE spark: the event's place and the 60 m circle (120 × 120), no room.
  * Each carries the event's own words and window, its reference and its attendance.
  */
 export function sparkDeclarations(row, evidence, { roomsPlace = null } = {}) {

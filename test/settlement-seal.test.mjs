@@ -24,19 +24,20 @@ process.env.TOWN_PINS_DIR = "";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078: the stand-in engine is one the office has pinned
-import { pinnedTown } from "./helpers/pinned-town.mjs";
+import { pinnedTown, pinTown } from "./helpers/pinned-town.mjs";
+import { LANDED_UNRECORDED, syncStampLinesVia } from "../src/stamp-lines.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { settlementRig, MARKS, git } from "./helpers/settlement-seed.mjs";
 import { runTownReturn, townDate, removalOf } from "../src/town-return.mjs";
 import { settlementTakesAway, stancesAtSeal } from "../src/world-settlement.mjs";
 import { preflightDecision } from "../src/settlement-preflight.mjs";
-import { sealPrepare, saveDecision, NEXT_SETTLEMENT_SQL } from "../world2/tools/world-snapshot-seal.mjs";
+import { sealPrepare, saveDecision, sealDecision, NEXT_SETTLEMENT_SQL } from "../world2/tools/world-snapshot-seal.mjs";
 import { takeawaysBeforeSeal, PREVIOUS_LIST_SQL } from "../world2/tools/settlement-decides.mjs";
 import { sealSaved, SealRefusal, refusedAnswer } from "../world2/tools/settlement-seal.mjs";
 import { pendingRemovalOf } from "../src/mark-stake-lock.mjs";
@@ -519,4 +520,148 @@ test("POS-1292 · A REFUSAL WITH NO EARLIER WARNING carries none: the refused an
   // and an error that is not a SealRefusal keeps its own refused shape, a warning carried or not
   const tripped = Object.assign(new Error("a socket closed"), { preflight: [] });
   assert.deepEqual(refusedAnswer(tripped), { status: "refused", refused: "seal-tripped", detail: "a socket closed" });
+});
+
+// ─────────────────────────── POS-1543 item 4: an existing seal that is not its saved decision ──────────────────────────
+//
+// POS-1518's money-path review: "The seal's refusal when a sealed digest isn't the saved one (world-snapshot-seal.mjs) is read in
+// the code and held by no test. The shadow's retarget leans on it." sealDecision on a window already sealed answers that seal again
+// (a retry) only when it says what the decision saved, its digest and its number; otherwise it refuses, `seal-disagrees`, writing
+// nothing. The disagreement is made as the store's owner can make it (the decision row rewritten after its seal), so the stored seal
+// is the crossing's own and the test can show it unchanged.
+
+/** sealDecision for `win` in one clearing_job transaction, as sealOne runs it; rolled back on a refusal. → the answer, or the error. */
+const sealAgain = (win) => asClearing(async (c) => {
+  const q = (t, a) => c.query(t, a);
+  await q("BEGIN");
+  try { const h = await sealDecision(q, { windowId: win }); await q("COMMIT"); return h; }
+  catch (e) { await q("ROLLBACK"); return e; }
+});
+
+test("POS-1543 · SEAL-DISAGREES: a window sealed as one header refuses to answer as a saved decision that is not it, by digest or by number, and the stored seal is unchanged; the agreeing re-seal answers the seal again", { skip }, async () => {
+  await setUp();
+  const d = await closeWindow(502, { at: "2026-10-03T03:59:00Z" });
+  const sealed = await crossing();
+  assert.equal(sealed.status, "sealed", JSON.stringify(sealed));
+  const seal = await sealOf(502);
+  assert.equal(seal.digest, d.header.digest);
+
+  // THE CONTROL: the matching re-seal is a retry, answered with the same seal and nothing written
+  const again = await sealAgain(502);
+  assert.ok(!(again instanceof Error), String(again?.message));
+  assert.deepEqual([again.sealed_now, Number(again.id), again.digest, Number(again.sealed_settlement)], [false, Number(seal.id), seal.digest, 12]);
+  assert.deepEqual(await sealOf(502), seal, "the stored seal, byte for byte");
+
+  // BY DIGEST: the saved decision now names another header
+  const other = `${"f".repeat(63)}0`;
+  await owner((c) => c.query("UPDATE settlement_decisions SET header = jsonb_set(header, '{digest}', to_jsonb($2::text)) WHERE window_id = $1", [502, other]));
+  const byDigest = await sealAgain(502);
+  assert.ok(byDigest instanceof Error, "refused, not answered");
+  assert.equal(byDigest.reason, "seal-disagrees");
+  assert.equal(byDigest.message, `window 502 is sealed as ${seal.digest.slice(0, 12)} (S12), not as its saved decision ${other.slice(0, 12)} (S12)`);
+  assert.deepEqual(await sealOf(502), seal, "the stored seal is unchanged by the refusal");
+
+  // BY NUMBER: the digest agrees again and the saved number does not
+  await owner((c) => c.query("UPDATE settlement_decisions SET header = jsonb_set(header, '{digest}', to_jsonb($2::text)), settlement = 13 WHERE window_id = $1", [502, seal.digest]));
+  const byNumber = await sealAgain(502);
+  assert.ok(byNumber instanceof Error, "refused, not answered");
+  assert.equal(byNumber.reason, "seal-disagrees");
+  assert.equal(byNumber.message, `window 502 is sealed as ${seal.digest.slice(0, 12)} (S12), not as its saved decision ${seal.digest.slice(0, 12)} (S13)`);
+  assert.deepEqual(await sealOf(502), seal, "still unchanged");
+
+  // put back to what was sealed: the window answers again, so the refusals above were the disagreement and nothing else
+  await owner((c) => c.query("UPDATE settlement_decisions SET settlement = 12 WHERE window_id = $1", [502]));
+  const back = await sealAgain(502);
+  assert.equal(back.sealed_now, false, "put back, the re-seal answers again: the refusal was the disagreement, not the window");
+});
+
+// ─────────────────────────── POS-1543 item 3: the return's `unrecorded` note reaches the sealed receipt ──────────────────────────
+//
+// POS-1518's money-path review: "settlement-seal's paidOf drops it". deploy/STAMP-STORE-CUTOVER.md names the town's return among
+// the acts whose answer carries `unrecorded: { code: "landed-unrecorded", commit, defect, hint }`, "(the settlement's receipt)".
+// The return is the real one, with STAMP_LINES=store: runTownReturn spawns town-return-exec.mjs, which lands its lines through the
+// store (stamp-lines.mjs § landStampedTold). The fault is the store's own way to fail at COMMIT: a deferred constraint trigger on the
+// return's lines, so Git has the commit and the store does not (test/stamp-path-writers.test.mjs § failAtCommit, the same fixture).
+// For the store's signature check the rig's town carries the public key of the key that signs its lines, and is pinned to itself
+// for these two tests only (helpers/pinned-town.mjs § pinTown); every other test here runs the office's own pins, as before.
+
+/** `fn(env)` with the rig's town carrying its own public key, pinned to itself, its chain recorded in the store; restored after. */
+async function withStoreTown(fn) {
+  writeFileSync(join(TOWN, "tools", "stamp-pubkey.pem"), createPublicKey(privateKey).export({ type: "spki", format: "pem" }));
+  commitTown("the fixture's own public key (POS-1543)");
+  const pins = pinTown(TOWN);
+  const was = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pins;
+  const office = await store.connect("office_api");
+  try {
+    await owner((c) => c.query("DELETE FROM stamp_lines"));
+    await office.query("BEGIN"); await syncStampLinesVia(office, TOWN, { engine: MINT }); await office.query("COMMIT");
+    return await fn({ ...process.env, STAMP_LINES: "store", TOWN_PINS_DIR: pins }, office);
+  } finally {
+    await office.end().catch(() => {});
+    await owner((c) => c.query("DROP TRIGGER IF EXISTS pos1543_return_fails_at_commit ON stamp_lines"));
+    await owner((c) => c.query("DROP FUNCTION IF EXISTS pos1543_return_fails_at_commit()"));
+    await owner((c) => c.query("DELETE FROM stamp_lines"));
+    if (was === undefined) process.env.TOWN_PINS_DIR = ""; else process.env.TOWN_PINS_DIR = was;
+  }
+}
+const heldLines = (office) => office.query("SELECT count(*)::int AS n FROM stamp_lines").then((r) => r.rows[0].n);
+
+test("POS-1543 · A RETURN THAT LANDED AND WAS NOT RECORDED SAYS SO IN THE SEALED RECEIPT: its commit, its defect and its do-not-retry hint; the stamps are home once and nothing pays again", { skip }, async () => {
+  await setUp();
+  const d = await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T03:59:00Z" });
+  assert.equal(d.settlement, 12);
+  await withStoreTown(async (env, office) => {
+    const held = await heldLines(office);
+    // the store's COMMIT fails for the town's return lines only, after Git has them
+    await owner((c) => c.query(`CREATE OR REPLACE FUNCTION pos1543_return_fails_at_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.canonical LIKE '% · for: town-return:S12' THEN RAISE EXCEPTION 'invented COMMIT failure (POS-1543 fixture)'; END IF; RETURN NULL; END $$`));
+    await owner((c) => c.query(`CREATE CONSTRAINT TRIGGER pos1543_return_fails_at_commit AFTER INSERT ON stamp_lines DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW EXECUTE FUNCTION pos1543_return_fails_at_commit()`));
+    const out = await crossing({ write: writer(env) });
+    assert.equal(out.status, "sealed", JSON.stringify(out));
+    const [s] = out.sealed;
+    const head = git(TOWN, "rev-parse", "HEAD");
+    // THE LANDED ACT: the return is the town's, at the town's head, and it is not rolled back
+    assert.equal(returnLines(12), 4, "the stakers were paid: ann 3, bo 4, cy 5, and cy 2 on the name");
+    assert.match(git(TOWN, "log", "-1", "--format=%s"), /^town return: S12/);
+    assert.equal(s.town_return.commit, head, "the receipt's commit is the landed one");
+    // THE NOTE (the fix): the exec's own block, carried whole into the sealed receipt
+    assert.deepEqual(Object.keys(s.town_return.unrecorded ?? {}).sort(), ["code", "commit", "defect", "hint"],
+      `the seal's receipt carries the return's unrecorded block: ${JSON.stringify(s.town_return)}`);
+    assert.equal(s.town_return.unrecorded.code, LANDED_UNRECORDED);
+    assert.equal(s.town_return.unrecorded.commit, head, "the commit that landed");
+    assert.match(s.town_return.unrecorded.defect, new RegExp(`the act landed as ${head}, and the store did not record its lines`));
+    assert.match(s.town_return.unrecorded.hint, /do NOT retry the act: it happened, and a retry would pay twice/);
+    // THE STORE IS BEHIND, AND NOTHING RETRIES: the seal landed, the next crossing has nothing to pay, and the ledger holds one return
+    assert.equal(await heldLines(office), held, "the store did not record the return's lines");
+    assert.equal((await sealOf(502))?.sealed_settlement, 12, "the decision is sealed");
+    const again = await crossing({ write: writer(env) });
+    assert.equal(again.status, "nothing-to-seal");
+    assert.equal(returnLines(12), 4, "ONE return: nothing paid twice");
+    // RECOVERY records the existing lines once (the cutover's --sync), and the store then equals its export
+    await owner((c) => c.query("DROP TRIGGER pos1543_return_fails_at_commit ON stamp_lines"));
+    await office.query("BEGIN");
+    const synced = await syncStampLinesVia(office, TOWN, { engine: MINT });
+    await office.query("COMMIT");
+    assert.deepEqual(synced, { held, inserted: 4 }, "the four landed lines, recorded once");
+  });
+});
+
+test("POS-1543 · THE CONTROL: the same return through the store with no fault is recorded, and its sealed receipt carries no `unrecorded`", { skip }, async () => {
+  await setUp();
+  await closeWindow(502, { townReturns: RETURNS, at: "2026-10-03T03:59:00Z" });
+  await withStoreTown(async (env, office) => {
+    const held = await heldLines(office);
+    const out = await crossing({ write: writer(env) });
+    assert.equal(out.status, "sealed", JSON.stringify(out));
+    const [s] = out.sealed;
+    assert.equal(s.town_return.commit, git(TOWN, "rev-parse", "HEAD"));
+    assert.equal("unrecorded" in s.town_return, false, "a recorded return's receipt reads as it always did");
+    assert.deepEqual(Object.keys(s.town_return).sort(), ["already_returned", "commit", "date", "id", "removal", "returned", "source", "total"].sort(),
+      "exactly the fields a recorded receipt carried before POS-1543");
+    assert.equal(s.town_return.already_returned, false, "a first return");
+    assert.equal(returnLines(12), 4);
+    assert.equal(await heldLines(office), held + 4, "the store recorded the return's four lines with its commit");
+  });
 });

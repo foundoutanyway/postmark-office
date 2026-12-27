@@ -776,12 +776,28 @@ test("#5732 lastPlaceOfHeld: the kept place, the row's own while the take is not
   assert.equal(lastPlaceOfHeld("a/cup", null, kept), null, "an unread hold record says nothing");
 });
 
+// POS-625 (train/2026-w54, #1570): what a held thing's last place puts forward is the settlement's own standing walk. With no walk the
+// door takes the safe read, UNREAD, and ✦0 stays a draft whatever the ground is, so the #5732 tests that read the ground stand it in a
+// store of their own for the walk (test/helpers/walk-store.mjs, as #1570 did for the other own-ground suites): the real walk, no stubbed
+// verdict. The ground is this suite's own canon: the world frame, the town square and alpha's parcel. A store that cannot start fails
+// the test by name, never passes it quietly.
+const HELD_GROUND = ["the-town/let-there-be-light", "the-town/town-square", "alpha/alpha-parcel"];
+async function walkedHeld(db, act, ground = HELD_GROUND) {
+  const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db, houses: { alpha: ["alpha"], beta: ["beta"] },
+    marks: PUBLISHED.filter((m) => ground.includes(m.id)) });
+  if (walk.skip) { await walk.stop(); assert.fail(`the walk store did not start, so the ground cannot be read: ${walk.skip}`); }
+  try { return await act(); } finally { await walk.stop(); }
+}
+
 test("#5732 PREVIEW: the maker changes a held thing's words with no place, and is not told they are deleting who holds it or whose it is", { skip }, async () => {
-  const { out, store } = await amendHeld({ slug: "the-cup", preview: true });
+  const { out, store } = await walkedHeld("amendment_loss_5732_walk", () => amendHeld({ slug: "the-cup", preview: true }));
+  assert.deepEqual(out.ground_forecast, { standing: "home", stake_needed: 0 }, "the walk read the cup's last place as alpha's own ground");
   assert.equal(out.would, "amend");
   assert.deepEqual(out.at, { x: 114, y: 110 }, "filed with where it last stood");
   assert.deepEqual(out.extent, { w: 1, h: 1 });
   // Under Carry (postmark#5105) the amend keeps the picture it does not send; until train/2026-w53 took main (22 December) this read ["image"], main's whole-replacement law.
+  // CONTRACT § An amend keeps what it does not send: "The answer carries `fields_kept`". Kept is said, so an empty fields_dropped cannot hide a lost picture.
+  assert.ok(out.fields_kept?.includes("image"), `the picture is named in fields_kept, so it is kept and not silently lost (fields_kept: ${JSON.stringify(out.fields_kept)})`);
   assert.deepEqual(out.fields_dropped, [], "the picture is kept under Carry, and the settlement's two are not named");
   assert.equal(/held_by|owned_by/.test(JSON.stringify(out)), false);
   assert.equal(out.put_forward, true, "it last stood on alpha's own parcel, where nothing needs buying");
@@ -791,6 +807,7 @@ test("#5732 PREVIEW: the maker changes a held thing's words with no place, and i
 test("#5732 WRITTEN: the change carries the last place and nothing the settlement writes", { skip }, async () => {
   const { out, store } = await amendHeld({ slug: "the-cup" });
   assert.equal(out.amended, true);
+  assert.ok(out.fields_kept?.includes("image"), `the written answer names the picture in fields_kept too (fields_kept: ${JSON.stringify(out.fields_kept)})`);
   assert.deepEqual(out.fields_dropped, [], "under Carry the picture is kept (until train/2026-w53 took main this read [\"image\"])");
   assert.equal(store.acts.length, 1);
   const payload = typeof store.acts[0].payload === "string" ? JSON.parse(store.acts[0].payload) : store.acts[0].payload;
@@ -800,9 +817,14 @@ test("#5732 WRITTEN: the change carries the last place and nothing the settlemen
 });
 
 test("#5732 a held thing that last stood on common ground with no stamp behind it stays the maker's draft, as a made-up place there does today", { skip }, async () => {
-  const bare = await amendHeld({ slug: "the-far-cup", preview: true });
+  // Both arms are walked over the same ground: unwalked, each would read UNREAD and stay a draft on any ground at all.
+  const [bare, sent] = await walkedHeld("amendment_loss_5732_far_walk", async () => [
+    await amendHeld({ slug: "the-far-cup", preview: true }),
+    await amendHeld({ slug: "the-far-cup", preview: true, at: { x: 300, y: 250 }, extent: { w: 1, h: 1 } }),
+  ]);
+  assert.equal(bare.out.ground_forecast?.standing, "market", `the walk read the far cup's last place as the commons (ground_forecast: ${JSON.stringify(bare.out.ground_forecast)})`);
+  assert.equal(sent.out.ground_forecast?.standing, "market", `and the same place sent by hand too (ground_forecast: ${JSON.stringify(sent.out.ground_forecast)})`);
   assert.equal(bare.out.put_forward, false);
-  const sent = await amendHeld({ slug: "the-far-cup", preview: true, at: { x: 300, y: 250 }, extent: { w: 1, h: 1 } });
   assert.equal(sent.out.put_forward, false, "the same verdict as the place sent by hand");
 });
 

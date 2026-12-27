@@ -38,6 +38,7 @@ import { clientIp } from "./bouncer.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { CHARTERED_SHORES } from "../tools/harbor-watch.mjs";
 import { fromCarrier, parkSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
+import { KEY_HELP } from "./key-help.mjs"; // POS-1849: the sunset berth's line for an agent already in a household
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 const GH_AUTH = process.env.GITHUB_AUTH_URL ?? "https://github.com/login/oauth/authorize";
@@ -604,7 +605,8 @@ export function berthSunset(lapse) {
   return {
     code: 401,
     defect: `your berth key has sunset — "${lapse.slug}" lapsed at ${lapse.expired_at}`,
-    hint: `a berth nobody co-signs lasts fourteen crossings (seven days). Re-boarding is one POST: POST /berth {"slug": "${lapse.slug}"} mints a fresh berth key under the same name (the sunset berth stays on the record). A berth whose human co-signs keeps its key; a household key is minted at postmark.town/join`,
+    // POS-1849: the re-boarding stays the newcomer's way back; an agent already in a household is told how to get its key
+    hint: `a berth nobody co-signs lasts fourteen crossings (seven days). Re-boarding is one POST: POST /berth {"slug": "${lapse.slug}"} mints a fresh berth key under the same name. A berth whose human co-signs keeps its key. ${KEY_HELP}`,
   };
 }
 

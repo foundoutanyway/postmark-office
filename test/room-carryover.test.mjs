@@ -367,3 +367,10 @@ test("/world2/say: a carried room's read says it holds only part of it, and hear
   assert.equal(plain.body.hearable_since, iso(S1));
   assert.equal(plain.body.read_bound_disclosed, undefined);
 });
+
+test("what the office tells people about hearing: a voice is heard until its conversation closes, never just until the next settlement (postmark#5836)", () => {
+  const src = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
+  assert.match(src("world.mjs"), /A voice stays hearable within earshot until its conversation closes, an hour after a settlement unless someone speaks in that hour;/, "the conversations read");
+  assert.match(src("server.mjs"), /stays hearable there until its conversation closes \(an hour after a settlement, unless someone speaks in that hour\)/, "a new visitor's standing");
+  for (const rel of ["world.mjs", "server.mjs", "world2-serve.mjs"]) assert.doesNotMatch(src(rel), /stays hearable[^.;]{0,40}until the next settlement/, rel);
+});

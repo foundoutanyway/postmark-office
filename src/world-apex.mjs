@@ -1170,8 +1170,11 @@ function fullPropsFor(toolName) {
 // with the class registry, forever, on reads about something else entirely.
 //
 // Folded HERE and only here: on the CARD. The flat tool's own inputSchema is
-// untouched, so `tools/list` still advertises the exact set the runtime
-// accepts. That symmetry is not incidental — the comment on the enum's getter
+// untouched, so it still declares the exact set the runtime accepts. No caller
+// of the apex is shown that schema (the flat is DELISTED, mcp.mjs), so the note
+// names two doors that do say the classes: `explain:`, whose `kinds` lists the
+// classes under one (POS-692), and the refusal of a class nobody knows. That
+// symmetry is not incidental — the comment on the enum's getter
 // records the defect it was written to prevent ("a schema that promises a
 // smaller world than the runtime accepts is the same defect as one that
 // promises a larger"), and a card is documentation while a schema is a
@@ -1189,7 +1192,7 @@ export function foldLongEnums(props) {
       touched = true;
       const { enum: values, ...rest } = spec;
       out[name] = { ...rest, enum_count: values.length,
-        enum_note: `${values.length} values, read from the town's own record and named in this act's own schema — world { read: "leave-mark" } carries the card, and the full list rides the ${name} field of the flat tool's schema in tools/list` };
+        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way; a ${name} the town doesn't know is refused with every name it does` };
     } else out[name] = spec;
   }
   return touched ? out : props;
@@ -1239,7 +1242,9 @@ export const RESOLVED_ACTOR_KINDS = Object.freeze(["resident", "berth", "human"]
 /** The flat tool an action dispatches to, or null. Read by the MCP door's
  *  bouncer preflight so an apex act is CHARGED as the verb it becomes — the
  *  household world-write ledger must not grow a second, uncounted door. */
-export const dispatchToolFor = (action) => DISPATCH[String(action ?? "").trim()]?.tool ?? null;
+// An act's name is text (POS-1093). Anything else names no act: this is asked at the connector's front, before a door
+// has judged the call, so it answers null and never throws, and the door says what was wrong with it.
+export const dispatchToolFor = (action) => (typeof action === "string" ? DISPATCH[action.trim()]?.tool ?? null : null);
 
 // ── the mail asymmetry, kept ────────────────────────────────────────────────
 //
@@ -1321,12 +1326,25 @@ export function openStore() {
 
 const parseJson = (s, fallback) => { try { return JSON.parse(s ?? ""); } catch { return fallback; } };
 
-// One gate row → the action entries it mints. A row that declares no usable
-// entry mints none; a blurb longer than the class grammar's 150 is TRUNCATED
-// rather than dropped, because a class mark that overruns its own cap is a lint
-// finding, not a reason to hide a door that law has opened.
-const BLURB_MAX = 150; // the class grammar's own cap (LOGOS/classes.md)
+// The most of a class's words a card quotes. It is the card's own limit: class
+// text has had no cap since 2026-10-16 (LOGOS/classes.md § Property and predicate).
+const BLURB_MAX = 150;
 
+/** A class's words as a card quotes them: the first paragraph, whole. A first
+ *  paragraph longer than BLURB_MAX ends at a word, with "…", never inside one.
+ *  When no whole word fits, the quote is "…" alone.
+ *  The class's whole text is `explain:`'s and the terms' `means.text`. */
+export function blurbOf(text) {
+  const first = String(text ?? "").trim().split(/\r?\n[ \t]*\r?\n/)[0].trimEnd();
+  if (first.length <= BLURB_MAX) return first;
+  const cut = first.slice(0, BLURB_MAX - 1);
+  if (/\s/.test(first[BLURB_MAX - 1])) return `${cut.trimEnd()}…`; // the cut ends on a whole word
+  const word = cut.search(/\s\S*$/);
+  return `${word > 0 ? cut.slice(0, word).trimEnd() : ""}…`;
+}
+
+// One gate row → the action entries it mints. A row that declares no usable
+// entry mints none.
 function entriesFrom(row, db = null) {
   // `actions`/`action` are the keys; `affordances`/`subverb` are the
   // pre-rename spellings (2026-08-15), still read so a store hydrated from
@@ -1346,7 +1364,7 @@ function entriesFrom(row, db = null) {
     const residue = residueId ? residueOf(db, residueId) : null;
     out.push({
       action,
-      blurb: residue ? residue.text.slice(0, BLURB_MAX) : String(a?.blurb ?? "").slice(0, BLURB_MAX),
+      blurb: blurbOf(residue ? residue.text : a?.blurb),
       ...(residue ? { blurb_from: residue.from } : {}),
       ...(residue?.dials && Object.keys(residue.dials).length ? { dials: residue.dials } : {}),
       ...(residueId && !residue ? { residue_unresolved: residueId } : {}),
@@ -1903,7 +1921,7 @@ export function gatherHeldActions(db, holding = []) {
   const entries = [];
   for (const row of rows)
     for (const e of heldEntries(row, { parse: (s) => parseJson(s, null) }))
-      entries.push({ ...e, via: "in hand", blurb: String(row.body ?? "").slice(0, BLURB_MAX) });
+      entries.push({ ...e, via: "in hand", blurb: blurbOf(row.body) });
   return { entries, rows };
 }
 
@@ -2775,7 +2793,7 @@ async function closeLooks(args, key, oriented, usable) {
   // the bare read, and the hits ride as `found` beside everything the read
   // answers anyway. It was `read: "find"` for one release (office #212), the
   // one reverse of "anything you can do, you can read"; that spelling still
-  // answers, with a `renamed` row, until train/2026-w42.
+  // answers, with a `renamed` row and no end date (POS-1857).
   const found = await findOn(args, key);
   // ── THE ENTITY READ (POS-632 PR-4; Sitting E) ───────────────────────────────
   const investigated = await investigateOn(args, oriented, usable, key);
@@ -3271,7 +3289,7 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   const doorOwn = new Set([...(DOOR_FIELDS.world_creature ?? []), ...(ENCOUNTER_VERBS.includes(action) ? ["resident"] : []),
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
-  if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  if (unknown.length) return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
   // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
   // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
   // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
@@ -3654,7 +3672,7 @@ async function apexDo(args, key, ctx = {}) {
         const near = didYouMean(action, unknown, declaredNames);
         const guessed = Object.keys(near).length
           ? `${Object.entries(near).map(([k, g]) => `${k}: did you mean ${g.says}?`).join(" ")} ` : "";
-        return bounce(422, `${handler.tool} does not take: ${unknown.join(", ")}`,
+        return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`,
           `${guessed}the fields it takes: ${declaredNames.join(", ")} — the action's \`fields\` block spells out each one`,
           { unknown_fields: unknown, allowed: declaredNames,
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
@@ -4045,12 +4063,11 @@ const withArrival = (w, atCrossing) =>
 // the office's own, not a class mark's, and says so in `via`.
 export const FIND_READ = "find";
 export const FIND_CLAUSE = "find a mark by name from anywhere — world { find: \"<q>\" }, a focus on the bare read";
-// The old spelling's one release (POS-280). `renamedRow` answers through the
-// contract's ANSWERS_UNTIL, which is this very train; a rename made ON w41 owes
-// its callers the release after it, so the row names w42 itself.
-export const FIND_READ_ANSWERS_UNTIL = "train/2026-w42";
+// The old spelling (POS-280) answers with no end date (Wright, POS-1857): `null`, the contract's ANSWERS_UNTIL
+// convention. The note names the new spelling and nothing else.
+export const FIND_READ_ANSWERS_UNTIL = null;
 const findRenamed = (q) => [{ ...renamedRow("read", FIND_READ, `world { find: ${JSON.stringify(q || "<q>")} }`), answers_until: FIND_READ_ANSWERS_UNTIL,
-  note: `read: "find" moved: finding a mark is a focus on the bare read now, like mark: — world { find: "<q>" }, paged with find_offset and find_limit. This spelling answers until ${FIND_READ_ANSWERS_UNTIL}, then stops.` }];
+  note: `read: "find" moved: finding a mark is a focus on the bare read now, like mark: — world { find: "<q>" }, paged with find_offset and find_limit.` }];
 export const FIND_READ_FIELDS = Object.freeze({
   q: { type: "string", description: "the name, slug or id of the mark you are looking for — an exact id first, then names and slugs starting with it, then containing it" },
   offset: { type: "number", description: "walk past the first hits — the answer's next_offset" },
@@ -4511,12 +4528,13 @@ export async function spectatorLook(args = {}, ctx = {}) {
 // Omitted (null/undefined) and "" are as they were. `since`, `since_crossing` and the other cursors are numbers, not names, and are not judged here.
 const NAME_ARGS = ["do", "read", "mark", "find", "investigate", "as", "handle", "beside", "lens", "explain", "read_shape"];
 const typeWord = (v) => (Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v === "boolean" ? "a boolean" : typeof v === "number" ? "a number" : `a ${typeof v}`);
-/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world. */
-export function nameTypeRefusal(args) {
-  for (const name of NAME_ARGS) {
+/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world.
+ *  The household door asks it of its own two names, `do` and `read` (postmark#5915). */
+export function nameTypeRefusal(args, names = NAME_ARGS, door = "world") {
+  for (const name of names) {
     const v = args?.[name];
     if (v == null || typeof v === "string") continue;
-    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in world { ${name}: "…" }. Nothing was done`);
+    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in ${door} { ${name}: "…" }. Nothing was done`);
   }
   return null;
 }
@@ -4674,7 +4692,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     read: { type: "string", examples: DISPATCHABLE, description: "an action's SHADOW — read its domain instead of performing it: read: \"say\" hears what stands in earshot, \"walk\" shows your position and who stands near you (args: {who} finds one resident anywhere on the roll), \"leave-mark\" your marks (args: {mark} to investigate one), \"stake\" the escrow behind a mark (args: {mark}), \"give\"/\"drop\"/\"take\" your holdings, \"note-to-self\" your private note. (Finding a mark by name is not a read: it is the find: focus.) Anything you can do, you can read — and every answer carries the action's full card (blurb, fields, dials, the terms that would bind it), so the law is readable before you act. A read never performs, and it is not a dry run: to try an act without performing it, pass preview: true in that act's args (leave-mark, stake, unstake). Never rides with do:" },
     args: { type: "object", description: "the action's own fields (with do:) or narrowing fields (with read:), exactly as the entry's `fields` block names them — world { do: \"say\", args: { text: \"hello\" } }. Unknown fields bounce by name. Your standpoint (handle) stays top-level.", additionalProperties: true },
     mark: { type: "string", description: "FOCUS the bare read on one mark — <by>/<slug>, as ids appear in the telling. The answer is the read you would have got anyway, plus `focus`: the close look at that mark (its body, the properties predicated on it, what stands inside it); under read_shape: \"v2\", where you are and `focus` alone. It is a focus rather than an action because investigating performs nothing — do: would be a lie, and read: is an action's shadow, so a shadow with no action is the reverse the apex's law forbids. Never rides with do: or read:." },
-    find: { type: "string", description: "FIND a mark by name from anywhere — its name, slug or id. The answer is the bare read you would have got anyway, plus `found`: the hits, best match first (an exact id, then names and slugs starting with it, then containing it), each with its place, its distance from you and the stops to ride between. A focus, like mark:, because finding performs nothing and no ground grants it. Under read_shape: \"v2\" a find: alone answers where you are and `found`, never the glance again (the glance is world { read_shape: \"v2\" }). Never rides with do: or read:. (It was read: \"find\" until train/2026-w41; that spelling answers with a `renamed` row until " + FIND_READ_ANSWERS_UNTIL + ".)" },
+    find: { type: "string", description: "FIND a mark by name from anywhere — its name, slug or id. The answer is the bare read you would have got anyway, plus `found`: the hits, best match first (an exact id, then names and slugs starting with it, then containing it), each with its place, its distance from you and the stops to ride between. A focus, like mark:, because finding performs nothing and no ground grants it. Under read_shape: \"v2\" a find: alone answers where you are and `found`, never the glance again (the glance is world { read_shape: \"v2\" }). Never rides with do: or read:. (It was read: \"find\" until train/2026-w41; that spelling still answers, with a `renamed` row.)" },
     investigate: { type: "string", description: "LOOK CLOSER at a living thing — a resident's handle. The answer is the bare read you would have got anyway (under read_shape: \"v2\", where you are alone), plus `investigated`: where they are now and where the last crossing's save put them, their newest public acts in the last 12 hours (a say is named, never its words), and what they carry. Their household and letters are at household and town. A focus, like mark: (marks) and find:. Creatures join with their class. What they look like rides as `appearance`, their own tree (WLD-83); a node of it is investigated by its id, <handle>/appearance.<slot>, and depth: reads further down." },
     // WLD-83 P10: the close look descends. One cap on the bodies the levels below
     // add (the telling's context_budget), then call again where `descend` points.
@@ -4695,7 +4713,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     // the night the first embodied act was actually attempted.
     as: { type: "string", enum: ["resident", "human"], description: "who is acting: omit (or \"resident\") for your resident — the default and almost always what you mean. as: \"human\" is your household's HUMAN acting with their own hand: speaking only, for now, beside one of your household's residents and from that resident's standing; walking may come later (LOGOS/classes.md § The human class). The act records under the human's hand, never the resident's." },
     beside: { type: "string", description: "with as: \"human\" — which of your residents the human stands beside (optional; omitted, the house chooses the housemate it is awake at). Must be one of your own key's residents." },
-    telling: { type: "boolean", description: "true adds the prose telling of what you see, in the town's own words: a resident's mark is named there by its author and id, never quoted (its body is `nearby[].body`, or mark: \"<id>\"); omit for the cheap structural read" },
+    telling: { type: "boolean", description: "with read_shape: \"v1\", true adds the prose telling of what you see, in the town's own words (the v2 read tells no prose): a resident's mark is named there by its author and id, never quoted (its body is `nearby[].body`, or mark: \"<id>\"); omit for the cheap structural read" },
     // POS-632: the read grammar's second move. One table for three doors (read-grammar.mjs).
     explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"who\" or \"now.happened\". explain: \"\" is the tutorial. A class name climbs the class instead (POS-659): explain: \"thing\" answers the class's body, its extends chain, its properties (what it adds: tier, default, children), open (every slot left to the maker, inherited ones too, nested ones by dotted path, like appearance.form) with open_from naming the class each inherited one comes from, its afforded actions with their conditions, and makers; every instance read names its class in class_pointer. It answers docs, never data, and rides with no do: or read:." },
     // POS-632 (W1): the shape, per call. It wins over the office's default.

@@ -59,7 +59,7 @@ import { hearable, roomOpen } from "./hearing-window.mjs";
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
-import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once
+import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId, knownGround, sameGround } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once; POS-1836: from where
 import { PAGE_BYTES } from "./household-read-page.mjs"; // POS-732: the page budget a hear's reply is held under
 // POS-732 (Darko, 2026-12-10, POS-1524/a): a reply's people lists (listeners, a conversation's participants) carry this many, with a count
 const LIST_CAP = 20;
@@ -285,6 +285,20 @@ function rootPlaceOf(cluster) {
   return founder?.place_mark ?? voices.find((v) => v.root === root && markIdOf(v.root_place_mark))?.root_place_mark ?? null;
 }
 
+// POS-1836: a recorded ground is `{ household: <key> }`, `{ household: null }` (outdoors: off every parcel, or on the town's), or
+// `{ unread: true }` (a room founded while the parcel under it could not be read: its beginning is not known, and never becomes so).
+const groundOk = (g) => (g != null && typeof g === "object" && g.unread === true) || knownGround(g);
+const groundOf = (g) => (g.unread === true ? { unread: true } : { household: g.household });
+
+/** The ground a room BEGAN on, as recorded (POS-1836): its founding say's own, else a joiner's carried copy; null when nothing recorded it. */
+function recordedGroundOf(cluster) {
+  const voices = cluster.voices;
+  const root = cluster.root ?? `t${voices[0].at}-${voices[0].handle}`;
+  const key = roomKeyOf(root);
+  const founder = voices.find((v) => roomKeyOf(roomIdOf(v)) === key && v.reply_to == null && groundOk(v.ground));
+  return founder?.ground ?? voices.find((v) => v.root === root && groundOk(v.root_ground))?.root_ground ?? null;
+}
+
 function threadOf(cluster, { live, voiceCap }) {
   const voices = cluster.voices;
   const first = voices[0];
@@ -397,6 +411,11 @@ export function createVoices({
   // `placeMark({ x, y })` (POS-1152): the canonical mark id a ROOT say starts at, or null. Asked only for a say that answers no one, never for a say
   // inside a dungeon room; null is "unknown" and is never replaced by a guess. The office derives it at the write; no caller supplies it.
   placeMark = async () => null,
+  // POS-1836: `parcelGround({ x, y })` → `{ household }` (a parcel household's key, or null off every parcel) or null when the parcel
+  // under the point could not be read; `markGround(markId)` the same for a recorded start-place mark (world.mjs § parcelGroundAt,
+  // parcelGroundOfMark). Absent, there are no parcels: every point is outdoors, and a say is filed by distance exactly as before.
+  parcelGround = async () => ({ household: null }),
+  markGround = async () => ({ household: null }),
   onSpoke = null,
   // `beforeSpoke(voice, { standAs, household })` — the PEN that must commit
   // BEFORE the log line lands (World 2.0's flipped say lane, W2_PEN=say). It
@@ -472,6 +491,9 @@ export function createVoices({
   // three beneath it are the expensive reads a snapshot makes. The push's
   // falsifier reads these to show fifty waiters cost one room per voice.
   const stats = { rooms: 0, heardFrom: 0, clusters: 0, clustered: 0, nearby: 0 };
+  // POS-1836: says filed by distance only because the parcel under them could not be read (Wright 2026-12-24: the say lands, and each
+  // such filing is counted where it can be seen). GET /world/conversations discloses it once it is above zero.
+  const filing = { groundUnread: 0 };
   // THE PRESENCE MAP is RAM (see lastPresent below): it records that a handle
   // spoke or listened here, and it is evicted by `presenceMs` below.
   //
@@ -552,6 +574,8 @@ export function createVoices({
           ...(id != null ? { id } : {}), ...(replyTo != null ? { reply_to: replyTo } : {}),
           // POS-1152: the recorded start-place marks, as the log line held them (a root say's own; a joiner's copy of its room's). Old lines have neither.
           ...(replyTo == null && markIdOf(v.place_mark) ? { place_mark: v.place_mark } : {}), ...(markIdOf(v.root_place_mark) ? { root_place_mark: v.root_place_mark } : {}),
+          // POS-1836: the ground a room began on, as the line recorded it (a founder's own; a joiner's copy of its room's). Old lines have neither.
+          ...(replyTo == null && groundOk(v.ground) ? { ground: groundOf(v.ground) } : {}), ...(groundOk(v.root_ground) ? { root_ground: groundOf(v.root_ground) } : {}),
           ...(typeof v.stood_with === "string" && v.stood_with ? { stood_with: v.stood_with } : {}) }); // POS-1132: the shoulder this say was spoken on, when the line kept it
       } catch { /* a torn line is not a reason to lose the town's speech */ }
     }
@@ -584,6 +608,8 @@ export function createVoices({
       ...(voice.root ? { root: voice.root } : {}),
       ...(voice.place_mark ? { place_mark: voice.place_mark } : {}),            // POS-1152: this root say's own start-place mark
       ...(voice.root_place_mark ? { root_place_mark: voice.root_place_mark } : {}), // POS-1152: the room's recorded start-place, carried by a joiner
+      ...(voice.ground ? { ground: voice.ground } : {}),                         // POS-1836: the ground this founding say began its room on
+      ...(voice.root_ground ? { root_ground: voice.root_ground } : {}),           // POS-1836: its room's recorded beginning, carried by a joiner
       // POS-1035, additive: the say's act number (when the pen returned one) and the say it answers. Old lines have neither and stay a timeline.
       ...(voice.id != null ? { id: voice.id } : {}),
       ...(voice.reply_to != null ? { reply_to: voice.reply_to } : {}),
@@ -762,17 +788,67 @@ export function createVoices({
   // against the open rooms the speaker can hear); any other say joins the room of the nearest voice in earshot among the open rooms
   // (ties to the most recent), or founds its own. The name rides the voice from here: to the act (`payload.conversation`), the log
   // line (`root`) and memory. Dungeon rooms keep their walls: only the says spoken in the speaker's own room (the open, for none) are heard.
-  function nameRoom(voice, t, link) {
+  // ── THE GROUND (POS-1836) ──────────────────────────────────────────────────
+  // Darko, 2026-12-23 (POS-1836/a): talk on ground a household holds is its own conversation, all of one household's ground counts as
+  // one, and who hears whom does not change. Wright: the ground is the PARCEL under the speaker, keyed by its household; off every
+  // parcel is outdoors, by distance as before. So a say on a household's parcel joins only a room that BEGAN on that household's
+  // parcels, and a say outdoors only a room that began outdoors; the nearest voice still picks among them (rooms.mjs § roomFor).
+  // The speaker's pick (`nameRoom`) and the reader's "which conversation am I in here" (`openConversationAt`) both take this.
+  //
+  // WHERE A ROOM BEGAN is read from what was recorded, never from where it is now: the founding say records its ground (`ground`),
+  // and every say that joins carries its room's copy (`root_ground`), so a room keeps its beginning when its founder leaves memory.
+  // A room founded before this shipped records none, and is read from what it DID record: its founding say's own point while that
+  // say is in memory, else its recorded start-place mark (POS-1152), walked to its parcel. A room with neither has no known
+  // beginning and takes no unaddressed say (Jetto, 2026-12-24, settled).
+  //
+  // A PARCEL THAT CANNOT BE READ (Wright, 2026-12-24): the say still lands and is heard, filed by distance among the rooms whose
+  // beginning is known, and counted (`filing.groundUnread`, disclosed on GET /world/conversations). A room it founds records
+  // `{ unread: true }`: no known beginning, never outdoors and never filled in later, so it takes no later unaddressed say either.
+  // The deck and a dungeon room pick as they always did.
+  async function legacyGroundOf(cluster) {
+    const voices = cluster.voices;
+    const key = roomKeyOf(cluster.root ?? roomIdOf(voices[0]));
+    const founder = voices.find((v) => roomKeyOf(roomIdOf(v)) === key && v.reply_to == null);
+    try {
+      if (founder && Number.isFinite(founder.x) && Number.isFinite(founder.y)) return await parcelGround({ x: founder.x, y: founder.y });
+      const mark = rootPlaceOf(cluster);
+      return mark ? await markGround(mark) : null;
+    } catch { return null; }
+  }
+  /** The filing for a say (or a reader) at `here`: `{ ground, eligible }`, or null where the ground does not decide (the deck, a dungeon room). */
+  async function filingAt(here, rooms, t, boundaries) {
+    if (here.room || here.aboard) return null;
+    const at = { x: here.at?.x ?? here.x, y: here.at?.y ?? here.y };
+    let ground = null;
+    try { ground = await parcelGround(at); } catch { ground = null; }
+    if (!knownGround(ground)) ground = null;
+    // a beginning is read only for the rooms in earshot (the only ones roomFor can pick), and a legacy one only when nothing recorded it
+    const began = new Map();
+    for (const r of roomsHeardFrom({ ...at, aboard: false }, rooms, { earshotM, boundaries, at: t }))
+      began.set(r.root, recordedGroundOf(r) ?? await legacyGroundOf(r));
+    const beganOf = (r) => (began.has(r.root) ? began.get(r.root) : recordedGroundOf(r));
+    return { ground, eligible: ground ? (r) => sameGround(beganOf(r), ground) : (r) => knownGround(beganOf(r)) };
+  }
+
+  function nameRoom(voice, t, link, filed = null) {
     const boundaries = boundariesAt(t);
     const rooms = (pending.size ? clusterByRoomUncached([...hydrate(), ...pending], boundaries) : clusterByRoom(hydrate(), boundaries)).get(voice.room ?? null) ?? [];
     const joined = link
       ? rooms.find((c) => c.voices.some((v) => v.id === link.id))
-      : roomFor(voice, rooms, { earshotM, boundaries, at: t });
+      : roomFor(voice, rooms, { earshotM, boundaries, at: t, ...(filed ? { eligible: filed.eligible } : {}) });
     voice.root = joined?.root ?? roomIdOf(voice);
     // POS-1152: a say that joins a room carries its room's recorded start-place beside the room's name, so the room keeps its place when its
     // founding say leaves memory. Read only from the founder (the say that named the room) or an earlier joiner's copy; never from this say.
     const startedAt = joined ? rootPlaceOf(joined) : null;
     if (startedAt) voice.root_place_mark = startedAt;
+    // POS-1836: the same for where the room began. A founding say records its own ground (unread, when the parcel could not be read);
+    // a joiner carries its room's recorded beginning, never one read from a later place.
+    if (joined) {
+      const began = recordedGroundOf(joined);
+      if (began) voice.root_ground = began;
+    } else if (filed && voice.reply_to == null) {
+      voice.ground = filed.ground ?? { unread: true };
+    }
   }
 
   /** The closed-conversation refusal when the say a `reply_to` names is held in a room that is over at `t`; else null (not held, or its room is still open). */
@@ -889,14 +965,15 @@ export function createVoices({
   // it (Keemin, party night: an agent arriving mid-lull heard silence while the
   // page showed a twenty-voice thread; hearing was five minutes then, and a
   // conversation was longer than an ear). Chains exactly like the page: earshot or shared deck.
-  function openConversationAt(here, t, clusters0, boundaries = boundariesAt(t)) {
+  function openConversationAt(here, t, clusters0, boundaries = boundariesAt(t), filed = null) {
     // WLD-74: only the voices spoken in the reader's own room (the open, for one in no room) are the room's record they may read.
     // POS-886: `clusters0` is the snapshot's record clustered room by room (`clusterByRoom`), so the reader takes their own room's
     // clusters, which were grouped from that room's voices alone. The filter after it cannot change them; it stays as the WLD-74 guard.
     const clusters = (clusters0?.get(here.room ?? null) ?? []).map((c) => ({ ...c, voices: c.voices.filter((v) => (v.room ?? null) === (here.room ?? null)) })).filter((c) => c.voices.length);
     // POS-1185: where several open rooms are within earshot, "the room here" is the one a say from here would join (rooms.mjs §
     // roomFor: the nearest voice's room, ties to the most recent). The others stay their own rooms; what they say is still HEARD.
-    const mine = roomFor({ x: here.at.x, y: here.at.y, aboard: Boolean(here.aboard) }, clusters, { earshotM, boundaries, at: t });
+    // POS-1836: among the rooms a say from here could join (§ THE GROUND), so the reader is told the room their next say would be in.
+    const mine = roomFor({ x: here.at.x, y: here.at.y, aboard: Boolean(here.aboard) }, clusters, { earshotM, boundaries, at: t, ...(filed ? { eligible: filed.eligible } : {}) });
     if (!mine) return null;
     const voices = mine.voices;
     const participants = [];
@@ -1061,7 +1138,7 @@ export function createVoices({
     // answer you — which is simply not the same question as who is here. Only
     // when presence is deriving `listeners`, so a flag-off reply is unchanged.
     if (present) out.at_the_door = atTheDoor;
-    const convo = openConversationAt(here, t, snap.clusters, snap.boundaries);
+    const convo = openConversationAt(here, t, snap.clusters, snap.boundaries, await filingAt(here, snap.clusters?.get(here.room ?? null) ?? [], t, snap.boundaries));
     let sized = null, circleSized = null; // POS-1035: the circle views, built last against the whole reply's measured bytes
     // THE HEARD MARKER, on every reply (#3350, Kogane): a record line the ear
     // also carried on this reply rides `heard: true`; one it did not carries no
@@ -1373,8 +1450,14 @@ export function createVoices({
       try { mark = await placeMark({ x: here.at.x, y: here.at.y }); } catch { mark = null; }
       if (markIdOf(mark)) voice.place_mark = mark;
     }
+    // POS-1836: an unaddressed say is filed by the ground it stands on (§ THE GROUND); a reply joins the room it answers, as before
+    let filed = null;
+    if (!link) {
+      const boundaries = boundariesAt(t);
+      filed = await filingAt(here, clusterByRoom(hydrate(), boundaries).get(voice.room ?? null) ?? [], t, boundaries);
+    }
     // POS-1185: the room is named here, once, after every await that could move the room under it and before the pen writes the act
-    nameRoom(voice, t, link);
+    nameRoom(voice, t, link, filed);
     if (beforeSpoke) {
       // The pen first, refusable: a refusal here is the answer, and the log
       // never learns the voice existed (R2: nothing written anywhere else).
@@ -1390,6 +1473,12 @@ export function createVoices({
       if (id != null) voice.id = id;
     }
     append(voice, { standAs, household, ...(nonce ? { nonce } : {}), ...(roll ? { roll } : {}) });
+    // POS-1836: a say filed by distance alone (its parcel could not be read) is counted HERE, once it has landed: a pen that refused
+    // or threw above wrote nothing, so it is no landed say to count (the count's disclosure says each one "landed and was heard")
+    if (filed && !filed.ground) {
+      filing.groundUnread += 1;
+      console.error(`[voices] the parcel under ${handle}'s say could not be read; filed by distance among rooms with a known beginning (POS-1836; ${filing.groundUnread} since start)`);
+    }
     touch(handle, here.at, t, "spoke", here.room ?? null);
     const spokenSay = {
       id: voice.id ?? null,
@@ -1424,8 +1513,16 @@ export function createVoices({
   // (ms) asks for the page of closed threads whose newest line is strictly earlier, with no live threads. A page keeps every thread
   // tied on its last line's instant, so a cursor never skips one. This is the office's MEMORY (the last memoryMax voices, a RAM fact
   // about a running process): `earlier.source` says so, and the store's read (world2/tools/conversations.mjs) is the record.
-  function conversations({ closedMax = 40, voiceCap = 80, before = null, voicesBefore = null, find = null } = {}) {
+  // `latestOut` (POS-1839): a Map the caller hands in, filled with each live thread's (and a found room's) LATEST voice as memory
+  // holds it, `id → { x, y, aboard }` at its own unrounded point, so world.mjs § withCurrentPlaces can say whose place it is now. It is
+  // never part of the answer: the public `at` stays the rounded one.
+  function conversations({ closedMax = 40, voiceCap = 80, before = null, voicesBefore = null, find = null, latestOut = null } = {}) {
     const t = now();
+    const noteLatest = (c) => {
+      if (!latestOut || !c?.voices?.length) return;
+      const last = c.voices[c.voices.length - 1];
+      latestOut.set(c.root ?? `t${c.voices[0].at}-${c.voices[0].handle}`, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+    };
     // `fade_minutes` is the DISPLAY fade (POS-226, Keemin 2026-09-26): how long a
     // page draws a voice. `hearable_since` beside it is where an ear's hearing reaches (the window's edge, or earlier for a room carried across it).
     const boundaries = boundariesAt(t);
@@ -1440,7 +1537,7 @@ export function createVoices({
         now: new Date(t).toISOString(),
         earshot_m: earshotM,
         settlement_since: boundaries.length ? new Date(since).toISOString() : null,
-        find: findConversation(clusters, find, { thread: (c) => threadOf(c, { live: roomOpen(c.latest, t, boundaries), voiceCap }), budget: circleBudget, source: "memory",
+        find: findConversation(clusters, find, { thread: (c) => { noteLatest(c); return threadOf(c, { live: roomOpen(c.latest, t, boundaries), voiceCap }); }, budget: circleBudget, source: "memory",
           // POS-1232: the opt-in room voice page, from the office's MEMORY here (`source: "memory"` says so; the record's read is the historical one)
           roomLines: (c) => { const cap = Math.min(voiceCap, ROOM_VOICES_MAX); return { cap, before: voicesBefore, paged: pagedThread(c, { live: roomOpen(c.latest, t, boundaries), voiceCap: cap, voicesBefore, memoryMax }) }; } }),
       };
@@ -1462,10 +1559,12 @@ export function createVoices({
       close_minutes_deprecated: "close_minutes is retired and always null: a conversation no longer closes on a silence, it ends at the settlement, unless someone adds to it in the hour after (POS-779, CORE-97) — read `settlement_since` for where the current one began. It leaves this body a month after 2026-10-24.",
       settlement_since: boundaries.length ? new Date(since).toISOString() : null,
       ...(boundaries.length ? {} : { settlement_disclosed: "no settlement could be read, so the record is grouped as ONE settlement: every conversation is live" }),
+      // POS-1836: says filed by distance alone because the parcel under them could not be read (§ THE GROUND), counted since this office started
+      ...(filing.groundUnread ? { ground_unread: filing.groundUnread, ground_unread_disclosed: `${filing.groundUnread} say${filing.groundUnread === 1 ? " was" : "s were"} filed by distance alone since this office started, because the parcel under ${filing.groundUnread === 1 ? "it" : "them"} could not be read; ${filing.groundUnread === 1 ? "it" : "each"} landed and was heard as usual, and a conversation one of them began takes no later unaddressed say` } : {}),
       // POS-951 (little-pica and spark-the-builder, 2026-11-07, after the Harbour Stew): the two things a listener on this feed needs that nothing here said
-      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
+      place_note: "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. On the office's `/world/conversations` page, where another place in the town bears the same name, a live thread's label also says whose place it is, by its household's public name (\"The Hall, Castle Solange\"); a closed thread keeps the words it was spoken with. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.",
       voices_note: `a thread shows its newest ${voiceCap} voices (\`voice_count\` says how many it holds); \`voices_earlier\` on a thread gives the \`voices_before\` stamp to pass back (?voices_before=<ms or ISO>) for the voices before them, live threads included; this feed is the office's memory, and a ?before= page of closed threads is read from the record and takes the same ?voices_before=. A page keeps every voice tied on its oldest instant, so paging back neither skips a line nor repeats one.`,
-      live: paged ? [] : live.sort((a, b) => b.latest - a.latest).map((c) => pagedThread(c, { live: true, voiceCap, voicesBefore, memoryMax })),
+      live: paged ? [] : live.sort((a, b) => b.latest - a.latest).map((c) => { noteLatest(c); return pagedThread(c, { live: true, voiceCap, voicesBefore, memoryMax }); }),
       closed: page.map((c) => pagedThread(c, { live: false, voiceCap, voicesBefore, memoryMax })),
       earlier: { source: "memory", remaining: older.length - page.length, before: page.length ? new Date(page[page.length - 1].latest).toISOString() : null,
         note: "this is the office's short in-memory record, so speech older than it holds is not here" },
@@ -1544,6 +1643,7 @@ export function createVoices({
     /** The newest voice's instant, or -Infinity — lets a waiter skip a room when nothing is newer than its cursor. */
     latestAt: () => { const v = hydrate(); return v.length ? v.at(-1).at : -Infinity; },
     stats,
+    filing, // POS-1836: the count of says filed by distance alone (the parcel under them unread)
     now,
   };
 

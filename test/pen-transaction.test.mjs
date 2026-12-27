@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 
 import { penCommit, penTransaction, enqueueLetter, NOT_LANDED } from "../src/write.mjs";
+import { drainRegistry } from "../tools/registry-drain.mjs";
 import { withRecordFrom } from "./registry-pool-stub.mjs";
 import {
   updateAddressBody, updateAddressFields, updateHome, updateProfile, updateWindow,
@@ -255,12 +256,6 @@ const DOORS = [
   // home image door does, so it runs with a stub mint (no bucket, no ledger).
   ["profile avatar", () => (args, k, db, clone) =>
     updateProfileAvatar(args, k, db, clone, null, { upload: async () => ({ url: "https://media.postmark.town/media/keemin/1a2b.png" }) })],
-  // POS-219: the home image door writes no page; its clone write is the
-  // registry file the drain renders after the store keeps the picture. So it
-  // runs with the record on (the pool stub) and a stub mint (no bucket), and
-  // the push that cannot land is the drain's.
-  ["home image", () => (args, k, db, clone) => withRecordFrom(clone, () =>
-    updateHomeImage(args, k, db, clone, null, { upload: async () => ({ url: "https://media.postmark.town/media/keemin/0f3c.png" }) }))],
 ];
 const DOOR_ARGS = {
   "address body": { handle: "wright", body: "A new card body." },
@@ -270,7 +265,6 @@ const DOOR_ARGS = {
   "profile with a display name (two files, one commit)": { handle: "wright", bio: "renamed", display_name: "Wright of Starforge" },
   "window": { handle: "wright", html: "<!doctype html><title>w</title><p>a pane</p>\n" },
   "profile avatar": { handle: "wright", image: PNG, type: "image/png" },
-  "home image": { handle: "wright", image: PNG, name: "fig.png" },
 };
 const noDb = new DatabaseSync(":memory:");
 
@@ -287,6 +281,36 @@ for (const [name, door] of DOORS) {
     assert.deepEqual(snapshot(t.clone), before);
   });
 }
+
+// The home image door stands apart from the list above. It writes no page: the
+// store keeps the picture first (POS-219), and the clone write is the registry
+// file the drain prints from the store afterward. So a push that cannot land
+// loses the print and not the picture, and the act answers kept (town #4651)
+// where the doors above answer failed. The clone's half of the law is the same.
+// It runs with the record on (the pool stub) and a stub mint (no bucket).
+test("P8 · THE HOME IMAGE DOOR, its push unable to land, answers kept, leaves the clone exactly as it was, and the next print lands the picture", async () => {
+  const t = town();
+  const url = "https://media.postmark.town/media/keemin/0f3c.png";
+  const registryText = () => readFileSync(join(t.clone, "tools", "households.json"), "utf8");
+  const before = snapshot(t.clone);
+  breakPush(t);
+  await withRecordFrom(t.clone, (pool) => withPush(async () => {
+    const r = await updateHomeImage({ handle: "wright", image: PNG, name: "fig.png" }, key, noDb, t.clone, null, { upload: async () => ({ url }) });
+    assert.equal(r.picture, url);
+    assert.equal(r.registry.rendered, false);
+    assert.equal(r.registry.failed, "the town did not take this write");
+    assert.match(r.registry.kept, /kept on keemin's record/);
+    assert.equal(r.commit, null, "no commit is named, because none landed");
+    assert.deepEqual(pool.state.households.find((h) => h.slug === "keemin").home_images, { wright: url }, "the store holds the picture");
+    assert.deepEqual(snapshot(t.clone), before, "tracked and untracked, the clone is as it was");
+
+    mendPush(t);
+    const next = await drainRegistry({ clone: t.clone });
+    assert.deepEqual(next.changed, ["tools/households.json"]);
+    assert.ok(registryText().includes(url), "the next print renders what the store kept");
+    assert.equal(sh(t.clone, "ls-remote", "origin", "refs/heads/main").split("\t")[0], next.commit, "and it lands");
+  }));
+});
 
 test("P9 · THE PROFILE WITH A DISPLAY NAME lands both files in ONE commit, and the card's answer names it", async () => {
   const t = town();

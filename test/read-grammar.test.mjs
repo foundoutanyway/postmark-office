@@ -32,6 +32,17 @@ test("every row has the fixed shape, and changes is one of the three cadences", 
   }
 });
 
+// The town's posts read asks "which class?" when nobody says (town-posts.mjs § judgePostsClass), so a row that sends a reader there names one.
+test("every row that sends a reader to the town's posts names a class (postmark#5875)", () => {
+  let seen = 0;
+  for (const door of EXPLAIN_DOORS) for (const [path, r] of Object.entries(EXPLAIN[door])) for (const text of [r.deeper, r.detail ?? ""])
+    for (const [call] of text.matchAll(/town \{ read: "posts"[^}]*\}(?: \})?/g)) {
+      seen++;
+      assert.match(call, /args: \{[^}]*class: "/, `${door} ${path}: ${call}`);
+    }
+  assert.ok(seen >= 5, `the rows that point there were found (${seen})`);
+});
+
 test("explain answers docs in one shape, a wildcard covers data-named keys, and an empty path is the tutorial", () => {
   const who = explainAnswer("world", "who.active");
   assert.deepEqual(Object.keys(who), ["explains", "what", "deeper", "changes"]);

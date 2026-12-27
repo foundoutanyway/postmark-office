@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { awaitListening, bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { awaitListening, bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
 const rejection = async (promise) => {
   try { await promise; return null; } catch (e) { return e; }
@@ -138,6 +138,35 @@ test("A SECOND LOSS IS A FAILED BOOT — the helper retries once, not forever", 
   assert.ok(err, "it must reject");
   assert.match(err.message, /exited before it was ready/, "the rejection is the wait's own sentence");
   assert.equal(said.length, 1, "one retry was said, and only one was made");
+});
+
+// POS-1872: a test asks the OS for the box door's port and lets it go, then boots the office on a port
+// asked next, and the OS may hand back the same number. portOtherThan asks again past it.
+test("THE BOX DOOR'S PORT HANDED BACK is asked past, and the office boots on another (portOtherThan)", async () => {
+  // held, so the real probe behind the stub can't hand it back a third time and make this test a flake of its own
+  const held = await holdAPort();
+  const box = held.address().port;
+  const offers = [box, box];
+  const asked = [];
+  const probe = portOtherThan(box, async () => { const p = offers.shift() ?? await freePort(); asked.push(p); return p; });
+  const said = [];
+  let child = null;
+  try {
+    // a held box port the probe failed to ask past makes this boot reject (EADDRINUSE twice), or be rescued
+    // by bootOnFreePort's one retry, which says a line: either is the red
+    let port;
+    ({ child, port } = await bootOnFreePort(listenerChild, { probe, budgetMs: 15_000, log: (l) => said.push(l) }));
+    assert.deepEqual(said, [], "the boot never fell back on its EADDRINUSE retry: the probe alone asked past the box door's port");
+    assert.notEqual(port, box, "the office is never booted on the box door's port");
+    assert.deepEqual(asked.slice(0, 2), [box, box], "both clashes were asked past");
+    assert.equal(asked.length, 3, "and the OS was asked once more for each clash, no more");
+    assert.equal(asked[2], port, "the office booted on the first answer that was not the box door's");
+  } finally {
+    child?.kill();
+    await new Promise((ok) => held.close(ok)); // held on every path, or a red here keeps the file's process alive
+  }
+  await assert.rejects(portOtherThan(box, async () => box, 3)(), new RegExp(`handed back the box door's port ${box} 3 times`),
+    "a probe that only ever clashes fails by name rather than booting the office on the box door's port");
 });
 
 test("A BOOT THAT TIMES OUT LEAVES NO OFFICE BEHIND — the caller never got it to stop", async () => {

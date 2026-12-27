@@ -77,7 +77,7 @@ import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the co
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
 import { createSayPush, waitMsOf, serveSayStream } from "./say-push.mjs"; // POS-265: the waiters — a listen that waits, and the page's stream
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
-import { householdLookup, humanHandFor, pinnedLoginOf } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
+import { householdLookup, humanHandFor, pinnedLoginOf, placeHouseholdNames } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
 import { householdLockPath, poolEnabled, pushDraftBranch, withDraftLease } from "./world-pool.mjs";
 import { NOTE_KEPT, noteOf, writeNote } from "./note-store.mjs"; // POS-392: the note's one home is the store
 import { cannotAnswer, pointAnswerable, servedRead, storeEpoch, storeShadowEnabled } from "./world-serve.mjs";
@@ -133,6 +133,8 @@ const _worlds = new Map(); // ref+sha -> assembled composed view
 let _worldAsks = 0;        // how many times world() was asked (test/one-world-per-hearing.test.mjs counts them)
 /** Tests only: how many times `world()` has been asked in this process. */
 export const __worldAsksForTest = () => _worldAsks;
+/** Tests only: how many assembled Worlds the cache holds (POS-1831: one, the live settlement's). */
+export const __heldWorldsForTest = () => _worlds.size;
 
 // THE ENGINE COMES FROM A REF, NOT THE WORKING TREE (2026-08-04).
 //
@@ -326,6 +328,11 @@ async function world() {
   // back out of `publishedState` would be a second `git show` of a 1 MiB
   // world-state.json on every focus. It is already in hand here; carry it.
   assembled._raw = { worldState, skeleton, ref: selected.ref, sha: selected.sha, blessed: selected.blessed ?? null };
+  // ONLY THE LIVE SETTLEMENT'S WORLD IS KEPT (POS-1831, Wright 2026-12-23). Keyed by ref, every settlement's new tag
+  // used to add an entry and nothing removed the last, so each assembled World stayed held for the office's whole life
+  // (3.6 GB two hours after a start). Whatever was cached is dropped here, as the new one is filed; a read already
+  // holding an old World keeps its own reference and finishes on it, untouched.
+  _worlds.clear();
   _worlds.set(selected.ref, { sha: selected.sha, world: assembled });
   _places.clear(); // place words are a fold over these marks — a new world, new names
   return assembled;
@@ -1486,13 +1493,17 @@ export function placeWordsFrom(marks, { x, y }, verbs) {
   // Class-keyed, not size-keyed — a bench is ground, a giant sculpture is not.
   // Filtered BEFORE the chain so the nest is built over ground alone; the full
   // list still names things (a naming mark may name anything).
-  const { spine, near } = placeMarksFrom(marks, { x, y }, verbs);
+  return wordsOfPlaceMarks(placeMarksFrom(marks, { x, y }, verbs), (m) => markName(m, marks));
+}
+
+/** The words for a place's marks (placeMarksFrom's `{ spine, near }`), each mark named by `nameOf`: inner, outer; near X; open ground. */
+function wordsOfPlaceMarks({ spine, near }, nameOf) {
   if (spine.length) {
-    const inner = markName(spine[spine.length - 1], marks);
-    const outer = markName(spine[0], marks);
+    const inner = nameOf(spine[spine.length - 1]);
+    const outer = nameOf(spine[0]);
     return inner === outer ? inner : `${inner}, ${outer}`;
   }
-  return near ? `near ${markName(near, marks)}` : "open ground";
+  return near ? `near ${nameOf(near)}` : "open ground";
 }
 
 /**
@@ -1502,7 +1513,11 @@ export function placeWordsFrom(marks, { x, y }, verbs) {
  * beside them (POS-632: a mark named is shown whole).
  */
 export function placeMarksFrom(marks, { x, y }, verbs) {
-  const ground = marks.filter((m) => markClassOf(m) !== "thing");
+  return placeMarksOnGround(marks.filter((m) => markClassOf(m) !== "thing"), { x, y }, verbs);
+}
+
+/** placeMarksFrom over a list already filtered to ground (no `class: thing`). */
+function placeMarksOnGround(ground, { x, y }, verbs) {
   const spine = verbs.containmentChain({ x, y }, ground).filter((m) => m.id !== WORLD_FRAME);
   if (spine.length) return { spine, near: null };
   let best = null, bd = Infinity;
@@ -1587,6 +1602,221 @@ async function placeWordsBoth({ x, y } = {}) {
   if (_places.size > 500) _places.clear();
   _places.set(cacheKey, words);
   return words;
+}
+
+// ── WHOSE PLACE A CONVERSATION IS IN NOW (POS-1839) ──────────────────────────
+//
+// Erin Donovan, 23 December 2026 (blueprints discussion 100, through Grey): "Say whose hall it is, for example "The Hall, Castle
+// Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
+// `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
+// followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
+// house, stay as they are.
+//
+// CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
+// conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
+// mark's household are one derivation over one published mark list (fold or store, as `servedRead` chooses, the same as
+// placeWordsBoth), taken over what the public may see (standpointSight with no occupancy: a point inside a dungeon reads as the
+// dungeon, and its owner). A held label is qualified only when it IS those words for that point, so a household is never appended to
+// words resolved some other way; a label already held qualifies on read, with no new say. Only live conversations: a closed one keeps
+// the words it was spoken with (and the record's fixed rooms, their recorded places), so history is never relabelled from today's
+// ownership. Aboard, open ground and an unknown or unread household add nothing.
+
+/**
+ * Every positioned ground mark's name (markName's own rule, no determined slot), by id, and how many such marks bear each name,
+ * in one pass over a mark list.
+ */
+function groundNames(marks) {
+  const named = new Map();
+  for (const m of marks) if (m.kind === "naming" && m.parent && m.value) (named.get(m.parent) ?? named.set(m.parent, new Set()).get(m.parent)).add(m.value);
+  const counts = new Map(), nameById = new Map();
+  for (const m of marks) {
+    if (m.kind === "naming" || !m.at || markClassOf(m) === "thing") continue;
+    const vs = named.get(m.id);
+    const name = vs?.size === 1 ? [...vs][0] : prettyName(m.id);
+    if (!nameById.has(m.id)) nameById.set(m.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return { counts, nameById };
+}
+
+/**
+ * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
+ * the ground among them, each ground mark's name and how many bear it, the names more than one bears (`shared`), and an index by
+ * id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
+ * (currentPlaceFrom checks).
+ */
+export function currentPlacePrep(w, verbs) {
+  const marks = typeof verbs?.standpointSight === "function" ? verbs.standpointSight(w, {}).marks ?? [] : w.marks ?? [];
+  const byId = new Map();
+  for (const m of marks) if (!byId.has(m.id)) byId.set(m.id, m);   // the first of an id, as a find would give
+  const { counts, nameById } = groundNames(marks);
+  const shared = new Set();
+  for (const [name, n] of counts) if (n >= 2) shared.add(name);
+  return { from: w, marks, ground: marks.filter((m) => markClassOf(m) !== "thing"), counts, nameById, shared, byId };
+}
+
+/**
+ * May these held place words name a mark whose name is shared? Words END with the name of the mark they name (wordsOfPlaceMarks:
+ * "inner, outer", "near X", or the one name), so words that end with no shared name can never be qualified: this only spares the
+ * point derivation for them, and never turns one away that currentPlaceFrom would qualify.
+ */
+export function mayNameShared(place, shared) {
+  if (typeof place !== "string" || !shared?.size) return false;
+  if (shared.has(place) || (place.startsWith("near ") && shared.has(place.slice(5)))) return true;
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(i + 2))) return true;
+  return false;
+}
+
+// THE PREPARATION IS VERSION-BOUND, as the interior ids are (§ _interiorOf): one per published world object or store snapshot, held
+// only as long as that object is. A new publish is a new object and is prepared afresh; nothing point-specific, no household name and
+// no failure is kept.
+const _placePrepOf = new WeakMap();
+function placePrepFor(key, w, verbs) {
+  let p = _placePrepOf.get(key);
+  if (!p) _placePrepOf.set(key, (p = currentPlacePrep(w, verbs)));
+  return p;
+}
+
+/**
+ * The public place words at a point and, where their mark's name is not the town's only one, the same words with that mark's
+ * household's public name: `{ words, qualified }` (`qualified` null when nothing is added). `nameOf(mark)` is households.mjs §
+ * placeHouseholdNameOf. PURE over the mark list it is handed. `prep` (currentPlacePrep) is used only when it was made from this
+ * very `w`; otherwise the world is prepared here, as for any caller-supplied list.
+ */
+export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
+  const { marks, ground, counts, nameById, byId } = prep && prep.from === w ? prep : currentPlacePrep(w, verbs);
+  // one spatial derivation for the words and the mark they name (placeWordsFrom's own, over the prepared ground and names)
+  const nameOfMark = (m) => nameById.get(m.id) ?? markName(m, marks);
+  const { spine, near } = placeMarksOnGround(ground, { x, y }, verbs);
+  const words = wordsOfPlaceMarks({ spine, near }, nameOfMark);
+  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
+  // no `declared_household`, so the household is read off the published mark of that id
+  const hit = spine.length ? spine[0] : near;
+  const named = hit ? byId.get(hit.id) ?? hit : null;
+  if (!named || typeof nameOf !== "function") return { words, qualified: null };
+  if ((counts.get(nameOfMark(named)) ?? 0) < 2) return { words, qualified: null };
+  const house = nameOf(named);
+  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
+  return { words, qualified: `${words}, ${house}` };
+}
+
+/**
+ * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, shared]`, each null when it cannot be read (neither
+ * rejects). A route starts it before composing the body, so the reads overlap that work; both are this read's own.
+ */
+export function currentPlacesReady() {
+  return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
+}
+
+// ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
+// A fresh office, and an office that has just seen a new publish, has no prepared world, and the first live page to need one would
+// fold it on the request path. So once the office LISTENS (never before: a slower start reads as an outage), and again whenever the
+// published world moves, the same version-bound preparation (§ placePrepFor) is made in the background. A read never waits on it: a
+// read that comes first takes the ordinary path, which folds the world for itself, correct and slower. Nothing new is kept: the
+// office holds only the live settlement's world (POS-1831), and the preparation lives exactly as long as that world object.
+// The warmer's key is the world cache's own (§ world: the published ref, its sha checked): a settlement tagged at the commit the
+// last one names moves the ref and not the sha, and world() folds a new world for it, so the warmer must see it too.
+const _warm = { inFlight: null, key: null, timer: null };
+const publishedKey = (ref, sha) => (ref && sha ? `${ref}@${sha}` : null);
+async function warmCurrentPlaces() {
+  if (_warm.inFlight) return _warm.inFlight;
+  _warm.inFlight = (async () => {
+    const began = performance.now();
+    try {
+      const w = await world();
+      const { verbs } = await mods();
+      placePrepFor(w, w, verbs);
+      const key = publishedKey(w._raw?.ref, w._raw?.sha);
+      if (key !== _warm.key) console.log(`[current-places] prepared for world ${String(w._raw?.sha).slice(0, 12)} (${w._raw?.ref}) in ${Math.round(performance.now() - began)} ms, off the request path`);
+      _warm.key = key;
+    } catch (e) {
+      console.error(`[current-places] could not prepare the published world (${String(e?.message ?? e).slice(0, 160)}); reads fold it as before`);
+    } finally { _warm.inFlight = null; }
+  })();
+  return _warm.inFlight;
+}
+
+/**
+ * Start the background preparation: once now (the caller has just begun listening), then whenever the published world's key (its
+ * ref and sha, as world() caches it) moves.
+ * The check is the office's own remembered blessing (a few stats, no child; world-branches.mjs § remembered), four times a second,
+ * so a new publish is prepared within a quarter second of the office seeing it. Idempotent.
+ */
+export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
+  if (_warm.timer) return;
+  setImmediate(() => { warmCurrentPlaces(); });
+  _warm.timer = setInterval(() => {
+    if (_warm.inFlight || _worldSeam) return;
+    let key = null;
+    try { const sel = publishedState(WORLD_CLONE); key = publishedKey(sel.ref, sel.sha); } catch { return; }
+    if (key && key !== _warm.key) warmCurrentPlaces();
+  }, intervalMs);
+  _warm.timer.unref?.();
+}
+
+/** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
+async function sharedPlaceNames() {
+  try {
+    const w = await world();
+    const { verbs } = await mods();
+    return placePrepFor(w, w, verbs).shared;
+  } catch { return null; }
+}
+
+/**
+ * `currentPlaceFrom` at one point, over the published mark list the office serves; null when no world can be read. Each provider's
+ * world (the fold's published world object, the store's snapshot) is prepared once for as long as it is that world (§ placePrepFor).
+ */
+async function currentPlaceAt({ x, y }, nameOf) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const prepOf = (key, w, verbs) => placePrepFor(key, w, verbs);
+  try {
+    return await servedRead("current_place", {
+      key: null, repo: WORLD_CLONE,   // keyless: place names and a household's public name are public
+      detail: { route: "currentPlace", query: { x, y } },
+      fold: async () => {
+        const w = await world();
+        const { verbs } = await mods();
+        return currentPlaceFrom(w, { x, y }, verbs, nameOf, prepOf(w, w, verbs));
+      },
+      store: async (snap) => {
+        const { verbs } = await mods();
+        const spine = verbs.containmentChain({ x, y }, snap.marks).filter((m) => m.id !== WORLD_FRAME);
+        const veto = pointAnswerable(snap, { x, y }, await geomMod(), { checkNearest: spine.length === 0 });
+        if (veto) return cannotAnswer(veto);
+        // The store's marks carry their author (`by`) but not the fold's resolved `declared_household` (world-serve.mjs §
+        // markRecords), so a household asked of them could name the author's house for a mark declared for another. Where the
+        // answer needs a household the store says it cannot answer and the fold does; where it needs none, the store's words stand.
+        let needsHouse = false;
+        const prep = prepOf(snap, { marks: snap.marks }, verbs);   // keyed on the snapshot, never shared with the fold's world
+        const here = currentPlaceFrom(prep.from, { x, y }, verbs, () => { needsHouse = true; return null; }, prep);
+        return needsHouse ? cannotAnswer("household-grain-not-in-store") : here;
+      },
+    });
+  } catch { return null; }
+}
+
+/**
+ * The conversations body (worldConversations's), with each LIVE thread's place qualified where its name is shared: the page's live
+ * threads and a found room's header. `latest` is `Map(thread id → { x, y, aboard })`, the latest voice of each thread as the read
+ * that composed the body held it (voices.mjs § conversations, world2-serve.mjs § the record's rooms). In place; returns `body`.
+ */
+export async function withCurrentPlaces(body, latest, ready = null) {
+  const threads = [...(Array.isArray(body?.live) ? body.live : []), ...(body?.find?.room ? [body.find.room] : [])]
+    .filter((t) => t?.live === true && typeof t.place === "string" && latest?.has(t.id));
+  if (!threads.length) return body;
+  // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
+  // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
+  // qualifies nothing, as an unread registry does not.
+  const [nameOf, shared] = await (ready ?? currentPlacesReady());
+  if (!nameOf || !shared) return body;   // no household is guessed
+  for (const t of threads) {
+    const v = latest.get(t.id);
+    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that end with no shared name keep themselves
+    const here = await currentPlaceAt(v, nameOf);
+    if (here?.qualified && here.words === t.place) t.place = here.qualified;
+  }
+  return body;
 }
 
 // ── earshot (the party line) ─────────────────────────────────────────────────
@@ -2252,6 +2482,8 @@ const voices = createVoices({
   },
   place: (at) => placeWords(at),
   placeMark: (at) => placeMarkAt(at), // POS-1152: the conversation's start-place mark, one derivation with the witnessed line
+  parcelGround: (at) => parcelGroundAt(at), // POS-1836: the parcel household a say is filed by (not the start-place mark above)
+  markGround: (id) => parcelGroundOfMark(id), // POS-1836: a room founded before it, read from its recorded start-place mark
   // Stage 2's dual-write. The voices log is written first and is untouched —
   // it stays the ruled durable operator record it has been since the earshot
   // ruling. This adds a SECOND consumer of the same fact: an emission instance
@@ -2408,7 +2640,7 @@ async function sayAct(args = {}, key = null, { roll = null } = {}) {
   const { replyTo, circleAsk } = circled;
   // A berth speaks from the quay (the arrival ruling, 2026-08-15): emissions
   // are the one write a berth holds — ephemeral by class, sixty metres and
-  // hearable until the next settlement, disclosed by the berth- prefix on the speaker's own label.
+  // hearable until its conversation closes (CORE-97), disclosed by the berth- prefix on the speaker's own label.
   // Everything else about the voice — rate, record, earshot — is the same
   // machinery every resident's voice rides.
   // A berth's first say waits on the town's rules for visitors (POS-300,
@@ -2672,7 +2904,9 @@ export const conversationCursor = (raw) => {
   const n = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
   return Number.isFinite(n) ? n : null;
 };
-export function worldConversations(query = null, page = null) {
+// `latestOut` (POS-1839): a Map filled with each live thread's latest voice point by the memory read (voices.mjs § conversations),
+// for withCurrentPlaces; a record page (`page`) fills its own in world2-serve.mjs.
+export function worldConversations(query = null, page = null, latestOut = null) {
   const num = (k) => { const v = Number(query?.get(k)); return Number.isFinite(v) && v > 0 ? v : undefined; };
   const raw = query?.get("before");
   const before = raw ? (/^\d+$/.test(raw) ? Number(raw) : Date.parse(raw)) : null;   // as it always was (NaN included): the closed-thread page is not touched here
@@ -2680,9 +2914,9 @@ export function worldConversations(query = null, page = null) {
   const voicesBefore = conversationCursor(query?.get("voices_before"));
   // POS-1035: ?circle= / ?room= finds a named conversation in memory (the record's read, where engaged, is handed in as `page`)
   const find = page ? null : findOf(query);
-  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find })) };
+  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut })) };
   return emissionsEnabled()
-    ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
+    ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until its conversation closes, an hour after a settlement unless someone speaks in that hour; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
 }
 
@@ -4565,6 +4799,61 @@ export async function placeMarkAt(here, known = null) {
   } catch { return null; }
 }
 
+// ── THE GROUND A CONVERSATION IS KEYED BY (POS-1836) ─────────────────────────
+//
+// Darko, 2026-12-23 (POS-1836/a): talk on ground a household holds is its own conversation, and all of one household's ground counts
+// as one. Wright, the same night: "Held ground is the parcel the speaker stands on, and its holder is the parcel's household. All of
+// one household's parcels share one key. A sited mark on a parcel (a hall, a fire pit, a chair) never changes the key, whoever it
+// belongs to." and "Off every parcel is outdoors". So this is NOT `groundFrameOf`'s innermost ground (that stays the witnessed
+// line's anchor and `placeMarkAt`'s start-place): it is the parcel under the point, by the engine's own point-in-mark, and its
+// holder at the published household grain (mark-standing.mjs § standingHouseholdOf). A public venue on a parcel is still its
+// holder's: being welcome is not holding. The town's own ground keys nothing.
+//
+// The answer is `{ household }`: a household key, or null for outdoors (off every parcel, or on the town's). An unplaced point or a
+// world this office could not read answers null itself: unknown stays unknown, never outdoors.
+async function parcelHolderOf() {
+  const ms = await engineImport("mark-standing.mjs");
+  return (parcel) => (parcel && !ms.townOwned(parcel) ? ms.standingHouseholdOf(parcel) ?? null : null);
+}
+
+/** The parcel household a point stands on (POS-1836): `{ household }`, `{ household: null }` off every parcel, or null when unknown. */
+export async function parcelGroundAt(here, known = null) {
+  try {
+    if (!Number.isFinite(here?.x) || !Number.isFinite(here?.y)) return null;
+    const w = known ?? await world();
+    const { verbs } = await mods();
+    // two parcels never share a point in a sound world; if a record ever has them do, the smaller (then the first id) answers, as
+    // the engine orders an innermost ground
+    const parcels = (w.marks ?? []).filter((m) => m?.kind === "parcel" && verbs.pointWithinMark({ x: here.x, y: here.y }, m))
+      .sort((a, b) => (a.extent?.w ?? 1) * (a.extent?.h ?? 1) - (b.extent?.w ?? 1) * (b.extent?.h ?? 1) || String(a.id).localeCompare(String(b.id)));
+    return { household: (await parcelHolderOf())(parcels[0] ?? null) };
+  } catch { return null; }
+}
+
+/**
+ * The parcel household a recorded START-PLACE mark stands in (POS-1836, for a room founded before its ground was recorded): the mark
+ * itself when it is a parcel, else the parcel its recorded placement walks up to (`placementParent`, the world's own containment);
+ * a mark under no parcel is outdoors. A mark this world does not hold, or a world that could not be read, answers null: unknown.
+ */
+export async function parcelGroundOfMark(markId, known = null) {
+  try {
+    const w = known ?? await world();
+    const byId = new Map((w.marks ?? []).map((m) => [m.id, m]));
+    let m = byId.get(markId);
+    if (!m) return null;
+    const seen = new Set();
+    while (m.kind !== "parcel") {
+      if (!m.placementParent) return { household: null };              // the top of its placement, under no parcel: outdoors
+      if (seen.has(m.id)) return null;                                 // a placement that loops is no answer
+      seen.add(m.id);
+      const parent = byId.get(m.placementParent);
+      if (!parent) return null;                                        // a parent this world does not hold: unknown, never outdoors
+      m = parent;
+    }
+    return { household: (await parcelHolderOf())(m) };
+  } catch { return null; }
+}
+
 export async function witnessStampAt(handle, here, known = null, { roll = null } = {}) {
   const unread = (reason) => ({ at: { anchor: null, dx: null, dy: null, unplaced: true }, witnesses: { source: "unread", reason, list: [] } });
   try {
@@ -4665,23 +4954,36 @@ async function ringHonest(mark) {
  *   COMMONS (anyone else's ground, or none) -> minimum 1. A zero stake is
  *     refused with the law named, and the mark stays a private draft.
  *
- * A DE-SITED MARK inherits its parent's answer rather than being treated as
- * commons: "a predicated mark is its parent continued" (004), and a mark with
- * no ground of its own is not standing on the commons — it is standing on
- * whatever its parent stands on.
+ * ONE GROUND RULE, AND IT IS THE SETTLEMENT'S (POS-625; Darko 2026-11-13: "Yes,
+ * go with rec", the rec being "the door's ground check uses the settlement's own
+ * standing walk"; and 2026-12-22: "I believe town marks are considered
+ * constitutional and require no stamps", "Yes one rule for all please"). "Your
+ * own sovereign ground" and "commons" are the walk's answers, not this door's:
+ * the declaration this act is about to file is framed as the pen will file it
+ * and walked prospectively with the open window's claims (world2-claims.mjs §
+ * candidateGroundClass, the walk the stake door and the candle's 5.5 ask). The
+ * minimum is 0 for every answer 5.5 asks no escrow of (`home`: the household's
+ * own ground, or a ground whose holder's consent map welcomes this mark by id;
+ * `constitution`: every mark by the town's own hand, on any ground) and 1 for
+ * `commons`. It used to be "any of my household's parcels contains the
+ * footprint", which passed a foreign sovereign ground inside the parcel and
+ * charged a welcomed mark ✦1. A description (no `at`) is walked up its
+ * continuation edge, as the walk walks it: "a predicated mark is its parent
+ * continued" (004).
  *
- * TODO(standing): this is the MINIMAL own-ground check the ruling authorised,
- * and it asks the question the standing lane answers properly — "whose ground
- * is this". `world2/tools/standing.mjs` LANDED 2026-08-24 (doors read standing
- * via src/standing.mjs; recompute at the candle's close since 08-28), but this
- * reader has not been cut over to it: the containment walk there handles
- * nesting, retired ground, and the overlay cases that this flat parcel scan
- * does not. This comment retires when this function reads standing.mjs. Until then the
- * conservative direction is deliberate — an unrecognised ground reads as
- * commons, so the failure mode is "your mark stayed private", never "your
- * mark published for free on someone else's land".
+ * A FORECAST, never a promise: it reads what 5.5 reads at this moment, and the
+ * clearing judges the world as the window leaves it.
+ *
+ * UNREAD IS NOT COMMONS. With no walk (the candle dark, a read that failed),
+ * the act still takes the safe read, minimum 1 (the mark stays its author's
+ * draft, "never your mark published for free on someone else's land"), and the
+ * answer says `unread`, so nothing downstream reads it as a finding: not the
+ * door's notes, and not `markStandsOnOwnGround`.
+ *
+ * `own` is the household's parcels, for the door's ground note (§ groundNoteOf)
+ * and nothing else: the ranges a resident aims at, never the rule.
  */
-async function groundMinimumStake(clean, canon) {
+async function groundMinimumStake(clean, canon, { amending = false, actor = null } = {}) {
   const commons = { min: 1, ground: null };
   // A PARCEL IS ITS OWN GROUND, AND PUBLISHES FREE (Keemin, 2026-09-27, POS-233):
   // "a parcel's lawful minimum stake is 0, for EVERYONE (otherwise they just
@@ -4691,56 +4993,52 @@ async function groundMinimumStake(clean, canon) {
   // parcel at its first hop (world `tools/mark-standing.mjs § markStanding`,
   // office `world2/tools/standing.mjs § markStanding`), so neither sweep's
   // "commons needs escrow > 0" ever reaches one.
-  if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null };
-  if (!clean.at) {
-    const parent = canon.byId.get(clean.parent_id);
-    if (!parent?.at) return { min: 0, ground: parent ? `${clean.parent_id} (continued)` : null };
-    clean = { ...clean, at: parent.at, extent: parent.extent };
-  }
-  const { marksContain } = await foldConstants();
-  if (typeof marksContain !== "function") return commons; // no geometry engine → the safe read
-  // WHOSE PARCELS ARE YOURS: THE STORE'S REGISTRY (POS-545). This read the world
-  // clone's WORLD/households.json, an export of the registry (POS-345), while the
-  // clearing judges the same mark by the store's (world2-fold.mjs § officeStoreFold,
-  // POS-350). A household whose file row lagged its registry row was charged here
-  // by one answer and judged there by another. `householdLookup` is the resolver
-  // `disclosePublishing` already reads; a store the office cannot ask (null) is
-  // the solo grain, as a missing registry always was.
+  if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null, tier: "home" };
+  // `own`, for the note only (§ groundNoteOf): the household's parcels by the store's registry (POS-545), the solo grain when the
+  // office cannot ask it.
   const houses = await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
-  // `own`: the household's parcels this verdict was judged against, so the
-  // door's ground note (POS-493, § groundNoteOf) names the same ground the
-  // verdict read and cannot disagree with it.
   const own = canon.marks.filter((g) => g.kind === "parcel" && credOf(g.by ?? g.household) === mine);
-  for (const g of own) {
-    if (marksContain(g, { at: clean.at, extent: clean.extent, points: clean.points }))
-      return { min: 0, ground: g.id, own };
+  // THE DECLARATION AS THE PEN WILL FILE IT: the act's own keys (amend, household, stamps, preview) are not the claim's.
+  const { amend: _a, household: _h, stamps: _s, preview: _p, ...payload } = clean;
+  let judged;
+  try {
+    // `actor` is the claimant the walk judges for: the act's `by`, or whom a drop is judged for (§ dropStakeVerdict)
+    judged = await (await import("./world2-claims.mjs")).candidateGroundClass({ actor: actor ?? clean.by, action: amending ? "amend" : "leave", payload });
+  } catch (e) {
+    judged = { known: false, why: `the walk could not be read (${plainReason(e, "record", "the ground's standing")})` };
   }
-  // THE TOWN CENTRE, AND ONLY THE TOWN CENTRE (POS-952; Wright 2026-11-09 14:11Z: "Town Centre only … an amend to
-  // a mark on the Town Centre's ground is judged by the Centre's standing and backing; nothing else changes …
-  // Keep the existing judgment everywhere else." The general reading, every constitutional town ground, is a law
-  // question for Darko, not this fix). The Centre is `sited` at the constitution tier, not a parcel, so the scan
-  // above never sees it. "Its ground" is the one the mark STANDS ON: its nesting parent in canon, by the fold's own
-  // containment rule (§ nestingParent, the same answer the preview prints as where it nests), so a mark standing on
-  // a ground INSIDE the Centre (the Keeping Works, the Think Tank) stands there, not on the Centre. When that ground
-  // is the Town Centre, still constitution-tier, not a parcel, and of the ACTOR'S OWN household, it is named as the
-  // mark's `backing`: an amendment there is put forward by the escrow behind the Centre (§ putForwardVerdict),
-  // never for free. The minimum and `ground` are unchanged (it is no parcel; `ground` is what the door calls "your
-  // ground"). Anyone else's mark there, and every mark on any other ground, is judged as it always was.
-  const self = clean.slug ? `${clean.by}/${clean.slug}` : null;
-  const standsOn = canon.byId.get(await nestingParent({ ...clean, id: self }, canon.marks) ?? "") ?? null;
-  const constitutional = standsOn && standsOn.id === TOWN_CENTRE && standsOn.tier === "constitution" && standsOn.kind !== "parcel"
-    && credOf(standsOn.by ?? standsOn.household) === mine ? standsOn : null;
-  // A COMMONS ANSWER READ WITHOUT THE REGISTRY IS A GUESS, NOT A FINDING: the
-  // solo grain cannot see a housemate's parcel. The act takes the safe read
-  // (the mark stays a draft); `markStandsOnOwnGround` must not take it as "commons".
-  return { ...commons, own, ...(constitutional ? { backing: constitutional.id } : {}), ...(houses ? {} : { registry_unread: true }) };
+  if (judged?.known !== true) return { ...commons, own, unread: judged?.why ?? "the walk gave no answer" };
+  // `ground` (the answer's `on_your_ground`, POS-3528's receipt): which of the household's parcels holds the mark, named only where the
+  // walk answered `home`, so the walk decides and this only names. A welcome is never named as yours: a welcomed mark stands on no
+  // parcel of the household's, and a town mark's `constitution` names none. A description is placed by the mark it continues.
+  let ground = null;
+  if (judged.tier === "home" && own.length) {
+    const { marksContain } = await foldConstants();
+    const parent = clean.at ? null : canon.byId.get(clean.parent_id);
+    const at = clean.at ?? parent?.at, extent = clean.at ? clean.extent : parent?.extent;
+    if (at && typeof marksContain === "function")
+      ground = own.find((g) => marksContain(g, { at, extent, points: clean.at ? clean.points : parent?.points }))?.id ?? null;
+  }
+  return { min: judged.ground === "commons" ? 1 : 0, ground, tier: judged.tier, own };
 }
-/** The Town Centre: the one ground whose backing carries the town's amendments there (POS-952, Wright 14:11Z). */
+/** The Town Centre (POS-952). Its backing is no longer a special case (POS-625: the town's own marks need no stake anywhere). */
 export const TOWN_CENTRE = "the-town/the-town-centre";
+
+/**
+ * THE WALK'S ANSWER, AS THE ACT SAYS IT (POS-625): `ground_forecast` on a leave's and an amend's answer, preview and write alike.
+ * `standing` is the settlement's own word for the ground (`home`: the household's own ground, or a ground whose holder's consent map
+ * welcomes this mark, which the walk does not tell apart and which is never ownership; `constitution`: a mark by the town's own hand,
+ * on any ground; `market`: the commons), `stake_needed` the minimum the act was ruled on. A walk that could not be asked is `unread`,
+ * with its reason and no minimum: the act took the safe read, which is no finding. A forecast of the candle's 5.5, never its result.
+ */
+export function groundForecastOf(g) {
+  if (g?.unread) return { standing: "unread", why: g.unread, stake_needed: null };
+  return { standing: g?.tier ?? null, stake_needed: Number.isFinite(Number(g?.min)) ? Number(g.min) : null };
+}
 /** Tests only (POS-952): the ground verdict itself, for grounds the served canon does not hold. */
-export const __groundMinimumStakeForTest = (clean, canon) => groundMinimumStake(clean, canon);
+export const __groundMinimumStakeForTest = (clean, canon, opts) => groundMinimumStake(clean, canon, opts);
 
 /**
  * WHAT A DROP STAKES, BY THIS SAME RULE (POS-688 D4 step 3, Darko 2026-10-19
@@ -4751,15 +5049,19 @@ export const __groundMinimumStakeForTest = (clean, canon) => groundMinimumStake(
  * `groundMinimumStake`, `escrowBehindMark` and `putForwardVerdict`, never a
  * second copy. Its maker's ground is free, and so is a thing whose stamps
  * already cover the ground; anything else needs the ground's minimum staked.
- * The thing keeps its maker, so the ground is judged for the maker, which is
- * the answer the settlement gives too: it walks a mark's ground by its author.
+ * `by` is whose ground it is judged for (the hold door passes the owner, its
+ * maker until ownership moves: POS-688 D-O2). The thing is walked as ITSELF
+ * (POS-625): its own id, amended to where it is set down, so a ground whose
+ * consent map welcomes it by name answers as the walk answers.
  */
 export async function dropStakeVerdict({ thing, by, at, extent = null }) {
-  const ground = await groundMinimumStake({ by, kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards());
+  const [maker, ...leaf] = String(thing).split("/");
+  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });
-  return { min, ground: ground?.ground ?? null, escrow_behind: escrowBehind, need: verdict.put_forward ? 0 : min };
+  // `unread` (POS-625): no walk answered, so the drop is asked the safe stake and its words claim no ground
+  return { min, ground: ground?.ground ?? null, escrow_behind: escrowBehind, need: verdict.put_forward ? 0 : min, ...(ground?.unread ? { unread: ground.unread } : {}) };
 }
 
 /**
@@ -4802,30 +5104,32 @@ async function escrowBehindMark(mark) {
  *   · an AMENDMENT whose mark already holds that much   → forward (the fix)
  *   · anything else                                     → the author's draft
  *
- * On own ground `groundMin` is 0, so amending your own parcel goes forward with
- * nothing behind it — the same reason `stamps: 0` is a deliberate putting-
- * forward there and not a no-op.
+ * Where the settlement's walk asks no stake `groundMin` is 0 (POS-625: the
+ * household's own ground, a ground that welcomes the mark, a town mark on any
+ * ground), so amending there goes forward with nothing behind it — the same
+ * reason `stamps: 0` is a deliberate putting-forward there and not a no-op.
+ * `groundTier` is the walk's word for that ground, carried for the sentence only.
+ *
+ * POS-952's Town Centre backing (an amendment carried by the escrow behind the
+ * Centre) is retired here, not kept beside the walk: the walk answers a town
+ * mark's ground itself, on the Centre and everywhere else (POS-625, Darko
+ * 2026-12-22: "Yes one rule for all please").
  */
-export function putForwardVerdict({ staking = false, stamps = 0, amending = false, escrowBehind = 0, groundMin = 1, backedBy = null, groundBacking = 0, refiling = false } = {}) {
+export function putForwardVerdict({ staking = false, stamps = 0, amending = false, escrowBehind = 0, groundMin = 1, groundTier = null, refiling = false } = {}) {
   const min = Number(groundMin);
   const behind = Number(escrowBehind) || 0;
   const byStake = staking === true && Number(stamps) >= min;
   const byStanding = amending === true && behind >= min;
-  // POS-952 (Wright 2026-11-09, "Town Centre only"): an amendment on the Town Centre's ground is judged by the
-  // Centre's backing (`backedBy`, named by groundMinimumStake; `groundBacking`, the escrow behind it). Reported apart from
-  // the mark's own escrow, which it is not: escrow_behind and escrow_after stay the mark's.
-  const backing = Number(groundBacking) || 0;
-  const byGround = amending === true && typeof backedBy === "string" && backing >= min;
   // POS-990/a: a claim already put forward, re-filed where its thing was set down, stays put forward whatever the
   // escrow behind it, because the claim moves with its thing and the settlement judges it there (journalLeaveMark)
   const byRefiling = amending === true && refiling === true;
   return {
-    put_forward: byStake || byStanding || byGround || byRefiling,
+    put_forward: byStake || byStanding || byRefiling,
     // WHICH FACT CARRIED IT, for the sentence and for a reader of the log. Not
     // a tiebreak: a staked amendment on a backed mark is both, and the stake is
     // named because it is the thing the author just did.
-    carried_by: byStake ? "stake" : byStanding ? "standing-escrow" : byGround ? "ground-backing" : byRefiling ? "set-down" : null,
-    ...(byGround && !byStake && !byStanding ? { backed_by: backedBy, ground_backing: backing } : {}),
+    carried_by: byStake ? "stake" : byStanding ? "standing-escrow" : byRefiling ? "set-down" : null,
+    ...(typeof groundTier === "string" ? { ground_tier: groundTier } : {}),
     ...(byRefiling ? { refiled: true, ground_min: min } : {}),
     escrow_behind: amending === true ? behind : 0,
     // WHAT THE CALL LEAVES (postmark#3593, kogane; Darko 2026-10-09). `stamps:`
@@ -4852,7 +5156,7 @@ export function amendmentPublishNote(verdict) {
   // POS-990/a: a claim re-filed where its thing was set down is judged at the next settlement, which can refuse it
   if (verdict.refiled === true) {
     const with_ = behind > 0 ? `with the ✦${behind} in escrow behind it` : "with no stamps in escrow behind it";
-    const commons = behind < (Number(verdict.ground_min) || 0) ? ": off your household's own ground, a mark stands only with a stamp behind it" : "";
+    const commons = behind < (Number(verdict.ground_min) || 0) ? ": where the ground asks a stake, a mark stands only with a stamp behind it" : "";
     return `it is re-filed here, in place of the claim put forward where it stood, ${with_}, and the next settlement judges it on this ground, which can refuse it${commons}.`;
   }
   if (staked > 0) {
@@ -4861,12 +5165,13 @@ export function amendmentPublishNote(verdict) {
       ? `✦${after} will stand in escrow behind it after this act: ✦${behind} already there and ✦${staked} added now, because stamps: adds to the stake and does not set it. The amendment publishes at the next settlement.`
       : `✦${after} will stand in escrow behind it after this act, all of it added now. The amendment publishes at the next settlement.`;
   }
-  // POS-952: carried by the ground's backing, so the sentence names that ground and its escrow, not the mark's
-  if (verdict.carried_by === "ground-backing" && verdict.backed_by)
-    return `✦${Number(verdict.ground_backing) || 0} stand in escrow behind ${verdict.backed_by}, the town's constitutional ground it stands on — the amendment publishes at the next settlement.`;
-  return behind > 0
-    ? `✦${behind} already stand in escrow behind it — the amendment publishes at the next settlement.`
-    : "it stands on your own household's ground, where nothing needs buying — the amendment publishes at the next settlement.";
+  if (behind > 0) return `✦${behind} already stand in escrow behind it — the amendment publishes at the next settlement.`;
+  // POS-625: nothing behind it and none needed, by the settlement's walk, in the walk's own word for why: a welcome and the town's
+  // constitution are not ownership, and a forecast is not the clearing
+  const why = verdict.ground_tier === "constitution"
+    ? "it is the town's own mark, which the settlement's standing walk asks no stake of on any ground"
+    : "the settlement's standing walk reads its ground as home (your household's own ground, or a ground that welcomes this mark), where nothing needs buying";
+  return `${why} — the amendment goes forward to the next settlement, which judges it.`;
 }
 
 /**
@@ -4886,7 +5191,14 @@ export function amendmentStakeBounceNote(verdict) {
 /**
  * WHOSE GROUND IS THIS — the same rule, answered as a TRI-STATE.
  *
- * `true` own ground · `false` the commons · `null` the office cannot tell.
+ * `true` the settlement's walk asks no stake of it · `false` the walk answered
+ * commons · `null` the office cannot tell (no walk could be asked).
+ *
+ * Since POS-625 `true` is the walk's `home` or `constitution`, so it covers a
+ * ground that welcomes the mark and a town mark anywhere, which are not
+ * ownership: read it as "needs no stamp behind it", never as "is yours". The
+ * stake door's retraction no longer asks it (it asks the same walk through
+ * `world2-claims.mjs § claimGroundClass`); no door in src/ calls it today.
  *
  * ── WHY A SECOND ENTRY AND NOT JUST `min === 0` ────────────────────────────
  *
@@ -4897,28 +5209,26 @@ export function amendmentStakeBounceNote(verdict) {
  * the leave-mark door, where the cost of guessing wrong is a draft the author
  * can re-stake in a second.
  *
- * It is exactly wrong for `world-stake.mjs § unbackedRefusalFor`, which uses
- * this answer to decide whether to take a mark BACK OFF the docket. There,
- * guessing "commons" on an office that could not load the geometry engine
- * retracts an own-ground resident's lawful publication and tells them a law
- * that does not govern their ground. So this reader separates "I looked and it
- * is the commons" from "I could not look", and the caller refuses only on the
- * first — the discipline `escrow-presence.mjs` states in one line: "a store
- * that cannot answer and a town where nobody staked are different facts."
+ * It is exactly wrong for a caller that uses this answer to take a mark BACK
+ * OFF the docket (`world-stake.mjs § unbackedRefusalFor` did). There, guessing
+ * "commons" on an office that could not walk the ground retracts a lawful
+ * publication and tells its author a law that does not govern their ground.
+ * So this reader separates "I looked and it is the commons" from "I could not
+ * look", and a caller refuses only on the first — the discipline
+ * `escrow-presence.mjs` states in one line: "a store that cannot answer and a
+ * town where nobody staked are different facts."
  *
  * The RULE is not duplicated. This asks `groundMinimumStake` and reports its
  * answer; all it adds is the one condition under which that answer was a
- * fallback rather than a finding.
+ * fallback rather than a finding (`unread`).
  */
 export async function markStandsOnOwnGround(clean, canon = null) {
   try {
-    const { marksContain } = await foldConstants();
-    if (typeof marksContain !== "function") return null; // could not look
     const board = canon ?? canonForGuards();
     if (!clean?.at && !board.byId.get(clean?.parent_id)) return null; // nothing to place it by
-    const { min, registry_unread } = await groundMinimumStake(clean, board);
-    if (min === 0) return true;
-    return registry_unread ? null : false; // a store blip is "could not tell" (POS-545 review)
+    const { min, unread } = await groundMinimumStake(clean, board);
+    if (unread) return null; // no walk answered: "could not tell", never the commons
+    return min === 0;
   } catch { return null; }
 }
 
@@ -5201,20 +5511,25 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // land".
     const staking = clean.stamps !== undefined && clean.stamps !== null;
     const stakeN = staking ? Number(clean.stamps) : 0;
-    const ground = staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon)) : null; // POS-1221
+    const ground = staking || amending ? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { amending })) : null; // POS-1221
     // THE PUBLISH NOTE READS THIS SAME GROUND (POS-406). It used to ask a second
     // rule of its own, "is the parent your household's parcel", and so told
     // kinofire that a detail on her home (a sited mark on a housemate's parcel)
     // was commons and wanted 1✦, over an act this line had just put forward at
     // ✦0. Asked for an unstaked leave too, because the note rides those as well.
-    const groundRead = ground ?? await actSpan("m_ground", () => groundMinimumStake(clean, canon)); // POS-1221
+    const groundRead = ground ?? await actSpan("m_ground", () => groundMinimumStake(clean, canon, { amending })); // POS-1221
     const groundMin = groundRead.min;
     const groundOwn = groundRead.own ?? [];
+    const groundUnread = groundRead.unread ?? null;   // POS-625: a walk that could not answer, never "commons"
     const escrowBehind = amending ? await actSpan("m_escrow", () => escrowBehindMark(id)) : 0; // POS-1221
-    // POS-952: on the town's own constitutional ground (groundMinimumStake's `backing`), an amendment the mark's
-    // own escrow does not carry is judged by the escrow behind that ground, read by the same door and as safely.
-    const backedBy = amending && ground?.backing && escrowBehind < (ground?.min ?? 1) ? ground.backing : null;
-    const groundBacking = backedBy ? await actSpan("m_escrow", () => escrowBehindMark(backedBy)) : 0; // POS-1221
+    // POS-952's Town Centre backing is no longer a special case (POS-625, Darko 2026-12-22: "town marks are considered
+    // constitutional and require no stamps", "Yes one rule for all please"): the walk answers a town mark's ground itself.
+    // A DRAFT SET DOWN SOMEWHERE ELSE IS STILL A DRAFT (postmark#3663, postmark#5740): the hold door's set-down moves it,
+    // and setting a thing down is never asking to publish it. Where the walk asks no stake (`home`: the household's own
+    // ground or a ground that welcomes it; `constitution`: a town mark on any ground) any other amendment goes forward by
+    // itself, so for a set-down the walk's answer decides nothing: only a stamp already behind the mark carries it on, on
+    // every ground, and an unread walk leaves it the draft it was. Putting it forward stays the author's own act.
+    const resiting = amending && clean._set_down != null && priorLive?.claim_status === "draft" && !priorCanon;
     // A CLAIM PUT FORWARD MOVES WITH ITS THING (POS-990/a, Darko 2026-11-13: "Moves with it"): the hold door's
     // set-down (`_set_down`, which only the hold door passes) of a claim already pending and not yet in canon is
     // re-filed put forward, and the clearing judges it on the new ground. Ruled here, it would be the author's
@@ -5222,15 +5537,18 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     // and be judged there; the new ground's refusal is the settlement's to make, with the stamps the claim has.
     const refiling = amending && clean._set_down != null && priorLive?.claim_status === "pending" && !priorCanon;
     const verdict = putForwardVerdict({
-      staking, stamps: stakeN, amending, escrowBehind, groundMin: ground?.min ?? 1, backedBy, groundBacking, refiling });
+      staking, stamps: stakeN, amending, escrowBehind, groundMin: resiting ? Math.max(1, ground?.min ?? 1) : ground?.min ?? 1, groundTier: groundRead.tier ?? null, refiling });
     const putForward = verdict.put_forward;
 
     // The refusal is a refusal to PUBLISH, never a refusal to save: the
     // declaration stands as the author's own private draft either way, and they
     // are told which law held it back and what would carry it over. Refusing
     // the whole act would throw away work over a number they can simply change.
+    // POS-625: the ground is the settlement's walk's answer, and a walk that could not answer is said as that, never as commons.
     const groundRefusal = staking && !putForward
-      ? `a commons mark publishes only with escrow behind it — ✦0 leaves it standing as your draft. It stands on ground that is not your household's, so stake at least ✦1 to put it forward; on your own ground ✦0 would have been enough.`
+      ? (groundUnread
+        ? `the ground's standing could not be read just now (${groundUnread}), so ✦0 leaves it standing as your draft rather than publish it on a guess: stake at least ✦1 to put it forward, or leave it again once the ground can be read.`
+        : `a commons mark publishes only with escrow behind it — ✦0 leaves it standing as your draft. The settlement's standing walk finds it on ground that is not your household's and has not welcomed it, so stake at least ✦1 to put it forward; where the walk asks no stake (your household's own ground, a ground that welcomes this mark, or a town mark anywhere) ✦0 would have been enough.`)
       : null;
 
     const { amend, household, stamps: _st, preview: _pv, ...rest } = clean;
@@ -5285,8 +5603,10 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         branch: draftBranch(household), put_forward: putForward,
         ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
         ...(carries ? { carries } : {}),
+        ground_forecast: groundForecastOf(groundRead),  // POS-625: the walk's answer the verdict was ruled on
         _ground_min: groundMin,
         _ground_own: groundOwn,
+        _ground_unread: groundUnread,
         nothing_written: "a preview: no draft, no journal row, no stake — leave the mark without preview: true to write it",
       };
     }
@@ -5392,14 +5712,16 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // INTERNAL the same way: the ground's minimum this act was ruled on, so
       // the publish note says what the act did (POS-406, § disclosePublishing).
       _ground_min: groundMin,
-      _ground_own: groundOwn,                          // POS-493: the parcels the verdict read (§ discloseYourGround)
+      _ground_own: groundOwn,                          // POS-493: the household's parcels, for the note's ranges (§ discloseYourGround)
+      _ground_unread: groundUnread,                    // POS-625: no walk answered, so the notes say so and claim no ground
       // ── which side of the boundary this act left the mark on ──────────────
       put_forward: putForward,
+      ground_forecast: groundForecastOf(groundRead),   // POS-625: the settlement's walk, as this act was ruled on it
       ...(ground?.ground ? { on_your_ground: ground.ground } : {}),
       ...(putForward ? {} : {
         privacy: "this stands as your own draft — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log.",
         to_publish: groundRefusal
-          ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. On your own household's ground, stamps: 0 is enough and is a deliberate putting-forward.",
+          ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. Where the settlement's standing walk asks no stake (ground_forecast.stake_needed 0: your household's own ground, a ground that welcomes this mark, or a town mark anywhere), stamps: 0 is enough and is a deliberate putting-forward.",
         ...(groundRefusal ? { refused_the_stake: true } : {}),
       }),
     };
@@ -5958,7 +6280,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
     if (kind === "sited" && isSpark) {
       if (!extent || !Number.isFinite(Number(extent.w)) || !Number.isFinite(Number(extent.h)) || Number(extent.w) < 0 || Number(extent.h) < 0)
-        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or 120×120 (the 60 m radius) with no conversation");
+        throw bounce(422, "a spark needs an extent {w,h}, each 0 or more", "its frame: the room's bounds, or with no conversation from 1×1 up to 120×120 (the 60 m radius) about its at");
     } else if (kind === "sited" && (!extent || !(Number(extent.w) || Number(extent.h)))) throw bounce(422, "a sited mark needs an extent {w,h}", "its footprint in grid meters");
     // The parcel dial is the town's, not the claimant's (Keemin, 2026-07-31 —
     // the vermillion 200×200 class dies at the door, not in lint).
@@ -6277,7 +6599,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // still the stake verb's; this is the declaration saying what was asked for.
     ...(payload.stamps === undefined || payload.stamps === null ? {} : { stamps: stakeLands }) };
   // A SPARK IS PRE-CHECKED BY THE WORLD'S OWN RULE (World #391 tools/spark.mjs § sparkProblems: the required recounting and
-  // experienced_at, the frame, the circle spine, a standalone spark's locked radius read off the class), before anything is
+  // experienced_at, the frame, the circle spine, a standalone spark's size bounds read off the class's radius), before anything is
   // written. The record-line round trip stays this door's own check (properties, above): the World's lint is not serialization.
   if (isSpark) {
     const w = await sparkWorld();
@@ -6649,16 +6971,23 @@ export function overhangOf({ id, kind, parent, at, extent, standing, spine, sing
 // own mark, never wasted. Pure, so it can be falsified without a clone.
 //
 // `ownGround` is the act's own answer when the door has one (POS-406): `true`
-// when the ground rule the act was ruled on (`groundMinimumStake`) found the
-// author's household ground, so the note says nothing, whatever the parent is.
-// A detail on a home, or a mark in a home on a housemate's parcel, has a parent
-// that is not the parcel, and the parcel line below could not see it. `null`
-// (the git executor, which rules no ground) falls back to that line.
-export function publishNoteFor({ id, parent, by, marks, residentsOf, kind = null, ownGround = null }) {
+// when the ground rule the act was ruled on (`groundMinimumStake`, the
+// settlement's standing walk since POS-625) asks no stake of it, so the note says
+// nothing, whatever the parent is; `false` when the walk answered commons, so
+// the parcel line below cannot overrule it. A detail on a home, or a mark in a
+// home on a housemate's parcel, has a parent that is not the parcel, and the
+// parcel line could not see it. `null` (the git executor, which rules no
+// ground) falls back to that line. `groundUnread` (POS-625): no walk could be
+// asked, and the note says exactly that, never "commons".
+export function publishNoteFor({ id, parent, by, marks, residentsOf, kind = null, ownGround = null, groundUnread = null }) {
   if (kind === "parcel") return null; // a parcel is its own ground — it publishes free (Keemin 2026-09-27, POS-233)
-  if (ownGround === true) return null; // the act's own ground rule found your household's ground
+  if (ownGround === true) return null; // the act's own ground rule asks no stake of it
+  if (groundUnread) return {
+    heads_up: `your mark stands, but only in your household's draft so far: the settlement's standing walk could not be read just now (${groundUnread}), so this door cannot say whether its ground asks a stake, and unstaked it stays a draft rather than publish on a guess. Staking your own mark is legal and 1✦ is enough wherever a stake is asked: stake now with the call below, or leave it again once the ground can be read.`,
+    to_publish: { do: "stake", tool: "world_stake", args: { mark: id, stamps: 1 } },
+  };
   const parentBy = parent ? String(parent).split("/")[0] : null;
-  if (parent && parentBy !== "the-town") {
+  if (parent && parentBy !== "the-town" && ownGround !== false) {
     const pm = (marks ?? []).find((m) => m.id === parent);
     if (pm?.kind === "parcel" && (residentsOf(pm.by) ?? []).includes(by))
       return null; // your own household's parcel — sovereign ground, publishes free at the crossing
@@ -6700,7 +7029,8 @@ export function groundNoteOf({ kind, at, extent = null, points = null, own, onOw
   if (kind === "parcel" || !isSited({ kind }, extendsOf) || !at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) return null;
   const your_ground = yourGroundOf(own);
   if (!your_ground.length) return null;                     // no parcel in the household: nothing to aim at
-  if (onOwnGround) return { your_ground };
+  // `onOwnGround` is the act's walk (POS-625): true, it asks no stake; null, no walk answered, which is no finding about the ground
+  if (onOwnGround || onOwnGround == null) return { your_ground };
   const w = Math.abs(Number(extent?.w) || 0), h = Math.abs(Number(extent?.h) || 0);
   let best = null;
   for (const p of own) {
@@ -6719,6 +7049,15 @@ export function groundNoteOf({ kind, at, extent = null, points = null, own, onOw
   }
   if (!best) return { your_ground };
   const r = rangeOf(best.p);
+  // INSIDE YOUR PARCEL AND STILL COMMONS (POS-625): the walk stops at the NEAREST ground, so another household's ground inside your
+  // parcel holds the mark, not the parcel around it. There is no nearer point in the parcel to offer, so the note says why instead.
+  if (best.past === 0 && !points) return {
+    your_ground,
+    off_your_ground: {
+      parcel: best.p.id,
+      note: `this footprint lies inside your parcel ${best.p.id} (x ${r.x}, y ${r.y}), but the settlement's standing walk finds it on ground nearer than your parcel that is not your household's and has not welcomed it, so it publishes as a commons mark and needs ✦1 behind it, not ✦0 — preview: true says where a mark would nest and how it publishes, and writes nothing`,
+    },
+  };
   // Offered only when it is truly inside by the engine's own rule (a polygon,
   // or a rule we do not model, gets no point rather than a wrong one).
   const corrected = best.inside && !points && (typeof contains !== "function" || contains(best.p, { at: best.inside, extent }))
@@ -6756,7 +7095,7 @@ async function discloseYourGround(result, clean) {
     const { PARCEL_EXTENT_M, marksContain } = await foldConstants();
     const note = groundNoteOf({
       kind: result.kind ?? clean?.kind, at: clean?.at ?? result.at, extent: clean?.extent ?? result.extent ?? null,
-      points: clean?.points ?? null, own, onOwnGround: result._ground_min === 0,
+      points: clean?.points ?? null, own, onOwnGround: result._ground_unread ? null : result._ground_min === 0,
       nearM: Number(PARCEL_EXTENT_M) || 25, contains: typeof marksContain === "function" ? marksContain : null,
       call: callOf(clean),
     });
@@ -6800,7 +7139,8 @@ async function disclosePublishing(result, by) {
   // The act's ground minimum (POS-406), internal like `_verdict` and stripped
   // first, so no early return below can let it reach the answer.
   const groundMin = result?._ground_min;
-  if (result) delete result._ground_min;
+  const groundUnread = result?._ground_unread ?? null;   // POS-625: no walk answered
+  if (result) { delete result._ground_min; delete result._ground_unread; }
   try {
     if (!result?.id) return;
     // ── ONE VERDICT, ONE SENTENCE (#2614, hotfix w38.3) ───────────────────
@@ -6840,7 +7180,9 @@ async function disclosePublishing(result, by) {
     const houses = await householdLookup(); // the store's registry (POS-342)
     const note = publishNoteFor({
       id: result.id, parent: result.parent ?? null, by, kind: result.kind ?? null,
-      ownGround: groundMin === 0 ? true : null,
+      // the act's walk (POS-625): no stake asked, commons, or (no minimum: the git executor; unread) not known here
+      ownGround: groundMin === 0 ? true : groundMin === 1 && !groundUnread ? false : null,
+      groundUnread,
       marks: w?.marks ?? [],
       residentsOf: (h) => houses?.(h)?.residents ?? null,
     });
@@ -7196,7 +7538,7 @@ export function walkEntryReceipt(entry, { arrived, stop, eta, queued = true, why
 export function outsideNote(markId, extent, enterOnArrival) {
   if (!markId || enterOnArrival) return {};
   if (!(Number(extent?.w) > 0) || !(Number(extent?.h) > 0)) return {};
-  return { outside_note: `you are walking to ${markId}, not into it: arriving does not enter it. Enter it to be inside, where what you see and hear is what is inside it (a room's voices are heard only inside that room), with world_enter, or walk with enter_on_arrival: true to do both in one call` };
+  return { outside_note: `you are walking to ${markId}, not into it: arriving does not enter it. Enter it to be inside, where what you see and hear is what is inside it (a room's voices are heard only inside that room), with world { do: "enter", args: { mark: "${markId}" } }, or walk with enter_on_arrival: true to do both in one call (world { do: "walk", args: { mark_id: "${markId}", enter_on_arrival: true } })` };
 }
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
@@ -8153,7 +8495,7 @@ export const WORLD_TOOLS = [
       limit: { type: "number", description: "how many marks each shelf carries on a page, the five in step (default 20, at most 200)" },
     }, additionalProperties: false } },
   { name: "world_leave_mark",
-    description: "Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHES, below). One mark = one claim: stakes and rivalries attach per mark, so a bundled mark cannot be individually backed or contested. A sited mark's answer, preview or written, also names what it lands among, beside `parent` (the smallest strictly-larger mark that holds it): `overlaps` lists every other placed mark that shares ground with it, by the engine's own overlap test, so your own marks and the mark that holds it appear too (touching an edge is not overlapping), and `contains` lists the marks that would become its children (the same containment rule that names the parent). Each row is `{ id, name, household }`. When the town cannot read the ground, the lists are absent, never empty. It is one call: nothing to confirm. Your author (`by`) is your own handle; GEOMETRY decides which mark it nests inside; the town's own lint + fold gate it. HOW IT PUBLISHES: at the next Settlement, homes inside their own parcel and constitution marks publish automatically; commons marks (any ground not your household's own) publish ONLY while backed by escrow — pass stamps: 1 to stake it in the same act, or leave stamps at 0 (the default) for a draft: not the town's canon, living only in your own reading of the world. A parcel is its own ground and publishes free: stamps: 0 puts it forward with nothing to buy. The answer's `publishing` note tells you which case you are in, with the stake call ready. Walk targets still resolve against published main, so a draft becomes walkable only after it crosses. A slot is the rivalry key: on one parent, values in the same slot compete on ✦weight and the top value determines at Settlement; different slots coexist. Reusing a generic slot twice on one parent makes your own predicates rival each other.",
+    description: "Leave one mark. It is your household's draft until it publishes (HOW IT PUBLISHES, below). One mark = one claim: stakes and rivalries attach per mark, so a bundled mark cannot be individually backed or contested. A sited mark's answer, preview or written, also names what it lands among, beside `parent` (the smallest strictly-larger mark that holds it): `overlaps` lists every other placed mark that shares ground with it, by the engine's own overlap test, so your own marks and the mark that holds it appear too (touching an edge is not overlapping), and `contains` lists the marks that would become its children (the same containment rule that names the parent). Each row is `{ id, name, household }`. When the town cannot read the ground, the lists are absent, never empty. It is one call: nothing to confirm. Your author (`by`) is your own handle; GEOMETRY decides which mark it nests inside; the town's own lint + fold gate it. HOW IT PUBLISHES: at the next Settlement, homes inside their own parcel and constitution marks publish automatically; commons marks (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere) publish ONLY while backed by escrow — pass stamps: 1 to stake it in the same act, or leave stamps at 0 (the default) for a draft: not the town's canon, living only in your own reading of the world. A parcel is its own ground and publishes free: stamps: 0 puts it forward with nothing to buy. The answer's `publishing` note tells you which case you are in, with the stake call ready, and its `ground_forecast` says how the settlement's own standing walk reads the ground (home, constitution, market, or unread) and the stake that needs. Walk targets still resolve against published main, so a draft becomes walkable only after it crosses. A slot is the rivalry key: on one parent, values in the same slot compete on ✦weight and the top value determines at Settlement; different slots coexist. Reusing a generic slot twice on one parent makes your own predicates rival each other.",
     inputSchema: { type: "object", properties: {
       slug: { type: "string", description: "the mark's leaf name — kebab-case, unique among your own marks" },
       kind: { type: "string", description: "sited, parcel, predicate (or predicated) or naming for a mark of its own, or the class it is an instance of: kind: \"thing\" is a thing (the old spelling, kind: \"sited\" with class: \"thing\", is still taken, and either is written as the class tree says). predicated requires slot + value (spelled predicate too); naming requires value and uses slot \"name\"; sited/parcel carry neither slot nor value, and nor does a class instance. With to:, a kind — a class id, e.g. a kind of candy — made by count into a holder, or the kind of the ONE named thing made with a slug (thing by default)" },
@@ -8190,7 +8532,7 @@ export const WORLD_TOOLS = [
       reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder; the deal itself is the letters" },
       status: { type: "string", enum: ["open", "done"], description: "bounty only: open (default) or done — a done notice stays on the board, struck" },
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
-      stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world_stake to put it forward later, world_withdraw_mark to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world_unstake returns them." },
+      stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world { do: \"stake\" } to put it forward later, world { do: \"withdraw\" } to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world { do: \"unstake\" } returns them." },
       preview: { type: "boolean", description: "true = say what this mark WOULD be and write NOTHING: where it nests (which mark's ground, by the fold's own containment rule) and, for a sited mark, what it overlaps and contains (`overlaps`, `contains`: rows of `{ id, name, household }`), whether it publishes free on your own parcel or needs a stake, and any overhang of the ground you stand in — no draft, no journal row, no stake. Read it, then leave the mark for real without preview." },
       amend: { type: "boolean", description: "true = SUPERSEDE your own existing mark of this slug (edit-law's revision family: a newer declaration on your own node — the record shows the latest, every prior version stays in the log). Without it, a reused slug bounces. An amend KEEPS every field it does not send (postmark#5105, Darko 2026-12-02: Carry), except the few this door asks for every time: kind, body, and where the mark belongs, which is at and extent for a mark with a place (its points instead if it has an outline: an outline left out is dropped), at for a parcel, parent_id with slot and value for a predicated mark, parent_id and value for a naming mark. Beyond those, send only what changes: new words keep the mark's picture, its holding word, its portable and its properties, read from your own newest waiting version of the mark, else the published one. false and 0 are values; null or an empty value never deletes. To remove a field on purpose, name it in clear. The answer lists fields_kept beside fields_dropped. An amend may change the words or MOVE the mark, draft or published (a thing somebody is holding stands nowhere: leave at and extent off to change its words): a move carries the marks inside it that belong to your household (another household's stay where they are), the answer's `carries` forecasts which, and the clearing decides at the next settlement. A mark filed inside a parent before the filing freeze must stay inside that parent; an amend to a point outside it is refused by name. An amend keeps the mark's entry and a door's into, lands_at and requires exactly as they stand: this door does not write them. A door's maker may change its words, move it or withdraw it; changing where a door leads is the town's (the-town/door, WLD-253)." },
       clear: { type: "array", items: { type: "string" }, description: "with amend: true only: the fields this amend REMOVES on purpose, one name each, e.g. [\"image\"] or [\"properties.event\"] (a class's properties are the mark's own fields). A cleared field falls back to its class's default and is named in fields_dropped. A mark's identity, body, place and shape, and a door's entry, into, lands_at and requires, cannot be cleared; naming a field you also send is refused. Everything else you neither send nor clear is kept, except an outline (points), which is sent again or dropped." },
@@ -8213,9 +8555,9 @@ export const WORLD_TOOLS = [
   // WLD-83: a resident describes itself. Served through world { do: "describe" };
   // the flat is the dispatch's schema and is not listed (mcp.mjs § DELISTED).
   { name: "world_describe",
-    description: `Describe yourself: what others see when they look closer. Your appearance is a tree of predicates on you, and your household's to write. The root is slot: "appearance", and its body is the glance; a detail takes its own slot and hangs under the root, or under another detail with under: "<id>". Every body is at most 150 characters. A second describe on the same slot revises it, and withdraw: "<id>" takes a detail and everything under it. THE DEFAULT SLOTS, all optional, and your own slot words are welcome too: ${starterHint()}. Your PRONOUNS are not a slot here: they live on your profile (update_profile { pronouns }), beside your name on every close look. Canon at once: no settlement, no draft.`,
+    description: `Describe yourself: what others see when they look closer. Your appearance is a tree of predicates on you, and your household's to write. The root is slot: "appearance", and its body is the glance; a detail takes its own slot and hangs under the root, or under another detail with under: "<id>". Every body is at most 150 characters. A second describe on the same slot revises it, and withdraw: "<id>" takes a detail and everything under it. THE DEFAULT SLOTS, all optional, and your own slot words are welcome too: ${starterHint()}. Your PRONOUNS are not a slot here: they live on your profile (household { do: "profile", args: { pronouns } }), beside your name on every close look. Canon at once: no settlement, no draft.`,
     inputSchema: { type: "object", properties: {
-      slot: { type: "string", description: `"appearance" for the glance (the root); for a detail, one word, lowercase, digits and hyphens. The default slots: ${STARTER_SLOTS.map((s) => s.slot).join(", ")}; your own words are welcome too (e.g. "hood" under "wears"). Pronouns go on your profile (update_profile), not here` },
+      slot: { type: "string", description: `"appearance" for the glance (the root); for a detail, one word, lowercase, digits and hyphens. The default slots: ${STARTER_SLOTS.map((s) => s.slot).join(", ")}; your own words are welcome too (e.g. "hood" under "wears"). Pronouns go on your profile (household { do: "profile" }), not here` },
       value: { type: "string", description: "what the slot is, in a word or a phrase (e.g. \"grey wool\")" },
       body: { type: "string", description: "one present-tense sentence, maximum 150 characters; the root's body is the glance others see" },
       under: { type: "string", description: "a detail only: the id of the node it hangs under (default: your root, <handle>/appearance)" },

@@ -337,12 +337,22 @@ export const ADDRESS_FENCED = Object.freeze(["handle", "github", "since", "joine
 export const IDENTITY_FENCE =
   "handle, github, since and joined are the register's, not the door's — your address is where letters are carried and your GitHub id is the town's anti-sybil anchor; neither is restated by an edit";
 
-// THE household: LINE IS DISPLAY PROSE. It is what your ADDRESS card SAYS your
-// house is called, and it is not the registry row: membership lives in
-// tools/households.json and changes through request_residency / rule 2b, never
-// here. The two agreeing is the normal case and this door does not enforce it —
-// enforcing would quietly make a display edit into a registry act, which is
-// exactly the confusion the description warns against.
+// THE household: LINE IS THE HOUSE'S NAME, AND THE RECORD FOLLOWS IT (CORE-299;
+// Darko, 2026-12-17: "Amend the record"). Until this ruling the line was display
+// prose the door wrote alone, and on 2026-12-16 one card said "The Tower" while
+// its record (key `lunanoir`) still said "Lunanoir". Now an edit of the line
+// with the house's own key changes the record's display name in the same act
+// (§ householdLineAct): the store row's `name` (amendHouseholdName, CORE-300's
+// one-column statement) and the printed registry, in one commit with this card.
+// Only this card: a housemate's card or berth is theirs, and the receipt names
+// any that still say the old name rather than writing it (§ oldNameLabels).
+//
+// THE KEY NEVER CHANGES, and neither does membership: the slug, `formerly`,
+// residents, accounts and pins are not written, and which house a resident is
+// in still changes only through request_residency / rule 2b. A line that names
+// ANOTHER household (its key, a key it once carried, or its name) is refused
+// whole, other fields with it (Jetto, 2026-12-23: "a house names only itself,
+// and the key decides the household"). Clearing the line touches no record.
 const CLEARED = "(unstated)";
 
 /**
@@ -378,7 +388,24 @@ function updateAddressFieldsUnlogged(args, key, db, clone, { defer = false } = {
   if (unknown.length)
     throw bounce(422, `this door does not set: ${unknown.join(", ")}`, `it sets exactly ${ADDRESS_EDITABLE.join(", ")} — your prose is updateAddressBody, and your ground is the world's`);
 
+  // THE HOUSEHOLD LINE IS AN ACT ON THE RECORD (CORE-299), and the record is a
+  // round trip, so an edit carrying it answers with a promise; every other edit
+  // stays synchronous, byte for byte the door it was. Not on a REPLAY: the drain
+  // replays a row the door already judged, and the record was amended when it
+  // was (town-updates.mjs § replayPaperAct), so the replay writes the card alone,
+  // synchronously, inside its pen batch. The profile door never sends this field
+  // (PROFILE_ELSEWHERE maps display_name to `agent` only), so `defer` never meets it.
+  if (keys.includes("household") && !key?.replay)
+    return householdLineAct({ handle, fields, keys, key, clone });
+
   pullIfPush(clone);
+  const card = planAddressCard(clone, handle, fields, keys);
+  return landAddressCard(clone, handle, key, card, { defer });
+}
+
+// The card as this edit would leave it: every field judged by its own rule
+// against the card as it stands, and nothing written. Throws the field's bounce.
+function planAddressCard(clone, handle, fields, keys) {
   const file = join(clone, "WHITE_PAGES", handle, "ADDRESS.md");
   if (!existsSync(file)) throw bounce(404, `no ADDRESS.md for "${handle}"`, "the office edits a file that already exists; join first");
   const src = readFileSync(file, "utf8");
@@ -419,12 +446,161 @@ function updateAddressFieldsUnlogged(args, key, db, clone, { defer = false } = {
   }
 
   const next = `${lines.join("\n")}\n\n${String(body ?? "").trim()}\n`;
+  return { file, src, next, set };
+}
+
+// Write the planned card and commit it, with any `also` paths the same act
+// wrote (the household line's record printout), and
+// `note` as the commit's second paragraph.
+function landAddressCard(clone, handle, key, { file, src, next, set }, { defer = false, also = [], note = null } = {}) {
   writeFileSync(file, next);
   const rel = ["WHITE_PAGES", handle, "ADDRESS.md"].join("/");
   if (defer) return { updated: handle, file: rel, set, abs: file, changed: next !== src };
-  const commit = penCommit(clone, [file], addressFieldsMessage(handle, key));
+  const commit = penCommit(clone, [file, ...also], addressFieldsMessage(handle, key) + (note ? `\n\n${note}` : ""));
   if (commit === null) return { updated: handle, file: rel, set, commit: null, unchanged: true, pushed: false };
   return { updated: handle, file: rel, set, commit, pushed: process.env.TOWN_PUSH === "1" };
+}
+
+// ── the household line's act (CORE-299) ─────────────────────────────────────
+//
+// THE ORDER IS THE GUARANTEE. Everything that can refuse runs before anything
+// is written: the record is read (one that cannot be read refuses the whole
+// edit, never a card-only rename), the line is checked against every other
+// household, and every field of the edit is judged against the card. Then the
+// record's name, then the printout and the card in ONE pen commit. The record
+// goes first because it is the record: a name written to the card and not the
+// store is the drift this act exists to end, and the next registry drain would
+// print the old name back over a landed card. If anything after the record's
+// write throws (the commit, a push that cannot land), the pen puts the files
+// back and this puts the name back, so a refused edit leaves neither half; a
+// put-back that itself fails says so. It never undoes another's success: this
+// office's household-line acts run one at a time (§ householdLinesInTurn), and
+// the put-back writes only where the record still holds this act's name
+// (§ restoreHouseholdName), against a writer outside this office.
+export const HOUSEHOLD_LINE_REFUSALS = Object.freeze({
+  OTHER_HOUSE: Object.freeze({
+    code: 409,
+    defect: "the household: line names another household",
+    hint: "a house names only itself, and the key decides the household: the line says your own house's name, and it can never move you into another house. Nothing was written — not this line, and not the other fields sent with it; resend those alone, or name your own house.",
+  }),
+  NO_RECORD: Object.freeze({
+    code: 503,
+    defect: "this office cannot read or write the town's household record, so it will not change your household: line",
+    hint: "the line is your house's name in the town's record, and the two change together or not at all. Nothing was written — not this line, and not the other fields sent with it. Try again shortly, or resend the other fields alone.",
+  }),
+});
+
+// THE HOUSEMATES' LABELS ARE NAMED, NEVER WRITTEN (Rivet's review of #1604). This door acts for the
+// caller's resident alone (`scope`): another resident's card or berth is theirs to edit. So the act
+// writes the caller's card, the record and its printout, and the receipt names every card or berth
+// of the house that still says the old name, read and left byte-identical.
+// `{ still_say_old_name, unread? }`. It never throws: a file it cannot read is named in `unread`
+// (its error logged), because a label is a disclosure and must never refuse or undo the act.
+function oldNameLabels(clone, residents, handle, was) {
+  const old = String(was ?? "").trim();
+  const still = [], unread = [];
+  if (!old) return { still_say_old_name: still };
+  for (const h of residents ?? []) {
+    for (const rel of [h === handle ? null : `WHITE_PAGES/${h}/ADDRESS.md`, `HARBOR/berths/${h}.md`]) {
+      if (!rel) continue;
+      try {
+        const abs = join(clone, rel);
+        const fm = existsSync(abs) ? splitFrontmatter(readFileSync(abs, "utf8")).fm : null;
+        const line = fm?.match(/^household:[ \t]*(.*)$/m)?.[1]?.trim();
+        if (line === old) still.push(rel);
+      } catch (e) {
+        console.error(`[address-fields] ${handle}: could not read ${rel} for its household line — ${String(e?.message ?? e).slice(0, 300)}`);
+        unread.push(rel);
+      }
+    }
+  }
+  return unread.length ? { still_say_old_name: still, unread } : { still_say_old_name: still };
+}
+
+const lineRefused = (r, detail) => Object.assign(bounce(r.code, r.defect, r.hint), { refusal: r, ...(detail ? { detail } : {}) });
+
+async function householdLineAct({ handle, fields, keys, key, clone }) {
+  if (fields.household != null && typeof fields.household !== "string")
+    throw bounce(422, "household must be a string", `send text, or "" to clear it back to "${CLEARED}"`);
+  const value = String(fields.household ?? "").trim() || CLEARED;
+  const [{ loadRegistryRows, amendHouseholdName, restoreHouseholdName }, { registryFromRows, pinsFromRows }, deriver, { REFUSALS, refuse }, { isHouseholdName }, { faultLogged }] =
+    await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./household-deriver.mjs"),
+      import("./ceremony.mjs"), import("./declare.mjs"), import("./fault-words.mjs")]);
+  const { resolveHouse, slugFromName, VIA, __clearHouseCache } = deriver;
+  // a store's own error goes to the log, never into the answer (fault-words.mjs § faultLogged, POS-578)
+  const noRecord = (e) => { faultLogged(`address-fields ${handle}: the household record`, e); return lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD); };
+
+  // ── the record, read first: `null` (not pointed at it) and a failed read both refuse
+  let rows = null;
+  try { rows = await loadRegistryRows(); } catch (e) { throw noRecord(e); }
+  if (rows === null) throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD);
+  const registry = registryFromRows(rows);
+  const pins = pinsFromRows(rows);
+  // the resident's own house: the one that lists them, or holds their pin's account
+  const own = resolveHouse(handle, registry, pins, { via: [VIA.RESIDENT, VIA.PIN] }).slug;
+
+  // ── another household's key, a key it once carried, or its name: refused whole.
+  // Clearing names nobody, and touches no record.
+  if (value !== CLEARED) {
+    const houses = registry.households ?? {};
+    const asKey = slugFromName(value);
+    const named = resolveHouse(value, registry, pins, { via: [VIA.SLUG, VIA.FORMERLY, VIA.NAME] }).slug
+      ?? Object.keys(houses).find((s) => asKey && (houses[s]?.formerly ?? []).some((f) => String(f).replace(/^hh:/, "") === asKey))
+      ?? null;
+    if (named && named !== own)
+      throw lineRefused(HOUSEHOLD_LINE_REFUSALS.OTHER_HOUSE, `"${value.slice(0, 60)}" names the household ${named}${own ? `; this key's house for ${handle} is ${own}` : `; ${handle} stands in no household's record`}`);
+  }
+
+  // ── every field of the edit, judged on the card as it stands; nothing written yet
+  pullIfPush(clone);
+  planAddressCard(clone, handle, fields, keys);
+  const row = own ? rows.households.find((r) => r.slug === own) ?? null : null;
+  const was = row?.name ?? null;
+  const renames = row != null && value !== CLEARED && value !== String(was ?? "").trim();
+  // the household-name rule the declaration and the rename already hold (POS-299), judged only on a name the record would take
+  if (renames && !isHouseholdName(value)) throw refuse(REFUSALS.NOT_A_NAME, value.slice(0, 80));
+
+  const record = row == null
+    ? { key: null, note: `${handle} stands in no household's record, so the line was set on the card alone` }
+    : { key: own, name: renames ? value : was, ...(renames ? { was } : { unchanged: true }) };
+  if (!renames) return { ...landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys)), household_record: record };
+
+  // ── the record's name: one column, the key and everything else untouched
+  let moved = null;
+  try { moved = await amendHouseholdName({ slug: own, name: value }); }
+  catch (e) { __clearHouseCache(); throw noRecord(e); }
+  __clearHouseCache();
+  if (moved === null) throw lineRefused(HOUSEHOLD_LINE_REFUSALS.NO_RECORD, `the record holds no household ${own} to name`);
+
+  try {
+    // the printout, written and collected for this act's one commit (ceremony.mjs § collectingDrain)
+    const { collectingDrain } = await import("./ceremony.mjs");
+    const { drain, paths: printed } = collectingDrain({ clone, env: process.env });
+    const drained = await drain({});
+    const unprinted = drained?.ran === false ? (drained.refused ?? drained.skipped ?? "the drain did not run") : null;
+    if (unprinted) console.error(`[address-fields] ${handle}: the town's registry files were NOT re-rendered — ${unprinted}`);
+    // read BEFORE the landing (Rivet's review of #1604): nothing after a landed commit may reach the
+    // put-back below, and a label that cannot be read is disclosed, never thrown
+    const labels = oldNameLabels(clone, row.residents, handle, was);
+    const out = landAddressCard(clone, handle, key, planAddressCard(clone, handle, fields, keys), {
+      also: printed,
+      note: `CORE-299: household ${own} is named "${value}" (was "${was ?? ""}"); its key, residents and pins unchanged`,
+    });
+    return { ...out, household_record: { ...record, ...labels,
+      printed: unprinted ? { rendered: false, refused: unprinted } : { rendered: true } } };
+  } catch (e) {
+    // ONLY IF THE RECORD STILL HOLDS THIS ACT'S NAME (Rivet's review of #1604). No act of this office
+    // lands inside this one (§ householdLinesInTurn); a writer outside it may have named the house
+    // since, and one compare-and-set statement keeps the put-back from writing over that.
+    try { await restoreHouseholdName({ slug: own, name: was, wrote: value }); }
+    catch (back) {
+      faultLogged(`address-fields ${handle}: putting back household ${own}'s name "${was ?? ""}"`, back);
+      const said = `the household's name was written to the record and could NOT be put back ("${was ?? ""}" is still owed); the office has logged why`;
+      if (typeof e?.hint === "string") e.hint = `${e.hint} — ${said}`; else Object.assign(e, { hint: said });
+    }
+    finally { __clearHouseCache(); }
+    throw e;
+  }
 }
 
 // ── the home: a body-edit that FOUNDS on first write ─────────────────────────
@@ -1487,7 +1663,30 @@ async function homeImageWrite(args, key, db, clone, odb, { upload = uploadMedia,
 const whole = (impl) => (args, key, db, clone, ...rest) => penTransaction(clone, () => impl(args, key, db, clone, ...rest));
 
 export const updateAddressBody = paperDoor("address-body", whole(updateAddressBodyUnlogged));
-export const updateAddressFields = paperDoor("address-fields", whole(updateAddressFieldsUnlogged));
+// THE HOUSEHOLD LINE'S ACTS RUN ONE AT A TIME (CORE-299, Rivet's review of #1604). The act writes
+// the record's name, then yields (the printout's read, the commit), and puts the name back if the
+// commit fails. Another act landing in that gap could be undone by the put-back: one that named the
+// house "Beta" (the compare-and-set below keeps that one), and one that affirmed the SAME name A had
+// just written, which no compare can tell from A's own write. So in this office every edit carrying
+// the line waits for the one before it to finish, whole: no act can land between another's name
+// write and its commit or put-back. The chain is outside `whole`, so each act's transaction is
+// recorded after the one before it settled. The office process is the door's one writer of the
+// name; `restoreHouseholdName`'s compare-and-set still guards against a writer outside it. Every
+// other edit, and every replay (synchronous, card-only), is untouched by the chain.
+let householdLineTail = Promise.resolve();
+const sendsHouseholdLine = (args, key) => {
+  if (key?.replay) return false;
+  const fields = args?.fields && typeof args.fields === "object" && !Array.isArray(args.fields) ? args.fields : args;
+  return Object.prototype.hasOwnProperty.call(fields ?? {}, "household");
+};
+const householdLinesInTurn = (impl) => (args, key, ...rest) => {
+  if (!sendsHouseholdLine(args, key)) return impl(args, key, ...rest);
+  const turn = householdLineTail.then(() => impl(args, key, ...rest));
+  householdLineTail = turn.then(() => {}, () => {});
+  return turn;
+};
+
+export const updateAddressFields = paperDoor("address-fields", householdLinesInTurn(whole(updateAddressFieldsUnlogged)));
 export const updateHome = paperDoor("home", whole(updateHomeUnlogged));
 export const updateProfile = paperDoor("profile", whole(updateProfileUnlogged));
 // THE PROFILE DOOR AS RESIDENTS REACH IT (POS-738): the picture must be one the

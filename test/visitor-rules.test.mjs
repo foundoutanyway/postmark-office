@@ -59,6 +59,28 @@ async function startOffice() {
   });
   return `http://127.0.0.1:${port}`;
 }
+// THE LAW FIRST (POS-1856). Every world act asks the law's and the world graph's pins before it runs
+// (src/act-law.mjs), and at boot the two refreshers hold both store-load slots, so a say that lands then
+// is rightly answered 503 ("2 store loads are already running (the cap)"), before the visitor gate is
+// reached. CI saw exactly that at the first say. So after every start the test waits, on GET /release (a
+// keyless read on the main thread, which writes nothing), until both refreshers have finished their first
+// ask of the store and no load holds a slot; then it acts once and asserts once. A wait that runs out
+// says what it was waiting for and what the office last said.
+async function lawSettled(base, budgetMs = 30_000) {
+  const done = (r) => r != null && r.in_flight === false && (r.checked_at != null || r.error != null);
+  const t0 = Date.now();
+  let last = null;
+  for (;;) {
+    last = await (await fetch(`${base}/release`)).json();
+    if (done(last.law?.refresh) && done(last.world_graph?.refresh) && last.law.refresh.loads?.running === 0) return;
+    if (Date.now() - t0 > budgetMs) {
+      throw new Error(`waited ${budgetMs} ms for the office to finish loading the law and the world graph before acting `
+        + `(GET /release: both refreshers not in flight and done asking, no store load running); it never did: `
+        + JSON.stringify({ law: last.law?.refresh, world_graph: last.world_graph?.refresh }));
+    }
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+}
 async function stopOffice() {
   if (child && child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; }
   child = null;
@@ -81,6 +103,7 @@ const voicesLog = () => (existsSync(VOICES) ? readFileSync(VOICES, "utf8") : "")
 
 test("the berth's arc: rules first, nothing written; acknowledged once; never gated again, across a restart", async () => {
   let base = await startOffice();
+  await lawSettled(base);
 
   // GET /berth: the rules, keyless, before any sign-in — the one constant.
   const pub = await fetch(`${base}/berth`);
@@ -95,8 +118,9 @@ test("the berth's arc: rules first, nothing written; acknowledged once; never ga
   // The first say: refused, the rules in the answer, and nothing written.
   const words = "come try our feedback hotline";
   const first = await say(base, b.key, { text: words });
-  assert.equal(first.status, 403);
-  const refused = await first.json();
+  const firstText = await first.text();
+  assert.equal(first.status, 403, firstText.slice(0, 300));
+  const refused = JSON.parse(firstText);
   assert.equal(refused.defect, RULES_FIRST.defect);
   assert.deepEqual(refused.visitor_rules, VISITOR_RULES);
   assert.ok(!voicesLog().includes(words), "a refused say must not reach the voices log");
@@ -127,6 +151,7 @@ test("the berth's arc: rules first, nothing written; acknowledged once; never ga
   // Across a restart on the same paperwork: no gate, no rules_read needed.
   await stopOffice();
   base = await startOffice();
+  await lawSettled(base);
   // The voice's per-speaker limiter (one say every 15 s) is rebuilt from the
   // voices log at boot, so it is waited out here; it is not the gate.
   await new Promise((ok) => setTimeout(ok, 15_100));
@@ -138,7 +163,10 @@ test("the berth's arc: rules first, nothing written; acknowledged once; never ga
 
   // A second, fresh berth is gated on its own: the acknowledgement is per berth.
   const other = await (await fetch(`${base}/berth`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ slug: "second-visitor" }) })).json();
-  assert.equal((await say(base, other.key, { text: "hi" })).status, 403);
+  const otherSaid = await say(base, other.key, { text: "hi" });
+  const otherText = await otherSaid.text();
+  assert.equal(otherSaid.status, 403, otherText.slice(0, 300));
+  JSON.parse(otherText); // the refusal is JSON, read only after its status is shown
 
   // A resident is never shown the gate: proven where a resident can speak (this
   // office has no world to stand a resident in) — world-apex.test.mjs § berth.

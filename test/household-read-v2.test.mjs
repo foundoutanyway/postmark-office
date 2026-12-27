@@ -21,6 +21,7 @@ import { memberRow } from "../src/house-bundle.mjs";
 import { HOUSEHOLD_LINES, lineFields } from "../src/door-read-shape.mjs";
 import { unexplained, explainAnswer, decodeCursor, encodeCursor } from "../src/read-grammar.mjs";
 import { householdApex } from "../src/household-apex.mjs";
+import { entityKindOf } from "../src/world-investigate-entity.mjs";
 
 const NOW = Date.parse("2026-10-20T02:00:00Z");
 const served = (x) => JSON.stringify(x, null, 1).length; // the MCP's own serialization (mcp.mjs)
@@ -666,6 +667,16 @@ test("the group act's read is a call the MCP door's schema accepts, its fields i
 /** The round 4 keys end on their block's own read (Darko 15:46), so they run past 100 characters; bounded here by name. */
 const ROUND4_KEY = 208; // after round 4: the posts key carries the read for a new response, since no act answers one
 
+// The world door sorts what it is asked to look at (entityKindOf) and refuses a mark under investigate:, which is for the living (postmark#5876).
+test("one mark whole: the glance's key and the explainer name the field the world door takes for a mark", () => {
+  const field = entityKindOf("mari/a-small-shrine").kind;
+  assert.equal(field, "mark");
+  for (const [where, text] of [["the marks key", MARKS_KEY], ["explain: \"marks\"", explainAnswer("household", "marks").detail]]) {
+    assert.ok(text.includes(`world { ${field}: "<id>" }`), `${where} names the close look at a mark: ${text}`);
+    assert.doesNotMatch(text, /investigate: "<id>"/, `${where} does not send a mark to investigate:`);
+  }
+});
+
 test("marks: the house's building in counts and two rows; the last crossing is the house's own; zeros and empties are left out", () => {
   const m = marksBlock(MARKS_MIX);
   assert.deepEqual([m.drafts, m.pending, m.standing], [3, 1, 42]);
@@ -682,7 +693,6 @@ test("marks: the house's building in counts and two rows; the last crossing is t
   assert.equal(m.key, MARKS_KEY);
   assert.ok(MARKS_KEY.length <= ROUND4_KEY, `a round 4 key: ${MARKS_KEY.length}`);
   assert.match(MARKS_KEY, /more: read "marks"$/);
-  assert.match(MARKS_KEY, /world \{ investigate: "<id>" \}/);
   // zeros out, an empty block out
   const quiet = marksBlock({ counts: { drafts: 0, pending: 0, standing: 5 }, published: [], effects: [], atRisk: [] });
   assert.deepEqual(Object.keys(quiet), ["standing", "key"]);

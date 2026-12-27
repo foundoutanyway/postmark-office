@@ -3847,6 +3847,35 @@ test("§24 with nowhere off the disk to remember, every board says it again, and
   assert.deepEqual((await alarmRun(dir, T0 + 4 * TEN)).posts, [], "the first save that works ends it");
 });
 
+test("§24 A SECOND OUTAGE ON A FULL DISK is never taken for the first: with nowhere to remember, down is said on every board it is down", async () => {
+  const dir = tempDir("sentinel-again-");
+  assert.equal((await alarmRun(dir, T0)).posts.length, 1, "announced while the disk had room, and the last thing it could save");
+  const [still, up, again] = await onAFullDisk(dir, async () => [
+    await alarmRun(dir, T0 + TEN), await alarmRun(dir, T0 + 2 * TEN, { table: GREEN_TABLE }), await alarmRun(dir, T0 + 3 * TEN),
+  ]);
+  assert.match(still.posts[0] ?? "", /DOWN — the Daily page/);
+  assert.match(up.posts[0] ?? "", /RECOVERED — the Daily page/);
+  assert.match(again.posts[0] ?? "", /DOWN — the Daily page/, "the frozen state says this one was announced; it was not");
+  // CONTROL: with a place off the disk each is said once, the second outage included
+  const other = tempDir("sentinel-again-"), spare = tempDir("sentinel-spare-");
+  await alarmRun(other, T0, { spare });
+  const kept = await onAFullDisk(other, async () => [
+    await alarmRun(other, T0 + TEN, { spare }), await alarmRun(other, T0 + 2 * TEN, { table: GREEN_TABLE, spare }),
+    await alarmRun(other, T0 + 3 * TEN, { spare }), await alarmRun(other, T0 + 4 * TEN, { spare }),
+  ]);
+  assert.deepEqual(kept.map((r) => r.posts.length), [0, 1, 1, 0]);
+});
+
+test("§24 with nowhere to remember, an acknowledged outage still holds its tongue, and still barks when its finding changes", async () => {
+  const one = "postmark-world2-backup.service loaded failed failed World 2.0 durability\n";
+  const acks = { acks: [ACK({ issue: "POS-968" })] };
+  const at = (failed, state, nowMs, forgets = null) => tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ failed }), state, forgets, nowMs, config: FIXTURE_CONFIG, readDisk: GREEN_DISK, acks });
+  const fu = (t) => t.alerts.filter((x) => x.key === "failed_units").length;
+  const saved = (await at(one, {}, T0)).nextState;
+  assert.equal(fu(await at(one, saved, T0 + TEN, "the disk is full")), 0);
+  assert.equal(fu(await at(`${one}postmark-ferry.service loaded failed failed the ferry\n`, saved, T0 + 2 * TEN, "the disk is full")), 1);
+});
+
 for (const [what, file, says] of [
   ["the board alone", "status.json", /The board could not be written/],
   ["the state alone", "state.json", /Its state file could not be written .*kept off the disk/],

@@ -2735,7 +2735,7 @@ export async function tick({
   const probes = [];
   const stamps = { ...(state.stamps ?? {}) };
   const notes = [];
-  if (forgets) notes.push(`this board cannot remember one board to the next: ${forgets}. An outage may be announced again on every board, and the town clone's moved or deleted files get no grace`);
+  if (forgets) notes.push(`this board cannot remember one board to the next: ${forgets}. An outage is announced again on every board, and the town clone's moved or deleted files get no grace`);
 
   // §1 — the doors, all at once. The API's response is kept: probe 3 reads its
   // as-of header rather than opening the door a second time.
@@ -3183,7 +3183,9 @@ export async function tick({
     const prev = prevProbes[p.key] ?? null;
     const own = inner.get(p.key);
     const seen = own ? { ...p, reason: own.said, finding: own.finding } : p;
-    const t = transition({ prev, next: seen, nowMs, reminderMs: config.reminderMs });
+    // A watch that cannot save its state keeps meeting the last one it saved, which may say an outage was announced that has since
+    // cleared and come back. So it takes every DOWN or STALE for a new one (POS-1924). What it remembers of an acknowledgement stands.
+    const t = transition({ prev: forgets && BAD.has(p.verdict) ? null : prev, next: seen, nowMs, reminderMs: config.reminderMs });
     let { alert, state: st, acked = false, suppressed = null } = applyAck({ prev, next: seen, alert: t.alert, state: t.state, ack: ackBook.live.get(p.key) ?? null, nowMs });
     if (own?.rebark) ({ alert, state: st } = rebarkOnChange({ prev, next: seen, alert, state: st, acked, nowMs }));
     nextProbes[p.key] = st;

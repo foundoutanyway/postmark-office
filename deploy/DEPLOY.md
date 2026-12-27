@@ -1561,8 +1561,9 @@ alarm itself, and the last good board and state stay as they were. While the dis
 refuses the state, it is kept in `/run/postmark-sentinel/state.json`, in memory, so
 an outage is still announced once. That folder is the unit's `RuntimeDirectory`,
 and a deploy does not install units: until the new unit is copied in and
-`daemon-reload` is run, the alarm goes out just the same but repeats on every board
-while the disk is full, and says that it may.
+`daemon-reload` is run, a watch that can't save its state says every DOWN and STALE
+again on every board, one it had already announced included, for as long as the disk
+is full. Only an acknowledged one stays quiet.
 
 **The change log.** Every tick appends one line to
 `/srv/postmark-sentinel/history.jsonl` for each probe whose verdict changed or

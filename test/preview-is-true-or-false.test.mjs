@@ -71,6 +71,7 @@ before(async () => {
   const dir = tempDir("preview-true-or-false-");
   // THE WORLD: the pinned clone's commit, blessed here, so the newest blessing the doors find is the one its pins are read at
   const world = standinClone("world", worldClone(), join(dir, "world"));
+  git(world, "checkout", "-q", "-B", "main"); // CI's pinned clone has no local branch, so a clone of it has no main to read
   const newest = Math.max(0, ...git(world, "tag", "-l", "settlement/S*").split("\n").map((t) => Number(t.slice(12))).filter(Number.isInteger));
   git(world, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "tag", "-a", `settlement/S${newest + 1}`, "-m", "fixture", "HEAD");
   const rowsFile = join(dir, "world-rows.json");

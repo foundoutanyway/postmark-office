@@ -1343,7 +1343,23 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
 //                         keeps the mtime it had in the outbox, so its mtime says when it was written, not when it moved.
 // Real clones, real renames, and the real tick with its state carried through JSON, as the box's state file does.
 
-import { renameSync as _mv, appendFileSync as _af, chmodSync as _ch } from "node:fs";
+import _fs, { renameSync as _mv, appendFileSync as _af, cpSync as _cp } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+/**
+ * A disk with no room left, for every write under `dir` that `only` allows through: `fn` runs with node:fs itself refusing, so the
+ * sentinel's own calls meet it. It refuses as a full disk does: opening a file to write it over empties it first, and THEN the write
+ * fails; a rename and a removal need no room and work. (The real ENOSPC, off Linux's /dev/full, is in § 24.)
+ */
+async function onAFullDisk(dir, fn, { only = () => true } = {}) {
+  const real = { writeFileSync: _fs.writeFileSync, appendFileSync: _fs.appendFileSync };
+  const full = (p) => String(p).startsWith(dir) && only(String(p));
+  const refuse = () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); };
+  _fs.writeFileSync = (p, ...rest) => { if (!full(p)) return real.writeFileSync(p, ...rest); real.writeFileSync(p, ""); refuse(); };
+  _fs.appendFileSync = (p, ...rest) => (full(p) ? refuse() : real.appendFileSync(p, ...rest));
+  syncBuiltinESMExports();
+  try { return await fn(); } finally { Object.assign(_fs, real); syncBuiltinESMExports(); }
+}
 
 const _gitIn = (clone, ...args) => _ex("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { encoding: "utf8" }).trim();
 
@@ -1552,8 +1568,7 @@ for (const shape of SHAPES) {
   test(`§8 A STATE FILE THAT CANNOT BE WRITTEN never quiets the probe: moved files are DOWN on the first look, on every board, and it says why: ${shape.name}`, async () => {
     const town = mailTown(), dir = tempDir("sentinel-unwritable-"), statePath = join(dir, "state.json");
     assert.equal((await cloneRun(town.clone, dir, T0 - 2 * BOARD_MS)).threw, null);
-    _ch(statePath, 0o444);
-    try {
+    await onAFullDisk(dir, async () => {
       const quiet = await cloneRun(town.clone, dir, T0 - BOARD_MS);
       assert.equal(quiet.verdict, "OK", "a clean clone is clean with or without a memory");
       assert.ok(quiet.notes.some((n) => /cannot remember/.test(n)), "and the board says so before it matters");
@@ -1562,11 +1577,11 @@ for (const shape of SHAPES) {
       for (const at of [T0, T0 + BOARD_MS, T0 + 2 * BOARD_MS]) {
         const b = await cloneRun(town.clone, dir, at);
         assert.equal(b.verdict, "DOWN", b.reason);
-        assert.match(b.reason, /This watch cannot remember one board to the next \(its state file .*state\.json cannot be written: E[A-Z]+\)/);
+        assert.match(b.reason, /This watch cannot remember one board to the next \(its state file .*state\.json cannot be written: no space left on the disk \(ENOSPC\)\)/);
         assert.match(b.reason, /mail crossing/);
         assert.match(b.said, /DOWN — the office's town clone/, "and the alert goes out before the save fails");
       }
-    } finally { _ch(statePath, 0o644); }
+    }, { only: (p) => p.startsWith(statePath) });
   });
 }
 
@@ -3760,6 +3775,128 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
   let body = null;
   await postDiscord("https://discord.test/hook", full, { fetchImpl: async (_u, init) => { body = JSON.parse(init.body).content; return { ok: true, status: 204 }; } });
   assert.equal(body, cut);
+});
+
+// ── §24: the alarm on a disk that refuses writes (POS-1924) ─────────────────
+//
+// THE LAW (POS-1924, "What would be right"): "The alarm is sent before anything is written to disk, or a failed write never stops
+// it. A failed write is itself said in the alarm. A test with a disk that refuses writes: the alarm still goes out, once, and names
+// the disk." Until 27 December 2026 the board was written first, and a full disk stopped the run there: nothing was sent at all.
+
+const FULL_DISK = () => ({ path: "/", usedPct: 100, freeBytes: 0 });
+const DAILY_DOWN = { ...GREEN_TABLE, "https://postmark.town/daily/": { status: 502, body: "" } };
+
+/** The whole CLI with a webhook: every post it made, and how the run ended. `onPost` runs at the moment of the post. */
+async function alarmRun(dir, nowMs, { table = DAILY_DOWN, readDisk = GREEN_DISK, spare = null, onPost = () => {} } = {}) {
+  const posts = [], errs = [];
+  const answer = stubFetch({ ...table, "https://discord.test/hook": { status: 204 } });
+  let threw = null;
+  await run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")],
+    env: { SENTINEL_DISCORD_WEBHOOK: "https://discord.test/hook", ...(spare ? { RUNTIME_DIRECTORY: spare } : {}) },
+    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") { posts.push(JSON.parse(init.body).content); onPost(); } return answer(url, init); },
+    exec: stubExec(), nowMs, log: () => {}, errLog: (m) => errs.push(String(m)), readDisk,
+    config: { ...FIXTURE_CONFIG, clones: [] }, // the fixture's clone is never at the town's tip, so past 25 minutes it would speak too
+  }).catch((e) => { threw = e; });
+  return { posts, threw, errs: errs.join("\n") };
+}
+const onDisk = (dir, name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+const TEN = 10 * MINUTE;
+
+test("§24 THE DISK FILLS: the alarm goes out, once, names the disk, and says what could not be written", async () => {
+  const dir = tempDir("sentinel-full-"), spare = tempDir("sentinel-spare-");
+  assert.deepEqual((await alarmRun(dir, T0, { table: GREEN_TABLE, spare })).posts, []);
+  const before = { state: readFileSync(join(dir, "state.json"), "utf8"), board: readFileSync(join(dir, "status.json"), "utf8") };
+  const [a, b, c] = await onAFullDisk(dir, async () => [
+    await alarmRun(dir, T0 + TEN, { readDisk: FULL_DISK, spare }),
+    await alarmRun(dir, T0 + 2 * TEN, { readDisk: FULL_DISK, spare }),
+    await alarmRun(dir, T0 + 3 * TEN, { readDisk: FULL_DISK, spare }),
+  ]);
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /DOWN — the box's root disk/, "the disk is named");
+  assert.match(a.posts[0], /DOWN — the Daily page/, "and so is everything else that is wrong");
+  assert.match(a.posts[0], /The board could not be written \(.*status\.json: no space left on the disk \(ENOSPC\)\), so the one there is older\./);
+  assert.match(a.posts[0], /Its state file could not be written \(.*state\.json: no space left on the disk \(ENOSPC\)\); it is kept off the disk until it can be\./);
+  assert.doesNotMatch(a.posts[0], /The full board is/);
+  assert.match(String(a.threw?.message), /status\.json.*state\.json/s, "the run still ends as a failure, so the unit shows it");
+  assert.deepEqual([b.posts, c.posts], [[], []], "once: the next boards remember it");
+  assert.equal(readFileSync(join(dir, "state.json"), "utf8"), before.state, "a refused write leaves the last good state whole");
+  assert.equal(readFileSync(join(dir, "status.json"), "utf8"), before.board, "and the last good board");
+
+  // room again: nothing is said twice, the state is back on the disk, and the copy off it is gone
+  const d = await alarmRun(dir, T0 + 4 * TEN, { readDisk: FULL_DISK, spare });
+  assert.deepEqual([d.posts, d.threw], [[], null]);
+  assert.equal(onDisk(dir, "state.json").probes.site_daily.since, T0 + TEN, "with the outage's own clock");
+  assert.equal(existsSync(join(spare, "state.json")), false);
+  const e = await alarmRun(dir, T0 + 5 * TEN, { table: GREEN_TABLE, spare });
+  assert.equal(e.posts.length, 1);
+  assert.match(e.posts[0], /RECOVERED — the box's root disk/);
+  assert.doesNotMatch(e.posts[0], /could not be written|may be/);
+});
+
+test("§24 with nowhere off the disk to remember, every board says it again, and says that it will", async () => {
+  const dir = tempDir("sentinel-full-");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  const [a, b] = await onAFullDisk(dir, async () => [await alarmRun(dir, T0 + TEN), await alarmRun(dir, T0 + 2 * TEN)]);
+  for (const r of [a, b]) {
+    assert.equal(r.posts.length, 1);
+    assert.match(r.posts[0], /Its state could not be saved \(.*state\.json: no space left on the disk \(ENOSPC\)\), so this may be said again on every board until it can be\./);
+  }
+  assert.equal((await alarmRun(dir, T0 + 3 * TEN)).posts.length, 1);
+  assert.deepEqual((await alarmRun(dir, T0 + 4 * TEN)).posts, [], "the first save that works ends it");
+});
+
+for (const [what, file, says] of [
+  ["the board alone", "status.json", /The board could not be written/],
+  ["the state alone", "state.json", /Its state file could not be written .*kept off the disk/],
+  ["the change log alone", "history.jsonl", null],
+]) {
+  test(`§24 ONE WRITE REFUSED, ${what}: the alarm goes out once, and the other writes still land`, async () => {
+    const dir = tempDir("sentinel-one-refused-"), spare = tempDir("sentinel-spare-");
+    await alarmRun(dir, T0, { table: GREEN_TABLE, spare });
+    const only = (p) => p.startsWith(join(dir, file));
+    const [a, b] = await onAFullDisk(dir, async () => [await alarmRun(dir, T0 + TEN, { spare }), await alarmRun(dir, T0 + 2 * TEN, { spare })], { only });
+    assert.equal(a.posts.length, 1);
+    if (says) { assert.match(a.posts[0], says); assert.ok(a.threw); }
+    else { assert.equal(a.threw, null, "a lost log line never fails the run"); assert.match(a.errs, /change log at .*could not be written/); }
+    assert.deepEqual(b.posts, []);
+    for (const other of ["status.json", "state.json"].filter((f) => f !== file)) {
+      const j = onDisk(dir, other);
+      assert.equal(j.generated_at ?? j.last_run, new Date(T0 + 2 * TEN).toISOString(), `${other} is this board's`);
+    }
+  });
+}
+
+test("§24 A RUN THAT DIES AS IT SENDS: the next one is never quiet, says it may be a repeat, and then it is over", async () => {
+  const dir = tempDir("sentinel-died-"), dead = join(tempDir("sentinel-died-"), "at-the-post");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  // the folder exactly as it stands at the moment of the post is what a run killed there leaves behind
+  await alarmRun(dir, T0 + TEN, { onPost: () => _cp(dir, dead, { recursive: true }) });
+  const next = await alarmRun(dead, T0 + 2 * TEN);
+  assert.equal(next.posts.length, 1, "whether the dead run's post went out cannot be known, so it is said");
+  assert.match(next.posts[0], /DOWN — the Daily page/);
+  assert.ok(next.posts[0].includes(`The run at ${new Date(T0 + TEN).toISOString()} stopped before it recorded what it sent, so some of this may be a repeat.`), next.posts[0]);
+  assert.deepEqual((await alarmRun(dead, T0 + 3 * TEN)).posts, []);
+  // CONTROL: the run that lived is followed by silence, and its next alarm carries no such words
+  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN)).posts, []);
+  assert.doesNotMatch((await alarmRun(dir, T0 + 3 * TEN, { table: GREEN_TABLE })).posts[0], /may be a repeat/);
+});
+
+test("§24 the kernel's own ENOSPC, off /dev/full, meets the same answer", { skip: existsSync("/dev/full") ? false : "no /dev/full here (Linux only)" }, async () => {
+  const dir = tempDir("sentinel-devfull-"), spare = tempDir("sentinel-spare-");
+  await alarmRun(dir, T0, { table: GREEN_TABLE, spare });
+  for (const f of ["state.json.tmp", "status.json.tmp"]) _fs.symlinkSync("/dev/full", join(dir, f));
+  const a = await alarmRun(dir, T0 + TEN, { spare });
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /status\.json: no space left on the disk \(ENOSPC\)/);
+  assert.match(a.posts[0], /state\.json: no space left on the disk \(ENOSPC\)/);
+  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN, { spare })).posts, []);
+});
+
+test("§24 the shipped unit gives it a place off the disk, and keeps it between runs", () => {
+  const unit = readFileSync(new URL("../deploy/postmark-site-sentinel.service", import.meta.url), "utf8");
+  assert.match(unit, /^RuntimeDirectory=postmark-sentinel$/m);
+  assert.match(unit, /^RuntimeDirectoryPreserve=yes$/m, "a oneshot's runtime directory is removed at its end without this");
 });
 
 // ── §22: the settlement shadow, after the move (POS-1462) ───────────────────

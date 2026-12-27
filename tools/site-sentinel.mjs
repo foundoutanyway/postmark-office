@@ -231,7 +231,7 @@
 //                                [--history <history.jsonl>] [--acks <acks.json>]
 //   (§20's history and §21's acks default to files beside the state.)
 
-import { readFileSync, writeFileSync, mkdirSync, statSync, statfsSync, existsSync, realpathSync, appendFileSync, renameSync, openSync, readSync, closeSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, statSync, statfsSync, existsSync, realpathSync, appendFileSync, renameSync, openSync, readSync, closeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
@@ -2493,7 +2493,7 @@ export function transition({ prev = null, next, nowMs, reminderMs = CONFIG.remin
  * Plain prose. No markdown tables — Discord renders them as garbage, so a table
  * here would make the loudest message the least readable one.
  */
-export function composeMessage({ alerts, board, nowIso }) {
+export function composeMessage({ alerts, board, nowIso, boardRefused = null, said = [] }) {
   if (!alerts.length) return null;
   // A notice (a WARN's one post, or the closing line of an outage that eased into
   // one) is not an alarm, so it has its own header and its own words, and nothing
@@ -2530,7 +2530,9 @@ export function composeMessage({ alerts, board, nowIso }) {
   }
 
   lines.push("");
-  lines.push(`${board.summary} The full board is ${board.published_at ?? "on the box at /srv/postmark-sentinel/status.json"}.`);
+  // what the run itself could not do (§24) rides in the last line, which fitMessage never drops
+  lines.push([board.summary, boardRefused ? `The board could not be written (${boardRefused}), so the one there is older.`
+    : `The full board is ${board.published_at ?? "on the box at /srv/postmark-sentinel/status.json"}.`, ...said].join(" "));
   return lines.join("\n");
 }
 
@@ -3213,24 +3215,52 @@ async function readJson(url, opts) {
 
 // ── the CLI ─────────────────────────────────────────────────────────────────
 
-/**
- * The state the last board left, and `forgets`: null when it was read and can be written over, else why not, in words. Asked
- * before the readings are judged, since a grace that rests on a memory is only as good as the save at the end. The file is
- * opened to write and closed untouched. A save that fails anyway (a full disk) leaves a file the next board cannot read back.
- */
-export function readMemory(p) {
-  const why = (e) => e?.code ?? firstLine(e?.message ?? e).slice(0, 120);
-  let state;
-  try {
-    state = JSON.parse(readFileSync(p, "utf8"));
-    if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("it holds no state");
-  } catch (e) {
-    return { state: {}, forgets: e?.code === "ENOENT" ? `there is no state file at ${p}` : `its state file ${p} could not be read back: ${why(e)}` };
-  }
-  try { closeSync(openSync(p, "r+")); } catch (e) { return { state, forgets: `its state file ${p} cannot be written: ${why(e)}` }; }
-  return { state, forgets: null };
+// §24 — WHAT THE RUN WRITES, AND IN WHAT ORDER (POS-1924). No write that fails may stop the alarm, and a run that dies between two
+// steps may never leave the next one quiet. So a file is written whole beside its target and then renamed onto it, which leaves the
+// last good one alone when the disk refuses, and the order is: the new state PREPARED (state.json.tmp), the board, THE POST, the
+// state renamed into place, the change log. Died before the rename: the old state stands, so the next run says it all again. Whether
+// the post had gone out cannot be known, so that run says it may be a repeat. Died after it: nothing is said twice.
+
+/** What refused a write, in words: a full disk by name. */
+const refusal = (e) => (e?.code === "ENOSPC" ? "no space left on the disk (ENOSPC)" : e?.code ?? firstLine(e?.message ?? e).slice(0, 120));
+/** Written beside `p`, whole; the answer puts it in place. Throws, with `p` untouched, when it cannot be written. */
+function prepareJson(p, o) {
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(`${p}.tmp`, JSON.stringify(o, null, 2) + "\n");
+  return () => renameSync(`${p}.tmp`, p);
 }
-export function writeJson(p, o) { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(o, null, 2) + "\n"); }
+export function writeJson(p, o) { prepareJson(p, o)(); }
+/** The state prepared in the first of `places` that takes it: { put, at }, both null when none does, and what each refusal was. */
+function prepareState(places, state) {
+  const refused = [];
+  for (const at of places) try { return { put: prepareJson(at, state), at, refused }; } catch (e) { refused.push(`${at}: ${refusal(e)}`); }
+  return { put: null, at: null, refused };
+}
+
+/**
+ * The state the last board left, the newest of `places` (the disk's, then the unit's runtime directory, which is memory and holds
+ * one only while the disk refuses it). `forgets` is null when one was read and one can be written, else why not, in words. It is
+ * asked before the readings are judged, since a grace that rests on a memory is only as good as the save at the end, and asked by
+ * writing: a full disk still opens a file. `interrupted` is when a run prepared a state it never put in place, or null.
+ */
+export function readMemory(places) {
+  const ranAt = (s) => Date.parse(s?.last_run ?? "") || 0;
+  const read = (p) => {
+    const s = JSON.parse(readFileSync(p, "utf8"));
+    if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("it holds no state");
+    return s;
+  };
+  let state = null, forgets = null, interrupted = null;
+  for (const p of places) {
+    try { const s = read(p); if (!state || ranAt(s) > ranAt(state)) state = s; }
+    catch (e) { if (e?.code !== "ENOENT") forgets ??= `its state file ${p} could not be read back: ${refusal(e)}`; }
+  }
+  for (const p of places) try { const s = read(`${p}.tmp`); if (ranAt(s) > ranAt(state)) interrupted = s.last_run; } catch { /* none, or cut short: a refused write, already said */ }
+  forgets = state ? null : forgets ?? `there is no state file at ${places[0]}`;
+  const { put, refused } = prepareState(places, state ?? {});
+  if (!put) forgets ??= `its state file ${places[0]} cannot be written: ${refused[0].slice(places[0].length + 2)}`;
+  return { state: state ?? {}, forgets, interrupted };
+}
 
 /** A file beside the state: /srv/postmark-sentinel/state.json → …/history.jsonl; any other name gains a suffix. */
 export const besideState = (statePath, name) => (/state\.json$/.test(statePath) ? statePath.replace(/state\.json$/, name) : `${statePath}.${name}`);
@@ -3291,6 +3321,8 @@ export async function run({
   // §20 and §21 live beside the state, so the unit needs no new flag.
   const historyPath = a("history", besideState(statePath, "history.jsonl"));
   const acksPath = a("acks", besideState(statePath, "acks.json"));
+  // the unit's RuntimeDirectory, in memory: where the state goes while the disk refuses it (§24)
+  const places = [statePath, ...(env.RUNTIME_DIRECTORY ? [join(env.RUNTIME_DIRECTORY, "state.json")] : [])];
   const dryRun = argv.includes("--dry-run");
   const at = nowMs ?? (a("now") ? Date.parse(a("now")) : Date.now());
 
@@ -3304,11 +3336,22 @@ export async function run({
   try { token = readFileSync(env.SENTINEL_GITHUB_TOKEN_FILE ?? "/srv/postmark-office/git-metrics-token", "utf8").trim() || null; } catch { token = null; }
 
   const ackFile = readAcks(acksPath);
-  const { probes, alerts, notes, history, nextState, nowIso } = await tick({ fetchImpl, exec, ...readMemory(statePath), nowMs: at, token, config, readDisk, acks: ackFile.acks, acksError: ackFile.error });
+  const { state, forgets, interrupted } = readMemory(places);
+  const { probes, alerts, notes, history, nextState, nowIso } = await tick({ fetchImpl, exec, state, forgets, nowMs: at, token, config, readDisk, acks: ackFile.acks, acksError: ackFile.error });
   const board = composeBoard({ probes, nowIso, alerting: { ...alerting, notes } });
-  if (outPath) { board.published_at = outPath; writeJson(outPath, board); }
+  const kept = prepareState(places, nextState);
+  let boardRefused = null;
+  if (outPath) {
+    board.published_at = outPath;
+    try { writeJson(outPath, board); } catch (e) { boardRefused = `${outPath}: ${refusal(e)}`; }
+  }
 
-  const message = composeMessage({ alerts, board, nowIso });
+  const said = [];
+  if (kept.refused.length) said.push(kept.put
+    ? `Its state file could not be written (${kept.refused.join("; ")}); it is kept off the disk until it can be.`
+    : `Its state could not be saved (${kept.refused.join("; ")}), so this may be said again on every board until it can be.`);
+  if (interrupted) said.push(`The run at ${interrupted} stopped before it recorded what it sent, so some of this may be a repeat.`);
+  const message = composeMessage({ alerts, board, nowIso, boardRefused, said });
   let delivered = null;
   if (message && webhook && !dryRun) {
     try { await postDiscord(webhook, message, { fetchImpl }); delivered = true; }
@@ -3320,14 +3363,24 @@ export async function run({
   // The state advances even when delivery failed: a delivery that failed twice
   // must not re-announce an onset it already announced once. The failure is
   // loud on stderr and the journal keeps it.
-  writeJson(statePath, nextState);
+  const unwritten = [...(boardRefused ? [boardRefused] : []), ...kept.refused];
+  try {
+    kept.put?.();
+    // the disk holds it again: a copy off the disk would only be older
+    if (kept.at === statePath) for (const p of places.slice(1)) rmSync(p, { force: true });
+  } catch (e) { unwritten.push(`${kept.at}: ${refusal(e)}`); }
   // The change log (§20). A log that cannot be written is said on stderr and
-  // never stops the run: the board and the state are already written.
+  // never fails the run: nothing the next run decides rests on it.
   try {
     appendHistory(historyPath, history.map((h) => (h.alert ? { ...h, delivered } : h)), { nowMs: at });
-  } catch (e) { errLog(`site-sentinel: the change log at ${historyPath} could not be written (${e.message}); the board and the state were`); }
+  } catch (e) { errLog(`site-sentinel: the change log at ${historyPath} could not be written (${e.message})`); }
 
-  if (argv.includes("--json")) { log(JSON.stringify(board, null, 2)); return { board, alerts, delivered, message }; }
+  // Everything is said by now. The run still ends as a failure, so the unit and its journal show it.
+  const done = () => {
+    if (unwritten.length) throw new Error(`every probe was read and any alert was sent, but this could not be written: ${unwritten.join("; ")}`);
+    return { board, alerts, delivered, message };
+  };
+  if (argv.includes("--json")) { log(JSON.stringify(board, null, 2)); return done(); }
   log(`site-sentinel: ${board.headline}`);
   for (const p of probes) if (p.verdict !== "OK" && p.verdict !== "INFO") log(`  ${p.verdict}  ${p.label} — ${p.reason}`);
   // The terminal and the board must agree about what is worth saying. This loop
@@ -3337,7 +3390,7 @@ export async function run({
   for (const p of probes) if (p.verdict === "INFO") log(`  PARKED  ${p.label} — ${p.reason}`);
   for (const n of notes) log(`  note: ${n}`);
   if (alerts.length) log(`  ${alerts.length} alert(s) ${delivered === true ? "delivered" : delivered === false ? "NOT delivered (webhook refused)" : "not sent"}`);
-  return { board, alerts, delivered, message };
+  return done();
 }
 
 // ── entry guard ──────────────────────────────────────────────────────────────

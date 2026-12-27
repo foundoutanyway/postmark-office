@@ -45,7 +45,7 @@ import {
 } from "./world-branches.mjs";
 import { WORLD_MODULES, isWorldPinStop, worldCommitOf } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
-import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, isPublishedPathAt, laneFlipped, makerFolderRule, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
+import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, doorNoteRule, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
@@ -5268,13 +5268,9 @@ export function footprintGate(clean) {
  * `by` (the live drafts, then canon), and the maker folder is a record when main files a mark at `<dir>/mark.md`.
  */
 async function doorNotePlace({ liveById, canon }) {
-  const houses = await householdLookup();
-  const keyOf = (h) => (!h || !houses ? null : (houses(h)?.key ?? `solo:${h}`));
-  const onMain = isPublishedPathAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
-  return makerFolderRule({
-    householdOf: (by) => keyOf(by),
-    parentHouseholdOf: (pid) => { const p = liveById.get(pid) ?? canon.byId.get(pid); return keyOf(p?.by ?? null); },
-    isRecordDir: (dir) => onMain(`${dir}/mark.md`),
+  return doorNoteRule(WORLD_CLONE, mainRef(WORLD_CLONE), {
+    houses: await householdLookup(),
+    parentMakerOf: (pid) => (liveById.get(pid) ?? canon.byId.get(pid))?.by ?? null,
   });
 }
 

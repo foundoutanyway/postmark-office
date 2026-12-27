@@ -1322,6 +1322,23 @@ export function isPublishedPathAt(repo, ref) {
   return (path) => idx.allPaths.has(String(path));
 }
 
+/**
+ * THE DOOR'S FACTS FOR THE NOTE-FOLDER RULE, over main at `ref` (POS-1874), so the path a preview, a write or a draft shows is where the
+ * settlement files the note. The houses are the registry's (`houses`, households.mjs § householdLookup): a handle no house holds is its
+ * own, `solo:<handle>`, as the settlement's stored spelling is, and an unreadable registry (`houses` null) tells no house, so the note is
+ * held, never guessed. The parent's maker is `parentMakerOf(pid)`; a maker folder is a record when main files a mark at `<dir>/mark.md`.
+ * One function for world.mjs § doorNotePlace and world2-guards.mjs § guardedDraftsForKey, so the door and the drafts view cannot differ.
+ */
+export function doorNoteRule(repo, ref, { houses, parentMakerOf }) {
+  const keyOf = (h) => (!h || !houses ? null : (houses(h)?.key ?? `solo:${h}`));
+  const onMain = isPublishedPathAt(repo, String(ref));
+  return makerFolderRule({
+    householdOf: (by) => keyOf(by),
+    parentHouseholdOf: (pid) => keyOf(parentMakerOf(pid)),
+    isRecordDir: (dir) => onMain(`${dir}/mark.md`),
+  });
+}
+
 /** Drop the cached path indexes — for tests that rewrite a repo in place at the same sha. */
 export function resetPathIndex() { _pathIndex = null; _frozen = null; }
 

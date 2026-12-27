@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { filedPathOfAt, isPublishedPathAt, makerFolderRule, pathFor, resetPathIndex } from "../src/world-journal.mjs";
+import { doorNoteRule, filedPathOfAt, isPublishedPathAt, makerFolderRule, pathFor, resetPathIndex } from "../src/world-journal.mjs";
 import { filingHolds } from "../src/store-writedown.mjs";
 import { sealedFilingHeld, filingHeldWords } from "../world2/tools/settlement-decides.mjs";
 
@@ -114,8 +114,19 @@ test("THE DOOR'S LOOKUP resolves each full id beside a legacy title-only file, a
   const onMain = isPublishedPathAt(repo, sha);
   assert.equal(onMain(`${BOOK_DIR}/mark.md`), true);
   assert.equal(onMain(`${BOOK_DIR}/pili/mark.md`), false, "pili's folder is no record");
-  // and the door's plan for a third signer, against this tree: nested, the legacy and the other two untouched
-  assert.equal(pathFor(note("dom"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR,
-    notePlace: makerFolderRule({ householdOf: () => "hh:dom", parentHouseholdOf: () => "hh:bramble", isRecordDir: (d) => onMain(`${d}/mark.md`) }) }),
+  // and the door's own rule (the one the preview, the write and the drafts view ask) for a third signer, against this tree: nested,
+  // the legacy and the other two untouched; a handle no house holds is its own house, as the settlement stores it
+  const registry = (h) => ({ bramblewick: { key: "hh:bramble" } })[h] ?? null;
+  const door = (houses) => doorNoteRule(repo, sha, { houses, parentMakerOf: (pid) => String(pid).split("/")[0] });
+  assert.equal(pathFor(note("dom"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door(registry) }),
     `${BOOK_DIR}/dom/signed-the-book/mark.md`);
+  assert.equal(pathFor(note("bramblewick", "a-page"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door(registry) }),
+    `${BOOK_DIR}/a-page/mark.md`, "the parent's own maker keeps the title path");
+  assert.equal(pathFor(note("dom"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door(null) }), null,
+    "a registry the door cannot read tells no house: no path, never a guess");
+  put(`${BOOK_DIR}/dom/mark.md`, "bramblewick"); git("add", "."); git("commit", "-q", "-m", "a mark named dom under the book");
+  const sha2 = git("rev-parse", "HEAD");
+  assert.equal(pathFor(note("dom"), { publishedPathOf: filedPathOfAt(repo, sha2), parentPathOf: () => BOOK_DIR,
+    notePlace: doorNoteRule(repo, sha2, { houses: registry, parentMakerOf: (pid) => String(pid).split("/")[0] }) }), null,
+    "dom's folder is a record on main: held, never nested under it");
 });

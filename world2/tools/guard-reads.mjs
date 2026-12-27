@@ -604,7 +604,7 @@ export const WITHDRAW_ACT_SELECT =
  * Returns the `{ marks, counts }` shape `replayDrafts` returns, so a caller can
  * union it with whatever else it holds exactly as `draftsForKey` does today.
  *
- * ── THE INJECTED THREE, AND WHY THEY ARE NOT WRITTEN HERE ──────────────────
+ * ── THE INJECTED FOUR, AND WHY THEY ARE NOT WRITTEN HERE ───────────────────
  *
  *   `pathFor`            world-journal.mjs's filing rule — gates A and B, the
  *                        parent chain, the root fallback. Sixty lines of a
@@ -612,6 +612,11 @@ export const WITHDRAW_ACT_SELECT =
  *   `publishedPathOf`    the frozen filing manifest + the tree index. It reads
  *                        GIT, at a sha. There is no 2.0 surface for it and there
  *                        will not be one.
+ *   `notePlace`          world-journal.mjs § doorNoteRule, the note-folder rule (POS-1874):
+ *                        a note on another household's mark files under its
+ *                        maker's name, then its title. The houses are the
+ *                        registry's, which this file does not read; absent,
+ *                        `pathFor` plans as before.
  *   `publishedMarkOf`    canon's copy of a mark, for a withdrawal to draw.
  *                        `marks` answers this one — `publishedMarkFrom` below
  *                        builds it — but it is still injected, so a caller
@@ -629,6 +634,7 @@ export async function pgDraftsForKey(client, {
   publishedPathOf = null,
   publishedMarkOf = null,
   pathFor = null,
+  notePlace = null,
   strict = true,
 } = {}) {
   if (household == null) throw new Error("pgDraftsForKey: a draft overlay is one household's own — pass household");
@@ -641,7 +647,7 @@ export async function pgDraftsForKey(client, {
 
   const pathOf = (record) => {
     if (typeof pathFor !== "function") return null;
-    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf) }); }
+    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf), notePlace }); }
     catch { return null; }
   };
 

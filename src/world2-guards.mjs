@@ -373,6 +373,12 @@ export async function guardedDraftsForKey(repo, key) {
     const publishedPathOf = journal.filedPathOfAt(repo, sha);
     const canonById = new Map((state.marks ?? []).map((m) => [m.id, m]));
     const publishedMarkOf = (id) => canonById.get(id) ?? null;
+    // POS-1874: the door's note-folder rule (world-journal.mjs § doorNoteRule), so a draft's path is the one its write and the settlement
+    // plan. A parent no copy carries is named by its id's maker (`<by>/<slug>`); one with no filing at all has no path before the rule asks.
+    const notePlace = journal.doorNoteRule(repo, sha, {
+      houses: await (await import("./households.mjs")).householdLookup(),
+      parentMakerOf: (pid) => canonById.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null),
+    });
 
     replayed = await refusing("draft-overlay", async () =>
       scoped(key ? { key } : name, (client, key2) => port.pgDraftsForKey(client, {
@@ -383,7 +389,7 @@ export async function guardedDraftsForKey(repo, key) {
         // every added and modified mark and no deleted ones, silently.
         journalHousehold: name,
         publishedIds, publishedPathOf, publishedMarkOf,
-        pathFor: journal.pathFor,
+        pathFor: journal.pathFor, notePlace,
       })));
   } catch (e) {
     // 1.0's own answer to an unreadable live layer, kept verbatim in shape: the

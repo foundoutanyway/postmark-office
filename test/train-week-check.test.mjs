@@ -189,12 +189,37 @@ test("from 00:00 UTC on its launch Sunday the launching train gets its own week'
   }
 });
 
-test("the workflow's two calls at 7 PM on Saturday 9 January in New York: week 31's launch is tagged, and a second merge of it is too (POS-1919)", () => {
-  const base = at("2027-01-10T00:00:00Z", "--tag-for", "train/y1-w31");
-  assert.equal(base.stdout.trim(), "release/y1-w31", base.stderr);
-  // the workflow adds .N when the base exists, then asks the check about that name
-  for (const tag of ["release/y1-w31", "release/y1-w31.1"]) assert.equal(at("2027-01-10T00:00:00Z", tag).status, 0, tag);
-  assert.equal(at("2027-01-09T23:59:59Z", "--tag-for", "train/y1-w31").status, 1, "the second before the window");
+test("the workflow's two calls as the launch window opens: week 31 is tagged, not refused, and week 32 isn't given week 31's name (POS-1919)", () => {
+  // [train, the second before the window, what it answers then, the window's first second, its own tag]
+  for (const [train, before, was, opens, own] of [
+    // the first launch by the new names had no name to fall back on: the workflow's step failed, and nothing went live
+    ["train/y1-w31", "2027-01-09T23:59:59Z", null, "2027-01-10T00:00:00Z", "release/y1-w31"],
+    // every launch after it is the quiet case: exit 0, with the week before's name
+    ["train/y1-w32", "2027-01-16T23:59:59Z", "release/y1-w31", "2027-01-17T00:00:00Z", "release/y1-w32"],
+  ]) {
+    const early = at(before, "--tag-for", train);
+    assert.equal(early.stdout.trim(), was ?? "", `${train} at ${before}`);
+    assert.equal(early.status, was ? 0 : 1);
+    const base = at(opens, "--tag-for", train);
+    assert.equal(base.stdout.trim(), own, `${train} at ${opens}: ${base.stderr}`);
+    // the workflow adds .N when the base exists, then asks the check about that name
+    for (const tag of [own, `${own}.1`]) assert.equal(at(opens, tag).status, 0, tag);
+  }
+});
+
+test("with no --on, every other tag's day is New York's: it turns at 05:00 UTC in winter and 04:00 in summer (POS-1919)", () => {
+  // The workflows' own calls. Around New York's midnight on a launch Sunday, last week's train stops taking patches
+  // and the next train starts. Read in UTC, or on an offset that ignores summer time, a row here turns at the wrong hour.
+  for (const [last, lastTag, next, launched, before, midnight] of [
+    ["train/y1-w31", "release/y1-w31", "train/y1-w33", "release/y1-w32", "2027-01-17T04:59:59Z", "2027-01-17T05:00:00Z"],
+    ["train/y2-w7", "release/y2-w7", "train/y2-w9", "release/y2-w8", "2027-08-01T03:59:59Z", "2027-08-01T04:00:00Z"],
+  ]) {
+    const base = (iso, train) => { const r = at(iso, "--tag-for", train); return r.status === 0 ? r.stdout.trim() : null; };
+    assert.equal(base(before, last), lastTag, `${last} at ${before}`);
+    assert.equal(base(before, next), null, `${next} at ${before}`);
+    assert.equal(base(midnight, last), null, `${last} at ${midnight}`);
+    assert.equal(base(midnight, next), launched, `${next} at ${midnight}`);
+  }
 });
 
 test("nobody else's tag moves in those hours: a hotfix, last week's train, the next train (POS-1919)", () => {

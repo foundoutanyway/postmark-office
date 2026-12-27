@@ -279,7 +279,7 @@ export function questBoardPots(board) {
 // ── tenant 3 · the pot-mode stake ────────────────────────────────────────────
 // stakeViaOffice's twin, and deliberately so: same flock, same subprocess
 // contract, same bounce shape. One pen, one law, never a second writer.
-export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, key, { channel } = {}) {
+export async function potStakeViaOffice(clone, { from, pot, stamps, preview, if_liquid }, key, { channel } = {}) {
   const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
   const { townDay } = await import("./votes.mjs");
   const { join, dirname } = await import("node:path");
@@ -311,7 +311,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     let clipped;
     try {
       const { state, pots } = await potStakeInputs(clone);
-      clipped = clipPotStake({ state, pots, handle: from, pot, n: stamps, date: townDay() });
+      clipped = clipPotStake({ state, pots, handle: from, pot, n: stamps, date: townDay(), if_liquid });
     } catch (e) {
       return bounce(503, "not-yet-open",
         `the office could not read the ballot state or the pot board, so this stake could not be previewed; ${faultLogged("the stake preview could not read the ballot state or the pot board", e)}`);
@@ -320,6 +320,8 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
     const held = await heldFor(clone, from);
     return {
       preview: true, did: "stake", pot, handle: from,
+      // the balance this preview was judged by, under the name the stake takes it back in (pot-stake-exec.mjs § THE CONDITION)
+      if_liquid: clipped.balance_before,
       stamps: stampsBlock({
         held, moves: clipped.applied > 0 ? clipped.applied : 0, requested: Number(stamps),
         direction: "stake", rule: POT_RULE,
@@ -339,7 +341,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview }, k
   // stake still says `via: api`, and one driven from a browser says
   // `via: web`. The row is the record; nothing else needs to remember.
   const { viaFor } = await import("./channel.mjs");
-  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay() });
+  const payload = JSON.stringify({ handle: from, pot, n: stamps, via: viaFor(channel), date: townDay(), ...(if_liquid === undefined ? {} : { if_liquid }) });
   // READ BEFORE THE MOVE (POS-83). The staked tense is not on the clip's answer
   // — it carries balances — so it is folded here, and folding it afterwards
   // would be reading the world this act has just changed. The liquid half is

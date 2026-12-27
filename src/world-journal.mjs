@@ -1246,8 +1246,28 @@ function publishedPathIndex(repo, ref) {
 }
 
 // A NESTED FILE'S MAKER, from its own frontmatter (`by:`), as the writer reads it (world-drain.mjs § findMarkPath) and the World's
-// fold reads identity (by plus the directory's leaf). Read once per file per commit; unreadable is no maker.
+// fold reads identity (by plus the directory's leaf). Every nested file's maker is read at once, the first time one is asked for at
+// a commit, in ONE `git cat-file --batch` (world-filing-order.mjs § filingAt reads the tree the same way), so a lookup is a map read
+// after that. Unreadable is no maker.
 function nestedMakerOf(idx, path) {
+  if (!idx.makersLoaded) {
+    idx.makersLoaded = true;
+    const nested = [...idx.bySlug.values()].flat();
+    try {
+      const out = execFileSync("git", ["-C", idx.repo, "cat-file", "--batch"],
+        { input: nested.map((p) => `${idx.sha}:${p}`).join("\n") + "\n", maxBuffer: 1 << 30 });
+      let at = 0;
+      for (const p of nested) {
+        const nl = out.indexOf(0x0a, at);
+        const head = out.subarray(at, nl).toString("utf8").split(" ");
+        if (head[1] !== "blob") { idx.makers.set(p, null); at = nl + 1; continue; }   // "<obj> missing"
+        const size = Number(head[2]);
+        const text = out.subarray(nl + 1, nl + 1 + size).toString("utf8");
+        idx.makers.set(p, text.match(/^by:\s*(.+)$/m)?.[1]?.trim() ?? null);
+        at = nl + 1 + size + 1;
+      }
+    } catch { /* the tree could not be read in one pass: each file is read on its own below */ }
+  }
   if (idx.makers.has(path)) return idx.makers.get(path);
   let by = null;
   try {

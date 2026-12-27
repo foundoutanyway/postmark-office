@@ -18,7 +18,7 @@ UAT is **prod-shaped on purpose**: the repo's own unit files, paths, ports and s
 | the store | `world2_dev` (the live record) | `world2_uat`: last night's prod dump, restored and scrubbed (`store-restore-scrub.sh`, `scrub.sql`), read with UAT's own read-only AWS key |
 | what it pushes to | GitHub's town, world and notary | local bare stubs in `/srv/uat-stubs` (`stubs.sh`); no GitHub token on it |
 | what its ingest reads | GitHub's town and world | the same stubs: `stubs.sh` points the four `/srv/world2-lab/ingest-clones/*` at them, and each unit's `uat.conf` sets `W2_TOWN_URL` and `W2_WORLD_URL`, so a first clone and the blessed tag lookup read them too. On 11-28 the four still had prod's origin, and UAT's clearing ingested prod's live town (CORE-165). |
-| what its site bakes | GitHub's town and world | UAT's town and settled world, from the stubs (`stubs.sh` repoints an existing `/srv/postmark-site-refresh/town`; a first clone takes `TOWN_REMOTE` from the site refresh's `uat.conf`). The world pin is resolved against `WORLD_REMOTE` and installed from `WORLD_PACKAGE`, both the world stub, so the map and mark pages show UAT's own settlements (CORE-205). **Still prod's:** the crossings list (postmark-site's `fetchCrossings` reads GitHub's world tags itself) and postmark-site main's data layer. CORE-165 lists every read. |
+| what its site bakes | GitHub's town and world | UAT's town and settled world, from the stubs (`stubs.sh` repoints an existing `/srv/postmark-site-refresh/town`; a first clone takes `TOWN_REMOTE` from the site refresh's `uat.conf`). The world pin is resolved against `WORLD_REMOTE` and installed from `WORLD_PACKAGE`, both the world stub, so the map and mark pages show UAT's own settlements (CORE-205). **Still prod's:** the crossings list (postmark-site's `fetchCrossings` reads GitHub's world tags itself). The site's own data layer comes from the frozen train, by the second setting under "The order" below. CORE-165 lists every read. |
 | how it's reached | its public address | **a Cloudflare tunnel** (`tunnel.sh`): uat.postmark.town to nginx on 127.0.0.1:8480, behind Access. No public port, DNS record or certificate on the box. |
 | units | all | prod's set minus what reaches real people, money or the meeps: the payment watches, the earpiece, the media sweep, the backup, the shadow, the tmp janitor (it deletes *meepo's* `/tmp` files) |
 | clock | crossings at 00:00 and 12:00 UTC | the same: the crossing is town law, and its clock is part of what's tested |
@@ -56,6 +56,8 @@ sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the toke
 ```
 
 At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh scrubbed copy), and rerun `units.sh` (the unit files ride the release).
+
+**The site follows the same train, in two settings.** `/etc/systemd/system/postmark-site-refresh.service.d/uat-frozen-site.conf` names it twice: `SITE_REFRESH_CODE_REF=train/<week>` for the pages, and `SITE_REFRESH_SITE_BRANCH=train/<week>` for the tools that make their data files. Move both at each freeze, then `systemctl daemon-reload` and start `postmark-site-refresh.service`. With only the first, the data files come from site `main`'s tools, and a page that needs a file only the train makes stops the build (week 54's `meep-law.json`, 26 December 2026). Prod sets neither: its train is in `main` before the tag.
 
 ### Carrying a release after the first time
 

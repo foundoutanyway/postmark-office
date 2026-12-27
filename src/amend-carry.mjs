@@ -11,7 +11,8 @@
 //   - clearing is said out loud, by naming the field in `clear: [...]` on the same change;
 //   - `false` and `0` are values, not deletions; an empty value or `null` never deletes anything;
 //   - properties change one at a time (a class's properties are flat fields of the record, so this is the same rule);
-//   - a mark's identity, its body, its place and shape, and a door's protected fields cannot be cleared;
+//   - a mark's identity, its body, its place and size, and a door's protected fields cannot be cleared (its outline
+//     can, since POS-1798);
 //   - setting and clearing the same field in one change is refused, with a reason;
 //   - the kept fields are read from ONE earlier version: the maker's own newest waiting declaration if there is one,
 //     otherwise the published record (never a union of them);
@@ -20,6 +21,11 @@
 //   - a version check only when the agent sends one: `if_version` (named by the Office's lead on #1354), request
 //     metadata and never authored, conditions the amend on the version of the same earlier declaration Carry reads.
 //
+// KIND, PLACE, SIZE AND OUTLINE TOO (POS-1798; Darko 2026-12-23: "keep all four, and go on asking for the words every
+// time"). These four decide what a change is judged as and where it stands, so they are filled in BEFORE the leave door
+// judges anything (§ keepLeftOut, called by world.mjs § leaveMarkAct): every ground, overlap, outline and stake check
+// reads the whole mark as it will stand, never only the fields sent. By the time Carry below runs, they are sent fields.
+//
 // This module is pure: the two writers (world.mjs § journalLeaveMark, leave-exec.mjs) read the earlier version and
 // hand it here, so the store lane and the git lane cannot carry by two different rules.
 
@@ -27,6 +33,8 @@ import { createHash } from "node:crypto";
 import { HELD_BY } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
 import { OWNED_BY } from "./ownership.mjs";
+import { ringBox, ringMovedTo } from "./ring-box.mjs";
+import { PREDICATE_KINDS } from "./world-grants.mjs";
 
 /**
  * WHO HOLDS A THING AND WHOSE IT IS ARE THE SETTLEMENT'S TO PRINT (postmark#5732; POS-688): a maker never writes
@@ -38,10 +46,10 @@ import { OWNED_BY } from "./ownership.mjs";
 export const SETTLEMENT_PRINTED = Object.freeze([HELD_BY, OWNED_BY]);
 
 /**
- * Keys an amend never takes from the earlier version. Identity and the writer's own stamps (kind, by, date, tier)
- * are the door's to set on every leave; the body is required on every leave; place and shape keep the door's own
- * rule (an amend stands where it is sent or where its author stands, and a ring derives its box), which this change
- * does not touch. The transport keys never reach a record (mark-record.mjs § DERIVED).
+ * Keys `carryAmendment` never takes from the earlier version. Identity and the writer's own stamps (kind, by, date,
+ * tier) are the door's to set on every leave; the body is required on every leave; kind, place and shape are kept
+ * before this, by `keepLeftOut` below, so they arrive here as sent. The transport keys never reach a record
+ * (mark-record.mjs § DERIVED).
  */
 export const NEVER_CARRIED = Object.freeze([
   "kind", "class", "by", "date", "tier", "body", "at", "extent", "points",
@@ -56,8 +64,8 @@ const NEVER_CARRIED_SET = new Set(NEVER_CARRIED);
  */
 export const DOOR_PROTECTED = Object.freeze(["entry", "into", "lands_at", "requires"]);
 
-/** Fields `clear` may never name: identity, the body, place and shape (Darko's shape, POS-1322). */
-export const UNCLEARABLE = Object.freeze(["slug", "kind", "class", "by", "body", "at", "extent", "points", "date", "tier"]);
+/** Fields `clear` may never name: identity, the body, place and size (Darko's shape, POS-1322). An outline may be (POS-1798). */
+export const UNCLEARABLE = Object.freeze(["slug", "kind", "class", "by", "body", "at", "extent", "date", "tier"]);
 
 const blank = (v) => v === undefined || v === null || (typeof v === "string" && v.trim() === "");
 
@@ -89,7 +97,7 @@ export function clearNames(clear, { protectedKeys = [] } = {}) {
     if (SETTLEMENT_PRINTED.includes(name))
       return { refusal: { code: 422, defect: `${name} cannot be cleared by its maker`, hint: "the town writes who holds a thing and whose it is, from the takes, gives and set-downs themselves: an amend never changes either" } };
     if (UNCLEARABLE.includes(name))
-      return { refusal: { code: 422, defect: `${name} cannot be cleared`, hint: "a mark's identity, its body, its place and its shape stay on every amend: send a new value instead, or withdraw the mark" } };
+      return { refusal: { code: 422, defect: `${name} cannot be cleared`, hint: "a mark's identity, its body, its place and its size stay on every amend: send a new value instead, or withdraw the mark" } };
     if (protectedKeys.includes(name))
       return { refusal: { code: 422, defect: `${name} cannot be cleared by its maker`, hint: "it is one of a door's protected fields, which are the town's (the-town/door, WLD-253)" } };
     if (!names.includes(name)) names.push(name);
@@ -123,6 +131,84 @@ export function foldedRecord(mark) {
 }
 
 /**
+ * THE ONE EARLIER VERSION AN AMEND KEEPS FROM, for the leave door (kind, place, size, outline) and the journal pass
+ * (every other field) alike: the authored read first, else, for a published mark the store holds no standing row for,
+ * the published fold, which IS the mark as it stands. Null only when nothing could be read.
+ */
+export function earlierToKeep(read, { priorCanon = null, priorLive = null } = {}) {
+  return earlierVersion(read, { hadSettled: Boolean(priorCanon), hadLive: Boolean(priorLive) })
+    ?? (read && !priorLive && !read.settled && priorCanon ? foldedRecord(priorCanon) : null);
+}
+
+/** What an amend answers when the mark could not be read as it stands: a 503, and nothing written. */
+export const UNREAD_EARLIER = Object.freeze({ code: 503, defect: "the office could not read this mark as it stands, so it cannot keep what this amend does not send",
+  hint: "nothing was written. An amend keeps every field it does not send, and the earlier version is where they are read from: try again shortly" });
+
+const leftOut = (v) => v === undefined || v === null;
+const finite = (o, a, b) => o != null && Number.isFinite(Number(o[a])) && Number.isFinite(Number(o[b]));
+// a size read back may be rounded to a tenth of a metre: that is the size the mark has, not a new one
+const SAME_SIZE_M = 0.1;
+const sameSize = (a, b) => finite(a, "w", "h") && finite(b, "w", "h")
+  && Math.abs(Number(a.w) - Number(b.w)) <= SAME_SIZE_M && Math.abs(Number(a.h) - Number(b.h)) <= SAME_SIZE_M;
+
+/**
+ * THE KIND, PLACE, SIZE AND OUTLINE AN AMEND LEAVES OUT (POS-1798; Darko 2026-12-23). `sent` is the call as it came,
+ * `earlier` the one earlier version (null: only a place is known), and `stands` where the mark stands now
+ * (`{ at, extent, points, held }`, held.mjs § standsForAmend). Left out means unsent or null. Answers
+ * `{ fill, kept, moved, movedWords, cleared }`, where `fill` is what the door judges as if it had been sent, or `{ refusal }`:
+ *   - a new place with no outline sent moves the outline, its box centre onto the place, as a set-down does (POS-322);
+ *   - a new size with no outline sent, on a mark that has one, is refused: the two disagree, and only the maker knows
+ *     which is meant. A size that is the one the mark already has is not a new size;
+ *   - `clear: ["points"]` takes the outline off, and the box stays;
+ *   - an outline that is sent says the place and size of a sited mark by itself, so neither is filled in beside it;
+ *   - a parcel's size is the town's dial, never kept; a naming or predicated mark has no place of its own.
+ * A held thing's last place is filled in and never named as kept: it stands nowhere (postmark#5732). PURE.
+ */
+export function keepLeftOut({ sent, earlier, stands = null }) {
+  const fill = {}, kept = [], moved = [], cleared = [];
+  if (leftOut(sent.kind) && earlier && !leftOut(earlier.kind)) {
+    fill.kind = earlier.kind;
+    if (leftOut(sent.class) && !leftOut(earlier.class)) fill.class = earlier.class; // the old spelling: kind sited, class its class
+    kept.push("kind");
+  }
+  const kind = fill.kind ?? sent.kind;
+  if (leftOut(kind) || PREDICATE_KINDS.has(kind)) return { fill, kept, moved, movedWords: null, cleared };
+
+  const parcel = kind === "parcel";
+  const ringSent = !leftOut(sent.points), placeSent = !leftOut(sent.at), sizeSent = !leftOut(sent.extent);
+  const own = ringBox(stands?.points);
+  const clearing = own != null && (clearNames(sent.clear).names ?? []).includes("points");
+  if (clearing) cleared.push("points");
+
+  const said = stands?.held ? [] : kept;
+  if (!placeSent && (parcel || !ringSent) && finite(stands?.at, "x", "y")) { fill.at = stands.at; said.push("at"); }
+  if (!sizeSent && !parcel && !ringSent && finite(stands?.extent, "w", "h")) { fill.extent = stands.extent; said.push("extent"); }
+
+  let movedWords = null;
+  // a malformed place or size is left for the door's own refusal, never judged against the outline
+  if (own && !ringSent && !clearing && (!placeSent || finite(sent.at, "x", "y")) && (!sizeSent || parcel || finite(sent.extent, "w", "h"))) {
+    if (sizeSent && !parcel && !sameSize(sent.extent, own.extent) && !sameSize(sent.extent, stands.extent))
+      return { refusal: { code: 422,
+        defect: `the size you sent (${sent.extent.w}×${sent.extent.h}) and the outline this mark has (${own.extent.w}×${own.extent.h}) disagree`,
+        hint: 'a mark\'s size is its outline\'s, so send points with the outline at its new size (the town derives at and extent from it), or leave extent off to keep the outline as it is, or send clear: ["points"] with the extent to make it a plain box. Nothing was written.' } };
+    const to = placeSent && !(Number(sent.at.x) === Number(stands.at?.x) && Number(sent.at.y) === Number(stands.at?.y)) ? sent.at : null;
+    fill.points = to ? ringMovedTo(stands.points, to) : stands.points;
+    (to ? moved : kept).push("points");
+    if (to) movedWords = outlineMovedWords(own.at, to);
+  }
+  return { fill, kept, moved, movedWords, cleared };
+}
+
+/** The one sentence for an outline that moved with its mark, a set-down's and an amend's alike. */
+export const outlineMovedWords = (from, to) => `your outline moved with it: its centre from {${from.x},${from.y}} to {${to.x},${to.y}}`;
+
+/** Whether two reads of one mark agree on the four fields `keepLeftOut` keeps, so a kept place is never one the mark has left. */
+export const sameKeptShape = (a, b) => {
+  const four = (r) => JSON.stringify([r?.kind ?? null, r?.class ?? null, r?.at ?? null, r?.extent ?? null, r?.points ?? null]);
+  return four(a) === four(b);
+};
+
+/**
  * Carry an amend. `sent` is the declaration the door built from what the author sent; `earlier` is the one
  * earlier version (or null when it could not be read); `clear` is the author's clear list.
  *
@@ -143,9 +229,7 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
   if (both.length)
     return { refusal: { code: 422, defect: `${both.join(", ")} ${both.length === 1 ? "is" : "are"} both sent and cleared`, hint: "a change either sets a field or clears it: send the new value, or name it in clear, not both" } };
 
-  if (earlier == null)
-    return { refusal: { code: 503, defect: "the office could not read this mark as it stands, so it cannot keep what this amend does not send",
-      hint: "nothing was written. An amend keeps every field it does not send, and the earlier version is where they are read from: try again shortly" } };
+  if (earlier == null) return { refusal: UNREAD_EARLIER };
 
   // THE VERSION CHECK, only when the agent asks for it (POS-1322; `if_version`, #1354): the change is refused if the
   // earlier version Carry would read is no longer the one the agent read. Checked before anything is composed, so a
@@ -171,8 +255,8 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
   const kept = [];
   const cleared = [];
   for (const k of [...named, ...passed]) {
+    if (asked.names.includes(k)) { cleared.push(k); continue; } // an outline too, which is never carried here (POS-1798)
     if (NEVER_CARRIED_SET.has(k) || k.startsWith("_")) continue;
-    if (asked.names.includes(k)) { cleared.push(k); continue; }
     if (declaration[k] !== undefined) continue;
     if (!sameClass && k !== "entry" && oldClassOnly(k)) continue;
     declaration[k] = earlier[k];
@@ -193,8 +277,15 @@ export function keptAnswer(kept) {
 }
 
 /**
- * THE VERSION OF A DECLARATION, as `if_version` names it: a short digest of the body and every field Carry would keep
- * from it (identity, the writer's stamps, place and shape are not in it, as they are not carried). Values are read as
+ * The answer's words for an outline that moved with its mark, in the same form: a list and one sentence. Absent when
+ * nothing moved.
+ */
+export const movedAnswer = ({ moved = [], movedWords = null } = {}) => (moved.length ? { fields_moved: moved, fields_moved_note: `${movedWords}.` } : {});
+
+/**
+ * THE VERSION OF A DECLARATION, as `if_version` names it: a short digest of the body and every field `carryAmendment`
+ * would keep from it. Identity, the writer's stamps, place and shape are not in it: the town moves a mark too (somebody
+ * picks a thing up, a household's ground carries it), and that is no change of its maker's words (postmark#5732). Values are read as
  * text, keys in order, so the store lane (typed JSON) and the git lane (a mark.md's text) give one version for one
  * declaration. Null for no declaration.
  */

@@ -816,7 +816,10 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
   // the next amendment replaces both — so a field only the other row carries would be hidden by taking one.
   return {
     settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry) } : null,
-    live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry) })),
+    // `_submitted_at` is when the maker sent it, so a set-down that came later can be told from one that came before
+    // (src/held.mjs § standsForAmend, POS-1798). Underscored: it is never authored, kept or compared.
+    live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry),
+      ...(l.submitted_at == null ? {} : { _submitted_at: l.submitted_at }) })),
   };
 }
 

@@ -96,11 +96,14 @@ test("setting and clearing the same field in one change is refused with a reason
   assert.match(r.refusal.defect, /portable is both sent and cleared/);
 });
 
-test("identity, body, place and shape cannot be cleared", () => {
+test("identity, body, place and size cannot be cleared; an outline can (POS-1798)", () => {
   for (const name of UNCLEARABLE) {
     const r = carryAmendment({ sent: amend({ body: "x" }), earlier: QUERN, clear: [name] });
     assert.equal(r.refusal?.code, 422, `${name} must refuse`);
   }
+  assert.equal(UNCLEARABLE.includes("points"), false);
+  const off = carryAmendment({ sent: amend({ body: "x" }), earlier: { ...QUERN, points: [[0, 0], [1, 0], [1, 1]] }, clear: ["points"] });
+  assert.deepEqual([off.refusal, off.cleared, off.declaration.points], [undefined, ["points"], undefined]);
 });
 
 test("a door's protected fields cannot be cleared by its maker", () => {
@@ -141,7 +144,7 @@ test("a read that came back short is unread, not an empty earlier version", () =
   assert.equal(earlierVersion(null), null);
 });
 
-test("place, shape, identity, the writer's stamps and transport keys are never carried", () => {
+test("place, shape, identity, the writer's stamps and transport keys are never carried here: the leave door keeps the first three before this (POS-1798)", () => {
   const earlier = { ...QUERN, points: [[0, 0], [1, 0], [1, 1]], tier: "home", stamps: 3, put_forward: true, _journal_seq: 9, locked_by: "founder" };
   const sent = { kind: "thing", by: "umber", body: "x", amend: true, date: "2026-12-07T18:00:00Z" };
   const r = carryAmendment({ sent, earlier });

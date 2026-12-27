@@ -57,6 +57,6 @@ test("the town door's card for the same act discloses the same stake: post, clas
   // POS-1808: the card says the switch can be turned on when posting or by amending, so both field lists name it
   assert.match(event(TOWN_TOOL.description), /doors_open\?, keep_all_sparks\? \}/, "the tool's event arguments");
   const amend = (await townApex({ read: "amend" }, null, { schemas: {}, schemaRequired: {} })).card;
-  assert.match(event(amend.teaches), /doors_open, keep_all_sparks\./, "the amend card's event fields");
+  assert.match(amend.teaches, /class "event": title, body, place, starts, ends, doors_open, keep_all_sparks\. class "bug"/, "the amend card's event fields");
   assert.match(event(TOOLS.find((t) => t.name === "town_post").description), stake, "the flat verb that still answers");
 });

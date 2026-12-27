@@ -24,6 +24,8 @@
 //   R6  after it: admission, the mailbox (re-ingested from the published town, delivery dates intact) and both names
 //   R7  the transaction re-reads under its lock: a record that moved after the plan refuses and rolls back; only
 //       the owner writes
+//   R7b the recount holds every table it counts: a write in flight is waited out and refuses the rename; one that
+//       outlasts the wait refuses as busy with nothing written; a write that arrives under the lock waits for its end
 //   R8  RESUMABLE: a push that cannot land leaves the store renamed; the next dry run plans the publication alone,
 //       its --apply publishes it, and then there is nothing to do
 //   R9  the command: --json's contract and the exit codes, the operator interface POS-1909 delegates to
@@ -46,7 +48,7 @@ import { notLandedError, penCommit } from "../src/write.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
 import { __clearHouseCache } from "../src/household-deriver.mjs";
 import { ashoreOf, admittedRecord } from "../src/ashore.mjs";
-import { renameResident, describe, main, readFootprint, storeQueryable, RENAME_REFUSALS } from "../tools/rename-resident.mjs";
+import { renameResident, describe, main, readFootprint, storeQueryable, RENAME_REFUSALS, FOOTPRINT_RELATIONS } from "../tools/rename-resident.mjs";
 import { __forgetLens } from "../src/resident-rename.mjs";
 
 const TOWN = townClone();
@@ -463,6 +465,56 @@ test("R7 · the transaction re-reads under its lock: a record that moved after t
   try { await assert.rejects(() => renameResidentInStore(c, { ...args, pin: { ...args.pin, note: "someone wrote here" } }), refusedBy(RENAME_ROW_REFUSALS.CHANGED)); }
   finally { await c.end(); }
   assert.deepEqual(await snapshotOf(), before, "nothing moved");
+});
+
+// A writer of its own, as the say and mark paths write: one act under the old handle, in a transaction the test holds open.
+const POST_SQL = "INSERT INTO acts (at, crossing, actor, action, class, payload, household) VALUES ($1, 2000, $2, 'post', 'object', '{}', 'hh:inkwell')";
+const settledWithin = (p, ms) => Promise.race([p.then(() => true, () => true), new Promise((r) => setTimeout(() => r(false), ms))]);
+
+test("R7b · the recount holds what it counts: a write in flight is waited out and refuses the rename; one that outlasts the wait refuses as busy; a new one waits", { skip: SKIP }, async () => {
+  assert.ok(FOOTPRINT_RELATIONS.includes("acts") && FOOTPRINT_RELATIONS.includes("oauth_key_claims") && FOOTPRINT_RELATIONS.includes("event_rsvps"), FOOTPRINT_RELATIONS.join(", "));
+  // 1. through the real run: an act under the old name is written, not yet committed, when the store transaction starts;
+  //    it commits 400 ms later. Without the table lock the recount cannot see it and the rename commits ahead of it.
+  let t = await town();
+  let { plan } = await dryRun(t);
+  const w = await asOwner();
+  try {
+    await w.query("BEGIN");
+    await w.query(POST_SQL, [iso(T0 + 3_600_000), OLD]);
+    const write = (client, a) => { setTimeout(() => { w.query("COMMIT").catch(() => {}); }, 400); return renameResidentInStore(client, a); };
+    await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER, write })),
+      (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && /acts\.post: 1/.test(e.detail));
+  } finally { await w.end(); }
+  const pins = (await snapshotOf()).pins;
+  assert.equal(pins.find((p) => p.handle === OLD).renamed_to, null, "the old pin is not renamed");
+  assert.ok(!pins.some((p) => p.handle === NEW), "no pin at the new handle");
+  assert.ok(clean(t.dir), "the town is untouched");
+
+  // 2. a writer that holds past the wait: busy, nothing written. 3. a writer that arrives under the lock waits for its end.
+  t = await town();
+  ({ plan } = await dryRun(t));
+  const args = { from: OLD, to: NEW, date: D, pin: plan.store.pins[OLD].before, household: { slug: "inkwell", residents: plan.store.household.residents.before }, lock: FOOTPRINT_RELATIONS };
+  const before = await snapshotOf();
+  const hold = await asOwner(), late = await asOwner();
+  let c = await asOwner();
+  try {
+    await hold.query("BEGIN");
+    await hold.query(POST_SQL, [iso(T0 + 3_600_000), OLD]);
+    const t0 = Date.now();
+    await assert.rejects(() => renameResidentInStore(c, { ...args, lockWithinMs: 300 }), refusedBy(RENAME_ROW_REFUSALS.BUSY));
+    assert.ok(Date.now() - t0 >= 300, "it waited the whole bound");
+    await hold.query("ROLLBACK");
+    assert.deepEqual(await snapshotOf(), before, "busy wrote nothing");
+    let landed = null;
+    await assert.rejects(() => renameResidentInStore(c, { ...args, recheck: async () => {
+      landed = late.query(POST_SQL, [iso(T0 + 3_600_000), OLD]);
+      assert.equal(await settledWithin(landed, 300), false, "a write that arrives under the lock waits");
+      return "stop here";
+    } }), refusedBy(RENAME_ROW_REFUSALS.CHANGED));
+    await landed;   // the transaction ended, so it lands
+  } finally { await c.end(); await hold.end(); await late.end(); }
+  const acts = (await snapshotOf()).acts;
+  assert.equal(acts.filter((a) => a.action === "post").length, 1, "the late write landed after the lock let go");
 });
 
 // ── R8 resumable ────────────────────────────────────────────────────────────

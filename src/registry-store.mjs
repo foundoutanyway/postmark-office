@@ -905,20 +905,50 @@ export async function moveHousemateInStore(client, { handle, from, to }) {
 // everything else the plan read (the footprint), asked inside the same
 // transaction; a non-null answer refuses. Each write matches its exact prior
 // state, and any failure rolls the whole transaction back.
+//
+// THE RECOUNT HOLDS THE TABLES IT COUNTS. Row locks on the pin and the household
+// do not stop a say, a mark or a key claim being written under the old handle
+// while the recount runs: no writer of those kinds locks a pin or household row
+// or shares an advisory key with this one. So `lock` names every relation the
+// recount reads, and before anything is read the transaction takes them all, and
+// the pins and households, IN SHARE ROW EXCLUSIVE MODE: a writer still in flight
+// has committed (and is counted) or rolled back, and a new one waits until this
+// COMMIT. Plain reads go on. The precedent is static-keys-retire.mjs (POS-604),
+// which waits on its one table; this takes many, so it never waits while holding
+// any: one LOCK statement with NOWAIT, tried again until `lockWithinMs` and then
+// refused as busy, so the rename can never be half of a deadlock whose victim is
+// a resident's write. A relation the store has not taken is skipped.
 
 export const RENAME_ROW_REFUSALS = Object.freeze({
   NOT_OWNER: { code: 403, defect: "the rename writes as the store's owner (world2_owner), and this connection is another role" },
   CHANGED: { code: 409, defect: "the record changed since the plan was read — nothing was written; run the dry run again" },
+  BUSY: { code: 503, defect: "writers held the resident's record past the wait — nothing was written; run --apply again" },
 });
 
 const PIN_FIELDS = ["login", "gh_id", "pinned", "renamed", "note", "retired", "renamed_to"];
 const samePin = (row, pin) => PIN_FIELDS.every((k) => String(row?.[k] ?? "") === String(pin?.[k] ?? ""));
+export const RENAME_LOCK_WITHIN_MS = 2000;
+const RELATION_RE = /^[a-z_][a-z0-9_]*$/;
 
-export async function renameResidentInStore(client, { from, to, date, pin, household, recheck = null }) {
+export async function renameResidentInStore(client, { from, to, date, pin, household, recheck = null, lock = [], lockWithinMs = RENAME_LOCK_WITHIN_MS }) {
   const refuse = (r, detail = null) => Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, detail });
   const { rows: [who] } = await client.query("SELECT current_user::text AS u");
   if (who?.u !== "world2_owner") throw refuse(RENAME_ROW_REFUSALS.NOT_OWNER, `connected as ${who?.u ?? "nobody"}`);
-  await client.query("BEGIN");
+  const named = [...new Set([...lock, "households", "household_pins"])];
+  const odd = named.filter((n) => !RELATION_RE.test(n));
+  if (odd.length) throw new Error(`renameResidentInStore: not a relation name: ${odd.join(", ")}`);
+  const { rows: held } = await client.query("SELECT n FROM unnest($1::text[]) AS n WHERE to_regclass(n) IS NOT NULL ORDER BY n", [named]);
+  const tables = held.map((r) => `"${r.n}"`).join(", ");
+  for (const until = Date.now() + Math.max(0, lockWithinMs); ;) {
+    await client.query("BEGIN");
+    try { await client.query(`LOCK TABLE ${tables} IN SHARE ROW EXCLUSIVE MODE NOWAIT`); break; }
+    catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (e?.code !== "55P03") throw e;
+      if (Date.now() >= until) throw refuse(RENAME_ROW_REFUSALS.BUSY, `waited ${Math.max(0, lockWithinMs)} ms for ${held.length} tables`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
   try {
     const { rows: pins } = await client.query(
       "SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = ANY($1::text[]) ORDER BY handle FOR UPDATE",

@@ -17,6 +17,8 @@
 //       unchanged; snapshot-shaped eras read the same way
 //   S1  SPEECH: a circle finds the resident's says under both names; one participant, named as now; the lines keep theirs
 //   S2  a fixed room's header reads its frozen participants through the lens; the stored row is never rewritten
+//   S3  SPEAK AND LISTEN through the real voices store, renamed mid-room: one speaking pace, who else is here, the room's
+//       participants, the ear's own exclusion and lastPresent (warm and after a restart) all name one resident
 //   A1  ADMISSION: ashore under the new name from the old row; the old name never
 //   M1  MAIL: the new name's mailbox holds the old name's letters, never a housemate's
 //   H1  HISTORY: a letter moved by the rename keeps its delivery date, in the whole pass and in a delta; a ferry move
@@ -354,6 +356,49 @@ test("S2 · a fixed room's header reads its frozen participants through the lens
   assert.deepEqual(header.participants, [NEW, "zed", "ink-a"]);
   assert.deepEqual(row.participants, [OLD, "zed", "ink-a"], "the frozen membership is the record's");
   assert.deepEqual(Object.keys(header).slice(0, 10), ["id", "live", "place", "at", "aboard", "extent", "started", "latest", "participants", "voice_count"], "the header's key order is unchanged");
+  __forgetLens();
+});
+
+test("S3 · SPEAK AND LISTEN: renamed mid-room, one voice — the speak rate, who else is here, the room's participants, the ear's own exclusion and lastPresent", async () => {
+  const { createVoices } = await import("../src/voices.mjs");
+  const dir = tempDir("pm-rename-voices-");
+  dirs.push(dir);
+  const MIN = 60_000, T = Date.parse("2026-12-27T15:00:00Z");
+  const clock = { t: T };
+  // the resident stands where they stood under either name; zed is across the table, ink-a (same account) far away
+  const at = { [OLD]: { x: 0, y: 0 }, [NEW]: { x: 0, y: 0 }, zed: { x: 10, y: 0 }, "ink-a": { x: 4000, y: 4000 } };
+  const bench = () => createVoices({
+    standpoint: async (h) => (at[h] ? { handle: h, placed: true, x: at[h].x, y: at[h].y, aboard: false, moving: false } : { handle: h, placed: false }),
+    place: async ({ x, y }) => `the quay at ${x},${y}`,
+    logPath: join(dir, "voices.jsonl"),
+    now: () => clock.t,
+    hearingWindow: () => ({ since: T - 60 * MIN, source: "the bench's settlement", disclosure: null }),
+    speakEveryMs: 10_000, presenceMs: 15 * MIN,
+  });
+  const store = bench();
+  __forgetLens();
+  await store.hear("zed");
+  assert.equal((await store.say(OLD, "invented, before the rename")).spoke, true);
+  clock.t += 1000;
+  assert.equal((await store.say("zed", "invented, an answer")).spoke, true);
+  clock.t += 2000;
+  // THE RENAME lands: the store's pins now say the-quill was renamed wanderer
+  adoptLensFrom(PINS());
+  // the household's human stands where the household is: alive under the old name, answered under the new one
+  assert.equal(store.lastPresent(["ink-a", NEW]), NEW, "alive under either name");
+  assert.equal(bench().lastPresent(["ink-a", NEW]), NEW, "after a restart the durable log answers: the last speaker, renamed since, under the household's name now");
+  assert.equal(store.lastPresent(["ink-a"]), null, "a housemate on the same account is someone else");
+  const again = await store.say(NEW, "invented, too soon");
+  assert.equal(again.error, "bounce", "one voice behind both names keeps one speaking pace");
+  assert.match(again.defect, /you just spoke/);
+  const heard = await store.hear(NEW);
+  assert.deepEqual(heard.listeners, ["zed"], "who else is here never lists the listener under the name they left");
+  assert.deepEqual(heard.conversation.participants, [NEW, "zed"], "the room has one participant per resident, named as now");
+  const ear = await store.heardAt({ x: 0, y: 0 }, { exclude: NEW });
+  assert.deepEqual(ear.map((v) => v.handle), ["zed"], "a listener does not hear their own old-name say back");
+  // the record keeps the name each line was said under
+  const lines = readFileSync(join(dir, "voices.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).handle);
+  assert.deepEqual(lines, [OLD, "zed"]);
   __forgetLens();
 });
 

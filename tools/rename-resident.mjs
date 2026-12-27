@@ -30,8 +30,9 @@
 // count of every record kind the resident holds, the town files it would move,
 // and the retirement day. `--apply --plan <id>` derives the plan again, under the
 // town lock, from the record as it stands, and goes on only when the id is the
-// same; then the store transaction re-reads and locks every row and recounts the
-// footprint before it writes (registry-store.mjs § renameResidentInStore). A
+// same; then the store transaction holds every table the footprint counts against
+// writers, re-reads and locks every row and recounts the footprint before it
+// writes (registry-store.mjs § renameResidentInStore). A
 // new say, a new letter, a printout that moved, or the town day rolling over is
 // a different plan: the run refuses before it writes and says to dry-run again.
 // The plan carries no secret: no token, key, hash of one, private human field,
@@ -110,6 +111,7 @@ export const RENAME_REFUSALS = Object.freeze({
   PLAN_REQUIRED: { code: 422, defect: "--apply runs a plan: pass --plan <id>, the id the dry run printed" },
   PLAN_CHANGED: { code: 409, defect: "the plan read now is not the plan given — the record moved since the dry run; nothing was written, run the dry run again" },
   STORE_CHANGED: RENAME_ROW_REFUSALS.CHANGED,
+  STORE_BUSY: RENAME_ROW_REFUSALS.BUSY,
   NOT_OWNER: RENAME_ROW_REFUSALS.NOT_OWNER,
   DRAIN_REFUSED: { code: 409, defect: "the registry drain refused to print" },
 });
@@ -166,6 +168,9 @@ const HELD = Object.freeze([
   ["households.home_images", "SELECT count(*)::int AS n FROM households WHERE home_images ? $1", false],
   ["households.likeness", "SELECT count(*)::int AS n FROM households WHERE (to_jsonb(households) ->> 'likeness') LIKE '%\"' || $1 || '\"%'", false],
 ]);
+
+/** Every relation the footprint reads (each label names its table first); the store transaction holds them all while it recounts. */
+export const FOOTPRINT_RELATIONS = Object.freeze([...new Set(["acts", ...HELD.map(([kind]) => kind.split(".")[0])])]);
 
 const MISSING = new Set(["42P01", "42703"]);   // undefined_table, undefined_column: a store that has not taken that migration holds nothing there
 
@@ -418,7 +423,8 @@ export async function renameResident({ from, to, clone, env = process.env, date 
     try {
       await write(client, {
         from, to, date: plan.date, pin: plan.store.pins[from].before, household: { slug: plan.store.household.slug, residents: plan.store.household.residents.before },
-        // THE RECOUNT, in the same transaction: the footprint exactly as planned, and --to still holding nothing.
+        lock: FOOTPRINT_RELATIONS,
+        // THE RECOUNT, in the same transaction and under that lock: the footprint exactly as planned, and --to still holding nothing.
         recheck: async (c) => {
           const now = await readFootprint(c, from);
           if (Object.keys(now.refused).length) return `${from} now holds ${listed(now.refused)}`;

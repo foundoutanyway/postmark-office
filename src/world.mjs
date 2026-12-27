@@ -2740,6 +2740,7 @@ let _humanStandpointSeam = null;
 const humanStandpointOf = (handle) => (_humanStandpointSeam ?? residentStandpoint)(handle);
 export const __setHumanStandpointForTest = (fn) => { _humanStandpointSeam = fn ?? null; };
 async function humanStand(args = {}, key = null) {
+  await residentLens();   // POS-1908: voices.lastPresent below reads the lens; the stream reaches here without sayHumanAct's refresh
   if (args.handle)
     return { error: "bounce", defect: "one voice at a time",
       hint: "speak as your resident with handle:, or as yourself with human: true — not both" };

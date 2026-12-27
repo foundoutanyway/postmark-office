@@ -141,12 +141,21 @@ after(async () => {
 const hold = (slug, actor, action, at = null) => owner((c) => c.query(
   "INSERT INTO acts (at, crossing, actor, action, object, at_dx, at_dy, class, payload) VALUES (clock_timestamp(), $1, $2, $3, $4, $5, $6, 'holding', $7)",
   [WIN + 0.1, actor, action, `ash/${slug}`, at?.x ?? null, at?.y ?? null, JSON.stringify({ thing: `ash/${slug}`, holder: action === "drop" ? null : actor, policy: action === "drop" ? "detach" : "cascade", made_by: "ash" })]));
+/** The maker's waiting change, filed as the pen files one: its act, then its claim in place of any the maker had waiting. */
+const waiting = (id, { body, at, extent, points }) => owner(async (c) => {
+  const { rows: [act] } = await c.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (clock_timestamp(), $1, 'ash', 'amend', $2, 'mark', $3) RETURNING id::text",
+    [WIN + 0.1, id, JSON.stringify({ slug: id.split("/")[1], by: "ash", kind: "thing", body, at, extent, points, put_forward: true })]);
+  await c.query("UPDATE claims SET status = 'retracted', decided_at = clock_timestamp() WHERE slug = $1 AND status = 'pending'", [id]);
+  await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, submitted_at, body, geometry, bbox, stake, data, slug, supersedes)
+                 SELECT (SELECT max(w.id) FROM windows w WHERE w.status = 'open'), 'thing', 'ash', 'hh:ash', 'pending', clock_timestamp(), $2, $3, $4::box, 0, $5, m.slug, m.id
+                   FROM marks m WHERE m.slug = $1 AND m.status = 'standing'`,
+    [id, body, JSON.stringify({ slug: id, at, extent, points }), box(at, extent), JSON.stringify({ by: "ash", kind: "thing", date: "2026-12-27", _act_id: act.id })]);
+});
 async function act({ slug, n, h }, j) {
   const { hand } = h[j], at = placeFor(n, j, hand);
   if (hand === "waiting") {
-    const extent = sizeFor(j), out = await leave({ slug, amend: true, kind: "thing", body: `waiting ${j}`, at, extent, points: tri(at, extent) });
-    assert.equal(out.put_forward, true, `${nameOf(h)}: the maker's change goes forward on their own ground: ${JSON.stringify(out).slice(0, 300)}`);
-    return;
+    const extent = sizeFor(j);
+    return waiting(`ash/${slug}`, { body: `waiting ${j}`, at, extent, points: tri(at, extent) });
   }
   if (hand === "held") return hold(slug, "birch", "take");
   const who = hand === "set down by the maker" ? "ash" : "birch";

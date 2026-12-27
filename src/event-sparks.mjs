@@ -955,7 +955,8 @@ export function sparksOffer(r) {
   return {
     event: r.id, title: r.title ?? null, host: r.host, completed_at: r.completed_at, drafts,
     cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your drafts, one per room — not the town's canon: they live only in your own reading of the world. Keep the ones you want, let go of any you don't; leaving them as they are, or editing them, is fine too`
-      + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : ""),
+      + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : "")
+      + emptyRoomLine(drafts, stands, "draft"), // § AN EMPTY ROOM: the recounting ask's own line, under its own conditions
     keep: `world { do: "leave-mark", args: { slug: "${leaf(drafts[0])}", amend: true, …, stamps: 1 } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]). One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
     let_go: `world { do: "withdraw", args: { mark: "${drafts[0]}" } } — lets that draft go: it leaves your drafts and this list`,
     ...(over ? { rooms_not_offered: over } : {}),

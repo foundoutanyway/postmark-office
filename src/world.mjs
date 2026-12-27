@@ -3808,13 +3808,13 @@ export async function worldInvestigate(args = {}, key = null) {
   const missing = !r || Boolean(r.error);
   if (missing) {
     // IT HAS LEFT THE WORLD, AND SOMEBODY STILL HAS IT (POS-1805): it stands nowhere, and the look says so; what its holder
-    // keeps is its name and its last published words. A receipt that says the record never saw it is left off: the record did.
-    const { goneThing } = await import("./held-view.mjs");
-    const gone = await goneThing(String(args.mark));
+    // keeps is its name and, for its holder's household, its last published words. A receipt that says the record never saw it is left off.
+    const [{ goneThing }, words] = await Promise.all([import("./held-view.mjs"), import("./left-the-world.mjs")]);
+    const gone = await goneThing(String(args.mark), key);
     if (gone) {
       const { holder, ...kept } = gone;
       return { mark: String(args.mark), standing: false, held_by: holder, ...kept, ...(receipt && receipt.status !== "never-was" ? { receipt } : {}),
-        note: `it is in ${holder}'s hands, and it is not in the World: ${kept.why}` };
+        note: words.goneLook(kept, holder) + (key?.handles?.has(holder) ? ` ${words.keepOrLetGo(args.mark, kept)}` : "") };
     }
     // The record HAS seen it — a docket claim, or the caller's own compose
     // space. That is not a bounce, it is a tense: answer with the receipt and

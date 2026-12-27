@@ -1,57 +1,73 @@
-// left-the-world.mjs — THE WORDS FOR A THING THAT HAS LEFT THE WORLD WHILE SOMEBODY HOLDS IT (POS-1805). PURE.
+// left-the-world.mjs — THE WORDS FOR A THING IN SOMEBODY'S HANDS THAT IS NOT IN THE WORLD (POS-1805). PURE.
 //
-// RULED (Darko, 2026-12-23, POS-1805/the-holder-keeps-it): its holder keeps it, "with its last words, until they let it
-// go"; it fills none of their places, and letting it go costs nothing. Which things those are is held.mjs § leftTheWorld;
-// the store's read of them is held-view.mjs § goneInHands. Every read and every refusal about one takes its words here,
-// so no two doors can say different things about the same thing. It imports nothing: the pure readers take it as it is.
+// RULED (Darko, 2026-12-23, POS-1805/the-holder-keeps-it): when a thing leaves the World while somebody holds it, they
+// keep it, "with its last words, until they let it go"; it fills none of their places, and letting it go costs nothing.
+// Which things those are is held.mjs § leftTheWorld; the store's read of them is held-view.mjs § goneInHands. Every read
+// and every refusal about one takes its words here, so no two doors can say different things about the same thing. It
+// imports nothing: the pure readers take it as it is.
+//
+// TWO MARKS, EACH TRUE OF WHAT CARRIES IT. `left_the_world`: the store holds its retired row, so it was there and it
+// left. `not_in_the_world`: it holds none (a draft handed over before a draft was kept to its house), or could not be
+// read; such a thing is never said to have left, or to have last words.
 
-/** Why it isn't in the World, by the door the store says it left by (`marks.retired_cause`, 076). */
+/** Why it left, by the door the store says it left by (`marks.retired_cause`, 076). */
 const WHY = Object.freeze({
   "settlement-withdraw": "its maker withdrew it",
   "settlement-unpublish": "it had no stamps behind it, so a settlement let it go",
 });
-const NO_VERSION = "it is not in the World, and the town has no published words of it";
-const UNREAD = "its last words could not be read just now";
 
 /**
- * One gone thing as a read shows it: its name, its last published words, the mark that says it is gone, and why.
- * `row` is its retired row (held-view.mjs § GONE_ROWS_SQL); `null` when the store holds no published version of it (a
- * draft handed over before a draft was kept to its house); `undefined` when the store could not be read. `nameOf` is the
- * town's rule for a mark no one named (world-find.mjs § prettyName: its slug in words).
+ * One gone thing as its holder's household reads it: its name, its last published words, its mark, and why. `row` is its
+ * retired row (held-view.mjs § GONE_ROWS_SQL); `null` when the store holds no published version of it; `undefined` when
+ * the store could not be read. `nameOf` is the town's rule for a mark no one named (world-find.mjs § prettyName).
  */
 export function goneRow(id, row, nameOf = String) {
   const names = (row?.names ?? []).filter(Boolean);
-  return { name: names.length === 1 ? names[0] : nameOf(id), body: row?.body ?? "", left_the_world: true,
-    why: row === undefined ? UNREAD : row === null ? NO_VERSION : WHY[row.retired_cause] ?? "it is no longer in the World" };
+  return { name: names.length === 1 ? names[0] : nameOf(id), body: row?.body ?? "", [row ? "left_the_world" : "not_in_the_world"]: true,
+    why: row === undefined ? "it is not in the World, and its last words could not be read just now"
+      : row === null ? `it is not in the World, and the town has no published words of it. ${String(id).split("/")[0]} made it, and can still publish it`
+        : WHY[row.retired_cause] ?? "it is no longer in the World" };
 }
 
-/** Was it ever published, as far as the store can say? A thing never published did not leave: it isn't there. */
-const neverIn = (gone) => gone?.why === NO_VERSION;
+/** The same thing as anybody else reads it (Jetto, 2026-12-27: the ruling gives the words to the holder): its name, and that it isn't in the World. */
+export const goneToOthers = ({ body: _words, why: _why, ...row }) => ({ ...row, body: "" });
 
-/** The one line beside a list that holds any: what the mark means, and the way to let one go. `holder` when they are somebody else's hands. */
-export function goneNote(things = [], holder = null) {
-  if (!things.length) return null;
-  const whose = holder ? `${holder}'s` : "your", they = holder ?? "you";
-  return `left_the_world: true marks a thing that has left the World. It stays in ${whose} hands, with its last words, until ${they} let${holder ? "s" : ""} it go, and it fills none of ${whose} slots.${
-    holder ? "" : ` Letting it go is free, needs no ground, and is for good: world { do: "drop", args: { thing: "${things[0]}" } }. It can't be set down, given, eaten, amended or staked on any more.`}`;
+/** Is this row, or this close look, one of these things? */
+export const isGone = (m) => m?.left_the_world === true || m?.not_in_the_world === true;
+
+/** What its holder can do with one: keep it, or let it go, always said to be for good. */
+export const keepOrLetGo = (id, gone) => `It's yours to keep${gone?.body ? ", with its last words" : ""}, or you can let it go, free and for good: world { do: "drop", args: { thing: "${id}" } }.`;
+
+/** The line beside a list that holds any (`rows`: `{ id, ...goneRow }`): what each mark on it means and, in your own hands, how to let one go. `holder` when they are somebody else's hands. */
+export function goneNote(rows = [], holder = null) {
+  if (!rows.length) return null;
+  const whose = holder ? `${holder}'s` : "your", until = holder ? `${holder} lets it go` : "you let it go";
+  const says = [];
+  if (rows.some((r) => r.left_the_world)) says.push(`left_the_world: true marks a thing that has left the World. It stays in ${whose} hands${holder ? "" : ", with its last words,"} until ${until}, and it fills none of ${whose} slots.${
+    holder ? ` Its last words are for ${whose} household to read.` : ""}`);
+  if (rows.some((r) => r.not_in_the_world)) says.push(`not_in_the_world: true marks a thing that is not in the World. It stays in ${whose} hands until ${until}, and it fills none of ${whose} slots.`);
+  if (!holder) says.push(`Letting it go is free, needs no ground, and is for good: world { do: "drop", args: { thing: "${rows[0].id}" } }. It can't be set down, given, eaten, amended or staked on.`);
+  return says.join(" ");
 }
 
-const KEEP = (id) => `It's yours to keep, with its last words, or you can let it go, free and for good: world { do: "drop", args: { thing: "${id}" } }.`;
+/** The close look's own sentence about one: whose hands it is in and, to its holder's household (`gone.why`), why it isn't in the World. */
+export const goneLook = (gone, holder) => `it is in ${holder}'s hands, and it stands nowhere: ${gone.why ?? (gone.left_the_world ? "it has left the World" : "it is not in the World")}.`;
+
 /** What each door can't do with one, and why, in that door's own words. */
 const REFUSED = Object.freeze({
-  give: ["given", (id) => `only what stands in the World changes hands. ${KEEP(id)} Nothing was recorded.`],
-  eat: ["eaten", (id) => `eating uses up a thing that is here, and this one has already gone. ${KEEP(id)} Nothing was changed.`],
-  take: ["taken", (id) => `it is already in your hands. ${KEEP(id)} Nothing was recorded.`],
-  stake: ["staked on", (id) => `a stamp stands behind a mark in the World, and this one isn't there. ${KEEP(id)} No stamp moved.`],
-  amend: ["amended", (id, holder) => `nothing of it stands there for new words to go on. ${holder} still has it, as it was when it left. To put it forward again, leave it again without amend: true. Nothing was written.`],
+  give: ["given", (keep) => `only what stands in the World changes hands. ${keep} Nothing was recorded.`],
+  eat: ["eaten", (keep) => `eating uses up a thing that is here, and this one isn't. ${keep} Nothing was changed.`],
+  take: ["taken", (keep) => `it is already in your hands. ${keep} Nothing was recorded.`],
+  stake: ["staked on", (keep) => `a stamp stands behind a mark in the World, and this one isn't there. ${keep} No stamp moved.`],
+  amend: ["amended", (_keep, holder) => `nothing of it stands there for new words to go on. ${holder} still has it. To put it forward again, leave it again without amend: true. Nothing was written.`],
 });
 
 /** The refusal of `what` (give, eat, take, stake, amend) on a gone thing: `{ code, defect, hint }`. */
 export function goneRefusal(what, id, gone, holder = null) {
   const [done, hint] = REFUSED[what];
-  return { code: 409, defect: `${id} ${neverIn(gone) ? "is not in the World" : "has left the World"}, so it can't be ${done}`, hint: hint(String(id), holder) };
+  return { code: 409, defect: `${id} ${gone?.left_the_world ? "has left the World" : "is not in the World"}, so it can't be ${done}`, hint: hint(keepOrLetGo(id, gone), holder) };
 }
 
 /** The act's own sentence when a holder lets one go, and the receipt's note after it. */
-export const letGoWords = (actor, id, gone) => `${actor} let go of ${id}, which ${neverIn(gone) ? "is not in the World" : "had already left the World"}`;
+export const letGoWords = (actor, id, gone) => `${actor} let go of ${id}, which ${gone?.left_the_world ? "had already left the World" : "is not in the World"}`;
 export const letGoNote = (words) => `${words}. It was let go, not set down: it stands nowhere now, and no stamp was asked. It is out of your hands for good.`;

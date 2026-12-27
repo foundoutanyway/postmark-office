@@ -498,7 +498,7 @@ export function shapeV2(p) {
     // POS-1094 (Kogane): one shape, an object each: a whole thing is { thing: <id> }, a counted kind is { kind, count, shows }
     // POS-1805: one that has left the World carries its name, its last words and the mark that says so, since no other read has them
     holding: [...(p.holdings ?? []).map((thing) => ({ thing, ...(p.goneHeld?.get(thing) ?? {}) })), ...(p.heldKinds?.kinds ?? []).map(({ kind, count, shows }) => ({ kind, count, shows }))],
-    ...(p.goneHeld?.size ? { holding_note: goneNote([...p.goneHeld.keys()]) } : {}),
+    ...(p.goneHeld?.size ? { holding_note: goneNote([...p.goneHeld].map(([id, r]) => ({ id, ...r }))) } : {}),
     // both numbers for your hands (POS-679 D): "7 of 24 slots · 21 things in all"; the carry cap is judged on the slots
     ...(p.heldKinds?.hands ? { hands: p.heldKinds.hands } : {}),
     ...(p.stancesAwaiting ? { waiting_on_you: { stances: p.stancesAwaiting, read: 'household { read: "stances" }' } } : {}),

@@ -126,13 +126,14 @@ export const GONE_ROWS_SQL = `SELECT m.slug, m.body, m.retired_cause,
   FROM marks m WHERE m.slug = ANY($1::text[]) AND m.status = 'retired'`;
 
 /**
- * WHAT A HOLDER KEEPS (POS-1805): of these things in `holder`'s hands, the ones that have left the World, as
- * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the store's retired row, which
- * `/world2/mark` already shows anyone: never a draft's, which is its house's own. An empty map when none has left, or
+ * WHAT A HOLDER KEEPS (POS-1805): of these things in `holder`'s hands, the ones that are not in the World, as
+ * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the store's retired row, never a
+ * draft's, which is its house's own. THEY GO TO THE HOLDER'S HOUSEHOLD ALONE (Jetto, 2026-12-27): `key` is the reader's,
+ * and anybody else, a reader with no key and one whose household can't be read included, gets § goneToOthers. An empty map when none has left, or
  * when that can't be told (§ leftTheWorldNow). Hands holding only what stands in canon or was made in hand, nearly all
  * hands on most reads, cost no store query here.
  */
-export async function goneInHands(ids = [], holder = null) {
+export async function goneInHands(ids = [], holder = null, key = null) {
   if (!ids.length || holder == null || !world2Enabled()) return new Map();
   try {
     const [marks, record] = await Promise.all([import("./world.mjs").then((w) => w.worldMarksAll()), import("./world-kinds.mjs").then((k) => k.holdRecordNow())]);
@@ -141,21 +142,31 @@ export async function goneInHands(ids = [], holder = null) {
     const left = absent.length ? await leftTheWorldNow() : null;
     const gone = left ? absent.filter((id) => left(id, String(holder))) : [];
     if (!gone.length) return new Map();
-    const [{ actsQuery }, { goneRow }, { prettyName }] = await Promise.all([import("./world2-acts.mjs"), import("./left-the-world.mjs"), import("./world-find.mjs")]);
+    const [{ actsQuery }, { goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./world2-acts.mjs"), import("./left-the-world.mjs"), import("./world-find.mjs")]);
     const rows = await actsQuery(GONE_ROWS_SQL, [gone]).catch(() => null);
     const byId = rows ? new Map(rows.map((r) => [String(r.slug), r])) : null;
-    return new Map(gone.map((id) => [id, goneRow(id, byId ? byId.get(id) ?? null : undefined, prettyName)]));
+    const theirs = await readsForHolder(key, String(holder));
+    return new Map(gone.map((id) => { const r = goneRow(id, byId ? byId.get(id) ?? null : undefined, prettyName); return [id, theirs ? r : goneToOthers(r)]; }));
   } catch { return new Map(); }
 }
 
-/** One thing that has left the World and is in somebody's hands: `{ holder, ...goneRow }`; null when it isn't one, nobody holds it, or it can't be told. */
-export async function goneThing(id) {
+/** Does this key read for `holder`: the holder's own, or a housemate's by the town's household record? Unread, no. */
+async function readsForHolder(key, holder) {
+  const handles = [...(key?.handles ?? [])].map(String);
+  if (!handles.length || handles.includes(holder)) return handles.length > 0;
+  const [{ householdLookup }, { sameHousehold }] = await Promise.all([import("./households.mjs"), import("./world-hold.mjs")]);
+  const householdOf = await householdLookup().catch(() => null);
+  return handles.some((h) => sameHousehold(h, holder, householdOf).same);
+}
+
+/** One thing in somebody's hands that is not in the World: `{ holder, ...goneRow }`, its words as § goneInHands gives them to `key`; null when it isn't one, nobody holds it, or it can't be told. */
+export async function goneThing(id, key = null) {
   if (!world2Enabled()) return null;
   try {
     const { holdRecordNow } = await import("./world-kinds.mjs");
     const row = latestRows((await holdRecordNow())?.attachments).get(String(id));
     if (row?.policy !== "cascade" || row.entity == null) return null;
-    const gone = (await goneInHands([id], row.entity)).get(String(id));
+    const gone = (await goneInHands([id], row.entity, key)).get(String(id));
     return gone ? { holder: String(row.entity), ...gone } : null;
   } catch { return null; }
 }

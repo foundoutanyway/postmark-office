@@ -63,6 +63,7 @@ const LAW = [
   prop("thing", "open", true, "sovereign", "holder"), prop("thing", "portable", true, "sovereign"),
 ];
 const key = (h) => ({ household: h, handles: new Set([h]) });
+const CAM = { household: "sbx-cy", handles: new Set(["sbx-cam"]) }; // cy's housemate, on a key of their own
 const CY = key("sbx-cy"), DOT = key("sbx-dot"), DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
 // LAMP is withdrawn by its maker, CONE is let go by a settlement (and goes back to dee's drafts), CUP is withdrawn while
 // dee's housemate dot holds it, ROPE stands throughout, SKETCH was never published (a draft handed over before the reach law)
@@ -80,7 +81,7 @@ if (!skip) {
   put("tools/where-is.mjs", `
 export const NOWHERE = Object.freeze({ x: null, y: null, placed: false, source: null, mark_id: null });
 export const QUAY_MARK_ID = "the-town/the-quay";
-const HOMES = { "sbx-cy": { x: 1010, y: 10 }, "sbx-dee": { x: 1012, y: 10 }, "sbx-dot": { x: 1011, y: 11 } };
+const HOMES = { "sbx-cy": { x: 1010, y: 10 }, "sbx-dee": { x: 1012, y: 10 }, "sbx-dot": { x: 1011, y: 11 }, "sbx-cam": { x: 1009, y: 11 } };
 export function homeOf(handle) { const h = HOMES[handle]; return h ? { ...h, mark_id: handle + "/home", placed: true, source: "home", parcel: { id: handle + "/home", at: { x: h.x, y: h.y }, extent: { w: 1, h: 1 } } } : NOWHERE; }
 export function whereIs(handle) { const h = homeOf(handle); return h.placed ? { ...h, position: null } : NOWHERE; }
 export function publicResidents() { return []; }
@@ -105,8 +106,8 @@ export function sourceLabel() { return "home"; }
   await owner(async (c) => {
     await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (299, now() - interval '13 hours', now() - interval '1 hour', 'closed'), (300, now() - interval '1 hour', now() + interval '11 hours', 'open')");
     await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES
-      ('sbx-cy', 0, 'Cy', ARRAY['sbx-cy'], '2026-08-01', 'sbx-cy'), ('sbx-dee', 1, 'Dee and Dot', ARRAY['sbx-dee', 'sbx-dot'], '2026-08-01', 'sbx-dee')`);
-    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sbx-cy', 'sbx-cy', 901, '2026-08-01'), ('sbx-dee', 'sbx-dee', 902, '2026-08-01'), ('sbx-dot', 'sbx-dee', 902, '2026-08-01')");
+      ('sbx-cy', 0, 'Cy', ARRAY['sbx-cy', 'sbx-cam'], '2026-08-01', 'sbx-cy'), ('sbx-dee', 1, 'Dee and Dot', ARRAY['sbx-dee', 'sbx-dot'], '2026-08-01', 'sbx-dee')`);
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sbx-cy', 'sbx-cy', 901, '2026-08-01'), ('sbx-dee', 'sbx-dee', 902, '2026-08-01'), ('sbx-dot', 'sbx-dee', 902, '2026-08-01'), ('sbx-cam', 'sbx-cy', 901, '2026-08-01')");
     for (const m of marks.slice(1))
       await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
                      VALUES ($1, $2, 'thing', $3, $4, $5, $6, '((1011,11),(1009,9))'::box, 'standing', 299, '{}')`,
@@ -125,7 +126,7 @@ export function sourceLabel() { return "home"; }
         actions: ["leave-mark", "take", "give", "drop", "consume"].map((action) => ({ action, residue: `the-town/${action}` })),
         path: "WORLD/marks/let-there-be-light/the-town-centre/the-keeping-works/resident/mark.md" })],
     edges: [], events: [], geometryVersions: [], lintFindings: [] }, { label: "holder-keeps" });
-  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "the_holder_keeps_it_walk", houses: { "sbx-cy": ["sbx-cy"], "sbx-dee": ["sbx-dee", "sbx-dot"] }, marks });
+  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "the_holder_keeps_it_walk", houses: { "sbx-cy": ["sbx-cy", "sbx-cam"], "sbx-dee": ["sbx-dee", "sbx-dot"] }, marks });
   [hold, kinds, world, apex, stake] = await Promise.all([import("../src/world-hold.mjs"), import("../src/world-kinds.mjs"), import("../src/world.mjs"), import("../src/world-apex.mjs"), import("../src/world-stake.mjs")]);
 }
 after(async () => {
@@ -210,22 +211,37 @@ test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands 
   assert.match(v2.you.holding_note, kept);
   assert.equal(v2.you.hands.shows, "1 of 24 slots · 4 things in all", RULED);
 
-  for (const [who, k] of [["the holder", CY], ["anybody", DOT]]) {
-    const look = (await apex.worldApex({ investigate: "sbx-cy" }, k)).investigated;
-    assert.deepEqual(look.holds.slice(0, 3), [{ id: LAMP, ...lamp }, { id: CONE, ...cone }, { id: ROPE, name: "A Rope", body: WORDS[ROPE] }], `looked at by ${who}`);
-    assert.match(look.holds_note, kept);
-    const close = (await apex.worldApex({ mark: LAMP }, k)).focus;
+  // THE LAST WORDS ARE THE HOLDER'S HOUSEHOLD'S (Jetto, 2026-12-27): anyone else sees its name, and that it has left the World
+  const others = (name) => ({ name, body: "", left_the_world: true });
+  for (const [who, k, theirs] of [["the holder", CY, true], ["the holder's housemate", CAM, true], ["another household", DOT, false], ["its maker", DEE, false], ["no key at all", null, false]]) {
+    const close = await world.worldInvestigate({ mark: LAMP }, k);
     assert.equal(close.standing, false, "a hold brings nothing back");
-    assert.deepEqual([close.held_by, close.name, close.body, close.left_the_world, close.why], ["sbx-cy", "A Lamp", WORDS[LAMP], true, "its maker withdrew it"]);
+    assert.deepEqual([close.held_by, close.name, close.body, close.left_the_world, close.why], ["sbx-cy", "A Lamp", theirs ? WORDS[LAMP] : "", true, theirs ? "its maker withdrew it" : undefined], who);
+    const notes = [close.note];
+    if (k) {
+      const look = (await apex.worldApex({ investigate: "sbx-cy" }, k)).investigated;
+      assert.deepEqual(look.holds.slice(0, 3), [{ id: LAMP, ...(theirs ? lamp : others("A Lamp")) }, { id: CONE, ...(theirs ? cone : others("A Cone")) }, { id: ROPE, name: "A Rope", body: WORDS[ROPE] }], who);
+      assert.match(look.holds_note, /has left the World/);
+      notes.push(look.holds_note);
+      if (!theirs) for (const t of [LAMP, CONE]) assert.ok(!JSON.stringify([look, close]).includes(WORDS[t]), `${who} is shown none of its words`);
+    }
+    // wherever its holder is shown it, letting go is offered, and said to be for good (Jetto, 2026-12-27); nobody else is offered it
+    for (const note of notes) assert[k === CY ? "match" : "doesNotMatch"](note, /for good: world \{ do: "drop"/, `${who}: ${note}`);
   }
+  assert.match(v2.you.holding_note, /for good: world \{ do: "drop"/, "beside the glance's can, which offers the drop");
   assert.ok(!JSON.stringify([h, v2]).includes(PRIVATE), "the draft's words are its house's own");
 });
 
 test("B2 · a thing with no published version (a draft handed over long ago) is marked too, says it has no words to show, and its draft's words stay private", { skip }, async () => {
   const row = (await hold.callHoldTool("world_holdings", {}, CY)).holding[3];
-  assert.deepEqual(row, { thing: SKETCH, made_by: "sbx-dee", name: "A Sketch", body: "", left_the_world: true, why: "it is not in the World, and the town has no published words of it" });
+  assert.deepEqual(row, { thing: SKETCH, made_by: "sbx-dee", name: "A Sketch", body: "", not_in_the_world: true, why: "it is not in the World, and the town has no published words of it. sbx-dee made it, and can still publish it" }, "its holder knows whom to ask");
   const close = (await apex.worldApex({ mark: SKETCH }, CY)).focus;
   assert.equal(close.body, "");
+  // SAID ONLY OF WHAT LEFT: with nothing but the sketch in the list, no note says it left the World or that it has last words
+  const { goneNote, goneRefusal } = await import("../src/left-the-world.mjs");
+  const said = [close.note, goneNote([{ id: SKETCH, ...close }]), goneNote([{ id: SKETCH, ...close }], "sbx-cy"), ...["give", "eat", "take", "stake"].flatMap((w) => Object.values(goneRefusal(w, SKETCH, close)))].join(" ");
+  assert.doesNotMatch(said, /has left the World|left_the_world|already gone|last words/, said);
+  assert.match(said, /not_in_the_world: true marks a thing that is not in the World\. It stays in your hands until you let it go, and it fills none of your slots\./);
   assert.ok(!JSON.stringify(close).includes(PRIVATE));
 });
 
@@ -240,7 +256,7 @@ test("B3 · what it can't do any more is refused, saying why, and nothing is wri
     await refused(() => stake.worldStakeViaOffice({ mark: id, stamps: 1 }, CY, { ledger: async () => { charged += 1; return {}; } }), /can't be staked on.*no stamp/is, "sbx-cy", id);
     assert.equal(charged, 0, "the ledger was never asked");
   }
-  await refused(() => act("give", { thing: SKETCH, to: "sbx-dee" }, CY), /can't be given/i, "sbx-cy", SKETCH);
+  await refused(() => act("give", { thing: SKETCH, to: "sbx-dee" }, CY), /is not in the World, so it can't be given.*It's yours to keep, or you can let it go/is, "sbx-cy", SKETCH);
 });
 
 test("B4 · amended: the maker is told there is nothing standing to amend, who still has it, and the way to put it forward again", { skip }, async () => {
@@ -295,6 +311,7 @@ test("B8 · a thing with no published version is let go in true words: it is not
   const r = await act("drop", { thing: SKETCH }, CY);
   assert.match(r.note, /let go of sbx-dee\/a-sketch, which is not in the World/);
   assert.doesNotMatch(r.note, /already left/);
+  assert.deepEqual([r.left_the_world, r.not_in_the_world], [undefined, true]);
 });
 
 test("B9 · the rope, which never left, is untouched: the same row, the same slot, the same stamp asked to set it down", { skip }, async () => {
@@ -307,7 +324,7 @@ test("B9 · the rope, which never left, is untouched: the same row, the same slo
 test("B10 · if the last words can't be read, the thing is still marked, and the read says so rather than calling it wordless", { skip }, async () => {
   const { goneRow } = await import("../src/left-the-world.mjs");
   const nameOf = () => "A Cone";
-  assert.deepEqual(goneRow(CONE, undefined, nameOf), { name: "A Cone", body: "", left_the_world: true, why: "its last words could not be read just now" });
+  assert.deepEqual(goneRow(CONE, undefined, nameOf), { name: "A Cone", body: "", not_in_the_world: true, why: "it is not in the World, and its last words could not be read just now" });
   assert.match(goneRow(CONE, null, nameOf).why, /no published words/);
   // a naming mark's name is its name; two that disagree name nothing (world.mjs § markName, the same rule)
   assert.equal(goneRow(CONE, { body: "b", names: ["The Green One"] }, nameOf).name, "The Green One");

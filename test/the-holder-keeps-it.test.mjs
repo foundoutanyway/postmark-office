@@ -173,6 +173,22 @@ test("B0 · before: cy holds dee's lamp, cone and rope, and dot holds dee's cup;
   assert.equal(await slots("sbx-dot"), "1 of 24 slots · 1 thing in all");
 });
 
+test("B0b · ordinary hands cost nothing more: with a published thing and one made in hand, the read of what has left asks the store no question of its own", { skip }, async () => {
+  const made = await world.leaveMarkViaOffice(repo, { slug: "a-paper-boat", kind: "thing", body: "Folded from a receipt.", to: "sbx-dot" }, DOT);
+  assert.equal(made.error, undefined, JSON.stringify(made).slice(0, 300));
+  const { Client } = (await import("pg")).default, real = Client.prototype.query, asked = [];
+  const { goneInHands, ON_THE_WAY_SQL, GONE_ROWS_SQL } = await import("../src/held-view.mjs");
+  Client.prototype.query = function (q, ...a) { asked.push(typeof q === "string" ? q : q?.text); return real.call(this, q, ...a); };
+  const ours = () => asked.filter((q) => q === ON_THE_WAY_SQL || q === GONE_ROWS_SQL).length;
+  try {
+    assert.equal((await goneInHands([CUP, "sbx-dot/a-paper-boat"], "sbx-dot")).size, 0);
+    assert.equal(ours(), 0);
+    assert.equal((await goneInHands([SKETCH], "sbx-cy")).size, 1);
+    assert.equal(ours(), 2, "and the count does see the two questions a gone thing asks");
+  } finally { Client.prototype.query = real; }
+  await world.withdrawMarkViaOffice(repo, { mark: "sbx-dot/a-paper-boat" }, DOT);
+});
+
 test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands names them, gives their last words and marks them gone; the rope reads as before", { skip }, async () => {
   await world.withdrawMarkViaOffice(repo, { mark: LAMP }, DEE);
   await leave([LAMP], "settlement-withdraw");

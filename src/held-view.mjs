@@ -129,13 +129,15 @@ export const GONE_ROWS_SQL = `SELECT m.slug, m.body, m.retired_cause,
  * WHAT A HOLDER KEEPS (POS-1805): of these things in `holder`'s hands, the ones that have left the World, as
  * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the store's retired row, which
  * `/world2/mark` already shows anyone: never a draft's, which is its house's own. An empty map when none has left, or
- * when that can't be told (§ leftTheWorldNow). A holder with nothing missing from canon costs no store read at all.
+ * when that can't be told (§ leftTheWorldNow). Hands holding only what stands in canon or was made in hand, nearly all
+ * hands on most reads, cost no store query here.
  */
 export async function goneInHands(ids = [], holder = null) {
   if (!ids.length || holder == null || !world2Enabled()) return new Map();
   try {
-    const canon = new Set((await (await import("./world.mjs")).worldMarksAll()).map((m) => String(m.id)));
-    const absent = ids.map(String).filter((id) => !canon.has(id));
+    const [marks, record] = await Promise.all([import("./world.mjs").then((w) => w.worldMarksAll()), import("./world-kinds.mjs").then((k) => k.holdRecordNow())]);
+    const canon = new Set(marks.map((m) => String(m.id)));
+    const absent = ids.map(String).filter((id) => !canon.has(id) && !record?.made?.has(id));
     const left = absent.length ? await leftTheWorldNow() : null;
     const gone = left ? absent.filter((id) => left(id, String(holder))) : [];
     if (!gone.length) return new Map();

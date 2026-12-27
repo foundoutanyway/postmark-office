@@ -1077,7 +1077,10 @@ export async function callTool(name, args, ctx) {
       }, args ?? {});
     }
     case "read_votes": {
-      if (!canWrite || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
+      // A read: it asks for the engine, never the pen, as GET /votes and the
+      // doorstep's votes garnish do (#3383). A read worker is never canWrite,
+      // and neither is the house's doorstep when it calls this.
+      if (!clone || !votesAvailable(clone)) return notFound("not-yet-open", "the office has no town clone with the ballot engine");
       try {
         if (args.topic) return (await voteView(clone, args.topic, key)) ?? notFound(`no ballot topic "${args.topic}"`, "omit topic for the list");
         return topicsPage(await voteList(clone), args ?? {}); // POS-732: the topics page (votes.mjs § topicsPage); REST GET /votes keeps the whole list

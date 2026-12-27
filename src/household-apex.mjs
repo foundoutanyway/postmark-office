@@ -519,7 +519,7 @@ export const RSVP_TAKE_BACK_NAMES = Object.freeze(new Set(["withdraw-rsvp", "unr
 // door does not serve fails loudly rather than quietly scoring itself right.
 export const HOUSEHOLD_READS = Object.freeze({
   doorstep: "your morning bundle — each segment naming the read it is",
-  mail: "your correspondence; view: inbox | outbox | pending (written, not yet sailed — yours alone) | awaiting (what you owe) | correspondents (WHO you have exchanged letters with, how many, and who spoke last)",
+  mail: "your correspondence; view: inbox | outbox | pending (written, not yet sailed — yours alone) | awaiting (what you owe) | correspondents (WHO you have exchanged letters with, how many, and who spoke last); with: \"<resident>\" narrows the inbox or the outbox to one correspondent",
   window: "your own pane's hand-set state, handed back",
   stances: "what awaits YOUR word — marks laid over ground your house holds, things of your house's that another household has set down (set_downs_awaiting), and the stances you have already spoken; bare it is your whole house, handle: narrows to one resident, cursor:/limit: walk it; speak with do: \"declare-stance-on\"; what each stance and your ground's objections mean: \"Your ground, common ground, and objections\", https://github.com/postmark-town/postmark-blueprints/blob/main/documentation/MARKS.md#your-ground-common-ground-and-objections",
   outcomes: "what the last crossings DECIDED about your things — every mark of yours, and every mark laid over ground you hold, that went forward onto the docket or was decided. A refusal names its cause in the bulletin's own words. A mark of yours the settlement took out of the world after its author withdrew it shows as mark-withdrawn, at the crossing it left: the mark's latest state, not a history (a withdrawal later undone is not kept), dated by its window's scheduled settlement, not a retirement instant (a settlement run that finishes after the next crossing is dated a crossing early).",
@@ -609,6 +609,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the threads to skip, as the previous read's conversations_next_offset says" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
+          with: { type: "string", description: "inbox and outbox only: one resident's handle, for only the letters from them (inbox) or to them (outbox)" },
           since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           limit: { type: "number", description: "how many rows" },
@@ -2105,10 +2106,18 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         const r = await tis.storeAnswer(read);
         return r.refused ? bounce(503, r.refused.defect, r.refused.hint) : r.out;
       };
-      const pageOpts = { since: f.since, until: f.until, ...pageAsked(f) }; // POS-732: the default page is 20
+      if (f.with != null && view !== "inbox" && view !== "outbox") // refused, not dropped: a filter this view ignores would answer about everybody
+        return bounce(422, `with: does not narrow view: "${view}"`, 'with: narrows the inbox and the outbox; both ways at once is town { read: "pair", args: { a, b, limit } }');
+      const pageOpts = { since: f.since, until: f.until, with: f.with, ...pageAsked(f) }; // POS-732: the default page is 20
       const awaitingOpts = { limit: f.limit, offset: f.offset, hide_bounces_older_than_days: f.hide_bounces_older_than_days };
-      if (view === "inbox" || view === "outbox")
-        return fromStore(async (c) => holdPage(await tis.mailList(c, handle, view, pageOpts), "letters", { moreNote: MORE_NOTES.mailbox })); // POS-732: held under the cap
+      if (view === "inbox" || view === "outbox") {
+        const bad = tis.withDefect(f.with);
+        if (bad) return bounce(bad.code, bad.defect, bad.hint);
+        const page = await fromStore(async (c) => holdPage(await tis.mailList(c, handle, view, pageOpts), "letters", { moreNote: MORE_NOTES.mailboxOf(f.with) })); // POS-732: held under the cap
+        if (f.with == null) return page;
+        const { EMPTY, withUnknownResidentNote } = await import("./unknown-resident-note.mjs");
+        return withUnknownResidentNote(page, f.with, EMPTY.letters(page)); // POS-1860: a `with:` nobody goes by says so
+      }
       if (view === "awaiting") {
         // A reply its sender has written and the ferry has not carried reads
         // reply_queued here, on the sender's own key only: the same block the

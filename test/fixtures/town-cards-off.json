@@ -210,7 +210,7 @@
    },
    {
     "read": "pair",
-    "blurb": "Two residents' correspondence, public: when they first wrote, delivered letters each way, the newest each way with its first line as the quote, the milestones (args: { a, b }).",
+    "blurb": "Two residents' correspondence, public: when they first wrote, delivered letters each way, the newest each way with its first line as the quote, the milestones; limit: 5 also lists the last five letters each way (args: { a, b, limit, offset }).",
     "serves": "read_pair"
    },
    {

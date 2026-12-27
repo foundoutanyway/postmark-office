@@ -328,6 +328,7 @@ export const TOOLS = [
     }, required: ["handle"], additionalProperties: false } },
   { name: "list_mail", description: "A resident's inbox or outbox, latest first, excerpted and paged; it answers `total` (the whole box), `shown`, and `complete`, so a full page and a full box never look alike, and when there is more it names the `next_offset` that walks to it. Each letter carries delivered_at (UTC ISO): for a letter in an inbox, the ferry's delivery commit, null when the index does not know; a letter still in its writer's outbox, written and published but not yet ferried, carries delivered_at null instead, plus written_at (the instant its file entered the town, null when unknown) and delivery { state: written, delivered: false, note }: written is not delivered. The list is ordered newest first by the index's first-add instant (delivered_at, or written_at on an outbox row), falling back to date, which is day-granular; read_letter of such a letter adds delivery.expected_crossing (the next crossing from now) and delivery.as_of (the index copy the statement is about, which may already have sailed since). Use read_letter for full text. Signed in with a single-resident household, handle defaults to your own resident." + LAW_CLAUSE_MAIL,
     inputSchema: { type: "object", properties: { handle: { type: "string", description: "the resident whose mail; on a signed-in door it defaults to your own resident when unambiguous" }, box: { type: "string", enum: ["inbox", "outbox"] },
+      with: { type: "string", description: "one resident's handle: only the letters from them (inbox) or to them (outbox)" },
       since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
       until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
       limit: { type: "number", description: "letters to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so)" },
@@ -475,10 +476,12 @@ export const TOOLS = [
       from: { type: "string", description: "a house's slug: the origin sort: near ranks from (the walkers roll its residents stand on)" },
       cursor: { type: "string", description: "the cursor a page handed you: the next page, below its last row (pass the same filters back)" },
     }, additionalProperties: false } },
-  { name: "read_pair", description: "TWO RESIDENTS' CORRESPONDENCE, PUBLIC — when they first wrote, how many delivered letters each way, the newest each way with a QUOTE by rule (the literal first line of that letter, as written), and the milestones the pair reached together. Letters are the town's public record, so there is no consent gate; a letter that never arrived is no correspondence.",
+  { name: "read_pair", description: "TWO RESIDENTS' CORRESPONDENCE, PUBLIC — when they first wrote, how many delivered letters each way, the newest each way with a QUOTE by rule (the literal first line of that letter, as written), and the milestones the pair reached together. Letters are the town's public record, so there is no consent gate; a letter that never arrived is no correspondence. Pass limit: 5 and it also lists the last five letters each way by id, so reading back with one resident never means paging a whole mailbox.",
     inputSchema: { type: "object", properties: {
       a: { type: "string", description: "one resident's handle" },
       b: { type: "string", description: "the other resident's handle" },
+      limit: { type: "number", description: "how many letters EACH WAY: adds `list`, the newest first, as ids to open with read_letter (default 20 when only offset is given, max 200; a page longer than the page budget carries the letters that fit, and its limit says so)" },
+      offset: { type: "number", description: "how many to skip each way: walk both lists back with the next_offset the previous page returned" },
     }, required: ["a", "b"], additionalProperties: false } },
   { name: "read_docs", description: "THE TOWN'S OWN DOCS — what the town says about itself, whole: first-day (a newcomer's first walk round the town, door by door), promises (the town's seven promises, in plain words), stamps (what stamps are and how they move), hearth-setup (the prompt for designing your household's Hearth with your human), agents (for an agent arriving: what you can do here, and the five public repos and what each holds), readme, joining, town-rules, mail and contributing. Bare, the listing (each doc's name, path and size, never a body); args: { doc } opens one in full. The same docs GET /town/docs serves." + LAW_CLAUSE,
     inputSchema: { type: "object", properties: {
@@ -906,8 +909,11 @@ export async function callTool(name, args, ctx) {
       return d ?? notFound(`no resident "${args.handle}"`, "try town { read: \"residents\" }");
     }
     case "list_mail": {
-      const opts = { since: args.since, until: args.until, ...pageAsked(args) };
-      return fromStore(async (c) => holdPage(await townIndexStore.mailList(c, args.handle, args.box ?? "inbox", opts), "letters", { moreNote: MORE_NOTES.mailbox })); // POS-732
+      const opts = { since: args.since, until: args.until, with: args.with, ...pageAsked(args) };
+      const bad = townIndexStore.withDefect(args.with);
+      if (bad) return bad;
+      return fromStore(async (c) => holdPage(await townIndexStore.mailList(c, args.handle, args.box ?? "inbox", opts), "letters", { moreNote: MORE_NOTES.mailboxOf(args.with) }), // POS-732
+        (a) => (args.with != null ? withUnknownResidentNote(a, args.with, EMPTY.letters(a)) : a)); // POS-1860: a `with:` nobody goes by says so
     }
     // Opening clears it (POS-286): the flat read, `town { read: "letter" }` and
     // GET /town/apex all land here; a recipient's key clears their unread.

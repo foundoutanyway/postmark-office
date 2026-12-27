@@ -190,6 +190,9 @@ CHANGED["MCP household {}"].push(
   [`"closer":"who your house writes most, this fortnight"`, `"closer":"who a house writes most"`],
   [`"happened":"what your house did, newest first","waiting"`, `"happened":"what a house did, newest first","day":"a resident's day","hearth":"a house's Hearth","waiting"`],
   [`"stake_stamps":{}}},{"act":"stake-vote"`, `"stake_stamps":{},"resend":{}}},{"act":"stake-vote"`]);
+// AND A BOX NARROWS TO ONE CORRESPONDENT (letters with one resident): the mail read's own line names `with:`. Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  ["how many, and who spoke last)", `how many, and who spoke last); with: \\"<resident>\\" narrows the inbox or the outbox to one correspondent`]);
 // AND THE GLANCE'S TWO FIELDS (POS-633): the household tool takes read_shape and
 // since now, and the one recorded answer that lists the tool's fields says so.
 // POS-1100 / POS-1102: the stakes read now lists everything the house has stamps behind (`allocation`), and limit/offset page both of its parts.

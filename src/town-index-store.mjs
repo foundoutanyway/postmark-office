@@ -53,6 +53,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { TRIM_SET } from "./unknown-resident-note.mjs"; // what String.prototype.trim removes, for the database's btrim (read at call time: that module reads this one)
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -469,7 +470,16 @@ export async function letterAnswer(q, id) {
 
 /** One box, newest first, paged (the list shape is queries.mjs § mailListOf). */
 export async function mailList(q, handle, box = "inbox", opts = {}) {
-  return mailListOf(handle, box, await mailPage(q, handle, box, opts));
+  return mailListOf(handle, box, await mailPage(q, handle, box, opts), opts.with);
+}
+
+/**
+ * What is wrong with a `with:` before a box is read by it, or null: only an empty name, since dropping it would hand back everybody's mail. A name nobody has is
+ * not refused: the box answers empty and says so (POS-1860, unknown-resident-note.mjs), as the letter list does.
+ */
+export function withDefect(other) {
+  if (other == null || String(other).trim()) return null;
+  return { error: "bounce", code: 422, defect: "with whom?", hint: 'with: is one resident\'s handle: household { read: "mail", args: { view: "inbox", with: "<resident>" } }' };
 }
 
 /** One box's page: { total, limit, offset, letters }. */
@@ -478,7 +488,7 @@ export async function mailPage(q, handle, box, opts = {}) {
 }
 
 /** The SQL half of mailPage: the box's total and its page of rows, unexcerpted. */
-async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}) {
+async function mailPageRows(q, handle, box, { since, until, with: other, limit, offset } = {}) {
   const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
   const params = [handle];
@@ -486,6 +496,13 @@ async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}
   const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
   if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }
   if (until) { params.push(box === "outbox" ? until : utcDayBound(until)); where.push(`${filterDay} COLLATE "C" <= $${params.length}`); }
+  // ONE CORRESPONDENT: who wrote it (inbox), or anyone it was written to (outbox).
+  if (other != null) {
+    params.push(String(other).trim());
+    const p = `$${params.length}::text`;
+    if (box !== "outbox") where.push(`from_h = ${p}`);
+    else { params.push(TRIM_SET); where.push(writtenTo(p, `$${params.length}`)); }
+  }
   const clause = `WHERE ${where.join(" AND ")}`;
   const n = Math.min(Math.max(wholeNumber(limit) || MAIL_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
@@ -880,15 +897,31 @@ export function recipientsOf(row) {
 }
 
 /**
+ * recipientsOf, asked of the database: a letter's recipients as a text[], so no letter's words cross to the office to learn whom it was for (every letter's json
+ * carries a toList, so choosing by the json's presence sent them all). The precedence and the trim are recipientsOf's own, as unknown-resident-note.mjs § LATER_RECIPIENT_SQL
+ * asks them; `trim` is the placeholder TRIM_SET is bound to. A json holding an escaped NUL is
+ * one Postgres will not cast, and one such letter would take the whole read with it, so it is read by its column.
+ */
+const recipientsSql = (trim) => {
+  const column = `ARRAY(SELECT btrim(t, ${trim}) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)`;
+  return `CASE WHEN strpos(json, '"toList"') = 0 OR strpos(json, '\\u0000') > 0 THEN ${column}
+    WHEN jsonb_typeof(json::jsonb -> 'toList') IS DISTINCT FROM 'array' THEN ${column}
+    WHEN jsonb_array_length(json::jsonb -> 'toList') = 0 THEN ${column}
+    ELSE ARRAY(SELECT jsonb_array_elements_text(json::jsonb -> 'toList')) END`;
+};
+
+/** Was this letter written to `who`? Only a letter whose recipients could name them has its json opened; the CASE keeps that order, which a bare AND would not. */
+const writtenTo = (who, trim) =>
+  `CASE WHEN strpos(COALESCE(to_h, ''), ${who}) = 0 AND strpos(json, '"' || ${who} || '"') = 0 THEN false ELSE ${who} = ANY (${recipientsSql(trim)}) END`;
+
+/**
  * Every DELIVERED letter between two residents, either way, as the public letter index holds them (a letter that never arrived is no correspondence). A letter has
  * one sender, so `from_h` alone finds both directions (the (from_h, date) index); a letter to several is read from its toList, which no index reaches but this
  * read does not need one for. Rows carry no body: letterBodies reads the one or two a caller wants.
  */
 export async function lettersBetween(q, a, b) {
-  const rows = (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread,
-      CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi
-    FROM town_letters WHERE from_h = ANY($1::text[]) AND delivered_at IS NOT NULL`, [[a, b]])).rows;
-  return rows.filter((r) => (r.from_h === a && recipientsOf(r).includes(b)) || (r.from_h === b && recipientsOf(r).includes(a)));
+  return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
+    WHERE delivered_at IS NOT NULL AND ((from_h = $1 AND ${writtenTo("$2::text", "$3")}) OR (from_h = $2 AND ${writtenTo("$1::text", "$3")}))`, [a, b, TRIM_SET])).rows;
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */

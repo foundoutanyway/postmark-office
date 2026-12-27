@@ -306,7 +306,8 @@ export function makePool(seed) {
           state.claims.push({
             id, window_id: win.id, class: m.kind, claimant: m.owner, household: key, body: m.body,
             geometry: m.geometry, bbox: m.bbox, stake: 0, supersedes: m.id, parent: m.parent ?? null,
-            data: { ...(m.data ?? {}), _adopted: { from: m.household, to: key, at: "ceremony" }, _act_id: String(act.id) },
+            data: { ...(m.data ?? {}), _adopted: { from: m.household, to: key, at: "ceremony" }, _act_id: String(act.id),
+              _place_from: { act: m.data?._place_from && "act" in m.data._place_from ? m.data._place_from.act : m.data?._act_id ?? null } }, // POS-1941
             slug: m.slug, status: "pending",
           });
           out.push({ id, slug: m.slug });

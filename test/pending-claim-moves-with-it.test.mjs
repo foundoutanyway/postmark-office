@@ -447,7 +447,7 @@ test("E5 · ON THE TOWN CENTRE'S GROUND A SET-DOWN DRAFT STAYS A DRAFT: the town
   assert.equal(made.error, undefined, JSON.stringify(made));
   const ground = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-kite", at: IN_CENTRE, extent: T, body: "A kite.", amend: true, preview: true }, key);
   assert.deepEqual([ground.parent, ground.ground_forecast?.standing], [CENTRE, "market"], "a resident's mark on the town's ground is the commons");
-  const out = await refileSetDownClaim({ thing: KITE, stood: IN_CENTRE, key, actor: "sbx-cy", actId: 9002, writtenAt: date });
+  const out = await refileSetDownClaim({ thing: KITE, stood: IN_CENTRE, key, actor: "sbx-cy", actId: 9002, writtenAt: new Date().toISOString() });
   assert.deepEqual([out?.filed, out?.draft, out?.put_forward], [true, true, false], JSON.stringify(out));
   assert.deepEqual((await claimsOf(KITE)).map((c) => [c.status, c.geometry.at]), [["draft", IN_CENTRE]], "moved onto the Centre, still a draft");
 });

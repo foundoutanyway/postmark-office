@@ -315,6 +315,21 @@ export async function amendmentBeforeRecord(id, { household = undefined, actor =
 }
 
 /**
+ * WHAT AN AMEND KEEPS FROM, READ FRESH (POS-1798): the before-record above, and, for a thing, the hold record of that one thing (who
+ * holds it, where it was set down, the settlement's cutoffs), all off one connection and nothing kept from an earlier read.
+ * `isThing(read)` says whether the mark can change hands at all. Two callers ask it, and they must ask the same thing: the leave door
+ * before it judges, and the write itself, on its own transaction, after the candle's lock (`amendmentStandingVia`, handed the pen's client).
+ */
+export async function amendmentStandingVia(client, id, { keys = [], isThing = () => true } = {}) {
+  const read = await port.pgAmendmentBefore(client, id, { keys });
+  return { read, keys, view: isThing(read) ? await (await import("./held-view.mjs")).heldViewFrom(client, { thing: id }) : null };
+}
+export async function amendmentStanding(id, { household = undefined, actor = undefined, isThing = undefined } = {}) {
+  return scoped(actor ? { actor, household } : household ?? null, async (client, key, keys) =>
+    amendmentStandingVia(client, id, { keys: key == null ? [] : keys, isThing }));
+}
+
+/**
  * 1.0's `liveChildrenOf(db, id, {household})` — withdraw's stranding check.
  *
  * The port filters in JS rather than pushing `data->>'parent_id' = $n` into SQL,

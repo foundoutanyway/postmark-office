@@ -1191,16 +1191,22 @@ test("POS-1798 SET DOWN AND NOT YET PRINTED: the place kept is where it was set 
   assert.deepEqual(p.points, [[104.5, 99.5], [105.5, 99.5], [105.5, 100.5]], "its outline with it");
   assert.deepEqual(out.at, { x: 105, y: 100 });
   // the maker's own waiting word: the later of the two is where the maker left it standing
-  const waiting = (submitted_at) => [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing" }, submitted_at: new Date(submitted_at) })];
+  const waiting = (date) => [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date }, submitted_at: new Date("2026-10-01T00:00:00Z") })]; // first written long before: that is no clock (review of 60db053c)
   assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-22T00:00:00Z") })).store).at, { x: 105, y: 100 }, "set down after the draft: where it was set down");
   assert.deepEqual(persisted((await amendSaucer({}, { claims: waiting("2026-10-24T00:00:00Z") })).store).at, { x: 100, y: 96 }, "moved after the set-down: where the maker put it");
+});
+
+test("POS-1798 A CLAIM PUT FORWARD IS ORDERED BY ITS ACT, as the settlement orders it, whatever its dates say", { skip }, async () => {
+  const pending = (act) => [draftClaim("the-saucer", { status: "pending", class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date: "2026-10-23T00:00:00.000Z", _act_id: act } })];
+  assert.deepEqual(persisted((await amendSaucer({}, { claims: pending("699") })).store).at, { x: 105, y: 100 }, "put forward before the set-down (act 700)");
+  assert.deepEqual(persisted((await amendSaucer({}, { claims: pending("701") })).store).at, { x: 100, y: 96 }, "and after it");
 });
 
 test("POS-1798 SET DOWN AND PRINTED: the standing row has it, and an older waiting draft does not send it back", { skip }, async () => {
   const cut = { from: "400", through: "800" }, acts = [{ ...SET_DOWN, id: "701" }];
   const printed = { ...SAUCER, geometry: { at: { x: 105, y: 100 }, extent: { w: 1, h: 1 } } };
   assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts })).store).at, { x: 105, y: 100 });
-  const claims = [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing" }, submitted_at: new Date("2026-10-22T00:00:00Z") })];
+  const claims = [draftClaim("the-saucer", { class: "thing", geometry: { at: { x: 100, y: 96 }, extent: { w: 1, h: 1 } }, data: { by: "alpha", kind: "thing", date: "2026-10-22T00:00:00.000Z" } })];
   assert.deepEqual(persisted((await amendSaucer({}, { rows: [printed], cut, acts, claims })).store).at, { x: 105, y: 100 });
 });
 
@@ -1222,7 +1228,7 @@ test("POS-1798 COULD NOT LOOK IS NOT NOBODY: a thing whose hold record cannot be
 //
 // The waiting saucer is 3×3 with a new picture; the published one is 1×1. Only its PLACE may come from the hold record.
 const BIGGER = { at: { x: 100, y: 96 }, extent: { w: 3, h: 3 }, points: [[98.5, 94.5], [101.5, 94.5], [101.5, 97.5]] };
-const madeBigger = () => [draftClaim("the-saucer", { class: "thing", body: "a saucer, made bigger", geometry: BIGGER, data: { by: "alpha", kind: "thing", image: "https://media.example/new.png" }, submitted_at: new Date("2026-10-22T00:00:00Z") })];
+const madeBigger = () => [draftClaim("the-saucer", { class: "thing", body: "a saucer, made bigger", geometry: BIGGER, data: { by: "alpha", kind: "thing", image: "https://media.example/new.png", date: "2026-10-22T00:00:00.000Z" } })];
 const movedRing = (dx, dy) => BIGGER.points.map(([x, y]) => [x + dx, y + dy]);
 
 test("POS-1798 THE MAKER'S WAITING SIZE AND OUTLINE STAY after somebody sets the thing down, printed or not: only the place is the set-down's", { skip }, async () => {

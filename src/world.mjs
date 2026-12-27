@@ -5262,9 +5262,7 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
-// `keptFrom` (POS-1798) is what the leave door kept: `earlier`, the version it kept from, and `leftOut`, the fields the maker did not send.
-// This pass reads the mark again, and one that has since changed in any of those is refused rather than put back as it was.
-export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false, keptFrom = null } = {}) {
+export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
   const canon = canonForGuards();
@@ -5292,15 +5290,13 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     let carriedWords = {};
     if (amending) {
       try { amendRead = await amendmentBeforeRecord(id, { household: clean.household, actor: clean.by }); } catch { amendRead = null; }
-      const { earlierToKeep, keptAnswer, sameWhereLeftOut, classOfRecord } = await import("./amend-carry.mjs");
+      const { earlierToKeep, keptAnswer, classOfRecord } = await import("./amend-carry.mjs");
       // The authored read first (the maker's newest waiting declaration, else the published row). A published mark the
       // store holds no standing row for (canon from the clone with no row yet; POS-1284's "absent standing row") is read
       // from the published fold instead, which IS the mark as it stands: refusing it would leave the mark un-amendable,
       // and the fold's own plumbing never carries (amend-carry.mjs § earlierToKeep). Only nothing readable at all refuses.
       const earlier = earlierToKeep(amendRead, { priorCanon, priorLive });
       carryEarlier = earlier;
-      if (keptFrom && earlier && !sameWhereLeftOut(keptFrom.earlier, earlier, keptFrom.leftOut))
-        throw changedWhileJudged(bounce);
       const carried = await carriedFrom(clean, earlier);
       if (carried.refusal) {
         const { code, defect, hint, ...more } = carried.refusal;
@@ -5614,7 +5610,6 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       };
     }
 
-    if (amending) await refuseIfSetDownSince(id, keptFrom, { read: amendRead, earlier: carryEarlier }, bounce); // POS-1798
     const { at, witnesses } = await actSpan("m_witness", () => witnessStamp(clean.by)); // POS-1221
     const entry = {
       crossing, actor: clean.by, household,
@@ -5915,40 +5910,44 @@ async function placingOnBehalf(by, payload, key, bounce) {
  * WHAT AN AMEND LEAVES OUT OF ITS KIND, PLACE, SIZE AND OUTLINE, READ OFF THE MARK AS IT STANDS (POS-1798; amend-carry.mjs §
  * keepLeftOut is the rule, § standsForAmend the place). Null when nothing is left out, or there is no mark to read.
  *
- * Answers the rule's own answer, with `earlier` (the version it was read from, which journalLeaveMark asks again) and
- * `placeUnread`: this is a thing, and who holds it or where it was set down could not be read, so nobody can say where it stands.
- * Its place is then asked for, as it was before; its kind, size and outline are kept.
+ * Answers the rule's own answer, with `earlier` (the version it was read from) and `placeUnread`: this is a thing, and who holds it or
+ * where it was set down could not be read, so nobody can say where it stands. Its place is then asked for, as it was before; its kind,
+ * size and outline are kept.
+ *
+ * `guard` IS WHERE THE ANSWER IS SETTLED. The ground, the stake and every other check take time, and meanwhile a settlement can carry the
+ * mark along inside something that moved, or somebody can set it down. So the write asks again, on its own transaction, after the candle's
+ * lock (no settlement runs until it commits) and with nothing kept from an earlier read: the same function over the same reads. Anything
+ * but the answer the door judged, and the change is refused with nothing written. The read here only says what to judge.
  *
  * THE GIT LANE (WORLD_SINGLE_LOG off, which prod does not run) keeps what it did: this office cannot read a household's
  * sketchbook here, so only a held thing's last place is filled in, and the rest is asked for.
  */
-async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }) {
-  const [carry, { isThingMark }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./held-view.mjs")]);
-  const leftOut = carry.leftOutOf(payload);
-  if (["kind", "at", "extent", "points"].every((k) => !leftOut.includes(k)) || (!priorLive && !priorCanon)) return null;
-  let read = null;
-  try { read = await amendmentBeforeRecord(id, { household, actor }); } catch { read = null; }
-  const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive }) : null;
-  if (!earlier && singleLogEnabled()) return { refusal: carry.UNREAD_EARLIER };
-  const thing = isThingMark(earlier ?? priorCanon, { classOf: markClassOf, extendsOf: classExtendsOf() });
-  const stands = carry.standsForAmend(id, thing ? await heldView() : null, { read, earlier, thing });
-  return { ...carry.keepLeftOut({ sent: payload, earlier, stands }), earlier, leftOut, stands, thing, placeUnread: stands?.unread === true };
+async function keptForAmend(payload, { id, household, actor, priorLive, priorCanon }, bounce) {
+  if (["kind", "at", "extent", "points"].every((k) => payload[k] != null) || (!priorLive && !priorCanon)) return null;
+  const [carry, { isThingMark }, guards] = await Promise.all([import("./amend-carry.mjs"), import("./held.mjs"), import("./world2-guards.mjs")]);
+  const thingIn = (read) => isThingMark(read?.live?.[0] ?? read?.settled ?? priorCanon, { classOf: markClassOf, extendsOf: classExtendsOf() });
+  const answer = (standing, hadLive) => {
+    const read = standing?.read ?? null;
+    const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive: hadLive }) : null;
+    if (!earlier && singleLogEnabled()) return { refusal: carry.UNREAD_EARLIER };
+    const stands = carry.standsForAmend(id, standing?.view ?? null, { read, earlier, thing: thingIn(read) });
+    return { ...carry.keepLeftOut({ sent: payload, earlier, stands }), earlier, placeUnread: stands?.unread === true };
+  };
+  let standing = null;
+  try { standing = await guards.amendmentStanding(id, { household, actor, isThing: thingIn }); } catch { standing = null; }
+  const judged = answer(standing, Boolean(priorLive));
+  if (judged.refusal) return judged;
+  const guard = async (client) => {
+    await client.query((await import("../world2/tools/candle-lock.mjs")).DOOR_SHARES_THE_CANDLE);
+    const now = await guards.amendmentStandingVia(client, id, { keys: standing?.keys ?? [], isThing: thingIn });
+    const settled = answer(now, now.read.live.length > 0);
+    const unread = settled.refusal ?? (settled.placeUnread && !judged.placeUnread ? carry.UNREAD_EARLIER : null);
+    if (unread) throw bounce(unread.code, unread.defect, unread.hint);
+    if (!carry.sameKept(judged, settled)) throw bounce(409, "this mark changed while your change was being judged",
+      "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
+  };
+  return { ...judged, guard };
 }
-
-/**
- * A THING SET DOWN WHILE ITS MAKER'S NEW WORDS WERE BEING JUDGED (POS-1798). A set-down writes no version of the mark, so reading the mark
- * again cannot see it: the hold record is asked again, last thing before the write. Filed with the old place, the change would be the later
- * word, and the settlement would undo another household's act. Only a place that was kept is asked about; one that was sent stands.
- */
-async function refuseIfSetDownSince(id, keptFrom, { read, earlier }, bounce) {
-  if (!keptFrom?.thing || !keptFrom.leftOut.includes("at") || !keptFrom.stands?.at) return;
-  const [{ standsForAmend, samePoint, UNREAD_EARLIER }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held-view.mjs")]);
-  const now = standsForAmend(id, await heldView(), { read, earlier });
-  if (now?.unread) throw bounce(UNREAD_EARLIER.code, UNREAD_EARLIER.defect, UNREAD_EARLIER.hint);
-  if (!samePoint(now?.at, keptFrom.stands.at)) throw changedWhileJudged(bounce);
-}
-const changedWhileJudged = (bounce) => bounce(409, "this mark changed while your change was being judged",
-  "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
 
 /** A detail is laid on a mark that stands on the ground, never on one made in hand (POS-766), whether its parent was sent or kept. */
 function refuseMadeParent(parentId, made, bounce) {
@@ -6211,7 +6210,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // the outline and its cap, the stake) reads the whole mark as it will stand, exactly as if the maker had sent it back.
   // The words are still asked for every time. A set-down files its own whole declaration, so it is not asked here.
   const kept = payload.amend === true && !setDown && household
-    ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }) : null;
+    ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }, bounce) : null;
   if (kept?.refusal) throw bounce(kept.refusal.code, kept.refusal.defect, kept.refusal.hint);
   if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon)
     throw bounce(404, `no mark "${by}/${slug}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
@@ -6738,7 +6737,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     // the unit is in hands or on the ground, never both.
     const dropGuard = dropUnit != null && payload.dropped === `act:${dropUnit.actId}`
       ? (await import("./drop-recovery.mjs")).dropLiveGuard({ actId: dropUnit.actId }) : null;
-    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { ...(dropGuard ? { guard: dropGuard } : {}), ...(kept?.earlier ? { keptFrom: kept } : {}) })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
+    try { result = await actSpan("m_journal", () => journalLeaveMark(clean, { guard: dropGuard ?? kept?.guard ?? null })); } // POS-1221: the whole journal path (m_live … m_write nest in it)
     catch (e) { if (e?.code) throw e; throw bounce(500, "the mark pass tripped", faultLogged("the mark pass tripped", e)); } // its error goes to the log (POS-578)
   } else {
     try {

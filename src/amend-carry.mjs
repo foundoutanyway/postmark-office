@@ -147,9 +147,6 @@ export const UNREAD_EARLIER = Object.freeze({ code: 503, defect: "the office cou
 const leftOut = (v) => v === undefined || v === null;
 /** The mark a description hangs on: the door's `parent_id`, or `parent` as the published fold spells it. */
 const hungOn = (record) => record?.parent_id ?? record?.parent ?? null;
-/** The fields `keepLeftOut` may fill in. */
-const KEPT_BY_THE_DOOR = Object.freeze(["kind", "at", "extent", "points", "parent_id", "slot", "value"]);
-export const leftOutOf = (sent) => KEPT_BY_THE_DOOR.filter((k) => leftOut(sent?.[k]));
 const finite = (o, a, b) => o != null && Number.isFinite(Number(o[a])) && Number.isFinite(Number(o[b]));
 export const samePoint = (a, b) => finite(a, "x", "y") && finite(b, "x", "y") && Number(a.x) === Number(b.x) && Number(a.y) === Number(b.y);
 // a size read back may be rounded to a tenth of a metre: that is the size the mark has, not a new one. On a small mark a tenth is a
@@ -165,7 +162,9 @@ const sameSize = (sent, has) => finite(sent, "w", "h") && finite(has, "w", "h") 
  * and kept, it would read as the maker moving it back. So the place is, in order:
  *   held       the earlier version's, or where the settlement noted it last stood (held.mjs § PLACED), marked `held`: it stands nowhere,
  *              and the settlement prints it so
- *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with it
+ *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with it.
+ *              Which came later is asked on the settlement's own clock, the act ids, for a claim put forward; a private draft has no act,
+ *              and its `date` is when its maker last wrote it (`submitted_at` is when they first did)
  *   otherwise  the earlier version's own, which is every mark that never changed hands
  * A set-down moves only a thing with a standing row (hold-through.mjs prints no other), and one from before the first printout moves
  * nothing in canon (POS-138, D2).
@@ -183,7 +182,12 @@ export function standsForAmend(id, view, { read, earlier, thing = true }) {
   const held = lastPlaceOfHeld(id, view, earlier ?? settled);
   if (held) return { ...held, held: true };
   const row = view.last.get(String(id));
-  if (row?.policy !== "detach" || !settled || (waiting && !(new Date(waiting._submitted_at) < new Date(row.born_at)))) return own;
+  if (row?.policy !== "detach" || !settled) return own;
+  if (waiting) {
+    const [said, down] = waiting._act_id != null ? [Number(waiting._act_id), actIdOf(row)] : [Date.parse(waiting.date), Date.parse(row.born_at)];
+    if (!Number.isFinite(said) || !Number.isFinite(down)) return { ...shape, unread: true };
+    if (said > down) return own;
+  }
   if (view.from == null) return { ...shape, unread: true };
   if (actIdOf(row) <= view.from) return own;
   const printed = view.through != null && actIdOf(row) <= view.through && finite(settled.at, "x", "y") ? settled.at : null;
@@ -253,11 +257,12 @@ export function keepLeftOut({ sent, earlier, stands = null }) {
 export const outlineMovedWords = (from, to) => `your outline moved with it: its centre from {${from.x},${from.y}} to {${to.x},${to.y}}`;
 
 /**
- * Whether two reads of one mark agree on the fields a change left out (`leftOutOf`), so what is kept is never something the mark
- * has since lost. What the change sent is not asked: it is applied to what is current (POS-1322).
+ * Whether two answers of `keepLeftOut` keep the same thing: the one the door judged, and the one the write works out again under its lock.
+ * By value, since one may come from the store and the other from the published fold.
  */
-export const sameWhereLeftOut = (a, b, fields) => {
-  const read = (r) => JSON.stringify(fields.map((k) => (k === "kind" ? [r?.kind ?? null, r?.class ?? null] : k === "parent_id" ? hungOn(r) : r?.[k] ?? null)));
+export const sameKept = (a, b) => {
+  const read = ({ fill: f }) => JSON.stringify([f.kind ?? null, f.class ?? null, f.at ? [Number(f.at.x), Number(f.at.y)] : null, f.extent ? [Number(f.extent.w), Number(f.extent.h)] : null,
+    f.points ? f.points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y])) : null, f.parent_id ?? null, f.slot ?? null, f.value ?? null]);
   return read(a) === read(b);
 };
 

@@ -57,20 +57,27 @@ export async function heldView() {
  * world2-serve.mjs): its hold rows, its cutoffs and its places, never the
  * office's own store. The twin answers from the pool it is handed, and the
  * hold record is part of that answer. `null` when the store cannot say.
+ *
+ * `thing` asks for one thing alone: its hold acts, the cutoffs and the marks its set-downs are placed against, each read fresh. That is
+ * the read a write is judged by (POS-1798): the office's own view keeps the cutoffs for a minute (§ KEEP_MS), and a settlement inside
+ * that minute makes a set-down it has printed read as one still waiting.
  */
-export async function heldViewFrom(p, { markRows = null } = {}) {
+export async function heldViewFrom(p, { markRows = null, thing = null } = {}) {
   if (!p) return null;
   try {
     const [port, { composeAnchor }, { placedCentreOfRow }, { foldMade }] = await Promise.all([
       import("../world2/tools/guard-reads.mjs"), import("./world-journal.mjs"), import("./held.mjs"), import("./named-making.mjs"),
     ]);
     const client = { query: (text, args) => p.query(text, args) };
-    const [atts, holding, cut, rows] = await Promise.all([
-      port.pgAttachmentsFor(client, {}), port.pgHoldingRows(client, {}),
+    const one = thing == null ? {} : { thing: String(thing) };
+    const [atts, holding, cut, all] = await Promise.all([
+      port.pgAttachmentsFor(client, thing == null ? {} : { target: String(thing) }), port.pgHoldingRows(client, one),
       p.query(HOLD_THROUGH_SQL).then((r) => r.rows ?? r).catch(() => []),
       // the caller's own read of the rows when it has one: the twin reads `marks` once per answer
-      markRows ?? p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing'").then((r) => r.rows ?? r),
+      thing != null ? null : markRows ?? p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing'").then((r) => r.rows ?? r),
     ]);
+    const rows = all ?? await p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing' AND slug = ANY($1)",
+      [[...new Set([String(thing), ...holding.map((r) => r.at?.anchor).filter((a) => a != null).map(String)])]]).then((r) => r.rows ?? r);
     const bySlug = new Map((rows ?? []).map((r) => [String(r.slug), r]));
     const drops = new Map();
     for (const r of holding) if (r.action === "drop" && r.object != null) drops.set(String(r.object), r);

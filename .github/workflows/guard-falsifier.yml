@@ -77,7 +77,7 @@ jobs:
 
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16   # the official image, mirrored on ECR Public: Docker Hub refused anonymous pulls from runners at its limits (16 December)
+        image: mirror.gcr.io/library/postgres:16   # the official image, from Google's public mirror of Docker Hub: Docker Hub refused anonymous pulls at its limits (16 December), then ECR Public did ("Data limit exceeded", POS-1806)
         env:
           POSTGRES_PASSWORD: ci
         ports:

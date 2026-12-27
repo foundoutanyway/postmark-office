@@ -3883,14 +3883,15 @@ test("§24 A RUN THAT DIES AS IT SENDS: the next one is never quiet, says it may
 });
 
 test("§24 the kernel's own ENOSPC, off /dev/full, meets the same answer", { skip: existsSync("/dev/full") ? false : "no /dev/full here (Linux only)" }, async () => {
-  const dir = tempDir("sentinel-devfull-"), spare = tempDir("sentinel-spare-");
-  await alarmRun(dir, T0, { table: GREEN_TABLE, spare });
-  for (const f of ["state.json.tmp", "status.json.tmp"]) _fs.symlinkSync("/dev/full", join(dir, f));
-  const a = await alarmRun(dir, T0 + TEN, { spare });
+  // the board alone: it is only ever written, and /dev/full, which refuses every write, READS as zeros without end
+  const dir = tempDir("sentinel-devfull-");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  _fs.symlinkSync("/dev/full", join(dir, "status.json.tmp"));
+  const a = await alarmRun(dir, T0 + TEN);
   assert.equal(a.posts.length, 1);
   assert.match(a.posts[0], /status\.json: no space left on the disk \(ENOSPC\)/);
-  assert.match(a.posts[0], /state\.json: no space left on the disk \(ENOSPC\)/);
-  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN, { spare })).posts, []);
+  assert.equal(onDisk(dir, "status.json").generated_at, new Date(T0).toISOString(), "the last good board stands");
+  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN)).posts, []);
 });
 
 test("§24 the shipped unit gives it a place off the disk, and keeps it between runs", () => {

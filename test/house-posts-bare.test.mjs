@@ -72,6 +72,26 @@ test("a key of residents in no declared house is asked whose posts, not pointed 
   assert.doesNotMatch(JSON.stringify(r), /household:/);
 });
 
+test("a registry that cannot be read is said, never turned into whose posts", async () => {
+  const down = async () => { throw new Error("store down"); };
+  __setPoolForTest({ query: down, connect: down });
+  try {
+    const r = await posts(PAIR);
+    assert.equal(r.code, 503);
+    assert.match(r.defect, /cannot read the household registry/);
+  } finally { __setPoolForTest(poolFromClone(clone)); }
+});
+
+// A houseless resident may be named like another house's slug, and the registry's walk then finds that house (household-deriver.mjs
+// § THE ORDER DEPENDS ON WHAT THE CALLER IS HOLDING). The key holds nobody in it, so its posts are not the bare answer.
+test("a house the key holds nobody in is never the bare answer", async () => {
+  const r = await posts({ household: null, handles: new Set(["next-door", "drifter"]) });
+  assert.equal(r.code, 422, JSON.stringify(r).slice(0, 300));
+  assert.match(r.defect, /^whose posts\? this key holds several residents$/);
+  // the walk did find the stranger's house: asked by name, that same house answers
+  assert.equal((await posts(PAIR, { handle: "next-door" })).household, "hh:next-door");
+});
+
 test("the reads about one person still ask which one", async () => {
   for (const read of ["address", "home", "mail", "window", "doorstep"]) {
     const r = await householdApex({ read }, PAIR, { clone, asOf: "fixture", odb: null });

@@ -932,7 +932,7 @@ export function journalHead(db) {
  *   · every other record files at `WORLD/marks/<maker>/<slug>/mark.md`;
  *   · a record with no maker has no filing (`null`): held by name, never the root.
  */
-export function pathFor(record, { parentPathOf = null, publishedPathOf = null } = {}) {
+export function pathFor(record, { parentPathOf = null, publishedPathOf = null, notePlace = null } = {}) {
   const { by, slug } = idPartsOf(record);
   if (!slug) return null;
 
@@ -950,7 +950,13 @@ export function pathFor(record, { parentPathOf = null, publishedPathOf = null } 
   const isSpark = kindFieldOf(record) === SPARK_KIND;
   if (!isSpark && !isSited(record, classExtendsOf()) && record?.parent_id && typeof parentPathOf === "function") {
     const parentDir = parentPathOf(record.parent_id);
-    return parentDir ? `${parentDir}/${slug}/mark.md` : null;
+    if (!parentDir) return null;
+    // A NOTE ON ANOTHER HOUSEHOLD'S MARK FILES UNDER ITS MAKER'S NAME, THEN ITS TITLE (POS-1874; Darko, 2026-12-26: "yeah always"):
+    // `<parent dir>/<maker>/<slug>/`, so two makers' notes of one title never meet. `notePlace` is the caller's answer for this note
+    // (§ makerFolderRule): "nested", "plain" (the parent's own household), or a hold. A caller that supplies none keeps the title path.
+    const place = typeof notePlace === "function" ? notePlace(record, parentDir) : "plain";
+    if (place === "nested") return by ? `${parentDir}/${by}/${slug}/mark.md` : null;
+    return place === "plain" ? `${parentDir}/${slug}/mark.md` : null;
   }
 
   // EVERY OTHER MARK FILES AT ITS MAKER'S ID, `WORLD/marks/<maker>/<slug>/mark.md`, whatever its kind (Darko, 2026-11-24 07:59 EST: "A mark with no parent files at
@@ -959,6 +965,36 @@ export function pathFor(record, { parentPathOf = null, publishedPathOf = null } 
   // declared, and which the lint refuses, window 330).
   if (by) return `${MARKS_PREFIX}/${by}/${slug}/mark.md`;
   return null;
+}
+
+/**
+ * WHERE A NOTE FILES UNDER ITS PARENT: THE ONE RULE (POS-1874; Darko, 2026-12-26, POS-1874/always-name-plus-title: "yeah always").
+ *
+ * "Every new note on another household's mark is saved under its maker's name and then its title. Notes already saved stay where
+ * they are." Returns `pathFor`'s `notePlace(record, parentDir)`:
+ *   · "plain"  — the note's maker and its parent's maker are one household: `<parent dir>/<slug>/`, as every note was filed before;
+ *   · "nested" — another household's mark: `<parent dir>/<maker>/<slug>/`, always, not only when the title is taken;
+ *   · "hold"   — the note is held by name, never filed on a guess: either house cannot be told ("household-unresolved"), or
+ *                `<parent dir>/<maker>/` is itself a record ("maker-folder-is-a-record": filing under it would make that record
+ *                the note's parent, an ancestry nobody declared).
+ * Gate A comes before this in `pathFor`: a note already filed keeps its file, whichever form it has (the freeze).
+ *
+ * The caller answers what only it can see, so the settlement and the door ask one rule over their own facts:
+ *   `householdOf(handle)`       the note's maker's live house key, or null when it cannot be told;
+ *   `parentHouseholdOf(id)`     the parent mark's maker's live house key, or null;
+ *   `isRecordDir(dir)`          true when `<dir>/mark.md` is a record (main's, or planned in the same batch), false when not, null unknown;
+ *   `onHold(record, reason)`    optional: told why a note is held.
+ */
+export function makerFolderRule({ householdOf, parentHouseholdOf, isRecordDir, onHold = null }) {
+  return (record, parentDir) => {
+    const { by } = idPartsOf(record);
+    const mine = by ? householdOf(by) : null;
+    const theirs = parentHouseholdOf(record?.parent_id);
+    if (!mine || !theirs) { onHold?.(record, "household-unresolved"); return "hold"; }
+    if (mine === theirs) return "plain";
+    if (isRecordDir(`${parentDir}/${by}`) !== false) { onHold?.(record, "maker-folder-is-a-record"); return "hold"; }
+    return "nested";
+  };
 }
 
 /**
@@ -1254,6 +1290,16 @@ export function filedPathOfAt(repo, ref) {
     // that names a maker answers only for that maker's id, never for another's.
     return files.length === 1 && nestedMakerOf(idx, files[0]) == null ? files[0] : null;
   };
+}
+
+/**
+ * WHETHER MAIN FILES A MARK AT THIS PATH (`WORLD/marks/…/mark.md`) — the maker-folder question (POS-1874 § makerFolderRule): a
+ * `<parent dir>/<maker>/` that holds a `mark.md` is a record, and a note filed under it would take it for a parent.
+ */
+export function isPublishedPathAt(repo, ref) {
+  const idx = publishedPathIndex(repo, commitAt(repo, ref));
+  if (!idx.allPaths) idx.allPaths = new Set([...idx.byId.values(), ...[...idx.bySlug.values()].flat()]);
+  return (path) => idx.allPaths.has(String(path));
 }
 
 /** Drop the cached path indexes — for tests that rewrite a repo in place at the same sha. */

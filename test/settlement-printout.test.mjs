@@ -358,7 +358,11 @@ test("5 · THE GAP CARRIED: a change sealed in a window never printed reaches ma
 // before the seal and names it, with the filing it met, in the seal's held list; the registry never admits it; its store row stands;
 // and the printout prints the rest of the window around it, the other author's bytes untouched.
 const BELL = "sable/the-third-bell";
-test("6 · WLD-230 BEFORE THE SEAL: a colliding predicate is held in the seal's held list, never admitted, its store row kept, and the printout prints the rest", { skip, timeout: 240000 }, async () => {
+// POS-1874 (Darko, 2026-12-26: "yeah always"): this case was WLD-230's collision, a second maker's note of one title under another household's
+// mark meeting the first maker's file and held. Under the ruling it never meets it: every new note on another household's mark files under its
+// maker's name, then its title. So it is the ruling's printout falsifier now: admitted, printed at `<parent dir>/sable/<leaf>/`, the first maker's
+// file and row untouched. (WLD-230's hold stays for a filing that is another id's, store-writedown.test.mjs § filingHolds.)
+test("6 · POS-1874 BEFORE THE SEAL: a second maker's note of the same title on another household's mark is not held; it prints under its maker's name, beside the first, which is untouched", { skip, timeout: 240000 }, async () => {
   // S5 (test 5) is recorded, so its commit is the main this window's filings are checked against
   const s5 = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 4 }));
   assert.equal(s5.status, "already-on-main");
@@ -387,26 +391,29 @@ test("6 · WLD-230 BEFORE THE SEAL: a colliding predicate is held in the seal's 
   // the clearing's world checkout holds the printouts (as the box's does once it fetches main), so it reads S5's main
   const r = clear(WIN + 5, { worldRepo: WORLD });
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, new RegExp(`⚑ held: ${CLASH} — its filing ${occRow.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} is ${occupant}'s on main`), r.out);
+  assert.doesNotMatch(r.out, new RegExp(`⚑ held: ${CLASH}\\b`), "not held: under its maker's name it meets no one's file");
 
   const [S6] = await read("SELECT sealed_settlement, held FROM world_snapshots WHERE window_id = $1", [WIN + 5]);
-  assert.deepEqual(S6.held, [{ slug: CLASH, held: "filing-collision", path: occRow.path, held_by_filing_of: occupant }],
-    "the seal names the held mark and whose filing it met");
-  assert.deepEqual(await read("SELECT slug FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [CLASH]), [], "never admitted as sealed-published");
-  assert.equal((await read("SELECT status FROM marks WHERE slug = $1", [CLASH]))[0]?.status, "standing", "its undelivered store row is kept");
+  assert.deepEqual((S6.held ?? []).filter((h) => h.slug === CLASH), [], "the seal holds nothing of it");
+  assert.equal((await read("SELECT slug FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [CLASH])).length, 1, "admitted as sealed-published");
 
   const before = git(WORLD, "rev-parse", "HEAD").trim();
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 5 }));
   assert.equal(out.status, "printed", JSON.stringify(out).slice(0, 600));
   assert.equal(out.settlement, S6.sealed_settlement);
-  assert.deepEqual(out.written.map((w) => w.id), [BELL], "the rest of the window is printed");
-  assert.deepEqual(out.sealed_held.map((h) => h.slug), [CLASH], "and the receipt carries the seal's held list");
+  assert.deepEqual(out.written.map((w) => w.id).sort(), [BELL, CLASH].sort(), "the bell and the note are printed");
+  assert.deepEqual(out.sealed_held ?? [], [], "and nothing is held");
+  const parentDir = occRow.path.replace(/\/[^/]+\/mark\.md$/, "");
+  const nested = `${parentDir}/sable/${leaf}/mark.md`;
+  assert.ok(existsSync(join(WORLD, nested)), `filed under its maker's name, then its title: ${nested}`);
+  assert.match(readFileSync(join(WORLD, nested), "utf8"), /^by: sable$/m, "sable's own file");
   const touched = git(WORLD, "diff", "--name-only", `${before}..HEAD`).split("\n").filter(Boolean);
   assert.ok(!touched.includes(occRow.path), `the other author's filing is not touched: ${touched.join(", ")}`);
   assert.equal(readFileSync(join(WORLD, occRow.path), "utf8"), occBytes, `${occupant}'s bytes, as they were`);
   const registry = JSON.parse(readFileSync(join(WORLD, "WORLD/settlement-publications.json"), "utf8")).published;
-  assert.ok(BELL in registry && !(CLASH in registry), "the bell joins the registry; the held predicate does not");
-  assert.equal(registry[occupant].path, occRow.path, "and the occupant keeps its row");
+  assert.ok(BELL in registry && CLASH in registry, "both join the registry");
+  assert.equal(registry[CLASH].path, nested, "the note at its nested path");
+  assert.equal(registry[occupant].path, occRow.path, "and the first maker keeps its row and its title-only file");
 });
 
 test("7 · EVERY PRINTOUT WRITES ITS OWN RELATION (POS-1629): over a stale relation on main, a settlement that moves no mark carries only the tree's own relation, and is still quiet, numbered, committed and tagged", { skip, timeout: 240000 }, async () => {

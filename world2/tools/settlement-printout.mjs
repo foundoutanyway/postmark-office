@@ -500,7 +500,10 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
-    plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world) });
+    // POS-1874: the houses a note's folder is decided by, the same facts the seal's decision asked (settlement-decides.mjs § noteHouseFactsVia)
+    const normalized = marks.map(normalizeMark);
+    const houses = await (await import("./settlement-decides.mjs")).noteHouseFactsVia(q, normalized);
+    plan = planStoreWriteDown(normalized, { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world), ...houses });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;

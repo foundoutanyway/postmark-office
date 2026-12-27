@@ -69,7 +69,7 @@ import { resolve } from "node:path";
 
 import { sketchbookNameForKey } from "./household-logins.mjs";
 import { markRecord } from "./mark-record.mjs";
-import { isNestedFiling, pathFor } from "./world-journal.mjs";
+import { isNestedFiling, makerFolderRule, pathFor } from "./world-journal.mjs";
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the amend door.
 import { OUTSIDE_DECLARED_PARENT, declaredParentRefusal, outsideParentDetail } from "./mark-declared-parent.mjs";
@@ -544,7 +544,7 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * A/B; a nested mark under its parent, canon's filing or this batch's own plan for it) and `holds`, `Map(id → hold)`, for every mark
  * whose filing is another id's published file and every mark whose actual filing was planned under one (§ A FILING IS ONE IDENTITY'S).
  */
-export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null } = {}) {
+export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, parentHouseholdOf = null, liveHouseOf = null } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
   //
   // `pathFor` files a mark that is neither sited nor a parcel (a naming mark, a
@@ -564,6 +564,25 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   // (a frozen filing), never ask. So this records the real dependency, not every raw `parent_id`: child id -> the batch parent whose
   // planned path its own path was built from. A parent that is canon's (not in this batch) is no edge.
   const filedUnder = new Map();
+  // ── A NOTE ON ANOTHER HOUSEHOLD'S MARK FILES UNDER ITS MAKER'S NAME (POS-1874; Darko, 2026-12-26: "yeah always") ────────────────
+  // The rule is world-journal.mjs § makerFolderRule, asked here with the store's own facts: the note's house is its row's
+  // household, its parent's is the parent row's (this batch's, else `parentHouseholdOf`, the store's standing row), both read as
+  // the live house (`liveHouseOf`, the spellings a house has worn), and the maker folder is a record when main or this batch files a
+  // mark at `<parent dir>/<maker>/mark.md`. A caller that supplies no `parentHouseholdOf` plans as before (the title path).
+  const holdWhy = new Map();
+  const live = (k) => (k == null ? null : (typeof liveHouseOf === "function" ? (liveHouseOf(k) ?? k) : k));
+  const noteRuleFor = (m, seen) => (typeof parentHouseholdOf !== "function" ? null : makerFolderRule({
+    householdOf: () => live(m.household ?? null),
+    parentHouseholdOf: (pid) => { const p = byId.get(pid); return live(p ? (p.household ?? null) : parentHouseholdOf(pid)); },
+    isRecordDir: (dir) => {
+      const path = `${dir}/mark.md`;
+      if (typeof canonBytesAt !== "function") return null;
+      if (canonBytesAt(path) != null) return true;
+      const maker = dir.slice(dir.lastIndexOf("/") + 1);
+      return marks.some((o) => o !== m && o.slug === maker && !seen.has(o.id) && planPath(o, new Set([...seen, m.id])) === path);
+    },
+    onHold: (_r, why) => holdWhy.set(m.id, why),
+  }));
   const planPath = (m, seen) => {
     if (plannedPathOf.has(m.id)) return plannedPathOf.get(m.id);
     const kind = m.fileRec?.kind ?? m.kind ?? null;
@@ -571,6 +590,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
       { ...(m.fileRec ?? {}), kind, id: m.id, by: m.by, slug: m.slug },
       {
         publishedPathOf,
+        notePlace: noteRuleFor(m, seen),
         parentPathOf: (pid) => {
           // a cycle in parent_id answers the root fallback rather than looping
           if (seen.has(pid)) return null;
@@ -602,7 +622,9 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     if (!p && !m.plannedPath && (m.fileRec?.kind ?? m.kind ?? null)) {
       const declared = m.fileRec?.parent_id ?? null;
       rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
-        path: null, held_by_filing_of: null, declared_parent: declared, crossing_output: declared ? "parent-unresolved" : "no-maker" });
+        path: null, held_by_filing_of: null, declared_parent: declared,
+        // POS-1874: a note the maker-folder rule held says why ("household-unresolved" | "maker-folder-is-a-record")
+        crossing_output: holdWhy.get(m.id) ?? (declared ? "parent-unresolved" : "no-maker") });
       continue;
     }
     const c = p ? pathCollision(m, p, { publishedPathOf, canonBytesAt }) : null;
@@ -643,7 +665,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
  * rather than read, so the pure half stays pure. GATE A before GATE B, exactly
  * as `planDrain` does it.
  */
-export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [] } = {}) {
+export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], parentHouseholdOf = null, liveHouseOf = null } = {}) {
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -651,7 +673,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   };
 
   // Where each mark files, and which are HELD (WLD-230): § filingHolds, the one answer the settlement's pre-seal decision asks too.
-  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt });
+  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt, parentHouseholdOf, liveHouseOf });
 
   // THE BATCH'S OWN PLACES, handed to the framer before anything is framed
   // (POS-441, the carry): a mark written this crossing at a new world position

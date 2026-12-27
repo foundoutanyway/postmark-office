@@ -45,7 +45,7 @@ import {
 } from "./world-branches.mjs";
 import { WORLD_MODULES, isWorldPinStop, worldCommitOf } from "./world-tool.mjs"; // POS-1078: marks-fold and consent under the World pins' at rule
 import { carryForecast } from "./carry-forecast.mjs"; // POS-441: a move carries your household's marks; the door forecasts it
-import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, laneFlipped, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
+import { ACTION_AMEND, ACTION_LEAVE, ACTION_WITHDRAW, CLASS_MARK, CLASS_MOVE, CLASS_VOICE, anchorAt, appendActFlipped, appendJournal, filedPathOfAt, frozenFilingAt, isPublishedPathAt, laneFlipped, makerFolderRule, mirrorLaneAct, pathFor, pinWitnesses, singleLogEnabled } from "./world-journal.mjs"; // POS-5 slice 1: the one append-only log
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the crossing's write-down.
 import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideParentBounce } from "./mark-declared-parent.mjs";
@@ -5260,6 +5260,24 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint: r.hint });
 }
 
+/**
+ * THE DOOR'S ANSWER TO THE NOTE-FOLDER RULE (POS-1874; world-journal.mjs § makerFolderRule), so the `dir` a preview or a write says is where
+ * the settlement files the note: a note on another household's mark under `<parent dir>/<maker>/<slug>/`. The houses are the store's
+ * registry (`householdLookup`; a handle no house holds is its own, `solo:<handle>`, as the settlement's stored spelling is); a registry
+ * the door cannot read tells no house, and the note's `dir` is then the hold's (null), never a guess. The parent's maker is its record's
+ * `by` (the live drafts, then canon), and the maker folder is a record when main files a mark at `<dir>/mark.md`.
+ */
+async function doorNotePlace({ liveById, canon }) {
+  const houses = await householdLookup();
+  const keyOf = (h) => (!h || !houses ? null : (houses(h)?.key ?? `solo:${h}`));
+  const onMain = isPublishedPathAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
+  return makerFolderRule({
+    householdOf: (by) => keyOf(by),
+    parentHouseholdOf: (pid) => { const p = liveById.get(pid) ?? canon.byId.get(pid); return keyOf(p?.by ?? null); },
+    isRecordDir: (dir) => onMain(`${dir}/mark.md`),
+  });
+}
+
 export async function journalLeaveMark(clean, { crossing = currentCrossing(), guard = null, plan = false } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${clean.by}/${clean.slug}`;
@@ -5588,6 +5606,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       const filedPathOfPreview = filedPathOfAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
       const landing = pathFor({ ...declaration, id }, {
         publishedPathOf: filedPathOfPreview,
+        notePlace: await doorNotePlace({ liveById, canon }),   // POS-1874: the note-folder rule, as the settlement asks it
         parentPathOf: (pid) => {
           const filed = filedPathOfPreview(pid);
           if (filed) return filed.replace(/\/mark\.md$/, "");
@@ -5677,6 +5696,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const filedPathOf = filedPathOfAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
     const willLandAt = pathFor({ ...declaration, id }, {
       publishedPathOf: filedPathOf,
+      notePlace: await doorNotePlace({ liveById, canon }),   // POS-1874: the note-folder rule, as the settlement asks it
       parentPathOf: (pid) => {
         const filed = filedPathOf(pid);
         if (filed) return filed.replace(/\/mark\.md$/, "");

@@ -5916,7 +5916,7 @@ async function placingOnBehalf(by, payload, key, bounce) {
  *
  * `guard` IS WHERE THE ANSWER IS SETTLED. The ground, the stake and every other check take time, and meanwhile a settlement can carry the
  * mark along inside something that moved, or somebody can set it down. So the write asks again, on its own transaction, after the candle's
- * lock (no settlement runs until it commits) and with nothing kept from an earlier read: the same function over the same reads. Anything
+ * lock (no settlement runs until it commits): the same function, over everything that can have changed since (held-view.mjs § heldNow). Anything
  * but the answer the door judged, and the change is refused with nothing written. The read here only says what to judge.
  *
  * THE GIT LANE (WORLD_SINGLE_LOG off, which prod does not run) keeps what it did: this office cannot read a household's
@@ -5939,7 +5939,7 @@ async function keptForAmend(payload, { id, household, actor, priorLive, priorCan
   if (judged.refusal) return judged;
   const guard = async (client) => {
     await client.query((await import("../world2/tools/candle-lock.mjs")).DOOR_SHARES_THE_CANDLE);
-    const now = await guards.amendmentStandingVia(client, id, { keys: standing?.keys ?? [], isThing: thingIn });
+    const now = await guards.amendmentStandingVia(client, id, { keys: standing?.keys ?? [], seen: standing?.seen ?? null, isThing: thingIn });
     const settled = answer(now, now.read.live.length > 0);
     const unread = settled.refusal ?? (settled.placeUnread && !judged.placeUnread ? carry.UNREAD_EARLIER : null);
     if (unread) throw bounce(unread.code, unread.defect, unread.hint);

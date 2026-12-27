@@ -52,32 +52,65 @@ export async function heldView() {
   } catch { return null; }
 }
 
+/** The newest cutoff alone: the last clearing that printed. */
+const THROUGH_SQL = "SELECT (receipts->>'hold_through')::bigint AS through FROM windows WHERE receipts->>'hold_through' IS NOT NULL ORDER BY id DESC LIMIT 1";
+
+/**
+ * ONE THING, FOR THE WRITE THAT KEEPS ITS PLACE (POS-1798), in two halves, because the second runs while the candle's lock is held.
+ *
+ * `holdSeen` is what the office knows already, asked before any lock: the thing's newest hold act and set-down off the kept record
+ * (checked against the store's newest act every time it is asked), and the first cutoff, which never changes once a clearing has printed.
+ *
+ * `heldNow` is what can have changed, read on the caller's own connection and never kept: the thing's hold acts since (with the keeper's
+ * own margin for acts committed late), the newest cutoff, and where the mark its set-down was witnessed against stands. The office's view
+ * above keeps the cutoffs for a minute, and a settlement inside that minute makes a set-down it has printed read as one still waiting.
+ * Null when anything could not be read.
+ */
+export async function holdSeen(id) {
+  if (!world2Enabled()) return null;
+  try {
+    const record = await (await import("./world-kinds.mjs")).holdRecordNow();
+    const { from } = await keptFor(`${record?.top ?? "-"}|${record?.epoch ?? "-"}`).catch(() => ({ from: null }));
+    return record?.top == null ? null : { top: Number(record.top), from, row: latestRows(record.attachments).get(String(id)) ?? null, drop: record.drops.get(String(id)) ?? null };
+  } catch { return null; }
+}
+export async function heldNow(client, id, seen) {
+  if (!seen) return null;
+  try {
+    const [port, { composeAnchor }, { placedCentreOfRow }, { KEEPER_WIDTH }] = await Promise.all([
+      import("../world2/tools/guard-reads.mjs"), import("./world-journal.mjs"), import("./held.mjs"), import("./hold-record.mjs")]);
+    const key = String(id), afterId = Math.max(0, seen.top - KEEPER_WIDTH), places = new Map();
+    const row = (await port.pgAttachmentsFor(client, { target: key, afterId })).rows.at(-1) ?? seen.row;
+    if (row?.policy !== "detach") return viewOf({ record: { attachments: row ? [row] : [] }, from: seen.from });
+    const drop = (await port.pgHoldingRows(client, { thing: key, afterId })).filter((r) => r.action === "drop").at(-1) ?? seen.drop;
+    const { rows: [cut] } = await client.query(THROUGH_SQL);
+    const anchor = drop?.at?.anchor ?? null;
+    const { rows: [ground] } = anchor == null ? { rows: [] } : await client.query("SELECT geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [String(anchor)]);
+    const at = composeAnchor(drop?.at ?? {}, () => placedCentreOfRow(ground ?? null));
+    if (at) places.set(key, at);
+    return viewOf({ record: { attachments: [row], places }, from: seen.from, through: cut?.through ?? null });
+  } catch { return null; }
+}
+
 /**
  * The same view, read from ONE STORE the caller names (the store twin's pool,
  * world2-serve.mjs): its hold rows, its cutoffs and its places, never the
  * office's own store. The twin answers from the pool it is handed, and the
  * hold record is part of that answer. `null` when the store cannot say.
- *
- * `thing` asks for one thing alone: its hold acts, the cutoffs and the marks its set-downs are placed against, each read fresh. That is
- * the read a write is judged by (POS-1798): the office's own view keeps the cutoffs for a minute (§ KEEP_MS), and a settlement inside
- * that minute makes a set-down it has printed read as one still waiting.
  */
-export async function heldViewFrom(p, { markRows = null, thing = null } = {}) {
+export async function heldViewFrom(p, { markRows = null } = {}) {
   if (!p) return null;
   try {
     const [port, { composeAnchor }, { placedCentreOfRow }, { foldMade }] = await Promise.all([
       import("../world2/tools/guard-reads.mjs"), import("./world-journal.mjs"), import("./held.mjs"), import("./named-making.mjs"),
     ]);
     const client = { query: (text, args) => p.query(text, args) };
-    const one = thing == null ? {} : { thing: String(thing) };
-    const [atts, holding, cut, all] = await Promise.all([
-      port.pgAttachmentsFor(client, thing == null ? {} : { target: String(thing) }), port.pgHoldingRows(client, one),
+    const [atts, holding, cut, rows] = await Promise.all([
+      port.pgAttachmentsFor(client, {}), port.pgHoldingRows(client, {}),
       p.query(HOLD_THROUGH_SQL).then((r) => r.rows ?? r).catch(() => []),
       // the caller's own read of the rows when it has one: the twin reads `marks` once per answer
-      thing != null ? null : markRows ?? p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing'").then((r) => r.rows ?? r),
+      markRows ?? p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing'").then((r) => r.rows ?? r),
     ]);
-    const rows = all ?? await p.query("SELECT slug, geometry, data FROM marks WHERE status = 'standing' AND slug = ANY($1)",
-      [[...new Set([String(thing), ...holding.map((r) => r.at?.anchor).filter((a) => a != null).map(String)])]]).then((r) => r.rows ?? r);
     const bySlug = new Map((rows ?? []).map((r) => [String(r.slug), r]));
     const drops = new Map();
     for (const r of holding) if (r.action === "drop" && r.object != null) drops.set(String(r.object), r);

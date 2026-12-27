@@ -57,6 +57,9 @@ export const attachmentOrder = (a, b) => {
   return (idOf(a) === idOf(b) ? 0 : idOf(a) < idOf(b) ? -1 : 1) || (Number(a?.seq ?? 0) - Number(b?.seq ?? 0));
 };
 
+/** How many of the newest acts a delta reads again, so one committed late is not missed. */
+export const KEEPER_WIDTH = 500;
+
 /**
  * A keeper over four readers:
  *   readTop()                       → the hold lane's high-water act id, or null
@@ -65,7 +68,7 @@ export const attachmentOrder = (a, b) => {
  *   readAttachments({ afterId })    → hold rows (who holds what), in their order
  * `placesOf(drops)` turns `Map(thing → drop row)` into `Map(thing → {x, y})`.
  */
-export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHolding, readAttachments, placesOf = async () => new Map(), width = 500,
+export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHolding, readAttachments, placesOf = async () => new Map(), width = KEEPER_WIDTH,
   // THE OWNER'S WORDS (POS-688): stance acts answering a take or set-down, and the household map the fold reads
   readWords = async () => [], houses = async () => (h) => h } = {}) {
   let state = null;

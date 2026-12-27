@@ -26,9 +26,13 @@
 //       the owner writes
 //   R7b the recount holds every table it counts: a write in flight is waited out and refuses the rename; one that
 //       outlasts the wait refuses as busy with nothing written; a write that arrives under the lock waits for its end
+//   R7c a row a household mover already holds is never waited on under the table lock: busy past the bound with the
+//       whole transaction rolled back and the mover finishing; inside the bound the rename then completes
 //   R8  RESUMABLE: a push that cannot land leaves the store renamed; the next dry run plans the publication alone,
 //       its --apply publishes it, and then there is nothing to do
 //   R9  the command: --json's contract and the exit codes, the operator interface POS-1909 delegates to
+//   R10 THE STOPPED-OFFICE RUN: the real command's dry run and --apply of that plan, each in its own process, given only
+//       the store and the town copy — no office server
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --test test/rename-resident.test.mjs
 
@@ -517,6 +521,52 @@ test("R7b · the recount holds what it counts: a write in flight is waited out a
   assert.equal(acts.filter((a) => a.action === "post").length, 1, "the late write landed after the lock let go");
 });
 
+// A household mover in its own order (registry-store.mjs § moveHousemateInStore): the rows FOR UPDATE first (ROW SHARE,
+// which the rename's table mode admits), its UPDATE after. The rename must never wait on that row while holding the
+// tables the mover's UPDATE needs.
+const MOVER_ROWS = "SELECT slug, residents, home_images FROM households WHERE slug = ANY($1::text[]) ORDER BY slug FOR UPDATE";
+const MOVER_UPDATE = "UPDATE households SET residents = residents WHERE slug = $1 RETURNING slug";
+
+test("R7c · a row a mover already holds is not waited on under the table lock: busy past the bound with nothing written, the mover finishes; inside the bound the rename then completes", { skip: SKIP }, async () => {
+  let t = await town();
+  let { plan } = await dryRun(t);
+  const argsOf = (p) => ({ from: OLD, to: NEW, date: D, pin: p.store.pins[OLD].before, household: { slug: "inkwell", residents: p.store.household.residents.before }, lock: FOOTPRINT_RELATIONS });
+  const before = await snapshotOf();
+  // 1. the mover holds the household's row, and issues its UPDATE while the rename is trying; it commits only after the rename gave up
+  let m = await asOwner(), c = await asOwner();
+  try {
+    await m.query("BEGIN");
+    await m.query(MOVER_ROWS, [["inkwell", "zeds"]]);
+    const t0 = Date.now();
+    const renaming = renameResidentInStore(c, { ...argsOf(plan), lockWithinMs: 800 });
+    await new Promise((r) => setTimeout(r, 150));
+    const moverUpdate = m.query(MOVER_UPDATE, ["inkwell"]);
+    await assert.rejects(renaming, refusedBy(RENAME_ROW_REFUSALS.BUSY));
+    assert.ok(Date.now() - t0 < 5000, "bounded");
+    assert.equal((await moverUpdate).rowCount, 1, "the mover's UPDATE went through");
+    await m.query("COMMIT");
+  } finally { await m.end(); await c.end(); }
+  assert.deepEqual(await snapshotOf(), before, "busy rolled the whole transaction back: nothing renamed");
+
+  // 2. the mover commits inside the bound: the rename takes the rows then, and completes on the record as it stands
+  t = await town();
+  ({ plan } = await dryRun(t));
+  m = await asOwner(); c = await asOwner();
+  try {
+    await m.query("BEGIN");
+    await m.query(MOVER_ROWS, [["inkwell", "zeds"]]);
+    const renaming = renameResidentInStore(c, { ...argsOf(plan), lockWithinMs: 3000 });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await m.query(MOVER_UPDATE, ["inkwell"])).rowCount, 1);
+    await m.query("COMMIT");
+    const done = await renaming;
+    assert.equal(done.to, NEW);
+  } finally { await m.end(); await c.end(); }
+  const pins = (await snapshotOf()).pins;
+  assert.equal(pins.find((p) => p.handle === OLD).renamed_to, NEW);
+  assert.ok(pins.some((p) => p.handle === NEW));
+});
+
 // ── R8 resumable ────────────────────────────────────────────────────────────
 
 test("R8 · RESUMABLE: a push that cannot land leaves the store renamed; the next dry run plans the publication alone, and its --apply publishes", { skip: SKIP }, async () => {
@@ -563,6 +613,57 @@ test("R9 · the command: --json carries the plan and its id; --apply needs --pla
   assert.equal(done.dry_run, false);
   assert.equal(done.plan_id, dry.plan_id);
   assert.match(done.commit, /^[0-9a-f]{40}$/);
+});
+
+// ── R10 the stopped-office run ───────────────────────────────────────────────
+// Jetto's condition on POS-1910: the rename runs with the office stopped. So both phases run here as the operator runs
+// them, the real command in its own process, given only the store (its read role and the owner's PG* connection) and the
+// town copy (TOWN_CLONE, its pins). No office server is started anywhere in this file, and the child's environment names
+// no office port, base or service.
+
+const pgEnvOf = (url) => { const u = new URL(url); return { PGHOST: u.hostname, PGPORT: u.port, PGUSER: decodeURIComponent(u.username), PGPASSWORD: decodeURIComponent(u.password), PGDATABASE: u.pathname.slice(1) }; };
+
+test("R10 · THE STOPPED-OFFICE RUN: the real command's dry run and --apply of that plan, in their own processes, with only the store and the town copy", { skip: SKIP }, async (tc) => {
+  const t = await town();
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, WORLD2_PG: "1", WORLD2_PG_URL: IX.store.url("office_api"),
+    ...pgEnvOf(IX.store.url("world2_owner")), TOWN_CLONE: t.dir, TOWN_PINS_DIR: t.pins };
+  assert.ok(!Object.keys(env).some((k) => /PORT$|PUBLIC_BASE|OFFICE_/.test(k) && k !== "PGPORT"), Object.keys(env).join(" "));
+  const run = (args) => {
+    try { return { code: 0, out: execFileSync(process.execPath, ["tools/rename-resident.mjs", ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) }; }
+    catch (e) { return { code: e.status, out: String(e.stdout ?? ""), err: String(e.stderr ?? "") }; }
+  };
+  const before = await snapshotOf();
+  const dryArgs = ["--from", OLD, "--to", NEW, "--json"];
+  const dry = run(dryArgs);
+  assert.equal(dry.code, 0, dry.err);
+  const planned = JSON.parse(dry.out);
+  tc.diagnostic(`$ node tools/rename-resident.mjs ${dryArgs.join(" ")}  → exit ${dry.code}`);
+  tc.diagnostic(`plan ${planned.plan_id}: ${JSON.stringify(planned.plan)}`);
+  assert.equal(planned.dry_run, true);
+  assert.deepEqual(await snapshotOf(), before, "the dry run wrote nothing");
+  assert.ok(clean(t.dir));
+  const applyArgs = ["--from", OLD, "--to", NEW, "--apply", "--plan", planned.plan_id, "--json"];
+  const done = run(applyArgs);
+  assert.equal(done.code, 0, done.err);
+  const applied = JSON.parse(done.out);
+  tc.diagnostic(`$ node tools/rename-resident.mjs ${applyArgs.join(" ")}  → exit ${done.code}, commit ${applied.commit}`);
+  assert.equal(applied.dry_run, false);
+  assert.equal(applied.plan_id, planned.plan_id, "the apply ran the dry run's plan");
+  assert.deepEqual(applied.plan, planned.plan);
+  assert.match(applied.commit, /^[0-9a-f]{40}$/);
+  const after = await snapshotOf();
+  assert.equal(after.pins.find((p) => p.handle === OLD).renamed_to, NEW);
+  assert.equal(after.pins.find((p) => p.handle === OLD).retired, planned.plan.date);
+  assert.ok(after.households.find((h) => h.slug === "inkwell").residents.includes(NEW));
+  assert.deepEqual(after.acts, before.acts, "history untouched");
+  assert.ok(existsSync(join(t.dir, "WHITE_PAGES", NEW, "ADDRESS.md")) && !existsSync(join(t.dir, "WHITE_PAGES", OLD)));
+  assert.equal(head(t.dir), applied.commit);
+  tc.diagnostic(`town commit: ${git(t.dir, "show", "--stat", "--format=%s", "HEAD").replace(/\n+/g, " | ")}`);
+  // and nothing more to do: the same command again says so
+  const again = run(["--from", OLD, "--to", NEW, "--json"]);
+  tc.diagnostic(`$ node tools/rename-resident.mjs --from ${OLD} --to ${NEW} --json  → exit ${again.code}: ${again.out.trim().slice(0, 200)}`);
+  assert.equal(again.code, 1);
+  assert.equal(JSON.parse(again.out).refused.defect, RENAME_REFUSALS.DONE.defect);
 });
 
 test("R9b · the footprint reads counts only, and a store without a table reads it as nothing held", async () => {

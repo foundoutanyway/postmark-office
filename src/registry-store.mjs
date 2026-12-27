@@ -914,10 +914,11 @@ export async function moveHousemateInStore(client, { handle, from, to }) {
 // the pins and households, IN SHARE ROW EXCLUSIVE MODE: a writer still in flight
 // has committed (and is counted) or rolled back, and a new one waits until this
 // COMMIT. Plain reads go on. The precedent is static-keys-retire.mjs (POS-604),
-// which waits on its one table; this takes many, so it never waits while holding
-// any: one LOCK statement with NOWAIT, tried again until `lockWithinMs` and then
-// refused as busy, so the rename can never be half of a deadlock whose victim is
-// a resident's write. A relation the store has not taken is skipped.
+// which waits on its one table; this takes many, and rows after them, so it never
+// waits while holding any: the LOCK statement and both row reads are NOWAIT,
+// tried again until `lockWithinMs` and then refused as busy, so the rename can
+// never be half of a deadlock whose victim is a resident's write. A relation the
+// store has not taken is skipped.
 
 export const RENAME_ROW_REFUSALS = Object.freeze({
   NOT_OWNER: { code: 403, defect: "the rename writes as the store's owner (world2_owner), and this connection is another role" },
@@ -939,27 +940,33 @@ export async function renameResidentInStore(client, { from, to, date, pin, house
   if (odd.length) throw new Error(`renameResidentInStore: not a relation name: ${odd.join(", ")}`);
   const { rows: held } = await client.query("SELECT n FROM unnest($1::text[]) AS n WHERE to_regclass(n) IS NOT NULL ORDER BY n", [named]);
   const tables = held.map((r) => `"${r.n}"`).join(", ");
+  // The tables AND the rows, every lock this transaction takes, are taken NOWAIT inside the one bounded try: a writer that
+  // already holds a row (a household mover's FOR UPDATE takes ROW SHARE, which the table mode admits) is never waited on
+  // while this holds its tables and so blocks that writer's own UPDATE. A busy row rolls everything back and tries again.
+  let pins, houses;
   for (const until = Date.now() + Math.max(0, lockWithinMs); ;) {
     await client.query("BEGIN");
-    try { await client.query(`LOCK TABLE ${tables} IN SHARE ROW EXCLUSIVE MODE NOWAIT`); break; }
-    catch (e) {
+    try {
+      await client.query(`LOCK TABLE ${tables} IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
+      ({ rows: pins } = await client.query(
+        "SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = ANY($1::text[]) ORDER BY handle FOR UPDATE NOWAIT",
+        [[from, to]]));
+      ({ rows: houses } = await client.query(
+        "SELECT slug, residents FROM households WHERE $1 = ANY(residents) OR $2 = ANY(residents) ORDER BY slug FOR UPDATE NOWAIT", [from, to]));
+      break;
+    } catch (e) {
       await client.query("ROLLBACK").catch(() => {});
       if (e?.code !== "55P03") throw e;
-      if (Date.now() >= until) throw refuse(RENAME_ROW_REFUSALS.BUSY, `waited ${Math.max(0, lockWithinMs)} ms for ${held.length} tables`);
+      if (Date.now() >= until) throw refuse(RENAME_ROW_REFUSALS.BUSY, `waited ${Math.max(0, lockWithinMs)} ms for ${held.length} tables and the resident's rows`);
       await new Promise((r) => setTimeout(r, 25));
     }
   }
   try {
-    const { rows: pins } = await client.query(
-      "SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = ANY($1::text[]) ORDER BY handle FOR UPDATE",
-      [[from, to]]);
     const src = pins.find((r) => r.handle === from);
     if (!src) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `no pin stands at ${from}`);
     if (pins.some((r) => r.handle === to)) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `a pin now stands at ${to}`);
     if (!samePin(src, pin) || src.retired != null || src.renamed_to != null)
       throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the pin at ${from} is not the one the plan read`);
-    const { rows: houses } = await client.query(
-      "SELECT slug, residents FROM households WHERE $1 = ANY(residents) OR $2 = ANY(residents) ORDER BY slug FOR UPDATE", [from, to]);
     const house = houses.find((r) => r.slug === household.slug);
     if (houses.length !== 1 || !house || (house.residents ?? []).join("\n") !== (household.residents ?? []).join("\n") || (house.residents ?? []).includes(to))
       throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the households holding ${from} or ${to}: ${houses.map((r) => `${r.slug} [${(r.residents ?? []).join(", ")}]`).join("; ") || "none"}`);

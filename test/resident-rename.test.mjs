@@ -367,13 +367,14 @@ test("S3 · SPEAK AND LISTEN: renamed mid-room, one voice — the speak rate, wh
   const clock = { t: T };
   // the resident stands where they stood under either name; zed is across the table, ink-a (same account) far away
   const at = { [OLD]: { x: 0, y: 0 }, [NEW]: { x: 0, y: 0 }, zed: { x: 10, y: 0 }, "ink-a": { x: 4000, y: 4000 } };
-  const bench = () => createVoices({
+  const bench = (more = {}) => createVoices({
     standpoint: async (h) => (at[h] ? { handle: h, placed: true, x: at[h].x, y: at[h].y, aboard: false, moving: false } : { handle: h, placed: false }),
     place: async ({ x, y }) => `the quay at ${x},${y}`,
     logPath: join(dir, "voices.jsonl"),
     now: () => clock.t,
     hearingWindow: () => ({ since: T - 60 * MIN, source: "the bench's settlement", disclosure: null }),
     speakEveryMs: 10_000, presenceMs: 15 * MIN,
+    ...more,
   });
   const store = bench();
   __forgetLens();
@@ -388,6 +389,11 @@ test("S3 · SPEAK AND LISTEN: renamed mid-room, one voice — the speak rate, wh
   assert.equal(store.lastPresent(["ink-a", NEW]), NEW, "alive under either name");
   assert.equal(bench().lastPresent(["ink-a", NEW]), NEW, "after a restart the durable log answers: the last speaker, renamed since, under the household's name now");
   assert.equal(store.lastPresent(["ink-a"]), null, "a housemate on the same account is someone else");
+  // mixed spellings asked (a key resolved before the rename): warm and cold choose the same current resident
+  for (const asked of [[OLD, NEW, "ink-a"], [OLD, "ink-a"], ["ink-a", OLD]]) {
+    assert.equal(store.lastPresent(asked), NEW, `warm, asked ${asked.join(",")}`);
+    assert.equal(bench().lastPresent(asked), NEW, `cold, asked ${asked.join(",")}`);
+  }
   const again = await store.say(NEW, "invented, too soon");
   assert.equal(again.error, "bounce", "one voice behind both names keeps one speaking pace");
   assert.match(again.defect, /you just spoke/);
@@ -396,9 +402,24 @@ test("S3 · SPEAK AND LISTEN: renamed mid-room, one voice — the speak rate, wh
   assert.deepEqual(heard.conversation.participants, [NEW, "zed"], "the room has one participant per resident, named as now");
   const ear = await store.heardAt({ x: 0, y: 0 }, { exclude: NEW });
   assert.deepEqual(ear.map((v) => v.handle), ["zed"], "a listener does not hear their own old-name say back");
+  // THE THIRD PERSON: presence now holds both spellings (the old say, the new listen); zed sees one resident, named as now,
+  // and counts one audience
+  const third = await store.hear("zed");
+  assert.deepEqual(third.listeners, [NEW], "a third listener sees one current resident, never both spellings or the old one");
+  assert.equal(third.listeners_total, undefined);
+  clock.t += 10_000;
+  const told = await store.say("zed", "invented, to the room");
+  assert.equal(told.heard_by, 1, "one resident heard it, counted once");
+  assert.deepEqual(told.listeners, [NEW]);
+  // and where presence is derived (the nearby read), the merged list and at_the_door alike
+  const near = bench({ nearby: async () => [OLD, NEW, "zed"] });
+  await near.hear(OLD); await near.hear(NEW);
+  const merged = await near.hear("zed");
+  assert.deepEqual(merged.listeners, [NEW], "the presence read's spellings fold to one before they are merged and counted");
+  assert.deepEqual(merged.at_the_door, [NEW]);
   // the record keeps the name each line was said under
   const lines = readFileSync(join(dir, "voices.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).handle);
-  assert.deepEqual(lines, [OLD, "zed"]);
+  assert.deepEqual(lines, [OLD, "zed", "zed"]);
   __forgetLens();
 });
 

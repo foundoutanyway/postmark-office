@@ -2740,7 +2740,7 @@ let _humanStandpointSeam = null;
 const humanStandpointOf = (handle) => (_humanStandpointSeam ?? residentStandpoint)(handle);
 export const __setHumanStandpointForTest = (fn) => { _humanStandpointSeam = fn ?? null; };
 async function humanStand(args = {}, key = null) {
-  await residentLens();   // POS-1908: voices.lastPresent below reads the lens; the stream reaches here without sayHumanAct's refresh
+  const lens = await residentLens();   // POS-1908: voices.lastPresent below reads the lens; the stream reaches here without sayHumanAct's refresh
   if (args.handle)
     return { error: "bounce", defect: "one voice at a time",
       hint: "speak as your resident with handle:, or as yourself with human: true — not both" };
@@ -2751,7 +2751,9 @@ async function humanStand(args = {}, key = null) {
   if (agentHeld(key))
     return { error: "bounce", code: 403, defect: "this key is an agent's own, not the household's human",
       hint: "speak as your resident with handle:; the human speaks with their own sign-in or the household key they hold" };
-  const handles = [...(key?.handles ?? [])];
+  // POS-1908: the current selection is made over the names the residents hold NOW, one each, so the label, the aboard and
+  // placed rungs and lastPresent choose one resident whichever spelling a key was resolved with (the key is not changed).
+  const handles = [...new Set([...(key?.handles ?? [])].map((h) => lens.current(h)))];
   if (!handles.length)
     return { error: "bounce", defect: "no residents on this key",
       hint: "a human speaks from their household's ground — sign in with the account that holds your residents" };

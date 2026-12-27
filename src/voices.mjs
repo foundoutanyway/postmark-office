@@ -1087,15 +1087,18 @@ export function createVoices({
     // home and listening. Each source knows someone the other cannot: presence
     // knows the walker who has gone quiet, the door map knows the listener who
     // has never walked. Being in earshot by either reckoning is being here.
-    const lens = lensNow();   // POS-1908: "who else is here" never lists the listener under a name they have left
-    const atTheDoor = listenersAround(here.at, t, here.room ?? null).filter((h) => !lens.same(h, handle));
+    // POS-1908: one current name per resident in every people list, BEFORE it is deduplicated, capped or counted — a resident
+    // renamed since they were last at their door is one listener, named as now — and never the listener under a name they have left
+    const lens = lensNow();
+    const asNow = (hs) => [...new Set(hs.map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
+    const atTheDoor = asNow(listenersAround(here.at, t, here.room ?? null));
     let present = null;
     if (presentIn !== undefined) present = presentIn;
     else if (nearby) {
       stats.nearby += 1;
       try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
     }
-    const here_ = present ? [...new Set([...present, ...atTheDoor])].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
+    const here_ = present ? asNow([...present, ...atTheDoor]) : atTheDoor;
     const out = {
       where: { place: here.place, x: Math.round(here.at.x), y: Math.round(here.at.y), ...(here.aboard ? { aboard: true } : {}) },
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
@@ -1132,7 +1135,7 @@ export function createVoices({
     // voice's audience, so it counts nobody (`counted: false`). The human's say stands
     // WITH a housemate's body (standAs): that housemate is not an audience.
     if (spoke && counted) {
-      const heardBy = here_.filter((h) => h !== standAs).length;
+      const heardBy = here_.filter((h) => !lens.same(h, standAs)).length;
       out.heard_by = heardBy;
       if (!heardBy)
         out.heard_note = present
@@ -1612,8 +1615,10 @@ export function createVoices({
   // actually is, rather than wherever their handle list happens to start.
   function lastPresent(handles) {
     const t = now();
-    const want = new Set(handles ?? []);
-    const lens = lensNow();   // POS-1908: a speaker since renamed answers under the name the household holds now, alive under either name
+    // POS-1908: chosen and answered as the names the residents hold now, from presence under either spelling and from the
+    // log alike, so warm and cold agree whichever spellings were asked
+    const lens = lensNow();
+    const want = new Set((handles ?? []).map((h) => lens.current(h)));
     let best = null, bestAt = -Infinity;
     for (const h of want) {
       for (const s of lens.spellingsOf(h)) {

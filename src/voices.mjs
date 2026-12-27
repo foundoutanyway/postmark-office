@@ -57,6 +57,7 @@ import { NONCE_MAX } from "./town-journal.mjs";
 // The ear's rule, shared with the store's say read (`/world2/say`, POS-693).
 import { hearable, roomOpen } from "./hearing-window.mjs";
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
+import { lensNow } from "./resident-rename.mjs"; // POS-1908: one resident behind a renamed handle's two names
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
 import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId, knownGround, sameGround } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once; POS-1836: from where
@@ -299,13 +300,21 @@ function recordedGroundOf(cluster) {
   return founder?.ground ?? voices.find((v) => v.root === root && groundOk(v.root_ground))?.root_ground ?? null;
 }
 
+// WHO TOOK PART, ONE NAME EACH (POS-1908): a resident renamed since they spoke is one participant, named as they are named now, in the
+// order they first spoke. The lines themselves keep the name each was said under (resident-rename.mjs § THE LENS).
+function participantsOf(voices) {
+  const lens = lensNow();
+  const out = [];
+  for (const v of voices) { const h = lens.current(v.handle); if (!out.includes(h)) out.push(h); }
+  return out;
+}
+
 function threadOf(cluster, { live, voiceCap }) {
   const voices = cluster.voices;
   const first = voices[0];
   const placeMark = rootPlaceOf(cluster);
   const last = voices[voices.length - 1];
-  const participants = [];
-  for (const v of voices) if (!participants.includes(v.handle)) participants.push(v.handle);
+  const participants = participantsOf(voices);
   const shown = voices.slice(-voiceCap);
   // The thread's GROUND: a bbox over every voice in the cluster — the shown
   // list is capped, so anyone measuring from `voices` alone under-reads a long
@@ -895,7 +904,8 @@ export function createVoices({
     if (carried) adoptSpeakerBook(carried.speakers ?? null); else await speakerBook(); // POS-1132: a worker takes the main thread's book; the main thread reads its own
     const t = carried?.t ?? now();
     const snap = carried ?? await snapshot(t);
-    const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && v.handle !== exclude;
+    const lens = lensNow();   // POS-1908: a listener does not hear their own says back under a name they have since left
+    const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && !(exclude != null && lens.same(v.handle, exclude));
     const heard = heardBy({ at, aboard, room: earRoom }, snap).filter(fresh);
     return heard.slice(-cap).map((v) => ({
       handle: v.handle, standing: standingOf(v.handle), said: v.text, ago: agoWords(t - v.at),
@@ -976,8 +986,7 @@ export function createVoices({
     const mine = roomFor({ x: here.at.x, y: here.at.y, aboard: Boolean(here.aboard) }, clusters, { earshotM, boundaries, at: t, ...(filed ? { eligible: filed.eligible } : {}) });
     if (!mine) return null;
     const voices = mine.voices;
-    const participants = [];
-    for (const v of voices) if (!participants.includes(v.handle)) participants.push(v.handle);
+    const participants = participantsOf(voices);
     return {
       ...(boundaries.length ? {} : { settlement_disclosed: "settlements not yet read: until this office has read the last settlement from the world repo, every conversation here reads as open" }),
       started: agoWords(t - voices[0].at).replace(/^just now$/, "moments ago") + " (" + new Date(voices[0].at).toISOString() + ")",
@@ -1082,14 +1091,15 @@ export function createVoices({
     // home and listening. Each source knows someone the other cannot: presence
     // knows the walker who has gone quiet, the door map knows the listener who
     // has never walked. Being in earshot by either reckoning is being here.
-    const atTheDoor = listenersAround(here.at, t, here.room ?? null).filter((h) => h !== handle);
+    const lens = lensNow();   // POS-1908: "who else is here" never lists the listener under a name they have left
+    const atTheDoor = listenersAround(here.at, t, here.room ?? null).filter((h) => !lens.same(h, handle));
     let present = null;
     if (presentIn !== undefined) present = presentIn;
     else if (nearby) {
       stats.nearby += 1;
       try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
     }
-    const here_ = present ? [...new Set([...present, ...atTheDoor])].filter((h) => h !== handle).sort() : atTheDoor;
+    const here_ = present ? [...new Set([...present, ...atTheDoor])].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
     const out = {
       where: { place: here.place, x: Math.round(here.at.x), y: Math.round(here.at.y), ...(here.aboard ? { aboard: true } : {}) },
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
@@ -1411,7 +1421,7 @@ export function createVoices({
     if (chars > textMax)
       return refused(`that is ${chars} characters; a voice carries at most ${textMax}`,
         "speech, not letters — anything longer wants household { do: \"send\" }, which reaches the whole world");
-    const last = hydrate().filter((v) => v.handle === handle).at(-1);
+    const last = hydrate().filter((v) => lensNow().same(v.handle, handle)).at(-1);   // POS-1908: one voice behind both names
     if (last && t - last.at < speakEveryMs) {
       const wait = Math.ceil((speakEveryMs - (t - last.at)) / 1000);
       return refused("you just spoke", `a voice every ${Math.round(speakEveryMs / 1000)} seconds — try again in ${wait}s (listening is free: call with no arguments)`);
@@ -1621,7 +1631,8 @@ export function createVoices({
     // (Party night: a deploy wiped presence mid-evening and the human of a
     // six-resident household kept landing on whoever happened to be first.)
     const log = hydrate();
-    for (let i = log.length - 1; i >= 0; i--) if (want.has(log[i].handle)) return log[i].handle;
+    const lens = lensNow();   // POS-1908: a speaker since renamed answers under the name the household holds now
+    for (let i = log.length - 1; i >= 0; i--) { const h = lens.current(log[i].handle); if (want.has(h)) return h; }
     return null;
   }
 

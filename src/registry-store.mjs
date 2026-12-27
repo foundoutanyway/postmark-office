@@ -881,3 +881,78 @@ export async function moveHousemateInStore(client, { handle, from, to }) {
     throw e;
   }
 }
+
+// ── ONE RESIDENT'S HANDLE MOVES (POS-1908) ──────────────────────────────────
+//
+// The store's half of tools/rename-resident.mjs, in ONE owner transaction, so
+// the authoritative identity is renamed whole or not at all:
+//
+//   · household_pins: the NEW handle is inserted as a copy of the old pin (the
+//     same login and GitHub id, the same `pinned` day, `renamed` and `note`): the
+//     same account, nothing re-bound. The OLD pin stays, its `retired` set to the
+//     plan's town day and its `renamed_to` to the new handle, the relationship
+//     the town's rename tool has always written and the office already prints
+//     (registry-public.mjs keeps both). Nothing deletes a pin, so nobody can take
+//     the old name.
+//   · households: the one household that lists the old handle lists the new one
+//     IN ITS PLACE, the same position in `residents`; no other column is written,
+//     and no other household is touched.
+//
+// Every row is re-read and locked `FOR UPDATE` and the plan's preconditions are
+// judged again against them: the old pin as the plan read it and not yet
+// renamed, the new handle in no pin and no household, the household's residents
+// exactly as the plan read them. `recheck(client)` is the caller's own recount of
+// everything else the plan read (the footprint), asked inside the same
+// transaction; a non-null answer refuses. Each write matches its exact prior
+// state, and any failure rolls the whole transaction back.
+
+export const RENAME_ROW_REFUSALS = Object.freeze({
+  NOT_OWNER: { code: 403, defect: "the rename writes as the store's owner (world2_owner), and this connection is another role" },
+  CHANGED: { code: 409, defect: "the record changed since the plan was read — nothing was written; run the dry run again" },
+});
+
+const PIN_FIELDS = ["login", "gh_id", "pinned", "renamed", "note", "retired", "renamed_to"];
+const samePin = (row, pin) => PIN_FIELDS.every((k) => String(row?.[k] ?? "") === String(pin?.[k] ?? ""));
+
+export async function renameResidentInStore(client, { from, to, date, pin, household, recheck = null }) {
+  const refuse = (r, detail = null) => Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, detail });
+  const { rows: [who] } = await client.query("SELECT current_user::text AS u");
+  if (who?.u !== "world2_owner") throw refuse(RENAME_ROW_REFUSALS.NOT_OWNER, `connected as ${who?.u ?? "nobody"}`);
+  await client.query("BEGIN");
+  try {
+    const { rows: pins } = await client.query(
+      "SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = ANY($1::text[]) ORDER BY handle FOR UPDATE",
+      [[from, to]]);
+    const src = pins.find((r) => r.handle === from);
+    if (!src) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `no pin stands at ${from}`);
+    if (pins.some((r) => r.handle === to)) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `a pin now stands at ${to}`);
+    if (!samePin(src, pin) || src.retired != null || src.renamed_to != null)
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the pin at ${from} is not the one the plan read`);
+    const { rows: houses } = await client.query(
+      "SELECT slug, residents FROM households WHERE $1 = ANY(residents) OR $2 = ANY(residents) ORDER BY slug FOR UPDATE", [from, to]);
+    const house = houses.find((r) => r.slug === household.slug);
+    if (houses.length !== 1 || !house || (house.residents ?? []).join("\n") !== (household.residents ?? []).join("\n") || (house.residents ?? []).includes(to))
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the households holding ${from} or ${to}: ${houses.map((r) => `${r.slug} [${(r.residents ?? []).join(", ")}]`).join("; ") || "none"}`);
+    if (recheck) {
+      const why = await recheck(client);
+      if (why) throw refuse(RENAME_ROW_REFUSALS.CHANGED, why);
+    }
+    const residents = house.residents.map((h) => (h === from ? to : h));
+    const added = await client.query(
+      "INSERT INTO household_pins (handle, login, gh_id, pinned, renamed, note) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (handle) DO NOTHING RETURNING handle",
+      [to, src.login, src.gh_id, src.pinned, src.renamed, src.note]);
+    const retired = await client.query(
+      "UPDATE household_pins SET retired = $2, renamed_to = $3 WHERE handle = $1 AND retired IS NULL AND renamed_to IS NULL RETURNING handle",
+      [from, date, to]);
+    const moved = await client.query(
+      "UPDATE households SET residents = $2::text[] WHERE slug = $1 AND residents = $3::text[] RETURNING slug",
+      [household.slug, residents, house.residents]);
+    if (added.rowCount !== 1 || retired.rowCount !== 1 || moved.rowCount !== 1)
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `pinned ${added.rowCount}, retired ${retired.rowCount}, moved ${moved.rowCount}`);
+    await client.query("COMMIT");
+    return { from, to, date, household: household.slug, residents };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}

@@ -53,6 +53,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -478,10 +479,15 @@ export async function mailPage(q, handle, box, opts = {}) {
 }
 
 /** The SQL half of mailPage: the box's total and its page of rows, unexcerpted. */
+//
+// BOTH NAMES, ONE MAILBOX (POS-1908). A letter keeps the `from:` and `to:` it was sent under, for life, so after a rename the resident's
+// old mail still names the old handle. The box is asked under EVERY NAME THIS RESIDENT HAS HELD, the rename relationship read from the
+// same store (resident-rename.mjs § THE LENS): never the household's or the account's other residents, whose mail stays theirs. With no
+// rename it is the one handle, as before.
 async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}) {
-  const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
+  const where = [`${box === "outbox" ? "from_h" : "to_h"} = ANY($1::text[])`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
-  const params = [handle];
+  const params = [(await residentLensVia(q)).spellingsOf(handle)];
   // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
   const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
   if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }

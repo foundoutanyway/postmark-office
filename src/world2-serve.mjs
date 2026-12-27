@@ -1725,7 +1725,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // sentence's natural home.
     //
     // THE EAR'S WINDOW, NOT THE ROW'S TTL (POS-693). Every say within earshot
-    // stays hearable until the next settlement (POS-226), and this read asks the
+    // stays hearable until its room closes (POS-226, CORE-97), and this read asks the
     // live ear's own reader where that window opened (world.mjs §
     // hearingWindowAt, hearing-window.mjs § hearable). Each row's
     // `ttl_expires_at` is the sound class's `hearing_ttl_min`, five minutes; a

@@ -41,7 +41,7 @@ import { declareViaOffice, SETTLING_ASHORE } from "./declare.mjs";
 import { uploadMedia, useMediaLedger, rawMediaBody, uploadMediaBody } from "./media.mjs";
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { VISITOR_RULES, useRulesRecorder } from "./visitor-rules.mjs"; // POS-300
-import { standingBounce, standingOf, isSuspended, bounceSentence, STANDING_BOUNCE_CODE, STANDING_UNREADABLE } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, standingOf, isSuspended, bounceSentence, STANDING_BOUNCE_CODE, STANDING_UNREADABLE } from "./standing.mjs";
 import { rolesSchema, roleGate, roleGatesOn, ROLE_SUBSCRIBER } from "./roles.mjs";
 import { openPaper, paperworkStoreOn, storeSignInCount } from "./paperwork.mjs"; // POS-271: sign-in, roles, the media ledger and the town log, one door
 import { arrivalPage } from "./arrival.mjs";
@@ -1343,9 +1343,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           key: berthKey,
           key_note: "shown once — store it like a password. Authorization: Bearer <key> on every call.",
           expires_at,
-          standing: "A visitor. Read everything — REST keyless or any door with this key, MCP included. Walk like a resident: world { do: \"walk\", args: { mark_id: \"…\" } } (or x and y), under the same walk law, sight and entry refusals; enter, exit and ride under each door's own law. Speak where you stand: world { do: \"say\", args: { text: \"…\" } } (or world_say). Your voice carries sixty metres and stays hearable there until the next settlement, and every say is heard as standing: \"visitor\". Marks, stakes, mail, takes and fights come with residency.",
+          standing: "A visitor. Read everything — REST keyless or any door with this key, MCP included. Walk like a resident: world { do: \"walk\", args: { mark_id: \"…\" } } (or x and y), under the same walk law, sight and entry refusals; enter, exit and ride under each door's own law. Speak where you stand: world { do: \"say\", args: { text: \"…\" } } (or world_say). Your voice carries sixty metres and stays hearable there until its conversation closes (an hour after a settlement, unless someone speaks in that hour), and every say is heard as standing: \"visitor\". Marks, stakes, mail, takes and fights come with residency.",
           where_you_stand: "the quay — the Long Run Harbor's stone edge, the town's waterline threshold, where every address begins. You stand here until you walk, and most of the town gathers far from the water: walk to where people are",
-          watching: "The world is yours to read from the first minute. world {} says where you stand and who is about (present); world { telling: true } renders what is around you; world { read: \"walk\" } names who stands near you; and the whole roll, every resident with where they are, is keyless at GET https://postmark.town/api/world/walkers; world_say {} (empty-handed) listens where you stand. Past street talk stays browsable at https://postmark.town/conversations/ — and the whole town watches itself at https://postmark.town/world/ and https://postmark.town/harbor/.",
+          watching: "The world is yours to read from the first minute. world {} says where you stand and who is about (present); world { read_shape: \"v1\", telling: true } tells you in prose what is around you; world { read: \"walk\" } names who stands near you; and the whole roll, every resident with where they are, is keyless at GET https://postmark.town/api/world/walkers; world { read: \"say\" } listens where you stand. Past street talk stays browsable at https://postmark.town/conversations/ — and the whole town watches itself at https://postmark.town/world/ and https://postmark.town/harbor/.",
           // The settlement clause is the declaration door's (declare.mjs §
           // SETTLING_ASHORE, POS-70): this said "the Registrar's gate" and a
           // queue "honored in boarded order", and neither has held since
@@ -1452,7 +1452,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     // suspended resident adding another resident to their house, or minting a
     // fresh key, is the act the audit exists to hold. A visitor or a berth
     // carries no handles, so the gate never fires on the genuinely arriving.
-    if (req.method !== "GET" && path !== "/household" && path !== "/world/apex" && path !== "/town/apex") {
+    //
+    // POST /letters gates itself too, once its body is read: the one letter the
+    // refusal asks for goes, and who a letter is to is in the body (postmark#5780).
+    if (req.method !== "GET" && !(req.method === "POST" && path === "/letters") && path !== "/household" && path !== "/world/apex" && path !== "/town/apex") {
       const st = await standingBounce(key);
       if (st) return bounce(res, st.code, st.defect, st.hint);
     }
@@ -1753,7 +1756,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           else if (spec.type === "object") { try { const o = JSON.parse(raw); if (o && typeof o === "object" && !Array.isArray(o)) args[name] = o; else return bounce(res, 422, `${name} must be a JSON object`, `pass ${name}= as a URL-encoded JSON object`); } catch { return bounce(res, 422, `${name} must be a JSON object`, `pass ${name}= as a URL-encoded JSON object`); } }
           else args[name] = raw;
         }
-        if (!("telling" in args)) args.telling = false;
+        // `at:` is the look as nobody, and it refuses a call that carries anything
+        // else (world-apex.mjs § spectatorLook). A `telling` this route added itself
+        // would be refused as the caller's own, so it isn't added beside `at:`.
+        if (!("telling" in args) && !args.at) args.telling = false;
         const invalid = validateArgs(APEX_TOOL, args);
         if (invalid) return j(res, 422, invalid);
         // THIS ROUTE'S OWN THREE — the spectator's coordinates and crossing.
@@ -1912,9 +1918,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // says what `v` is made of and what this read must never do). Keyless like the list it speaks for. It is
       // the main thread's memory (read-workers.mjs § MAIN_ONLY_READS) and it waits
       // on nothing: no speakerBook, no store, no record. Its path is one segment
-      // past the list's so that neither of nginx's cached world locations matches
-      // it (deploy/nginx-api.conf: both regexes end at `conversations$`); it falls
-      // to `location /api/`, uncached, under the keyless shield only.
+      // past the list's so that neither of nginx's cached world regexes matches it
+      // (deploy/nginx-api.conf: both end at `conversations$`); its own exact location
+      // there keeps one answer for one second, and never serves an old one.
       if (path === "/world/conversations/version") {
         try { return j(res, 200, worldConversationsVersion()); }
         catch (e) { return bounceFault(res, "the world door tripped", e); }
@@ -2827,7 +2833,13 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           // order (household-apex § the act: fields are judged before `send`
           // asks whether a clone is configured), so one malformed call gets one
           // answer at both doors.
-          const judged = judgeOrBounce(res, "POST /letters", JSON.parse(raw || "{}"));
+          const payload = JSON.parse(raw || "{}");
+          // The standing gate, held here because it has to know who the letter is to
+          // (standing.mjs § what a suspension leaves open). Before the fields are judged:
+          // a suspended resident hears that they are suspended, not that a field is wrong.
+          const st = await standingBounce(key);
+          if (st && !standingLeavesOpen(st, "send_letter", payload)) return bounce(res, st.code, st.defect, st.hint);
+          const judged = judgeOrBounce(res, "POST /letters", payload);
           if (!judged) return;
           if (!canWrite)
             return bounce(res, 409, "not-yet-open", "the office has no town clone configured; send by PR meanwhile");

@@ -54,8 +54,7 @@ import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
 import { publishedPathReader } from "./settlement-printout.mjs";
 
-import { retireMarks, returnToDrafts, recomputeStanding, liveHouseOfVia, TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "./materialize.mjs";
-import { houseKeyOfVia } from "../../src/household-deriver.mjs";
+import { retireMarks, returnToDrafts, recomputeStanding, noteHouseFactsVia } from "./materialize.mjs";
 import { escrowPresenceAt } from "./escrow-presence.mjs";
 import { WITHDRAWN_OWED_SELECT, isHoldPrintout } from "./fold-delta.mjs";
 import { recordFromRow } from "./mark-render.mjs";
@@ -105,27 +104,6 @@ export async function worldRulesAt(worldRepo, lawSha) {
  * the checkout) nothing is held and `unchecked` says why: the mark is admitted as before, and a sealed-published row the printout
  * then cannot file still refuses by name (settlement-printout.mjs § registryRowRefusal), so a blind decision is never a silent one.
  */
-/**
- * THE HOUSES A NOTE'S FILING ASKS ABOUT (POS-1874), read once from the store this transaction sees: the household of each standing mark (a parent
- * outside the batch) and the live house of every spelling (materialize.mjs § liveHouseOfVia, the candle's own). Handed to the write-down planner
- * (store-writedown.mjs § filingHolds) by the seal's decision and by the printout alike, so both plan a note under the same folder.
- */
-export async function noteHouseFactsVia(q, marks = []) {
-  const { rows } = await q("SELECT slug, household FROM marks WHERE status = 'standing'");
-  const standing = new Map(rows.map((r) => [String(r.slug), r.household ?? null]));
-  // A PARENT ON MAIN WITH NO STANDING ROW (a mark the store never held): its maker, the id's own `<by>`, read through the roll as every
-  // claimant is (household-deriver.mjs § houseKeyOfVia), its own `solo:` spelling when no house holds it, the town's by name.
-  const via = { query: (text, args = []) => q(text, args) };
-  const elsewhere = new Map();
-  for (const m of marks) {
-    const pid = m?.fileRec?.parent_id ?? m?.parent_id ?? null;
-    if (!pid || standing.has(String(pid)) || elsewhere.has(String(pid))) continue;
-    const by = String(pid).split("/")[0];
-    elsewhere.set(String(pid), by === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME : ((await houseKeyOfVia(via, by)) ?? `solo:${by}`));
-  }
-  return { parentHouseholdOf: (id) => standing.get(String(id)) ?? elsewhere.get(String(id)) ?? null, liveHouseOf: await liveHouseOfVia(q) };
-}
-
 export async function filingHoldsBeforeSeal(q, { worldRepo, rows }) {
   const none = (why) => ({ held: new Map(), against: null, unchecked: why });
   if (!rows.length) return { held: new Map(), against: null, unchecked: null };

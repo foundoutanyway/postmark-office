@@ -90,7 +90,7 @@ import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
 import { snapshotHeader, snapshotRows, snapshotRegisterRows, registerOfVersions, firstClaimedBySlug } from "../../src/world-snapshot.mjs";
 import { keyOfSlug, resolveHouse } from "../../src/household-deriver.mjs";
-import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "./materialize.mjs";
+import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME, noteHouseFactsVia } from "./materialize.mjs";
 import { stakesFromStore } from "./fold-input.mjs";
 import { withWelcomes } from "../../src/ground-welcome.mjs";
 
@@ -500,9 +500,9 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
-    // POS-1874: the houses a note's folder is decided by, the same facts the seal's decision asked (settlement-decides.mjs § noteHouseFactsVia)
+    // POS-1874: the houses a note's folder is decided by, the same facts the seal's decision asked (materialize.mjs § noteHouseFactsVia)
     const normalized = marks.map(normalizeMark);
-    const houses = await (await import("./settlement-decides.mjs")).noteHouseFactsVia(q, normalized);
+    const houses = await noteHouseFactsVia(q, normalized);
     plan = planStoreWriteDown(normalized, { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world), ...houses });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);

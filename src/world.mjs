@@ -5602,7 +5602,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       const filedPathOfPreview = filedPathOfAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
       const landing = pathFor({ ...declaration, id }, {
         publishedPathOf: filedPathOfPreview,
-        notePlace: await doorNotePlace({ liveById, canon }),   // POS-1874: the note-folder rule, as the settlement asks it
+        notePlace: declaration.parent_id ? await doorNotePlace({ liveById, canon }) : null,   // POS-1874: the note-folder rule, as the settlement asks it (only a parented record is asked it)
         parentPathOf: (pid) => {
           const filed = filedPathOfPreview(pid);
           if (filed) return filed.replace(/\/mark\.md$/, "");
@@ -5692,7 +5692,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const filedPathOf = filedPathOfAt(WORLD_CLONE, String(mainRef(WORLD_CLONE)));
     const willLandAt = pathFor({ ...declaration, id }, {
       publishedPathOf: filedPathOf,
-      notePlace: await doorNotePlace({ liveById, canon }),   // POS-1874: the note-folder rule, as the settlement asks it
+      notePlace: declaration.parent_id ? await doorNotePlace({ liveById, canon }) : null,   // POS-1874: the note-folder rule, as the settlement asks it (only a parented record is asked it)
       parentPathOf: (pid) => {
         const filed = filedPathOf(pid);
         if (filed) return filed.replace(/\/mark\.md$/, "");

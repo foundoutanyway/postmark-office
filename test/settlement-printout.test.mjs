@@ -397,6 +397,26 @@ test("6 · POS-1874 BEFORE THE SEAL: a second maker's note of the same title on 
   assert.deepEqual((S6.held ?? []).filter((h) => h.slug === CLASH), [], "the seal holds nothing of it");
   assert.equal((await read("SELECT slug FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [CLASH])).length, 1, "admitted as sealed-published");
 
+  // THE REAL COMMAND EXITS (POS-1874; Jetto's review, 2026-12-27: "check that a test runs the real command and fails if it doesn't exit.
+  // The settlement runs that same command."). Step 2 had the printout import the seal's module while running, and the seal's module imports
+  // the printout: a printout run as a command is still evaluating its top-level `await main()`, so it waited on itself and never exited,
+  // which only a command shows (every test here calls printSettlement as a library). So the command itself runs here, on this sealed,
+  // unprinted window, through the write-down plan that asks the note-house facts, and is killed and fails BY NAME if it has not exited
+  // within its deadline. It runs on its own clone of this World: a dry printout writes the files it would print and commits nothing.
+  const cliWorld = join(scratch, "cli-world");
+  git(scratch, "clone", "-q", WORLD, cliWorld);
+  const cmd = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "settlement-printout.mjs"), "print", "--world", cliWorld, "--window", String(WIN + 5), "--dry-run"], {
+    cwd: ROOT, encoding: "utf8", timeout: 180000, killSignal: "SIGKILL",
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"),
+      ...(process.env.TOWN_CLONE ? { TOWN_CLONE: process.env.TOWN_CLONE } : {}) },
+  });
+  assert.equal(cmd.signal, null, `the printout command did not exit within 180 s and was killed (${cmd.signal}): ${String(cmd.stderr).slice(-600)}`);
+  assert.equal(cmd.status, 0, `${cmd.stdout}\n${cmd.stderr}`);
+  const dry = JSON.parse(cmd.stdout);
+  assert.equal(dry.status, "dry", cmd.stdout.slice(0, 600));
+  assert.deepEqual(dry.written.find((w) => w.id === CLASH)?.path, `${occRow.path.replace(/\/[^/]+\/mark\.md$/, "")}/sable/${leaf}/mark.md`,
+    "the command plans the note where the library prints it");
+
   const before = git(WORLD, "rev-parse", "HEAD").trim();
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 5 }));
   assert.equal(out.status, "printed", JSON.stringify(out).slice(0, 600));

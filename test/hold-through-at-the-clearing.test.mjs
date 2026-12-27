@@ -277,6 +277,57 @@ test("5b2. A THING THAT HAS LEFT THE WORLD FILLS NO SLOT (town #5753): the one s
   assert.equal((await coneRow()).data.held_by, "berthillon");
 });
 
+// ── POS-1805 · a holder keeps a thing that leaves the World ────────────────
+test("POS-1805 · ITS MAKER'S OWN WITHDRAWN THING FILLS NO SLOT EITHER: berthillon withdrew the spoon in berthillon's own hands, and the cone comes back to them", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
+  await withLaw({ capacity: 1, parcel: true, spoonHeld: true });
+  await retire(OTHER, "settlement-withdraw");
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
+});
+
+/** The store retires a mark, by its own writer. */
+async function retire(slug, cause) {
+  const { retireMarks } = await import("../world2/tools/materialize.mjs");
+  const c = await store.connect("world2_owner");
+  try { assert.equal((await retireMarks((sql, p) => c.query(sql, p), { slugs: [slug], windowId: WIN - 1, cause })).retired.length, 1); } finally { await c.end(); }
+}
+/** The cone left the World in sb-ash's hands, sb-ash let it go (`dx`, `dy` as the act names a place, or none), and berthillon's returned draft goes forward on a stake: no act id rides it. */
+async function broughtBack({ dx = null, dy = null } = {}) {
+  await seed({ from: 100, acts: [take(101, "2026-10-18T20:00:00Z"), drop(103, "2026-10-19T01:00:00Z", dx, dy)] });
+  await withLaw();
+  await retire(CONE, "settlement-unpublish");
+  const c = await store.connect("world2_owner"), at = { x: 222, y: 96 }, extent = { w: 1, h: 1 };
+  try {
+    await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'A cone, put forward again.', $2, $3::box, 1, '{"tier":"home"}', $4)`, [WIN, JSON.stringify({ slug: CONE, at, extent }), box(at, extent), CONE]);
+    await c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 0)`, [TOWN_SHA, CONE]);
+  } finally { await c.end(); }
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  return { r, row: (await read("SELECT status, geometry, data FROM marks WHERE slug = $1", [CONE]))[0] };
+}
+test("POS-1805 · LET GO, THEN BROUGHT BACK BY ITS MAKER: it stands where its maker's claim puts it, in nobody's hands; the holder's letting-go moves nothing", { skip }, async () => {
+  const { row } = await broughtBack();
+  assert.equal(row.status, "standing");
+  assert.deepEqual([row.geometry.at, row.data.held_by], [{ x: 222, y: 96 }, undefined]);
+});
+test("POS-1805 · CONTROL: had the letting-go named the place the holder stood (as it did in #5753's fix), the settlement would print it there instead", { skip }, async () => {
+  const { row } = await broughtBack({ dx: 500, dy: 500 });
+  assert.deepEqual(row.geometry.at, { x: 500, y: 500 }, "which is why the act names none (the-holder-keeps-it.test.mjs, B7)");
+});
+test("POS-1805 · NOBODY'S HOLD BRINGS IT BACK: the cone was withdrawn in sb-ash's hands; the clearing prints nothing for it, and it stays retired", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z")] });
+  await withLaw();
+  await retire(CONE, "settlement-withdraw");
+  const before = (await read("SELECT count(*)::int AS n FROM claims WHERE slug = $1", [CONE]))[0].n;
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.equal((await read("SELECT status FROM marks WHERE slug = $1", [CONE]))[0].status, "retired");
+  assert.equal((await read("SELECT count(*)::int AS n FROM claims WHERE slug = $1", [CONE]))[0].n, before, "and files no claim for it");
+});
+
 test("5c. WAITS: hands full and no parcel: nothing is written, the receipt says why, and the next clearing tries again", { skip }, async () => {
   await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
   await withLaw({ capacity: 1, spoonHeld: true });

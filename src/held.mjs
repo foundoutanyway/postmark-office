@@ -187,9 +187,13 @@ export function heldMadeMarks(view, marks = []) {
  *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
  *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
  *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
+ *     Unless its maker withdrew it once it was published (`withdrawn`, the store's own word for it): that is no draft,
+ *     so it has left whoever holds it, a housemate or the maker too (POS-1805). One a settlement let go is its house's
+ *     draft again (WLD-51 G1), and in that house's hands it stays one.
  */
-export const leftTheWorld = (id, holder, { standing, made, sameHouse }) =>
-  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id)) && !sameHouse(String(id).split("/")[0], String(holder));
+export const leftTheWorld = (id, holder, { standing, made, withdrawn = null, sameHouse }) =>
+  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id))
+    && (withdrawn?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

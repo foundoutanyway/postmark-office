@@ -86,9 +86,13 @@ export async function heldViewFrom(p, { markRows = null } = {}) {
   } catch { return null; }
 }
 
-/** Of these ids, the ones on their way into the World: on the docket, held for review, or locked and not yet in a settlement. */
-export const ON_THE_WAY_SQL = `SELECT DISTINCT slug FROM claims WHERE slug = ANY($1::text[]) AND (status IN ('pending', 'held_review')
-                               OR (status = 'locked' AND window_id > coalesce((SELECT max(window_id) FROM settlements), -1)))`;
+/**
+ * Of these ids, the ones on their way into the World (`coming`: on the docket, held for review, or locked and not yet in a
+ * settlement), and the ones their maker withdrew once they were published (`withdrawn`; held.mjs § leftTheWorld).
+ */
+export const ON_THE_WAY_SQL = `SELECT DISTINCT slug, 'coming' AS what FROM claims WHERE slug = ANY($1::text[]) AND (status IN ('pending', 'held_review')
+                               OR (status = 'locked' AND window_id > coalesce((SELECT max(window_id) FROM settlements), -1)))
+                               UNION ALL SELECT slug, 'withdrawn' FROM marks WHERE slug = ANY($1::text[]) AND status = 'retired' AND retired_cause = 'settlement-withdraw'`;
 
 /**
  * WHICH HELD THINGS HAVE LEFT THE WORLD (town #5753; held.mjs § leftTheWorld): `(id, holder) => boolean`, or `null`
@@ -105,12 +109,52 @@ export async function leftTheWorldNow() {
     const standing = new Set(marks.map((m) => String(m.id)));
     // held, and in neither: only these are asked of the docket, which most reads therefore never ask
     const absent = [...latestRows(record.attachments)].filter(([id, r]) => r.policy === "cascade" && !standing.has(id) && !record.made.has(id)).map(([id]) => id);
+    const withdrawn = new Set();
     if (absent.length) {
-      const coming = await (await import("./world2-acts.mjs")).actsQuery(ON_THE_WAY_SQL, [absent]);
-      if (!coming) return null;
-      for (const r of coming) standing.add(String(r.slug));
+      const said = await (await import("./world2-acts.mjs")).actsQuery(ON_THE_WAY_SQL, [absent]);
+      if (!said) return null;
+      for (const r of said) (r.what === "withdrawn" ? withdrawn : standing).add(String(r.slug));
     }
-    return (id, holder) => leftTheWorld(id, holder, { standing, made: record.made, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same });
+    return (id, holder) => leftTheWorld(id, holder, { standing, made: record.made, withdrawn, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same });
+  } catch { return null; }
+}
+
+/** The last published version of marks that have left: the retired row, and the names its naming marks gave it as it left. */
+export const GONE_ROWS_SQL = `SELECT m.slug, m.body, m.retired_cause,
+    (SELECT array_agg(DISTINCT n.data->>'value') FROM marks n WHERE n.kind = 'naming' AND n.parent = m.id
+       AND (n.status = 'standing' OR n.retired_window = m.retired_window)) AS names
+  FROM marks m WHERE m.slug = ANY($1::text[]) AND m.status = 'retired'`;
+
+/**
+ * WHAT A HOLDER KEEPS (POS-1805): of these things in `holder`'s hands, the ones that have left the World, as
+ * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the store's retired row, which
+ * `/world2/mark` already shows anyone: never a draft's, which is its house's own. An empty map when none has left, or
+ * when that can't be told (§ leftTheWorldNow). A holder with nothing missing from canon costs no store read at all.
+ */
+export async function goneInHands(ids = [], holder = null) {
+  if (!ids.length || holder == null || !world2Enabled()) return new Map();
+  try {
+    const canon = new Set((await (await import("./world.mjs")).worldMarksAll()).map((m) => String(m.id)));
+    const absent = ids.map(String).filter((id) => !canon.has(id));
+    const left = absent.length ? await leftTheWorldNow() : null;
+    const gone = left ? absent.filter((id) => left(id, String(holder))) : [];
+    if (!gone.length) return new Map();
+    const [{ actsQuery }, { goneRow }, { prettyName }] = await Promise.all([import("./world2-acts.mjs"), import("./left-the-world.mjs"), import("./world-find.mjs")]);
+    const rows = await actsQuery(GONE_ROWS_SQL, [gone]).catch(() => null);
+    const byId = rows ? new Map(rows.map((r) => [String(r.slug), r])) : null;
+    return new Map(gone.map((id) => [id, goneRow(id, byId ? byId.get(id) ?? null : undefined, prettyName)]));
+  } catch { return new Map(); }
+}
+
+/** One thing that has left the World and is in somebody's hands: `{ holder, ...goneRow }`; null when it isn't one, nobody holds it, or it can't be told. */
+export async function goneThing(id) {
+  if (!world2Enabled()) return null;
+  try {
+    const { holdRecordNow } = await import("./world-kinds.mjs");
+    const row = latestRows((await holdRecordNow())?.attachments).get(String(id));
+    if (row?.policy !== "cascade" || row.entity == null) return null;
+    const gone = (await goneInHands([id], row.entity)).get(String(id));
+    return gone ? { holder: String(row.entity), ...gone } : null;
   } catch { return null; }
 }
 

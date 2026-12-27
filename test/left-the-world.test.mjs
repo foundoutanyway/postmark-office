@@ -114,6 +114,15 @@ const leaves = (id) => {
   writeFileSync(f, JSON.stringify({ ...s, tick: s.tick + 1, marks: s.marks.filter((m) => m.id !== id) }));
   git("add", "-A", "WORLD"); git("commit", "-qm", `${id} leaves the World`);
 };
+/** What the store keeps of it: the retired row every published mark that left has (POS-1805: the door reads its words, and "had already left", off this). */
+const retiredInTheStore = async (id) => {
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query("INSERT INTO windows (id, opens_at, closes_at) VALUES (700, now() - interval '101 days', now() - interval '100 days') ON CONFLICT DO NOTHING");
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, retired_window, retired_cause)
+                   VALUES (gen_random_uuid(), $1, 'thing', 'sbx-dee', 'sbx-dee', 'The a-lamp.', '{}', '((1,1),(0,0))'::box, 'retired', 700, 700, 'settlement-withdraw')`, [id]);
+  } finally { await c.end(); }
+};
 
 test("B · withdrawn while cy holds it: the lamp stays in cy's hands and gives its slot back; the rope beside it still fills one", { skip }, async () => {
   await act({ thing: LAMP }, CY);
@@ -122,6 +131,7 @@ test("B · withdrawn while cy holds it: the lamp stays in cy's hands and gives i
   await world.withdrawMarkViaOffice(repo, { mark: LAMP }, DEE);
   assert.equal(await hands("sbx-cy"), "2 of 24 slots · 2 things in all", "withdrawn, and in the World until the settlement carries it out");
   leaves(LAMP);
+  await retiredInTheStore(LAMP);
   assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");
   assert.deepEqual(await inHand("sbx-cy"), [LAMP, ROPE], "nothing was taken out of anybody's hands");
 });

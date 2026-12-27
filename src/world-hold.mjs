@@ -106,7 +106,7 @@ export function holdingsOf(rows, handle) {
 
 /**
  * HOW MANY SLOTS THE WHOLE THINGS IN THESE HANDS FILL (town #5753): each fills one, except a thing that has left the
- * World. That one stays in the hands (POS-1805 asks the town whether it should) and fills nothing. `left` is held-view.mjs §
+ * World. That one stays in the hands (POS-1805, Darko 2026-12-23) and fills nothing. `left` is held-view.mjs §
  * leftTheWorldNow's answer, `(id, holder) => boolean`; absent, or unread, every thing held counts, as it did before.
  */
 export const slotsOf = (rows, handle, left = null) => holdingsOf(rows, handle).filter((t) => left?.(t, handle) !== true).length;
@@ -1718,6 +1718,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const start = Math.max(wholeNumber(args.offset) || 0, 0);
       const page = held.slice(start, start + n);
       const next = start + page.length;
+      // A THING THAT HAS LEFT THE WORLD, KEPT (POS-1805): its name and last words, and the mark that says it's gone
+      const gone = await (await import("./held-view.mjs")).goneInHands(page, actor);
       return {
         handle: actor,
         count: held.length,
@@ -1728,7 +1730,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
           ? { next_offset: next,
               more_note: `${held.length - next} more thing${held.length - next === 1 ? "" : "s"} in your hands — call again with offset: ${next}` }
           : {}),
-        holding: page.map((id) => ({ thing: id, made_by: id.split("/")[0] })),
+        holding: page.map((id) => ({ thing: id, made_by: id.split("/")[0], ...(gone.get(id) ?? {}) })),
+        ...(gone.size ? { left_the_world_note: (await import("./left-the-world.mjs")).goneNote([...gone.keys()]) } : {}),
         // THE COUNTED HOLDING (WLD-27): one edge per label, and what it shows.
         ...((await import("./chests-candy.mjs")).chestsCandyOn() ? { units: await unitsHeldBy(actor) } : {}),
         // BY KIND (LOGOS v2, O2; review-610 S1): live whatever WORLD_CHESTS_CANDY says — the kind doors are not #499's
@@ -1765,6 +1768,18 @@ async function holdAct(name, args = {}, key = null, verb = null) {
     // — a door that promised enforcement it does not perform would be the exact
     // schema-vs-runtime defect this branch flagged on `leave_mark`'s `tier:`, and
     // it is not better for being mine.
+    // ── A THING THAT HAS LEFT THE WORLD, IN YOUR HANDS (POS-1805) ────────────
+    // Kept, or let go (below), and nothing else. Asked before every route, so no door answers for it in its own words. A
+    // `take` of one is refused by name: read as the faces read it, a take of what you hold is a drop, and this drop is for good.
+    const gone = args.thing != null ? await (await import("./held-view.mjs")).goneThing(args.thing) : null;
+    const goneMine = gone?.holder === String(actor);
+    if (goneMine) {
+      const asked = String(args.act ?? "") === "consume" ? "eat" : args.to != null ? "give" : verb === "take" ? "take" : null;
+      if (asked) {
+        const r = (await import("./left-the-world.mjs")).goneRefusal(asked, args.thing, gone);
+        throw bounce(r.code, r.defect, r.hint);
+      }
+    }
     // ── BY KIND (LOGOS v2, lane O2) — the kind door, the same lane and queue ──
     // Every count that names no `label:` is a kind's: take, give and refill by
     // kind (world-kinds.mjs). A `label:` is #499's door, below.
@@ -1886,8 +1901,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const stood = await standpointOfActor(actor);
       // A THING THAT HAS LEFT THE WORLD IS LET GO, NEVER SET DOWN (town #5753): no settlement prints a mark that is not
       // there, so there is no ground to judge and nothing for a stamp to stand behind. The holding ends, free.
-      if (face === "drop" && (await (await import("./held-view.mjs")).leftTheWorldNow())?.(String(args.thing), String(actor)) === true)
-        return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
+      if (face === "drop" && goneMine)
+        return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, gone });
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
       // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it
@@ -1985,7 +2000,7 @@ export function holdingEntry(did, { crossing, at, witnesses, cls, household }) {
 // off the hold lane this refuses as the door does. `deps` exist so the
 // ordering can be proven with no world db and no Postgres; the door injects the
 // real ones.
-export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null, leftTheWorld = false }) {
+export async function declareHoldingFlipped({ db, thing, to = null, actor, dials = {}, key = null, deps = {}, reached = null, stood = null, carry = null, classGuard = null, gone = null }) {
   // THE QUEUE IS ONE THREAD'S. `holdingQueue` serializes the holder check
   // against the commit only among the holds THIS thread runs; a hold written
   // from a read worker would run beside the main thread's with no lock between
@@ -2033,14 +2048,16 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // (`carry: null`) for a caller that measures no load.
     if (carry && (did.did === "take" || did.did === "give")) await carry({ who: did.holder, attachments: rows, thing: String(thing), actor });
     const { at, witnesses } = await witnessStamp(did.declared_by);
+    // LET GO, NOT SET DOWN (town #5753, POS-1805; `gone` is held-view.mjs § goneThing's answer): the act names no place. With one,
+    // a thing its maker later brings back would be printed where this holder stood (hold-through.mjs § holdPrintout), not where its maker puts it.
+    const words = gone && did.did === "drop" ? await import("./left-the-world.mjs") : null;
     // A CLASS TAKEN BY THE TOWN'S OWN ACT (WLD-7): the door's own question, handed in so
     // this function still runs on a hand-built store. Asked after every refusal above and
     // with no await between it and the append: this read is the linearisation point.
     const refused = classGuard ? classGuard(did) : null;
     if (refused) throw refused;
-    const entry = holdingEntry(did, { crossing: currentCrossing(), at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) });
-    const gone = leftTheWorld && did.did === "drop" ? `${did.declared_by} let go of ${did.thing}, which had already left the World` : null;
-    if (gone) entry.effect = gone;
+    const entry = holdingEntry(did, { crossing: currentCrossing(), at: words ? null : at, witnesses, cls: CLASS_HOLDING, household: resolvedWorldHousehold(key) });
+    if (words) entry.effect = words.letGoWords(did.declared_by, did.thing, gone);
     const row = await appendActFlipped(db, entry);
     // Which store is the RECORD for this act — said in the answer, as the stance
     // door says it (the journal row behind it is the reverse-mirror copy).
@@ -2049,7 +2066,7 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // `row.seq` and so answered null on every act since G1 — found by POS-138,
     // which needs the drop act's id to attribute the amend to.
     // it was let go and stands nowhere, so the receipt says that in place of the propagation's "set down"
-    if (gone) return { ...did, left_the_world: true, note: `${gone}, so it stands nowhere now and no stamp was asked. It is out of your hands.`, log: "acts", seq: row.actId ?? row.seq ?? null };
+    if (words) return { ...did, left_the_world: true, note: words.letGoNote(entry.effect), log: "acts", seq: row.actId ?? row.seq ?? null };
     return { ...dressReceipt(did, { reached, stood }), log: "acts", seq: row.actId ?? row.seq ?? null };
   } catch (err) {
     if (err?.name === "PenUnreachableError")

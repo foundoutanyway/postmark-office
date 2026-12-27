@@ -27,6 +27,7 @@
 
 import { PUBLIC_ACTS, ACTIVE_WINDOW_MS, doingOf, distanceOf } from "./world-read-v2.mjs";
 import { appearanceIdOf } from "./entity-predicates.mjs";
+import { goneNote } from "./left-the-world.mjs"; // POS-1805: a held thing that has left the World
 
 export const RECENT_CAP = 10;
 
@@ -110,6 +111,8 @@ export async function investigateResident(handle, { from = null, nowMs = Date.no
     const byId = new Map(rows.map((m) => [m.id, m]));
     return heldIds.map((id) => byId.get(id) ?? { id, name: id, body: "" });
   }).catch(() => heldIds.map((id) => ({ id, name: id, body: "" })));
+  // what has left the World and is kept (POS-1805): its row carries its last words and says so, and one line says what that means
+  const kept = goneNote((held ?? []).filter((m) => m.left_the_world).map((m) => m.id), handle);
   return {
     kind: "resident", handle,
     // their pronouns beside the name, from their profile; absent when unwritten (WLD-83)
@@ -119,6 +122,7 @@ export async function investigateResident(handle, { from = null, nowMs = Date.no
       ? { window: "the last 12 hours", unavailable: "their acts could not be read this time" }
       : { window: "the last 12 hours", shown: acts.length, acts, ...(acts.length === RECENT_CAP ? { note: `the newest ${RECENT_CAP}` } : {}) },
     holds: held == null ? { unavailable: "what they carry could not be read this time" } : held,
+    ...(kept ? { holds_note: kept } : {}),
     // what they look like (WLD-83): their own tree of predicates, the glance and its details,
     // shown on a close look and never in the glance at who is around (D4)
     ...(looks ? { appearance: looks } : {}),

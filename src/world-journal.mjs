@@ -1177,15 +1177,19 @@ export function frozenFilingAt(repo, ref) {
 // derivable from its id").
 //
 // Keyed BOTH ways. A path of the shape `WORLD/marks/<by>/<slug>/mark.md` carries
-// the whole id, so those register under the id and are never ambiguous. The
-// slug map stays for a fossil path the manifest somehow does not name, where the
-// id genuinely is not derivable from the path — and there an ambiguous slug still
-// resolves to nothing, because a wrong-but-plausible filing is worse than none.
+// the whole id, so those register under the id and are never ambiguous. A deeper
+// path (a note filed under its parent: `<parent dir>/<slug>/` before POS-1874,
+// `<parent dir>/<maker>/<slug>/` for every new cross-household note since) does
+// not carry its maker in a fixed place, so it is listed under its leaf and the
+// maker is read from the file itself when an id asks (§ filedPathOfAt), the rule
+// the writer keeps (world-drain.mjs § findMarkPath: maker plus leaf). A leaf
+// whose files no maker matches resolves to nothing, because a wrong-but-plausible
+// filing is worse than none.
 let _pathIndex = null;
 function publishedPathIndex(repo, ref) {
   const sha = commitAt(repo, ref);
   if (_pathIndex?.repo === repo && _pathIndex.sha === sha) return _pathIndex;
-  const bySlug = new Map();
+  const bySlug = new Map();   // leaf -> every deeper path ending in it
   const byId = new Map();
   try {
     const out = execFileSync("git", ["-C", repo, "ls-tree", "-r", "--name-only", sha, "--", "WORLD/marks"],
@@ -1198,11 +1202,24 @@ function publishedPathIndex(repo, ref) {
       const slug = parts[parts.length - 1];
       if (!slug) continue;
       if (parts.length === 2) byId.set(`${parts[0]}/${parts[1]}`, path);  // filed at its id
-      else bySlug.set(slug, bySlug.has(slug) ? null : path);              // legacy only; null = ambiguous
+      else bySlug.set(slug, [...(bySlug.get(slug) ?? []), path]);         // nested: its maker is the file's own `by:`
     }
   } catch { /* no tree at this sha → every published path is unknown, and says so by being absent */ }
-  _pathIndex = { repo, sha, bySlug, byId };
+  _pathIndex = { repo, sha, bySlug, byId, makers: new Map() };
   return _pathIndex;
+}
+
+// A NESTED FILE'S MAKER, from its own frontmatter (`by:`), as the writer reads it (world-drain.mjs § findMarkPath) and the World's
+// fold reads identity (by plus the directory's leaf). Read once per file per commit; unreadable is no maker.
+function nestedMakerOf(idx, path) {
+  if (idx.makers.has(path)) return idx.makers.get(path);
+  let by = null;
+  try {
+    const text = execFileSync("git", ["-C", idx.repo, "show", `${idx.sha}:${path}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    by = text.match(/^by:\s*(.+)$/m)?.[1]?.trim() ?? null;
+  } catch { by = null; }
+  idx.makers.set(path, by);
+  return by;
 }
 
 /**
@@ -1222,7 +1239,20 @@ export function filedPathOfAt(repo, ref) {
     const frozen = frozenFilingAt(repo, sha).get(key);
     if (frozen) return frozen;
     const idx = publishedPathIndex(repo, sha);
-    return idx.byId.get(key) ?? idx.bySlug.get(key.split("/").slice(1).join("/")) ?? null;
+    const atId = idx.byId.get(key);
+    if (atId) return atId;
+    // A NESTED FILING, BY MAKER AND LEAF (POS-1874): two makers may leave one title under one parent (each in its own
+    // `<maker>/` folder since the ruling, or a title-only file from before it), so the leaf alone no longer names one file.
+    // The id's maker picks it: exactly one file of that leaf whose `by:` is the maker, else nothing.
+    const cut = key.indexOf("/");
+    if (cut < 1) return null;
+    const maker = key.slice(0, cut), leaf = key.slice(cut + 1);
+    const files = idx.bySlug.get(leaf) ?? [];
+    const mine = files.filter((p) => nestedMakerOf(idx, p) === maker);
+    if (mine.length) return mine.length === 1 ? mine[0] : null;
+    // A FOSSIL THAT NAMES NO MAKER (#2723): the one file of this leaf, with no `by:` to read, is the slug fallback it always was. A file
+    // that names a maker answers only for that maker's id, never for another's.
+    return files.length === 1 && nestedMakerOf(idx, files[0]) == null ? files[0] : null;
   };
 }
 

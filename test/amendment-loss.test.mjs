@@ -1253,8 +1253,11 @@ test("POS-1798 THE SAME FOR A HELD THING (#5732): its maker's waiting size and o
 test("POS-1798 NEVER A GUESS: with the settlement's cutoffs unread, or a set-down whose place cannot be worked out, the door asks for the place", { skip }, async () => {
   const cutoffsGone = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [{ ...SET_DOWN, id: "706" }]), ask = cutoffsGone.client.query;
   cutoffsGone.client.query = async (sql, args = []) => { if (/hold_through/.test(sql)) throw new Error("connection lost"); return ask(sql, args); };
+  // and the first cutoff alone, which the office reads before the lock and the newest one after it
+  const firstGone = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [{ ...SET_DOWN, id: "708" }]), rest = firstGone.client.query;
+  firstGone.client.query = async (sql, args = []) => { if (/min\(\(receipts/.test(sql)) throw new Error("connection lost"); return rest(sql, args); };
   const words = { slug: "the-saucer", amend: true, body: "words" };
-  for (const run of [() => amend(words, [SAUCER_RING], {}, cutoffsGone), () => amendSaucer({}, { acts: [{ ...SET_DOWN, id: "707", at_anchor: "alpha/nowhere-now" }] })]) {
+  for (const run of [() => amend(words, [SAUCER_RING], {}, cutoffsGone), () => amend(words, [SAUCER_RING], {}, firstGone), () => amendSaucer({}, { acts: [{ ...SET_DOWN, id: "707", at_anchor: "alpha/nowhere-now" }] })]) {
     const e = await refusedBy(run());
     assert.equal(e.code, 422);
     assert.match(e.defect, /need at \{x,y\}/);

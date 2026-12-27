@@ -30,8 +30,8 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
@@ -126,7 +126,14 @@ if (!skip) {
   const canon = everything.map(({ slug, n }) => { const { holder: _h, ...g } = BASE(n); return { id: `ash/${slug}`, by: "ash", slug, kind: "thing", tier: "home", body: "as published", ...g }; });
   put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, ...homes, ...canon] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json"));
+  put("WORLD/walk-ledger.md", "");
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  // The office keeps git's answers, but only where git has one: with no walk ledger, and a World that does not know the pins' commit, every
+  // call through the door asks both again. So the ledger is there, empty, and the pins' commit is known by the clone's own objects, as a
+  // root (its history is not needed: this World never came from it).
+  const pins = join(process.env.WORLD_PINS_DIR || join(OFFICE, "src", "world-pins"), "PINS.json");
+  writeFileSync(join(repo, ".git", "objects", "info", "alternates"), resolve(WORLD, execFileSync("git", ["-C", WORLD, "rev-parse", "--git-path", "objects"], { encoding: "utf8" }).trim()).replace(/\\/g, "/") + "\n");
+  writeFileSync(join(repo, ".git", "shallow"), JSON.parse(readFileSync(pins, "utf8")).world_commit + "\n");
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
   execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-qm", "synthetic canon"]);
 

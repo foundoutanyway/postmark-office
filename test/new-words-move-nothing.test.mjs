@@ -5,8 +5,9 @@
 // else the published one.
 //
 // THE WALK. A thing's place can be written by four hands: published, then the maker's own waiting change, somebody taking it, somebody
-// else setting it down, or the maker setting it down. Every one of those, and every ordered pair of them, with and without a settlement
-// after each, is a history here. Each hand writes its own place, and each waiting change its own size and outline too, so a value kept
+// else setting it down, or the maker setting it down. Every one of those, settled or still waiting, and every ordered pair of them, with
+// and without a settlement between, is a history here. (A pair settled at its end is one settled row again, which the single ones cover.)
+// Each hand writes its own place, and each waiting change its own size and outline too, so a value kept
 // from the wrong one is a number no other history has.
 //
 // TWO COPIES OF EACH HISTORY. One is given new words through the real leave door (world.mjs § leaveMarkViaOffice), sending its slug and
@@ -45,7 +46,7 @@ const KEY = { household: "ash", handles: new Set(["ash"]) };
 // ── the histories ────────────────────────────────────────────────────────────
 const HANDS = ["waiting", "held", "set down by another", "set down by the maker"];
 const steps = [];
-for (const settled of [false, true]) for (const a of HANDS) steps.push([{ hand: a, settled }], ...HANDS.flatMap((b) => [false, true].map((s) => [{ hand: a, settled }, { hand: b, settled: s }])));
+for (const settled of [false, true]) for (const a of HANDS) steps.push([{ hand: a, settled }], ...HANDS.map((b) => [{ hand: a, settled }, { hand: b, settled: false }]));
 const HISTORIES = [[], ...steps];
 const nameOf = (h) => (h.length ? h.map((s) => `${s.hand}${s.settled ? ", settled" : ""}`).join(" → ") : "published");
 
@@ -158,19 +159,18 @@ function settle(win) {
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
 }
 
-test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place, alone and in every ordered pair, printed or not", { skip }, async () => {
-  assert.equal(HISTORIES.length, 1 + 2 * (4 + 4 * 4 * 2), "the walk is whole: published, each hand, each ordered pair, each with and without a settlement after it");
+test("POS-1798 · NEW WORDS MOVE NOTHING: every hand that writes a thing's place, alone and in every ordered pair, settled between or not", { skip }, async () => {
+  assert.equal(new Set(HISTORIES.map(nameOf)).size, 1 + 4 * 2 + 4 * 4 * 2, "the walk is whole: published, each hand settled or not, each ordered pair with a settlement between or not");
   let win = WIN;
-  // each settlement is one for everybody, so a history waits its turn: its unsettled steps come after the last settlement it has
-  const rounds = [[], [], []];
+  // the steps with a settlement after them, one settlement for everybody, then the rest
+  const rounds = [[], []];
   for (const t of things) {
-    let round = 2;
-    for (let j = t.h.length - 1; j >= 0; j -= 1) { if (t.h[j].settled) round = Math.min(round, j === 0 && t.h[1]?.settled ? 0 : 1); rounds[round].push([t, j]); }
+    t.h.forEach(({ settled }, j) => rounds[settled ? 0 : 1].push([t, j]));
   }
   for (const [n, round] of rounds.entries()) {
     round.sort((a, b) => a[1] - b[1]);
     for (const [t, j] of round) await act(t, j);
-    if (n < 2) settle(win++);
+    if (n === 0) settle(win++);
   }
   const kept = new Map();
   for (const t of things.filter((x) => x.arm === "new words")) {

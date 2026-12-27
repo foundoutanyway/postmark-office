@@ -38,6 +38,7 @@
 // function, so the page always shows the name the watcher will credit.
 
 import { statSync } from "node:fs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { join } from "node:path";
 
 import { resolveHouse, VIA } from "./household-deriver.mjs";
@@ -112,7 +113,7 @@ export async function payerRegistryVia(q) {
 
 /** The same, through the office's READ ONLY pen. Throws when the office can't read its record. */
 export async function payerRegistry({ env = process.env } = {}) {
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.fundHolder);
   return officeRead(payerRegistryVia, { env });
 }
 

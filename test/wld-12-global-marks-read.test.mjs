@@ -157,3 +157,46 @@ test("no per-resident fanout: the docket and drafts readers are never asked on t
   assert.ok(!r.error, JSON.stringify(r));
   assert.equal(r.published.length, 7);
 });
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ───────────────────────────────
+// town { read: "marks" }: marksRead over a world checkout at scale, then the door's hold (mcp.mjs § read_marks: holdPage on
+// `published`, `total` beside counts.published). MEASURED: 612 published marks on the world (world.mjs § worldMyMarks' weight_parts
+// note, 2026-08-10), the town-wide ranked read's scale, 6,120 at 10×; ESTIMATED: 60 published by one busy resident, 600 at 10×.
+// Each mark a paragraph's body, folded fields as world-state.json carries them. The docket and drafts readers are stubbed empty
+// (Rivet's Settled: they ride whole, each bounded by one resident's own).
+{
+  const { walk } = await import("./helpers/scale-walk.mjs");
+  const { holdPage } = await import("../src/page-rows.mjs");
+  const { PAGE_BYTES, textBytes } = await import("../src/household-read-page.mjs");
+  const worldAt = (n, by) => {
+    const dir = join(scratch, `scale-${by ?? "town"}-${n}`);
+    const put = (p, t) => { const f = join(dir, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); };
+    const marks = Array.from({ length: n }, (_, i) => ({ id: `${by ?? `a-resident-${i % 400}`}/a-mark-on-the-long-terrace-number-${String(i).padStart(5, "0")}`,
+      by: by ?? `a-resident-${i % 400}`, household: by ?? `a-resident-${i % 400}`, kind: "sited", tier: "market", at: { x: i, y: -i }, extent: { w: 4, h: 4 },
+      date: "2026-12-01T00:00:00Z", body: `the ${i}th mark: ${"a lamp left on the terrace steps, its light falling on the fog. ".repeat(3)}`, stamps: i % 7, weight: (i * 13) % 50, weight_parts: null }));
+    put("marks.json", "");
+    put("WORLD/world-state.json", JSON.stringify({ tick: 1, marks, parcels: [] }));
+    const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    git("init", "-q", "-b", "main"); git("config", "user.email", "t@postmark.invalid"); git("config", "user.name", "wld12");
+    git("add", "-A"); git("commit", "-qm", "canon");
+    return dir;
+  };
+  const empty = async () => ({ readable: true, rows: [] });
+  for (const [what, scales] of [["town-wide, sort: weight", [["Starforge's scale", 612], ["10×", 6120]]], ["one resident's", [["Starforge's scale", 60], ["10×", 600]]]]) {
+    for (const [label, n] of scales) {
+      test(`town { read: "marks" } ${what} at ${label} (${n}): the default page fits ${PAGE_BYTES} bytes, and walking its pages ends complete`, async (t) => {
+        const by = what.startsWith("one") ? "a-busy-resident" : null;
+        const dir = worldAt(n, by);
+        const read = async (asked) => {
+          const r = await marksRead(by ?? "", { repo: dir, ...(by ? {} : { sort: "weight" }), docketFor: empty, draftsFor: empty, key: null, ...asked });
+          return holdPage(r, "published", { noun: "published mark", total: r?.counts?.published });
+        };
+        const first = await read({});
+        t.diagnostic(`first page: ${textBytes(first)} bytes, ${first.shown} of ${first.total}`);
+        assert.equal(first.total, n);
+        const { sizes } = await walk("town marks", read, (p) => p.published, (m) => m.id);
+        t.diagnostic(`${sizes.length} page(s), largest ${Math.max(...sizes)} bytes`);
+      });
+    }
+  }
+}

@@ -55,6 +55,7 @@
 // connection handed back — never left holding the pen.
 
 import { currentCrossing } from "./crossings.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { lastActiveFor, LAST_ACTIVE_MEANS } from "./last-active.mjs";
 import { registryRowsVia } from "./registry-store.mjs";
 import { registryFromRows } from "./registry-rows.mjs";
@@ -223,7 +224,7 @@ export async function readHouseholdActivity({ current = true, env = process.env,
   try {
     const batch = sharedActivity(store, clock, now, async () => {
       if (read) return read((q) => householdActivity(q, { now }));
-      const { officeRead } = await import("./world2-pen.mjs");
+      const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.householdActivity);
       return officeRead((c) => boundedActivity(c, { now }), { env, pool: pool ?? null, by: "householdActivity" });
     });
     const value = await within(batch, waitMs);

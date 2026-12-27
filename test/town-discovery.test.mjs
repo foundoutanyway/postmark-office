@@ -1,6 +1,11 @@
 // town-discovery.test.mjs — discover, slice one (POS-497): what it reads, what
 // it finds across a piece's seam, and how its bounded pages walk the record.
 //
+// suite-file-timeout: 600000
+// (POS-732's 10× case walks 437 pages, 88–195 s on a CI runner and locally; 180 s
+// timed it out twice on the week-53 take-main #1481. About 3× its measured time,
+// as suite-lib.mjs asks.)
+//
 //   node --import ./test/helpers/sparse-guard.mjs --test test/town-discovery.test.mjs   (a pool tree's Postgres, or EMBEDDED_PG_DIR)
 //
 // LAW (Darko, 2026-11-03 09:22 EDT, POS-497/a): "Literal search + common correspondents".
@@ -405,6 +410,29 @@ test("the byte bound: a page that cannot carry its next hit stops before it, say
   assert.ok(cut.shown > 0 && cut.shown < 20, `it carried what fit (${cut.shown})`);
   assert.ok(Buffer.byteLength(JSON.stringify(cut)) <= L.response_bytes);
 });
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ─────────────────────────────
+// town { read: "discover" }, text mode, walked by its cursor (the walk above holds the read's own laws on every page). MEASURED: 399
+// residents in the pinned town clone; ESTIMATED: 4,000 letters, ten a resident, a letter of a paragraph, and a third of them holding
+// the phrase; ten times each at 10×. Every page within the pager's budget (PAGE_BYTES, measured with textBytes), every author once.
+for (const [label, n] of [["Starforge's scale", 399], ["10×", 3990]]) {
+  test(`town { read: "discover" } at ${label} (${n} residents, ${n * 10} letters): every page fits the page budget, and walking its cursor ends complete`, async (t) => {
+    if (skip) return t.skip(skip);
+    const { PAGE_BYTES, textBytes } = await import("../src/household-read-page.mjs");
+    const people = Array.from({ length: n }, (_, i) => `a-resident-with-a-long-handle-${String(i).padStart(4, "0")}`);
+    const letters = [];
+    for (let i = 0; i < n * 10; i++)
+      letters.push({ id: `${people[i % n]}-2026-10-01-to-${people[(i + 1) % n]}-${i}`, from: people[i % n], to: people[(i + 1) % n],
+        body: `${"a lamp left on the terrace steps, its light falling on the fog. ".repeat(4)}${i % 3 === 0 ? "the lantern walk at dusk" : "nothing of it"}` });
+    await seed({ residents: people, letters });
+    const pages = await walkAll({ mode: "text", q: "lantern walk" }, { maxPages: 100_000 });
+    const sizes = pages.map((p) => textBytes(p));
+    t.diagnostic(`${pages.length} page(s), largest ${Math.max(...sizes)} bytes`);
+    for (const [i, b] of sizes.entries()) assert.ok(b <= PAGE_BYTES, `page ${i + 1} is ${b} bytes, over the page budget of ${PAGE_BYTES}`);
+    const want = inC(new Set(letters.filter((_, i) => i % 3 === 0).map((l) => l.from)));
+    assert.deepEqual(handlesOf(pages), want, "every author who wrote the phrase, once, in C order");
+  });
+}
 
 // ── common correspondents ───────────────────────────────────────────────────
 

@@ -41,6 +41,7 @@
 // as the first act's receipt rather than as a refused pen.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { NONCE_MAX } from "./town-journal.mjs";
 
 const scope = new AsyncLocalStorage();
@@ -75,7 +76,7 @@ const SPENT_SQL =
 /** The act that already spent this key for one of these actors, or null. */
 export async function spentWorldNonce(kept, actors) {
   if (!kept || !actors?.length) return null;
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.actNonce);
   return officeRead(async (c) => (await c.query(SPENT_SQL, [kept, actors])).rows[0] ?? null);
 }
 

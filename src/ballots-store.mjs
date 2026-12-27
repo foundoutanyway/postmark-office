@@ -41,7 +41,9 @@
 //
 // Both refuse before anything is written, and say where to look.
 
-import { officeRead, officeWrite, insertAct } from "./world2-pen.mjs";
+import { penFor, insertAct } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.ballots); // POS-1697: this module's pen borrows say they are the ballots'
 import { householdKeyFor } from "./world2-claims.mjs";
 import { currentCrossing } from "./crossings.mjs";
 import {
@@ -98,6 +100,26 @@ export async function ballotRow(client, id, { forUpdate = false } = {}) {
   const { rows } = await client.query(
     `SELECT ${POST_COLUMNS} FROM posts WHERE id = $1 AND class = $2${forUpdate ? " FOR UPDATE" : ""}`, [id, BALLOT_CLASS]);
   return rowOf(rows[0]);
+}
+
+// A send-time observation only. The crossing still evaluates the actual stake.
+export async function ballotMailAdvisory(topic, candidate, { pool } = {}) {
+  const crossing = "Your stake is judged when the letter arrives at the crossing.";
+  let post;
+  try {
+    post = await officeRead((client) => ballotRow(client, ballotPostId(topic)),
+      { pool, by: "ballotMailAdvisory", statementTimeoutMs: 1_000 });
+  } catch {
+    return { reason: "unavailable", message: `Letter queued. The current ballot could not be checked. ${crossing}` };
+  }
+  const warning = (reason, detail) => ({
+    reason,
+    message: `Letter queued. As things stand, this stake would be refused: ${detail}. ${crossing}`,
+  });
+  if (!post) return warning("missing_topic", "no ballot with that topic");
+  if (post.state !== STATE_STAKING) return warning("not_staking", `ballot is not staking (current state: ${post.state})`);
+  if (!(post.fields.candidates ?? []).includes(candidate)) return warning("missing_candidate", "candidate is not on the ballot");
+  return null;
 }
 export async function ballotRows(client) {
   const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE class = $1 ORDER BY id`, [BALLOT_CLASS]);

@@ -73,6 +73,8 @@ import { isNestedFiling, pathFor } from "./world-journal.mjs";
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the amend door.
 import { OUTSIDE_DECLARED_PARENT, declaredParentRefusal, outsideParentDetail } from "./mark-declared-parent.mjs";
+// POS-1196: where main actually files an id, the one reader the amend door's guard uses too.
+import { markFilingSource } from "./mark-filing-source.mjs";
 import { draftBranch, mainRef } from "./world-branches.mjs";
 import { fileFramer, sketchbookBase, writeDownHousehold } from "./world-drain.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
@@ -1405,26 +1407,13 @@ export function storeWriteDown({
 
   const cleared = clearSketchbooks ? clearGitSketchbooks(world) : { removed_remote: 0, removed_local: 0, skipped: true };
 
-  // Canon's filing, read once at main. Memoized the way the drain memoizes it:
-  // built only if some mark actually needs it.
+  // Canon's filing, read once at main: the path ending in the id's slug whose
+  // record's `by:` is its maker. Lazy: built only if some mark actually needs
+  // it. One reader with the amend door's declared-parent guard
+  // (`mark-filing-source.mjs`, POS-1196), so the door and this write-down find
+  // the same file for the same id.
   const mainSha = git(world, ["rev-parse", mainRef(world)]).trim();
-  let mainPaths = null;
-  const publishedPathOf = (id) => {
-    mainPaths ??= new Set(
-      git(world, ["ls-tree", "-r", "--name-only", mainSha, "--", "WORLD/marks"])
-        .split("\n").map((l) => l.trim()).filter((l) => l.endsWith("/mark.md")),
-    );
-    const by = String(id).split("/")[0];
-    const slug = String(id).split("/").slice(1).join("/");
-    for (const p of mainPaths) {
-      if (!p.endsWith(`/${slug}/mark.md`)) continue;
-      try {
-        const blob = git(world, ["show", `${mainSha}:${p}`]);
-        if (blob.match(/^by:\s*(.+)$/m)?.[1]?.trim() === by) return p;
-      } catch { /* unreadable candidate is not a match */ }
-    }
-    return null;
-  };
+  const publishedPathOf = markFilingSource(world, mainSha).filedPathOf;
 
   // What canon already holds at a path, or null when it holds nothing there.
   // Memoized per path because the plan asks once per mark and a crossing may see

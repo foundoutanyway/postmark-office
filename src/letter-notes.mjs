@@ -39,7 +39,9 @@
 // "The receiving household" is each recipient's household as `householdKeyFor`
 // spells it, compared with the households of the residents the key holds.
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.letterNotes); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { refuse } from "./events.mjs";
 

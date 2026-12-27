@@ -4,7 +4,7 @@
 // the cases the CORE-82 handoff names: a nested fork and a flat strand, spectator roots, a parent older than `since`, an oversize
 // own path, honest legacy and unavailable history, and a stale parent that must show as a tree error. Then the say door itself
 // (src/voices.mjs with a pen that answers act numbers, as the flipped lane's does): reply_to by id and by handle plus time, the
-// name link and its receipt, the earshot refusal, the id carried through the log, and every flat reader unchanged but additive.
+// unlinked mention and its receipt, the earshot refusal, the id carried through the log, and every flat reader unchanged but additive.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -174,18 +174,15 @@ test("folded counts add up: a fold's `says` is its whole branch, so a folded-cou
 });
 
 // POS-1185 (Darko 2026-11-22): until then the refusals said "the room you are speaking into"; rooms no longer fuse, so a reply may answer any open conversation in earshot.
-test("reply_to resolution: by id, by handle plus time, by a name in the words — and refused outside the room", () => {
+test("reply_to resolution: by id, by handle plus time — and refused outside the room", () => {
   const r = room();
   assert.deepEqual(C.resolveReplyTo(r, { replyTo: 50105 }), { id: 50105, how: "id", handle: "claran", at_ms: at(5) });
   assert.deepEqual(C.resolveReplyTo(r, { replyTo: "50105" }).id, 50105, "the digits of an id");
   assert.equal(C.resolveReplyTo(r, { replyTo: { handle: "seth", at: "2026-11-23T20:03:00Z" } }).id, 50102, "the exact instant");
   assert.equal(C.resolveReplyTo(r, { replyTo: { handle: "seth", at: at(3) } }).id, 50102, "the exact instant as at_ms");
   assert.match(C.resolveReplyTo(r, { replyTo: { handle: "seth", at: at(3) + 20_000 } }).refused.defect, /said nothing within your hearing at exactly/, "a nearby say is never chosen (CORE-82 read)");
-  assert.equal(C.resolveReplyTo(r.slice(0, 10), { speaker: "vesper", text: "Claran, …the Borrowed-Hand Moth." }).id, 50110, "Vesper's line (call 3): linked by name to Claran's latest");
-  assert.equal(C.resolveReplyTo(r, { speaker: "vesper", text: "Claran, …" }).how, "name");
-  assert.equal(C.resolveReplyTo(r, { speaker: "claran", text: "claran here, talking about myself" }), null, "your own name links nothing");
-  assert.equal(C.resolveReplyTo(r, { speaker: "x", text: "the clarinet is lovely" }), null, "a handle inside another word is not a name");
-  assert.equal(C.resolveReplyTo(r, { text: "nobody named" }), null, "no reply_to and no name: a top circle");
+  assert.equal(C.resolveReplyTo(r), null);
+  assert.equal(C.resolveReplyTo(r, { replyTo: "", text: "@claran" }), null);
   assert.match(C.resolveReplyTo(r, { replyTo: 99 }).refused.defect, /say 99 is not in a conversation you can hear from where you stand/);
   assert.match(C.resolveReplyTo(r, { replyTo: { handle: "nobody", at: at(1) } }).refused.defect, /has not spoken in a conversation you can hear from where you stand/);
   assert.match(C.resolveReplyTo(r, { replyTo: { handle: "seth", at: at(30) } }).refused.defect, /said nothing within your hearing at exactly/);
@@ -292,20 +289,21 @@ test("the say door: an id on every receipt and line, reply_to by id persists onc
   assert.deepEqual(Object.keys(thread.voices[0]).slice(0, 7), ["handle", "standing", "said", "at", "at_ms", "x", "y"], "every flat reader keeps its fields, in order");
 });
 
-test("the say door: a name links, and the receipt says so; reply_to by handle plus time resolves to the id", async () => {
-  const { store, tick } = door({ claran: { x: 0, y: 0 }, vesper: { x: 5, y: 0 }, amia: { x: 8, y: 0 } });
-  await store.say("claran", "The moth with the paper glove?");
+test("the say door: words alone never reply, even a handle or @mention (#5396)", async () => {
+  const { store, tick, written } = door({ tide: { x: 0, y: 0 }, vesper: { x: 5, y: 0 }, amia: { x: 8, y: 0 } });
+  await store.say("tide", "Any news?");
+  for (const text of ["The tide's in", "Tide, hello!", "@tide, hello!"]) {
+    tick();
+    const result = await store.say("vesper", text);
+    assert.deepEqual(result.said, { id: 70000 + written.length });
+    assert.equal(Object.hasOwn(written.at(-1), "reply_to"), false);
+    assert.equal(result.conversation.circles.yours, result.said.id);
+  }
   tick();
-  const linked = await store.say("vesper", "Claran, …the Borrowed-Hand Moth.");
-  assert.equal(linked.said.reply_to, 70001);
-  assert.equal(linked.said.linked, "name");
-  assert.match(linked.said.note, /linked by name: your words named claran/);
-  tick();
-  const byTime = await store.say("amia", "lovely", { replyTo: { handle: "vesper", at: new Date(T + 16_000).toISOString() } });
+  const byTime = await store.say("amia", "@tide", { replyTo: { handle: "vesper", at: new Date(T + 16_000).toISOString() } });
   assert.deepEqual([byTime.said.reply_to, byTime.said.linked], [70002, "handle_time"]);
-  const mine = byTime.conversation.circles;
-  assert.equal(mine.yours, 70001);
-  assert.deepEqual(mine.lines.map((l) => [l.id, l.depth]), [[70001, 0], [70002, 1], [70003, 2]]);
+  assert.equal(written.at(-1).reply_to, 70002);
+  assert.equal(byTime.conversation.circles.yours, 70002);
 });
 
 test("the say door: a reply outside the speaker's room is refused (call 21) and nothing is written", async () => {

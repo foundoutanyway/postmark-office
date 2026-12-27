@@ -256,8 +256,9 @@ test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the
   const town = await makeTown({ tmp, townSource: CLONE });   // sets TOWN_PINS_DIR to the fixture's own pins
   const lock = join(tmp, `gift-door-${n++}.lock`);
   const tipOf = () => execFileSync("git", ["-C", town.origin, "rev-parse", "main"], { encoding: "utf8" }).trim();
+  // admitted as Wright's own gift role (POS-810: the door's author is the admitting role's), so the landing is held for his lines too
   const door = (slug, env) => withEnv({ STAMP_KEY: town.keyFile, TOWN_PUSH: "1", TOWN_LOCK: lock, ...env },
-    () => giftViaOffice(town.dir, { handle: "ana", amount: 3, slug }, null));
+    () => giftViaOffice(town.dir, { handle: "ana", amount: 3, slug }, null, { ok: true, role: "gift-wright", by: "wright" }));
   await reset();
   await sync(town.dir);
   const drop = await failAtCommit("fail-at-commit");
@@ -270,7 +271,7 @@ test("THE ONE WINDOW AT A REAL MONEY DOOR · the ops desk's gift: git lands, the
     assert.equal(out.unrecorded.commit, out.commit);
     assert.match(out.unrecorded.hint, /do NOT retry/);
     assert.doesNotMatch(JSON.stringify(out), /try again shortly/, "never the trip's words (FAULT_LOGGED)");
-    assert.match(out.line, /gift:fail-at-commit-lamp/);
+    assert.match(out.line, /gift:fail-at-commit-lamp · by: wright · sig:/, "the admitting role's author");
     assert.equal(await held(), before, "the store is behind by the gift's line");
 
     // THE CONTROL, switch off: the same door, the plain pen commit, no `unrecorded`, the store untouched

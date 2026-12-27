@@ -317,7 +317,10 @@ test("G9: read: \"view\" is the whole view, ranked as the glance ranks it, with 
   const glance = await v2At();
   const whole = await worldApex({ handle: WHO, read: "view", args: { limit: 30 } }, KEY, {});
   assert.equal(whole.read, "view");
-  const ids = (v) => Object.entries(v).filter(([k]) => k !== "how").flatMap(([, rows]) => rows.map((r) => r.id));
+  // a place is in a view as a row of its own, or as the parcel a row carries (POS-933: a parcel rides under its house when the house is in
+  // view, and a wider view can bring the house in). POS-1401: until the pin moved to World S214 this counted rows only, and at S214 the
+  // glance's kogane/the-well-house-parcel is a row there and rides under a kogane house in the whole view's 30.
+  const ids = (v) => Object.entries(v).filter(([k]) => k !== "how").flatMap(([, rows]) => rows.flatMap((r) => [r.id, ...(r.parcel?.id ? [r.parcel.id] : [])]));
   assert.ok(ids(whole.view).length >= ids(glance.view).length, "at least the glance's places");
   for (const id of ids(glance.view)) assert.ok(ids(whole.view).includes(id), `${id} is in the whole view too`);
   assert.doesNotMatch(JSON.stringify(whole), URL_RE);

@@ -15,7 +15,7 @@
 // independently). A spectator (x/y, no handle) is the unchanged control.
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -23,6 +23,10 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 import { worldClone } from "./fixture-paths.mjs";
 
 const REAL = worldClone();
+// POS-1401: at World S214 the engine reads every height from the skeleton's elevation dials (regions' anchors, the river's fall) and
+// refuses a skeleton without them (HEIGHTS_UNREAD); until the pin moved past S173 this fixture's elevation carried only fog_ceiling_m.
+// The dials are the pinned world's own, read from its skeleton; fog_ceiling_m stays the fixture's 22.
+const REAL_ELEVATION = JSON.parse(readFileSync(join(REAL, "WORLD", "skeleton.json"), "utf8")).elevation;
 const SCRATCH = tempDir("wld9-");
 const repo = join(SCRATCH, "world");
 const put = (p, t) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); };
@@ -38,7 +42,7 @@ const MARKS = [parcel("dom-pidgey", 0, 0), parcel("marigold", 0, 60), ...crowd];
 before(() => {
   cpSync(join(REAL, "tools"), join(repo, "tools"), { recursive: true });   // the real, revised engine
   put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: MARKS, parcels: MARKS.filter((m) => m.kind === "parcel"), households: {}, determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
-  put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {}, elevation: { fog_ceiling_m: 22 }, light: { dawn_pole_m: { x: 5000, y: -5000 }, dark_pole_m: { x: -5000, y: 5000 } }, far_features: [] }));
+  put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {}, elevation: { ...REAL_ELEVATION, fog_ceiling_m: 22 }, light: { dawn_pole_m: { x: 5000, y: -5000 }, dark_pole_m: { x: -5000, y: 5000 } }, far_features: [] }));
   put("WORLD/walk-ledger.md", "# Walk ledger\n");
   put("seeding/manifest.json", JSON.stringify({ homes: [] }));
   const git = (...a) => execFileSync("git", ["-C", repo, ...a], { stdio: ["ignore", "pipe", "pipe"] });

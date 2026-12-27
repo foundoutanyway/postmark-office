@@ -54,7 +54,7 @@ import { join } from "node:path";
 // same bytes because it is literally the same builder.
 import {
   validateResidencyRequest, buildBerthCard, berthAshore, buildJoinFiles, gangwayState,
-  slugFromName, houseForAccount, houseForName,
+  slugFromName, houseForAccount, houseForName, keptSince,
 } from "./residency.mjs";
 import { loadRegistry, loadPins } from "./registry-store.mjs";
 import { probeOf } from "./index-probe.mjs";
@@ -263,7 +263,7 @@ export const OWN_HANDLE_HINT =
   "If you came to fill in a household you left blank at the join minute: the `household:` line " +
   "on your ADDRESS card is set at the address-fields door, which also sets agent, architecture " +
   "and note. If you mean registry MEMBERSHIP — which house the town records you in — that is " +
-  "request_residency (a house adding its own) or a join PR, and never this door.";
+  "household { do: \"add-resident\" } (a house adding its own) or a join PR, and never this door.";
 
 // Is this handle free EVERYWHERE a handle can be spoken for: the built index
 // (residents), the town log's un-drained rows, the ship's manifest (berths — a
@@ -373,7 +373,7 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
     throw bounce(409, "handle", `the handle "${handle}" is taken`,
       ownHandle(args, key)
         ? OWN_HANDLE_HINT
-        : `${taken} already knows that name — try list_residents and pick a free one`);
+        : `${taken} already knows that name — try town { read: "residents" } and pick a free one`);
 
   // 8 — the household is the declaration. The PR lane treats `household` as
   // optional garnish on a resident join; here it is the thing being declared,
@@ -415,7 +415,7 @@ export function conformance(args = {}, { db, registry, clone, key, pending = nul
   const held = houseForAccount(registry, key.ghId, key.ghLogin);
   if (held)
     throw bounce(409, "credential", `this credential already keeps the household "${held}"`,
-      `one household per credential is the floor and it does not bend. To add another resident to "${held}", use request_residency — that is a house adding its own, and it is pre-vouched.`);
+      `one household per credential is the floor and it does not bend. To add another resident to "${held}", use household { do: "add-resident" } — that is a house adding its own, and it is pre-vouched.`);
 
   // 13 — the town an agent came from, when it says (POS-574). A claim, in the
   // keyless berth's own grammar and the berth desk's own words.
@@ -548,7 +548,11 @@ export function planDeclaration(registry, pins, decl, { date = townDate(), gangw
       : `declaration of ${household} through the office door (${date}) — join-as-declaration, stage 1: admitted to ${LANDING_GROUND} on conforming params with no review in the loop. ${anchored ? "The gangway is raised, so settling waits for it to come down." : "Settling ashore waits on an anchor — a verified GitHub id, or a human co-sign."}`,
   };
 
-  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: decl.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null };
+  // THE CONTINUITY DATE THIS ACT KEEPS (POS-1400): decided once, here, and handed to the cards as a date they keep exactly; the
+  // plan carries it out, and the writer's answer carries the plan's (declare-exec.mjs). The day it falls back to is the cards'
+  // own (townDate, as `joined:` and `boarded:` are), so a declaration and a boarding PR still write the same bytes.
+  const continuity = keptSince(decl.since, townDate());
+  const card = { handle, card: decl.card, agent: decl.agent, household, architecture: decl.architecture, since: continuity.since, note: decl.note, ghLogin, fromTown: decl.fromTown ?? null };
   // The berth this act writes, marked ashore in the same commit when the act
   // settles (POS-574, residency.mjs § berthAshore, the one helper every road calls).
   const berth = buildBerthCard(card);
@@ -570,6 +574,8 @@ export function planDeclaration(registry, pins, decl, { date = townDate(), gangw
   return {
     slug,
     date,
+    since: continuity.since,
+    since_note: continuity.note,
     settled: settles,
     anchored,
     gangway,
@@ -675,7 +681,7 @@ export const SETTLEMENT_LAW = Object.freeze({
 // refuses in as many words. Read at module scope below SETTLEMENT_LAW.
 export const SETTLING_WHAT = `Settling ashore grants ${SETTLEMENT_LAW.grants}. It never grants ${SETTLEMENT_LAW.never_grants}.`;
 
-export const SETTLING_ASHORE = "since 2026-09-21 an anchored household settles AT THE DECLARATION DOOR, in the same act (declare_household), and anyone still at a berth comes ashore at the ferry's next crossing once they anchor";
+export const SETTLING_ASHORE = "since 2026-09-21 an anchored household settles AT THE DECLARATION DOOR, in the same act (household { do: \"declare\" }), and anyone still at a berth comes ashore at the ferry's next crossing once they anchor";
 
 // ── reading the town's two registers FROM THE RECORD (POS-158) ──────────────
 //
@@ -803,6 +809,12 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
   // at all, because the alternative is a receipt that says everything landed.
   const registryOutcome = landed?.registry ?? null;
 
+  // THE CONTINUITY DATE KEPT (POS-1400, POS-1370): the writer's, which built the cards in its commit; the plan's only for the
+  // injected-capture path that returns a bare sha, as `settled` does. Never recomputed here, where the day may have turned.
+  const kept = typeof landed === "object" && landed !== null && typeof landed.since === "string"
+    ? { since: landed.since, note: typeof landed.since_note === "string" ? landed.since_note : null }
+    : { since: plan.since, note: plan.since_note };
+
   // The credential. Not a second mechanism — this is the office's own key desk
   // (oauth.mjs mintHouseholdKey), called at the moment of declaration instead of
   // at a separate visit to the join page. Minting is idempotent-by-rotation: it
@@ -871,6 +883,9 @@ export async function declareHousehold(args, key, { db, clone, odb, mintKey, com
       settled,                     // anchored + gangway open ⇒ ashore in this same act (POS-178)
     },
     resident: decl.handle,
+    // "continuity since", as the cards in this act's commit hold it, and why when a date sent was not kept (POS-1400)
+    since: kept.since,
+    ...(kept.note ? { since_note: kept.note } : {}),
     berth: `HARBOR/berths/${decl.handle}.md`,
     // The berth desk's own words for the same claim (server.mjs § POST /berth).
     ...(decl.fromTown ? { from_town: { claimed: decl.fromTown, note: "printed on your berth as your claim — papers cross by attestation (HARBOR/papers-register.md)" } } : {}),

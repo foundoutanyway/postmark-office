@@ -255,7 +255,7 @@ export async function setDownHolderNext({ mark, by, household, cause = null }, d
   if (h.status === "refused") {
     const why = cause === "unbacked" ? " (unbacked: a mark on ground that is not its maker's publishes only with a stamp behind it)" : "";
     return `it was not set down: the clearing refused its claim${why}, and a refused claim does not go back on the docket, so staking it now puts nothing forward. ` +
-      `It still holds ${describe(h.contents)}, inside it and keyed to it: withdraw it (world_withdraw_mark { mark: "${h.mark}" }) and it comes back whole to ${h.from}'s hands, with all it holds, if they have room`;
+      `It still holds ${describe(h.contents)}, inside it and keyed to it: withdraw it (world { do: "withdraw", args: { mark: "${h.mark}" } }) and it comes back whole to ${h.from}'s hands, with all it holds, if they have room`;
   }
   if (h.status === "held_review")
     return `it holds ${describe(h.contents)} and is not stranded, only waiting: a mind rules on its claim. Published, it prints with all it holds inside it; ` +

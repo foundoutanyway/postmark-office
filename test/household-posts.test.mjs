@@ -360,6 +360,10 @@ test("7 · each list is cut at the cap and says the true total", async () => {
 // POS-732: the deeper read walks each list in the one paging pattern. A call that names neither `limit` nor `offset` is the bounded
 // preview (the doorstep's segment is that same answer), and a cut preview says how to go on.
 test("7c · a cut list says `next_offset`, and `limit`/`offset` walk it: every post once, the total never moving", async () => {
+  // a preview that fits is the doorstep segment as it always was: no page fields at all (POS-732 keeps it so; POS-1102's rule)
+  const whole = await read("wright");
+  assert.ok(whole.put_up.total <= POSTS_CAP, `the fixture's own posts fit one preview (${whole.put_up.total})`);
+  assert.deepEqual(["limit", "offset", "complete", "next_offset"].filter((k) => k in whole.put_up), [], "a preview that fits carries no page fields");
   const extra = [];
   for (let i = 0; i < POSTS_CAP + 5; i++) {
     const id = `wright/walk-${String(i).padStart(2, "0")}`;
@@ -370,7 +374,9 @@ test("7c · a cut list says `next_offset`, and `limit`/`offset` walk it: every p
     const bare = await read("wright");
     assert.equal(bare.put_up.next_offset, POSTS_CAP, "a cut preview names where it goes on");
     assert.match(bare.put_up.more_note, /further posts? — call again with offset: 20$/);
-    assert.equal(bare.put_up.complete, undefined, "the bare shape is the doorstep segment's: no page fields beyond the cut's own pair");
+    // until 2026-12-10 this asserted the cut preview carried no page fields beyond its pair (#1085); POS-732 (Rivet's Settled: the five
+    // fields on every paged read) gives a CUT preview all five, and a preview that fits still carries none (held at this test's top)
+    assert.deepEqual([bare.put_up.limit, bare.put_up.offset, bare.put_up.complete], [POSTS_CAP, 0, false], "a cut preview carries the five fields");
     const seen = [];
     let walked = null;
     for (let off = 0, guard = 0; off != null && guard < 20; guard++) {
@@ -464,3 +470,59 @@ test("every post class goes through the one generic pass: a quest the house answ
   assert.doesNotMatch(src, /tableRows\((EVENT|IDEA|BUG|QUEST)_CLASS/, "no class has a half of its own");
   assert.deepEqual(Object.keys(POST_CLASSES).sort(), ["bug", "event", "idea", "quest"]);
 });
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ─────────────────────────────
+// ESTIMATED: Starforge puts up 40 events in a week and takes part in 40 of other houses', 400 of each at 10×. The whole answer,
+// both lists, is held to the page budget (PAGE_BYTES, measured with textBytes) on the bare preview and on every page; each list
+// walks by its own next_offset to complete, every post once.
+{
+  const { PAGE_BYTES, textBytes } = await import("../src/household-read-page.mjs");
+  const FIVE = ["total", "shown", "limit", "offset", "complete"];
+  for (const [label, n] of [["Starforge's scale", 40], ["10×", 400]]) {
+    test(`household { read: "posts" } at ${label} (${n} of each list): the default page fits ${PAGE_BYTES} bytes, and walking each list ends complete`, async (t) => {
+      const extra = [];
+      for (let i = 0; i < n; i++) {
+        const ours = `${["wright", "rei", "mari"][i % 3]}/a-long-evening-on-the-terrace-steps-number-${String(i).padStart(4, "0")}`;
+        const theirs = `kogane/a-lantern-walk-from-the-quay-to-the-old-mill-number-${String(i).padStart(4, "0")}`;
+        event(ours, ours.split("/")[0], "hh:starforge", NOW + D + i * H, NOW + D + i * H + 2 * H);
+        event(theirs, "kogane", "hh:shard-house", NOW + D + i * H, NOW + D + i * H + 2 * H);
+        rsvp(theirs, ["wright", "rei", "mari"][i % 3], "hh:starforge", NOW - H);
+        extra.push(ours, theirs);
+      }
+      uninstallActsPen();
+      pen = await penWith();
+      try {
+        const bare = await read("wright");
+        t.diagnostic(`the bare preview: ${textBytes(bare)} bytes`);
+        assert.ok(textBytes(bare) <= PAGE_BYTES, `the bare preview is ${textBytes(bare)} bytes, over the page budget of ${PAGE_BYTES}`);
+        for (const list of ["put_up", "taking_part"]) {
+          const seen = [];
+          let largest = 0;
+          for (let off = 0, guard = 0; ; guard++) {
+            assert.ok(guard < 10_000, `${list}: the walk ended`);
+            const page = await householdPosts("wright", { now: NOW, townClone: TOWN, readers: REGISTRY, page: { offset: off } });
+            largest = Math.max(largest, textBytes(page));
+            assert.ok(textBytes(page) <= PAGE_BYTES, `${list} at offset ${off}: the answer is ${textBytes(page)} bytes, over the page budget of ${PAGE_BYTES}`);
+            const l = page[list];
+            for (const f of FIVE) assert.ok(l[f] !== undefined, `${list} at offset ${off} carries \`${f}\``);
+            assert.equal(l.rows.length, l.shown, `${list}: shown is the rows on the page`);
+            seen.push(...l.rows.map((r) => r.id));
+            if (l.complete) break;
+            assert.match(l.more_note, new RegExp(`offset: ${l.next_offset}`), `${list}: an incomplete list says where it goes on`);
+            off = l.next_offset;
+          }
+          const total = (await read("wright"))[list].total;
+          assert.ok(total >= n, `${list}: the fixture is the scale it says (${total})`);
+          assert.equal(seen.length, total, `${list}: the walk reached every post`);
+          assert.equal(new Set(seen).size, total, `${list}: …once each`);
+          t.diagnostic(`${list}: ${total} posts, the largest page ${largest} bytes`);
+        }
+      } finally {
+        for (const id of extra) posts.delete(id);
+        responses.splice(0, responses.length, ...responses.filter((r) => !extra.includes(r.post)));
+        uninstallActsPen();
+        pen = await penWith();
+      }
+    });
+  }
+}

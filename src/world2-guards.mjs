@@ -128,7 +128,9 @@
 // its last sentence has been answered.
 
 import { world2Enabled } from "./world2-acts.mjs";
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.guards); // POS-1697: the guard reads' pen borrows say they are the guards'
 import * as port from "../world2/tools/guard-reads.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 

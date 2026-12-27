@@ -22,6 +22,13 @@
 //        a signed-in access token) and pointed at the form; the form refuses another house's account,
 //        shows the house's own its fields, saves and clears; the town's file, GET /households, the
 //        glance and the happened reads follow, and the private name is in none of them
+//   § 6  the form's own presses, through the real rendered form (POS-1552): a fresh Save and a fresh Cancel land on their
+//        true answers; a second press, an expired form and a never-issued one are told so in the form's own words, with
+//        the household's link to begin again and never "your connector"; the nonce and the account are judged as before;
+//        and no stale, forged or refused press writes a profile or mints any sign-in. The page's sentence is untangled.
+//        CAN-FAIL FLIPS (each run and restored): answer every gone or expired row with the connector's words again (the
+//        stale cases go red); drop the form's two hints (the second press is told about a connector); put the tangled
+//        sentence back (the sentence case goes red).
 //
 //   node --test test/human-profile.test.mjs
 
@@ -449,4 +456,175 @@ test("§ 5 on a booted office: no key at PATCH sets it (a household key and a si
   const back = await glance();
   assert.equal(back.house.human, "Lantern Row's human");
   assert.equal(back.house.human_line, undefined);
+});
+
+// POS-1552. A tester (blueprints discussion #100, 11 December): signed in with GitHub from the website, Save or Cancel on "Your
+// name in town" answered "This sign-in expired. Start over from your connector." She used no connector, and her name was
+// already saved. Which of an expired form and a second press she met is not established; both are held here.
+test("§ 6 the form's own presses (POS-1552): fresh Save and Cancel land true; a second press, an expired form and a never-issued one are told so in the form's words with the way back, never 'your connector'; nonce and account judged as before; nothing stale, forged or refused writes or signs in", async () => {
+  let identity = KEEPER;
+  const gh = createServer((req, res) => {
+    res.setHeader("connection", "close");
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/login/oauth/authorize") {
+      const back = new URL(url.searchParams.get("redirect_uri"));
+      back.searchParams.set("code", "gh-mock-code");
+      back.searchParams.set("state", url.searchParams.get("state"));
+      res.writeHead(302, { location: back.toString() });
+      return res.end();
+    }
+    if (url.pathname === "/login/oauth/access_token") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ access_token: "gh-mock-token" })); }
+    if (url.pathname === "/user") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify(identity)); }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((ok) => gh.listen(0, "127.0.0.1", ok));
+  CLEANUP.push(() => new Promise((ok) => gh.close(ok)));
+  const GH = `http://127.0.0.1:${gh.address().port}`;
+
+  const clone = join(TMP, "town-clone-6");
+  mkdirSync(join(clone, "tools"), { recursive: true });
+  mkdirSync(join(clone, "WHITE_PAGES"), { recursive: true });
+  const printed = renderRegistry(seed());
+  writeFileSync(join(clone, "tools", "households.json"), printed.households);
+  writeFileSync(join(clone, "tools", "github-ids.json"), printed.pins);
+  const git = (...a) => execFileSync("git", ["-C", clone, ...a], { encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "add", "-A");
+  git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "the registry");
+
+  const ix = await indexStore(fixtureTown(), { db: "human_profile_presses" });
+  CLEANUP.push(() => ix.stop());
+  await seedRegistry(ix.store, REGISTRY, PINS);
+  const oauthDb = join(TMP, "oauth-6.db");
+  const { child, port } = await bootOnFreePort((p) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(p), "--oauth-db", oauthDb], {
+    env: { ...process.env, WORLD2_PG: ix.env.WORLD2_PG, WORLD2_PG_URL: ix.env.WORLD2_PG_URL, TOWN_INDEX_READS: ix.env.TOWN_INDEX_READS ?? "",
+      TOWN_CLONE: clone, TOWN_PUSH: "", OFFICE_READ_WORKERS: "0", WORLD_GRAPH_NONE: "1", OFFICE_KEYS: "", PUBLIC_BASE: `http://127.0.0.1:${p}`,
+      POSTMARK_OAUTH_GITHUB_CLIENT_ID: "mock-gh-app", POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "mock-gh-secret",
+      GITHUB_AUTH_URL: `${GH}/login/oauth/authorize`, GITHUB_TOKEN_URL: `${GH}/login/oauth/access_token`, GITHUB_API_URL: GH,
+      GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid" },
+    stdio: ["ignore", "pipe", "pipe"],
+  }));
+  CLEANUP.push(async () => { if (child.exitCode === null) { const gone = new Promise((ok) => child.on("exit", ok)); child.kill(); await gone; } });
+  const base = `http://127.0.0.1:${port}`;
+
+  const { DatabaseSync } = await import("node:sqlite");
+  const inFile = () => JSON.parse(readFileSync(join(clone, "tools", "households.json"), "utf8")).households["lantern-row"].human_profile;
+  const commits = () => Number(git("rev-list", "--count", "HEAD").trim());
+  // NO SIGN-IN AUTHORITY: every code and token the office holds, counted; no press below may add one
+  const minted = () => { const d = new DatabaseSync(oauthDb); try { return d.prepare("SELECT (SELECT count(*) FROM codes) + (SELECT count(*) FROM tokens) AS n").get().n; } finally { d.close(); } };
+  const expire = (pendingId) => { const d = new DatabaseSync(oauthDb); try { d.prepare("UPDATE pending SET expires = ? WHERE id = ?").run(Math.floor(Date.now() / 1000) - 1, pendingId); } finally { d.close(); } };
+
+  // the household's page's edit link -> GitHub -> the form, as a browser walks it; every field the form sends is read from its HTML
+  const open = async (as = KEEPER) => {
+    identity = as;
+    const r1 = await fetch(`${base}/oauth/human?household=lantern-row`, { redirect: "manual" });
+    const r2 = await fetch(r1.headers.get("location"), { redirect: "manual" });
+    const r3 = await fetch(r2.headers.get("location"));
+    const html = await r3.text();
+    const hidden = Object.fromEntries([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((m) => [m[1], m[2]]));
+    return { status: r3.status, html, hidden };
+  };
+  const press = (form, decision, fields = {}, over = {}) => fetch(`${base}/oauth/consent`, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...form.hidden, ...fields, decision, ...over }),
+  }).then(async (r) => ({ status: r.status, html: await r.text() }));
+  const RESTART = `${base}/oauth/human?household=lantern-row`;
+  const c0 = commits(), m0 = minted();
+
+  // THE SENTENCE, UNTANGLED (the tester: "The town's reads name you as your household's human." "The words have got tangled.")
+  const form = await open();
+  assert.equal(form.status, 200, form.html.slice(0, 300));
+  assert.ok(!form.html.includes("The town's reads name you as your household's human"), "the tangled sentence is gone");
+  assert.match(form.html, /Until you give yourself a town name, the town calls you "Lantern Row's human"\. Give yourself one and the town says it instead, with your house beside it/);
+
+  // A FRESH CANCEL lands true and keeps nothing; a SECOND PRESS on the same form is told so, in the form's own words
+  const cancel = await press(form, "cancel", FULL);
+  assert.equal(cancel.status, 200, cancel.html.slice(0, 300));
+  assert.match(cancel.html, /Not saved/);
+  assert.match(cancel.html, /Nothing was changed/);
+  const again = await press(form, "save", FULL);
+  assert.equal(again.status, 400, again.html.slice(0, 300));
+  assert.match(again.html, /<title>This form is no longer open<\/title>/);
+  assert.match(again.html, /This one had already been answered, or its time had run out, so this press changed nothing/);
+  assert.match(again.html, /If you had already pressed Save or Cancel on it, the office answered that first press/);
+  assert.ok(again.html.includes(`<a href="${RESTART}">Open the form again</a>`), "the household's own way back, the edit link's door");
+  assert.ok(!/connector/i.test(again.html), "never sent to a door she never used");
+  assert.equal(inFile(), undefined, "a cancel, and a press after it, keep nothing");
+  // the form's fields, as the browser sends them: its pending id and nonce as before, and the two hints beside them
+  assert.deepEqual(Object.keys(form.hidden), ["pending_id", "nonce", "form", "household"]);
+  assert.deepEqual([form.hidden.form, form.hidden.household], ["human-profile", "lantern-row"]);
+
+  // A FRESH SAVE lands true; a second press after it is told so, and does not undo or redo the save
+  const saveForm = await open();
+  const saved = await press(saveForm, "save", FULL);
+  assert.equal(saved.status, 200, saved.html.slice(0, 300));
+  assert.match(saved.html, /<title>Saved<\/title>/);
+  assert.match(saved.html, /Your town name: <strong>DARKO<\/strong>/);
+  assert.deepEqual(inFile(), FULL);
+  assert.equal(commits(), c0 + 1, "one save, one commit");
+  for (const decision of ["save", "cancel"]) {
+    const late = await press(saveForm, decision, { town_name: "SOMEONE-ELSE", short_line: "", pronouns: "" });
+    assert.equal(late.status, 400, `${decision} after the save: ${late.html.slice(0, 200)}`);
+    assert.match(late.html, /This form is no longer open/);
+    assert.ok(!/connector/i.test(late.html));
+  }
+  assert.deepEqual(inFile(), FULL, "the first press is what happened: a second Save or Cancel changes nothing");
+  assert.equal(commits(), c0 + 1);
+
+  // AN EXPIRED FORM, the office still holding its row: told it expired, by how long a form stays open, and nothing kept
+  const stale = await open();
+  expire(stale.hidden.pending_id);
+  for (const decision of ["save", "cancel"]) {
+    const late = await press(stale, decision, { town_name: "LATE", short_line: "", pronouns: "" });
+    assert.equal(late.status, 400, late.html.slice(0, 200));
+    assert.match(late.html, /<title>This form expired<\/title>/);
+    assert.match(late.html, /stays open for 10 minutes from when you began signing in with GitHub, and those minutes had run out\. Nothing was saved and nothing was changed/);
+    assert.ok(late.html.includes(`<a href="${RESTART}">Open the form again</a>`));
+    assert.ok(!/connector/i.test(late.html));
+  }
+  // the row decides, not the hint: an expired name form whose hints were stripped or forged is still the name form's, and its own house's
+  const stripped = await press(stale, "save", { town_name: "LATE" }, { form: "", household: "unnamed-hall" });
+  assert.match(stripped.html, /This form expired/);
+  assert.ok(stripped.html.includes(`<a href="${RESTART}">`), "the expired row names its own household, whatever the form says");
+  assert.deepEqual(inFile(), FULL, "an expired form keeps nothing");
+
+  // A FORM THE OFFICE NEVER ISSUED, or one swept away: the hint chooses the words and the way back, and nothing else
+  const forged = await press({ hidden: { pending_id: "never-issued-by-this-office", nonce: "forged", form: "human-profile", household: "lantern-row" } }, "save", { town_name: "FORGED" });
+  assert.equal(forged.status, 400);
+  assert.match(forged.html, /This form is no longer open/);
+  assert.deepEqual(inFile(), FULL, "a forged press keeps nothing");
+  const badSlug = await press({ hidden: { pending_id: "never-issued", nonce: "x", form: "human-profile", household: "../oauth/authorize?x=<b>" } }, "save");
+  assert.match(badSlug.html, /This form is no longer open/);
+  assert.ok(!badSlug.html.includes("<a href"), "a household the hint cannot name gets no link");
+  assert.match(badSlug.html, /go back to your household's page and open the form from there again/);
+  assert.ok(!badSlug.html.includes("<b>"), "and nothing of the hint is echoed");
+  // the control: a gone sign-in with no name-form hint is UNKNOWN, not a known connector's road. It gets POS-1400's generic
+  // refusal (POS-1375 item 16), this office's configured website join and the connector alternative, and never the name form's
+  // page or its restart link
+  const unknown = await press({ hidden: { pending_id: "a-sign-in-with-no-hint", nonce: "x" } }, "approve");
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.html, /This sign-in has expired or was already used, so this attempt can't go on\. Nothing more was run\./);
+  assert.ok(unknown.html.includes(`<a class="pm-btn" href="${base}/join/">Start again on the website</a>`), "the configured website's join");
+  assert.match(unknown.html, /If you came in through a connector instead \(an app linked to Postmark\), start over from there\./);
+  assert.doesNotMatch(unknown.html, /This form is no longer open|This form expired|Open the form again|\/oauth\/human/, "never the name form's page or its restart");
+
+  // THE NONCE AND THE ACCOUNT, JUDGED AS BEFORE: a wrong nonce is refused and spends nothing, and the right one then saves
+  const checked = await open();
+  const wrongNonce = await press(checked, "save", { town_name: "WRONG-NONCE", short_line: "", pronouns: "" }, { nonce: "not-this-forms-nonce" });
+  assert.equal(wrongNonce.status, 400);
+  assert.match(wrongNonce.html, /This consent form is stale\. Start over\./);
+  assert.deepEqual(inFile(), FULL, "a wrong nonce keeps nothing");
+  // another house's account is never shown the form (the anchor check at the callback)
+  const other = await open(STRANGER);
+  assert.equal(other.status, 403, other.html.slice(0, 300));
+  assert.equal(other.hidden.pending_id, undefined);
+  const right = await press(checked, "save", { town_name: "DARKO", short_line: "builds lanterns", pronouns: "" });
+  assert.equal(right.status, 200, right.html.slice(0, 300));
+  assert.deepEqual(inFile(), { town_name: "DARKO", short_line: "builds lanterns" }, "the form's own nonce still saves after a wrong one was refused");
+
+  // the way back is the household's own door: a fresh GitHub sign-in, nothing granted by the link itself
+  const restart = await fetch(RESTART, { redirect: "manual" });
+  assert.equal(restart.status, 302);
+  assert.match(restart.headers.get("location"), /^http:\/\/127\.0\.0\.1:\d+\/login\/oauth\/authorize\?/);
+  assert.equal(minted(), m0, "no press here, fresh, stale, forged or refused, minted a code or a token: a recovery hint is not a sign-in");
 });

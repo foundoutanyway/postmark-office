@@ -30,6 +30,7 @@ import { ballotsWithVotes, ballotWithVotes, tallyOf } from "./ballots-store.mjs"
 import { headroomOf, appliedBy, choiceOf, STATE_STAKING, STATE_CLOSED } from "./ballots.mjs";
 import { titleOf } from "./candidate-titles.mjs"; // POS-1140: a Hearth candidate's design title, one projection for both readers
 import { refuse } from "./events.mjs";
+import { pageRows } from "./page-rows.mjs"; // POS-732: the topics page
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { viaFor } from "./channel.mjs";
 import { currentRoute } from "./act-provenance.mjs";
@@ -137,6 +138,15 @@ export async function voteList(clone, { env = process.env } = {}) {
     ...(owed.missing.length ? { awaiting_intake: owed.missing, awaiting_intake_note: INTAKE_HINT } : {}),
     note: "stakes are escrow, not payment — everything returns at close; each ballot is a post in the office's record and each stake its vote, and the ledger holds every stake as a signed line (verify: node tools/stamp-verify.mjs)",
   };
+}
+
+/**
+ * town { read: "votes" }'s page (POS-732): the topics page (`limit`, default 20, and `offset`), in the ballots' id order; the rest of the list's
+ * answer rides with every page. REST GET /votes keeps voteList whole, as GET /posts keeps its list (Wright's Settled, POS-732, 2026-11-17).
+ */
+export function topicsPage(list, asked = {}) {
+  const { topics, ...around } = list ?? {};
+  return Array.isArray(topics) ? pageRows(topics, asked ?? {}, { noun: "topic", key: "topics", around }) : list;
 }
 
 // GET /votes/{topic} — full tally; with a key, your household's headroom too

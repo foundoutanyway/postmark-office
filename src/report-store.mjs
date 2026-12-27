@@ -15,7 +15,9 @@
 // policy reads `about_household`, and nothing here writes anywhere else.
 
 import { randomBytes } from "node:crypto";
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.reports); // POS-1697: this module's pen borrows say whose they are
 import { keyHouseholdOf } from "./world2-claims.mjs";
 import { houseOfVia, sessionKeysVia } from "./household-deriver.mjs";
 import { refuse } from "./events.mjs";

@@ -81,11 +81,17 @@ const marker = async (api = base) => (await bash(`set -Eeuo pipefail\nAPI=${JSON
 // git held still: every answer survey() asks of it is fixed, so the town, site main, the tag and the settlement tags cannot move
 const GIT = `git() { case " $* " in *" fetch "*) return 0;; *" tag -l "*) echo release/2026-12-15;; *" ls-remote "*) echo "abc refs/tags/settlement/S1";; *" rev-parse "*) echo 1111111111111111111111111111111111111111;; esac; }`;
 const STATE = () => join(tmp, "state.json");
-/** One survey() as a tick runs it: the keyed versions seeded from the last state, then the key. `script` is the refresh (a falsifier passes a copy). */
+/**
+ * One survey() as a tick runs it: the keyed versions seeded from the last state, then the key. `script` is the refresh (a falsifier passes a copy).
+ * Week 53's survey() (POS-1522, met here at its take of main) also takes the pokes, may level the index and asks the office's baked-store token: the trigger
+ * and the levelling are off as on a box that never set them, and the store key is held off (SITE_REFRESH_STORE_KEY=0), because an event's change can move that
+ * token too and this file holds the events marker alone (the script's header: it stands on its own, with the store key on or off).
+ */
 async function survey({ api = base, script = SCRIPT } = {}) {
   const r = await bash(["set -Eeuo pipefail", `API=${JSON.stringify(api)}`, `STATE=${JSON.stringify(STATE())}`,
     "TOWN=/nowhere/town SITE=/nowhere/site DATA_BRANCH=main CODE_BRANCH= WORLD_REMOTE=/nowhere/world", GIT, seeds(script),
-    fn(script, "index_as_of"), fn(script, "events_as_of"), fn(script, "survey"), "survey", 'printf \'%s\' "$KEY"'].join("\n"));
+    "LEVEL_INDEX=0 STORE_KEY=0 STORE_KEYED= POKE_DIR= POKED= PRE_POKED=", 'say() { echo "[site-refresh] $*"; }',
+    fn(script, "take_pokes"), fn(script, "index_as_of"), fn(script, "events_as_of"), fn(script, "survey"), "survey", 'printf \'%s\' "$KEY"'].join("\n"));
   assert.equal(r.status, 0, r.err);
   return r.out;
 }
@@ -165,8 +171,9 @@ test("EACH CHANGE WAKES THE REFRESH ALONE, ACROSS A CROSSING BOUNDARY: the RSVP 
   await eachChangeWakes(t, atLine, at);
   const c = currentCrossing(B - 1);
   const { rows } = await owner.query("SELECT action, crossing FROM acts WHERE object = $1 ORDER BY id", [atLine]);
-  // the reschedule files the office's own schedule-change notice beside its amendment (POS-1393), in the same crossing
-  assert.deepEqual(rows.map((r) => [r.action, Number(r.crossing)]), [["amend", c], ["announce", c], ["rsvp", c], ["withdraw-rsvp", c + 1], ["close", c + 1]],
+  // the reschedule files the office's own schedule-change notice beside its amendment (POS-1393), in the same crossing; the cancellation
+  // files the office's cancellation notice beside its close (POS-1656, week 53's, met here at its take of main), in the same crossing
+  assert.deepEqual(rows.map((r) => [r.action, Number(r.crossing)]), [["amend", c], ["announce", c], ["rsvp", c], ["withdraw-rsvp", c + 1], ["close", c + 1], ["announce", c + 1]],
     "the reschedule and the RSVP filed before the line, the withdrawal and the cancellation after it");
 });
 

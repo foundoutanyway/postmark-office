@@ -426,6 +426,29 @@ export async function renameHousehold({ from, to, formerly = [], provisional = f
 }
 
 /**
+ * A household's display name, amended in place (CORE-300; Wright: "The display
+ * name is a registry field, amended at the house's word; the slug is the key").
+ *
+ * ONE COLUMN: `name`, on the row whose slug is named. The key, `formerly`,
+ * `provisional`, residents, accounts and every other column stay as they are,
+ * which is why this is not `renameHousehold` with the same key: that statement
+ * also writes `formerly` and `provisional`.
+ *
+ * Returns the row's `{ slug, ord }`, or `null` when the office is not pointed
+ * at the record or no row holds `slug`.
+ */
+export async function amendHouseholdName({ slug, name }, env = process.env) {
+  const r = await actsQuery(
+    `UPDATE households
+        SET name = $1
+      WHERE slug = $2
+  RETURNING slug, ord`,
+    [name, slug], env);
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : null;
+}
+
+/**
  * One resident's house picture, written onto their household's row (POS-219).
  *
  * The ONE store writer of `home_images` (migration 050); `src/home-picture.mjs`

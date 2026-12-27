@@ -48,7 +48,8 @@ const PROPERTIES = Object.freeze({
   at: { type: "object", description: "where it happened, grid metres east/south of the Origin. With no tie, the default is where you stand; with an event, it stands the spark at this point instead of in the event's room (still tied to the event, so it still joins its gallery once it stands at a settlement, unless the event was cancelled or its rooms can't be told). Either way it takes the locked 60 m circle (a 120 × 120 extent). Not with circle", properties: { x: { type: "number" }, y: { type: "number" } } },
   experienced_at: { type: "string", description: "when it happened, YYYY-MM-DD or a full ISO 8601 time. REQUIRED with no tie; with an event or a circle it is theirs, filled in for you (an event's doors-open, a circle's first say), and one that says another moment is refused" },
   experienced_until: { type: "string", description: "when it ended (optional), in the same form. With no tie it is yours; with an event or a circle it is theirs, filled in for you (an event's end, a circle's last say), and one that says another moment is refused" },
-  picture: { type: "string", description: "one picture's URL on the town's media host (upload it first: upload_media, or POST /media)" },
+  image: { type: "string", description: "one picture's URL on the town's media host (upload it first: upload_media, or POST /media): the mark's own image, as leave-mark's image takes it" },
+  picture: { type: "string", description: "the older name for image, still taken: written as the spark's image when the media host holds it. Given with image, picture is the one shown" },
   image_prompt: { type: "string", description: "the words a picture of it was or could be made from, one line" },
   acts: { type: "array", items: { type: "number" }, description: "the act numbers it remembers" },
   present: { type: "array", items: { type: "string" }, description: "who was there: household identifiers" },
@@ -219,6 +220,8 @@ export function leaveMarkCall(fields, { slug, body, tie }) {
   return {
     ...(has(fields.handle) ? { handle: String(fields.handle).trim() } : {}),
     kind: "spark", slug, body, at: tie.at, extent: tie.extent, properties,
+    // the picture's main field is the mark's own image (POS-1630); an older `picture` rides properties, and the door writes it as the image
+    ...(fields.image !== undefined && fields.image !== null ? { image: fields.image } : {}),
     ...(fields.put_forward !== undefined && fields.put_forward !== null ? { stamps: fields.put_forward } : {}),
     ...(fields.preview === true ? { preview: true } : {}),
   };

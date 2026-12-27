@@ -42,6 +42,9 @@ const shipped = () => [
   piece(/^STARTED=.*\n[\s\S]*?^TOWN_SHA="".*\n/m, "the run clock (STARTED, RUN_START) and the run's variables"),
   piece(/^report\(\) \{.*\n[\s\S]*?\n\}\n/m, "report()"),
   piece(/^say\(\) .*\n/m, "say()"),
+  // POS-1522: the loop names which inputs moved, with these two
+  piece(/^key_term\(\) \{.*\n[\s\S]*?\n\}\n/m, "key_term()"),
+  piece(/^moved_terms\(\) \{.*\n[\s\S]*?\n\}\n/m, "moved_terms()"),
   piece(/^on_err\(\)[\s\S]*?^trap on_term TERM\n/m, "the ERR and TERM traps"),
 ].join("");
 const loop = () => piece(/^while :; do\n[\s\S]*?\n^done\n/m, "the convergence loop");
@@ -68,7 +71,8 @@ function writeProbe(dir) {
     'date() { if [ "${*: -1}" = "+%s" ]; then cat "$CLOCK"; else command date "$@"; fi; }',
     shipped(),
     'N=0',
-    'survey() { N=$((N + 1)); TOWN_SHA="$(printf "%08d" "$N")feedface"; KEY="town:$TOWN_SHA"; }',
+    // ONLY_STORE_MOVES (POS-1522): the town stands still and the office's baked-store token moves at every survey
+    'survey() { N=$((N + 1)); if [ -n "${ONLY_STORE_MOVES:-}" ]; then TOWN_SHA="00000001feedface"; KEY="town:$TOWN_SHA store:token$N index:$TOWN_SHA"; else TOWN_SHA="$(printf "%08d" "$N")feedface"; KEY="town:$TOWN_SHA"; fi; }',
     'build_once() {',
     '  PASSES=$((PASSES + 1))',
     '  say "pass $PASSES"',
@@ -167,4 +171,35 @@ test("STAR-135 (b): a pass that fits is started, and the pass budget still stops
   assert.equal(r.report.passes, 3);
   assert.match(r.report.detail, /3 passes are spent — the next tick takes it$/);
   assert.doesNotMatch(r.stdout, /time budget/);
+});
+
+// ── POS-1522: the loop says WHICH input moved, and says "the town" only when it was the town ──
+// Until the office's store became a key input, a moved key during a build was nearly always the town, and every line here said so.
+// With the store in the key a non-town move is ordinary, and "the town moved (aaaa -> aaaa)" was what the journal said about it.
+
+test("POS-1522: when the town moved, the loop's and the board's words are what they were, and one more line names the terms", (t) => {
+  if (!bashOr(t)) return;
+  const r = run({ PASS_MINUTES: "10 10 10", SITE_REFRESH_MAX_MINUTES: "40" });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /^\[site-refresh\] moved during the build: town$/m, "the moved terms, by name");
+  assert.match(r.stdout, /^\[site-refresh\] the town moved during the build \(00000001 -> 00000002\) — building once more$/m, "the old line, unchanged");
+  assert.match(r.stdout, /^\[site-refresh\] the town moved again and the pass budget is spent — the next tick converges$/m);
+  assert.match(r.report.detail, /^published at town 00000003; the town moved again mid-build and 3 passes are spent — the next tick takes it$/);
+});
+
+test("POS-1522: when only the office's store moved, no line says the town did, and each names the store", (t) => {
+  if (!bashOr(t)) return;
+  const r = run({ PASS_MINUTES: "10 10 10", SITE_REFRESH_MAX_MINUTES: "40", ONLY_STORE_MOVES: "1" });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.equal(r.report.passes, 3);
+  assert.match(r.stdout, /^\[site-refresh\] moved during the build: store$/m);
+  assert.match(r.stdout, /^\[site-refresh\] an input other than the town \(store\) moved during the build — building once more$/m);
+  assert.match(r.stdout, /^\[site-refresh\] an input other than the town \(store\) moved again and the pass budget is spent — the next tick converges$/m);
+  assert.match(r.report.detail, /^published at town 00000001; an input other than the town \(store\) moved again mid-build and 3 passes are spent — the next tick takes it$/);
+  assert.doesNotMatch(`${r.stdout}${r.report.detail}`, /the town moved/, "nothing claims a move the town did not make");
+  assert.doesNotMatch(r.stdout, /token\d/, "names only: the store's token is never printed");
+  // and on the time budget's road
+  const timed = run({ PASS_MINUTES: "15 15 15", SITE_REFRESH_MAX_MINUTES: "40", ONLY_STORE_MOVES: "1" });
+  assert.match(timed.report.detail, /^published at town 00000001; an input other than the town \(store\) moved again mid-build and the run's time is spent \(30 min gone, the last pass took 15, the budget is 40\) — the next tick takes it$/);
+  assert.match(timed.stdout, /^\[site-refresh\] an input other than the town \(store\) moved again and the time budget is spent — the next tick converges$/m);
 });

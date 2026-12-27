@@ -257,7 +257,7 @@ async function planFixture(name, from = A) {
   const env = { ...process.env, WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), TOWN_PUSH: "1" };
   /** The tick's own snapshot of the shared clone's HEAD (office-keep.sh § the plan). */
   const snapshot = (dir) => {
-    execFileSync("git", ["clone", "-q", "--local", "--no-checkout", S, dir]);
+    execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", "--local", "--no-checkout", S, dir]);
     git(dir, "checkout", "-q", "-B", "main", git(S, "rev-parse", "HEAD").trim());
     return dir;
   };
@@ -324,6 +324,219 @@ test("POS-1166 · a plan the chain's head has moved past is overtaken: nothing l
     assert.equal(git(S2, "rev-parse", "HEAD").trim(), base, "still nothing committed");
     assert.equal((await stampLinesVia(fx.off)).length, recorded);
   } finally { await fx.stop(); }
+});
+
+// ── POS-1912: THE RECORD MOVED, OR THE EXPORT LOST LINES ─────────────────────
+// Crossing 396 (26 December 2026): a resident staked 19 seconds after the crossing cut its snapshot, and the plan, made off the
+// town lock, read the store's one line more as "the export lost lines the store recorded" and stopped the crossing. The issue's
+// ask: "If the missing lines are there, the record moved: take a new snapshot and plan again … If they aren't there, refuse
+// exactly as today. A ledger that really lost lines must still stop the crossing."
+//
+// These run the crossing's OWN prepare command, lifted from the shipped deploy/ferry-crossing.sh, through the real runner on a
+// real store. THE CAN-FAIL FLIPS: drop `--shared "$TOWN_CLONE"` from the script, or prepareMint's catch (the first test goes red,
+// as on c200ae16); make recordMovedPast answer true without reading the rows, without the prefix, or from the working tree (its
+// own case of the lost-line test goes red); drop the check after the read (the late-stake test goes red); drop the maxBuffer (the
+// live-size test goes red). What they can't show: the box's own lock, users and mounts, and the real five minutes of ingest.
+const SH = ["dash", "sh"].find((s) => spawnSync(s, ["-c", "true"], { stdio: "ignore" }).status === 0);
+const fwd = (p) => p.replace(/\\/g, "/");
+const LEDGER_OF = (dir) => join(dir, "WHITE_PAGES", "stamp-ledger.md");
+const LOST = (held, store) => `the stamp ledger's export holds ${held} lines and the store ${store}: the export lost lines the store recorded. Nothing was written.`;
+const canonicalsOf = (dir) => engine.parseStampLedger(LEDGER_AT(dir)).map((e) => e.canonical);
+const stakeOf = (mark) => engine.worldStakeLine({ date: "2026-12-26", handle: "rei", mark: `rei/${mark}`, n: 1, via: "api" });
+
+/** deploy/ferry-crossing.sh's prepare, exactly as it stands there but for the office's paths: `{ status, stderr, fatal, plan }`. */
+function crossingPrepares(fx, W) {
+  const lines = readFileSync(join(ROOT, "deploy", "ferry-crossing.sh"), "utf8").split("\n").filter((l) => l.includes("stamp-mint-run.mjs --prepare"));
+  assert.equal(lines.length, 1, "the crossing prepares its mint in one place");
+  const cmd = /\((cd "\$WORK" && node [^()]*)\) \|\| mint_rc=\$\?$/.exec(lines[0])?.[1];
+  assert.ok(cmd?.includes("/srv/postmark-office/world2/tools/stamp-mint-run.mjs") && cmd.includes("/srv/postmark-office/stamp-key.pem"), `the command moved: ${lines[0]}`);
+  const plan = `${W}.plan.json`;
+  const r = spawnSync(SH, ["-c", cmd.replace("/srv/postmark-office/world2/tools/stamp-mint-run.mjs", '"$RUNNER"').replace("/srv/postmark-office/stamp-key.pem", '"$KEYFILE"')],
+    { encoding: "utf8", env: { ...fx.env, WORK: fwd(W), MINT_PLAN: fwd(plan), TOWN_CLONE: fwd(fx.S), KEYFILE: fwd(keyFile), RUNNER: fwd(join(ROOT, "world2", "tools", "stamp-mint-run.mjs")) } });
+  return { status: r.status, stderr: r.stderr, fatal: r.stderr.split("\n").filter((l) => l.startsWith("FATAL")), plan: existsSync(plan) ? JSON.parse(readFileSync(plan, "utf8")) : null };
+}
+/** Another writer lands `canonical` as the office's doors do: signed into the shared clone, committed, pushed, the store last. */
+async function anotherWriter(fx, canonical) {
+  const { stampedCommit } = await import("../src/stamp-lines.mjs");
+  engine.appendSigned(fx.S, [canonical], PRIV);
+  return stampedCommit(fx.S, [LEDGER_OF(fx.S)], "a stake", { env: { ...fx.env, STAMP_LINES: "store" }, engine });
+}
+
+test("POS-1912 · a stake that lands between the crossing's snapshot and its plan is a moved record: planned again from a new snapshot, the mint is paid once", async (t) => {
+  if (skip || !SH) return t.skip(skip || "no POSIX shell on this machine");
+  const fx = await planFixture("pos1912_moved");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    // what the crossing owes, had nobody staked: the oracle for "paid once"
+    const W0 = fx.snapshot(join(tmp, "pos1912-oracle"));
+    await runner.prepareMint(W0, { keyPem: PRIV, env: fx.env });
+    const owed = canonicalsOf(W0).slice(held);
+    assert.ok(owed.length > 0, "the fixture owes lines");
+
+    const W = fx.snapshot(join(tmp, "pos1912-work-0")), arrived = LEDGER_AT(W);
+    await anotherWriter(fx, stakeOf("a-lamp"));
+    const at = git(fx.S, "rev-parse", "HEAD").trim();
+    const first = crossingPrepares(fx, W);
+    assert.equal(first.status, 4, `exit 4, the record moved, never the refusal that ends the crossing: ${first.stderr}`);
+    assert.match(first.stderr, /the town's record moved after this snapshot was taken/);
+    assert.equal(first.plan, null, "no plan");
+    assert.equal(LEDGER_AT(W), arrived, "nothing signed onto the stale snapshot");
+    assert.equal((await stampLinesVia(fx.off)).length, held + 1, "the store holds the stake and nothing more");
+    assert.equal(git(fx.S, "rev-parse", "HEAD").trim(), at, "the shared clone is untouched");
+
+    // the crossing's next try: a new snapshot of the commit that now stands
+    const W1 = fx.snapshot(join(tmp, "pos1912-work-1"));
+    const second = await runner.prepareMint(W1, { keyPem: PRIV, env: fx.env, shared: fx.S });
+    assert.equal(second.head.seq, held + 1, "decided from the head the stake left");
+    writeFileSync(LEDGER_OF(fx.S), LEDGER_AT(W1));
+    await runner.landPlannedMint(fx.S, second, { env: fx.env, message: "mint: crossing pass" });
+    assert.deepEqual(canonicalsOf(fx.S).slice(held), [stakeOf("a-lamp"), ...owed], "the stake stands, and every owed line is paid after it, once");
+    assert.deepEqual((await verifyStampLinesVia(fx.off, fx.S, { engine })).problems, [], "the store equals the file, line for line");
+    const third = await runner.prepareMint(fx.snapshot(join(tmp, "pos1912-work-2")), { keyPem: PRIV, env: fx.env, shared: fx.S });
+    assert.equal(third.appended, 0, "and nothing is owed again");
+  } finally { await fx.stop(); }
+});
+
+test("POS-1912 · a line the store holds and the town does not is refused as before, in the same words, and nothing is written", async (t) => {
+  if (skip || !SH) return t.skip(skip || "no POSIX shell on this machine");
+  const fx = await planFixture("pos1912_lost");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const base = git(fx.S, "rev-parse", "HEAD").trim(), whole = LEDGER_AT(fx.S);
+    await anotherWriter(fx, stakeOf("a-lost-lamp"));
+    const carried = LEDGER_AT(fx.S);
+    const id = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    /** The shared clone's committed ledger, from `base`; the store is never told. */
+    const townHolds = (text) => {
+      git(fx.S, "reset", "-q", "--hard", base);
+      if (text !== whole) { writeFileSync(LEDGER_OF(fx.S), text); git(fx.S, ...id, "commit", "-qam", "the town's ledger, by another hand"); }
+    };
+    const other = (() => { // a different signed line where the lost one stood
+      townHolds(whole);
+      engine.appendSigned(fx.S, [stakeOf("another-lamp")], PRIV);
+      return LEDGER_AT(fx.S);
+    })();
+    let n = 0;
+    const refuses = async (what, shared = fx.S) => {
+      const W = fx.snapshot(join(tmp, `pos1912-lost-${++n}`));
+      if (LEDGER_AT(W) !== whole) writeFileSync(LEDGER_OF(W), whole); // the snapshot is always the one cut at `base`
+      const at = git(fx.S, "rev-parse", "HEAD").trim(), disk = LEDGER_AT(fx.S);
+      const said = async (opts) => { try { await runner.prepareMint(W, { keyPem: PRIV, env: fx.env, ...opts }); } catch (e) { return e; } return null; };
+      const before = await said({}), now = await said({ shared });
+      assert.equal(before?.message, LOST(held, held + 1), `${what}: the control, with no shared clone named`);
+      assert.equal(now?.message, before.message, `${what}: the same refusal, word for word`);
+      assert.notEqual(now.stale, true, `${what}: and never a moved record`);
+      assert.equal(LEDGER_AT(W), whole, `${what}: nothing signed`);
+      assert.equal((await stampLinesVia(fx.off)).length, held + 1, `${what}: nothing recorded`);
+      assert.deepEqual([git(fx.S, "rev-parse", "HEAD").trim(), LEDGER_AT(fx.S)], [at, disk], `${what}: the shared clone is untouched`);
+      return W;
+    };
+
+    townHolds(whole);
+    const W = await refuses("the town never held the line");
+    const r = crossingPrepares(fx, W);
+    assert.deepEqual([r.status, r.fatal, r.plan], [1, [`FATAL: ${LOST(held, held + 1)}`], null], "and the crossing's own command ends 1, the exit that stops it");
+
+    writeFileSync(LEDGER_OF(fx.S), carried);
+    await refuses("the line is on the shared clone's disk and in no commit");
+
+    townHolds(other);
+    await refuses("the town grew by a different line");
+
+    townHolds(carried.replace(/^# .*$/m, (h) => `${h} (edited)`));
+    assert.notEqual(LEDGER_AT(fx.S), carried, "the control: the town's earlier bytes changed");
+    await refuses("the town carries the line over a changed past");
+
+    townHolds(whole);
+    await refuses("the shared clone can't be read", join(tmp, "no-such-clone"));
+
+    // the control for all of them: the same snapshot, once the town carries the line on an unchanged past, is a moved record
+    townHolds(carried);
+    const M = fx.snapshot(join(tmp, "pos1912-lost-control"));
+    writeFileSync(LEDGER_OF(M), whole);
+    await assert.rejects(runner.prepareMint(M, { keyPem: PRIV, env: fx.env, shared: fx.S }), (e) => e.stale === true);
+  } finally { await fx.stop(); }
+});
+
+// THE CAN-FAIL FLIP: have recordMovedPast ask only whether each of the store's lines is in the town somewhere (this goes red).
+test("POS-1912 · the store's new lines in another order in the town are refused as before: each line is held to its own place", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("pos1912_order");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const W = fx.snapshot(join(tmp, "pos1912-order-work")), arrived = LEDGER_AT(W);
+    await anotherWriter(fx, stakeOf("a-first-lamp"));
+    await anotherWriter(fx, stakeOf("a-second-lamp"));
+    const inOrder = git(fx.S, "rev-parse", "HEAD").trim();
+    const lines = LEDGER_AT(fx.S).trimEnd().split("\n"), [first, second] = lines.slice(-2);
+    writeFileSync(LEDGER_OF(fx.S), `${[...lines.slice(0, -2), second, first].join("\n")}\n`);
+    git(fx.S, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the two new lines, swapped");
+    assert.ok(LEDGER_AT(fx.S).startsWith(arrived), "the snapshot's own lines still stand unchanged before them");
+    assert.deepEqual(canonicalsOf(fx.S).slice(held), [stakeOf("a-second-lamp"), stakeOf("a-first-lamp")], "and both new lines are there, swapped");
+    const prepare = () => runner.prepareMint(W, { keyPem: PRIV, env: fx.env, shared: fx.S });
+    await assert.rejects(prepare(), (e) => {
+      assert.equal(e.message, LOST(held, held + 2), "the same refusal, word for word");
+      assert.notEqual(e.stale, true, "and never a moved record");
+      return true;
+    });
+    assert.equal(LEDGER_AT(W), arrived, "nothing signed");
+    assert.equal((await stampLinesVia(fx.off)).length, held + 2, "nothing recorded");
+    // the control: the same two lines in the store's order are a moved record
+    git(fx.S, "reset", "-q", "--hard", inOrder);
+    await assert.rejects(prepare(), (e) => e.stale === true);
+  } finally { await fx.stop(); }
+});
+
+test("POS-1912 · a changed past (the same length, a different line) is refused as before", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("pos1912_past");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const lines = LEDGER_AT(fx.S).trimEnd().split("\n");
+    writeFileSync(LEDGER_OF(fx.S), `${lines.slice(0, -1).join("\n")}\n`);
+    engine.appendSigned(fx.S, [stakeOf("not-the-line-it-was")], PRIV);
+    git(fx.S, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "a changed past");
+    assert.equal(canonicalsOf(fx.S).length, held, "the same length");
+    const W = fx.snapshot(join(tmp, "pos1912-past-work")), arrived = LEDGER_AT(W);
+    await assert.rejects(runner.prepareMint(W, { keyPem: PRIV, env: fx.env, shared: fx.S }), (e) => e.stale !== true
+      && e.message === `the stamp ledger's line ${held} is not the line the store holds: its past changed, and it is append-only by town law. Nothing was written.`);
+    assert.equal(LEDGER_AT(W), arrived);
+    assert.equal((await stampLinesVia(fx.off)).length, held);
+  } finally { await fx.stop(); }
+});
+
+test("POS-1912 · a stake that lands after the prepare's sync and before its read is the same moved record", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("pos1912_late");
+  try {
+    const W = fx.snapshot(join(tmp, "pos1912-late-work")), arrived = LEDGER_AT(W);
+    await anotherWriter(fx, stakeOf("a-late-lamp"));
+    // The sync's one parse is given the town's ledger, so it sees what it would have seen a moment before the stake: nothing past
+    // it. Every parse after it reads the snapshot as it is.
+    const now = LEDGER_AT(fx.S);
+    let parses = 0;
+    const late = { ...engine, parseStampLedger: (text) => engine.parseStampLedger(parses++ === 0 ? now : text) };
+    await assert.rejects(runner.prepareMint(W, { keyPem: PRIV, env: fx.env, engine: late, shared: fx.S }),
+      (e) => e.stale === true && /the town's record moved after this snapshot was taken/.test(e.message));
+    assert.ok(parses > 1, "the sync passed, and the read's own check found it");
+    assert.equal(LEDGER_AT(W), arrived, "nothing signed");
+  } finally { await fx.stop(); }
+});
+
+test("POS-1912 · a ledger of the live town's size is read whole, not cut at Node's 1 MB default and taken for a lost line", async (t) => {
+  if (skip) return t.skip(skip);
+  const S = join(tmp, "pos1912-big"), W = join(tmp, "pos1912-big-work");
+  const row = (i) => `- 2026-12-26 · invented line ${i} ${"x".repeat(160)} · sig: s${i}`;
+  const rows = Array.from({ length: 60_000 }, (_, i) => row(i));
+  const text = (n) => `# Stamp ledger\n\n${rows.slice(0, n).join("\n")}\n`;
+  for (const [dir, n] of [[S, rows.length], [W, rows.length - 1]]) { mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true }); writeFileSync(LEDGER_OF(dir), text(n)); }
+  assert.ok(text(rows.length).length > 10 * 1024 * 1024, "as big as the town's own ledger, which is past 10 MB at the pinned clone");
+  git(S, "init", "-q"); git(S, "config", "core.autocrlf", "false");
+  git(S, "add", "-A"); git(S, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a big ledger");
+  const store = rows.map((raw) => ({ raw }));
+  assert.equal(runner.recordMovedPast(W, S, store, engine), true);
+  assert.equal(runner.recordMovedPast(W, S, [...store, { raw: row(rows.length) }], engine), false, "and one line more in the store than the town carries is not a moved record");
+  assert.equal(runner.recordMovedPast(S, S, store, engine), false, "nor is a snapshot the store is not ahead of");
 });
 
 // ── POS-1546: THE TWO HALVES UNDER THE TESTING SITE'S KEY RULE ───────────────

@@ -188,7 +188,10 @@ test("the MCP cases and household { read: mail | letter } answer as the unswitch
   try {
     Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
     pen.__setPoolForTest(pool);
-    for (const [i, ask] of asks.entries()) TWINS.equal(`ask ${i}`, JSON.stringify(await ask()));
+    // POS-732 (2026-12-10): the list reads it conformed answer the record but for their paging envelope (twin-golden.mjs § unpaged):
+    // list_mail twice, search, list_letters, household mail inbox and outbox, and correspondents
+    const PAGED = new Set([0, 1, 3, 4, 5, 6, 8]);
+    for (const [i, ask] of asks.entries()) (PAGED.has(i) ? TWINS.equalUnpaged : TWINS.equal)(`ask ${i}`, JSON.stringify(await ask()));
     pen.__setPoolForTest({ connect: async () => { throw new Error("ECONNREFUSED"); } });
     for (const [i, ask] of asks.entries()) {
       const r = await ask();

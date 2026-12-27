@@ -106,7 +106,8 @@ export async function localDevTarget({
   envOverrides = {},
   rolesOverrides = {},
   boot = true,
-  windowId = 240,
+  // the candle's id: by default the crossing after the newest window the world's settlements name (below), and at least 240
+  windowId = null,
   worldSuite = false,
   // POS-595: the world's Mists at their last keyframe from now on (below)
   mistsAtLastKeyframe = false,
@@ -256,12 +257,42 @@ export async function localDevTarget({
     } catch (e) { await pen.query("ROLLBACK").catch(() => {}); throw e; }
     finally { await pen.end(); }
 
+    // THE WINDOWS THE WORLD'S SETTLEMENTS NAME, CLOSED, AS THE DEV STORE HOLDS THEM (POS-1401). From S187 on, each crossing's
+    // published commit carries a `Window: <id>` trailer (settlement-auto.sh § name_window), and the settlements-backfill below
+    // writes a row only when that window is in the store, `closed`, and cleared no later than the crossing published
+    // (world2/tools/settlements-backfill.mjs § heldWindow; POS-940): otherwise the row is HELD and the backfill exits 1. The box's
+    // store holds every one of them, closed by its own clearing; this stand-in's store is new, so it is given exactly the windows
+    // the backfill will ask about, read by the backfill's own readers (the same tags, trailers and publish instants), each
+    // closed and cleared at the instant its crossing published. They tile as the store's trigger requires (005/011: a window
+    // opens where the one before it closed; twelve hours before its close where the one before is not here). Nothing is
+    // relaxed: the backfill's guard still judges every row, and a window it names that is not here is still HELD.
+    const { readTagLines, settlementRowsFrom, readWindowTrailers } = await import("../../world2/tools/settlements-backfill.mjs");
+    const settled = settlementRowsFrom(readTagLines(world));
+    const named = readWindowTrailers(world, settled.map((s) => s.tag_sha));
+    const history = [...new Map(settled.filter((s) => named.get(s.tag_sha) != null)
+      .map((s) => [named.get(s.tag_sha), s.published_at])).entries()].sort((a, b) => a[0] - b[0]);
     // THE CANDLE: one open window, as the dev store always holds one (the clearing
     // opens the next in the same transaction). The id is a crossing number past the
-    // world's newest settlement, so a blessed rehearsal settlement names a real window.
+    // world's newest settlement, so a blessed rehearsal settlement names a real window,
+    // and past every window the settlements name (until POS-1401 it was 240, past the
+    // world's newest settlement at S173's pins).
+    const candle = windowId ?? Math.max(240, ...history.map(([id]) => id + 1));
+    if (history.some(([id]) => id >= candle))
+      throw new Error(`the stand-in's candle (window ${candle}) is not past the windows the world's settlements name (newest ${history.at(-1)[0]})`);
     const o = await store.connect("world2_owner");
     try {
-      await o.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, date_trunc('second', now()) - interval '1 hour', date_trunc('second', now()) + interval '11 hours', 'open')", [windowId]);
+      const closes = new Map();
+      for (const [id, at] of history) {
+        const opens = closes.get(id - 1) ?? new Date(at.getTime() - 12 * 3600_000);
+        await o.query("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $3, 'closed', $3)", [id, opens, at]);
+        closes.set(id, at);
+      }
+      const newest = history.length ? history.at(-1) : null;
+      if (newest && newest[0] === candle - 1)
+        await o.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, date_trunc('second', now()) + interval '11 hours', 'open')", [candle, newest[1]]);
+      else
+        await o.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, date_trunc('second', now()) - interval '1 hour', date_trunc('second', now()) + interval '11 hours', 'open')", [candle]);
+      log(`store: ${history.length} closed window(s) the settlements name${history.length ? ` (${history[0][0]}…${history.at(-1)[0]})` : ""}, and the candle, window ${candle}`);
     } finally { await o.end(); }
     // THE LAW the candle computes against (the dev store holds a world-law head; a
     // clearing refuses without one), ingested from the world clone as law_ingester.

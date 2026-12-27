@@ -453,8 +453,6 @@ export function withRead(voices, handle, { budget = CIRCLE_BUDGET_BYTES, decorat
   return out;
 }
 
-const nameRe = (handle) => new RegExp(`(^|[^a-z0-9_.-])${handle.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9_-])`);
-
 /**
  * RESOLVING `reply_to` WHEN A SAY IS SPOKEN (calls 3, 21, 25). `roomVoices` are the says the speaker can answer: every say of the
  * open conversations within earshot of where they stand (call 21: "yes to room, no to settlement"; POS-1185: rooms no longer fuse,
@@ -463,29 +461,15 @@ const nameRe = (handle) => new RegExp(`(^|[^a-z0-9_.-])${handle.toLowerCase().re
  *   · an act number (or its digits) — that say, if it is among them;
  *   · `{ handle, at }` — that resident's say at EXACTLY that instant (ISO or ms, normalized to ms): none, or more than one, is
  *     refused by name — a nearby say is never chosen;
- *   · absent — NAME-LINKING: if the words name someone who has spoken in this room (their handle, as a word), the say links to
- *     that person's latest say here, and the receipt discloses it (`how: "name"`). The first name in the words wins.
+ *   · absent — spoken to the room, even when the words mention a handle.
  * Returns `{ id, how, handle, at_ms }`, `{ refused: { defect, hint } }`, or null (a top-circle say).
  */
-export function resolveReplyTo(roomVoices, { replyTo = null, speaker = null, text = "" } = {}) {
+export function resolveReplyTo(roomVoices, { replyTo = null } = {}) {
+  if (replyTo == null || replyTo === "") return null;
   const threaded = roomVoices.filter((v) => sayIdOf(v.id) != null);
   const found = (v, how) => ({ id: sayIdOf(v.id), how, handle: v.handle, at_ms: v.at });
   const refuse = (defect, hint) => ({ refused: { defect, hint } });
-  const asked = replyTo == null || replyTo === "" ? null : replyTo;
-  if (asked == null) {
-    const lower = String(text ?? "").toLowerCase();
-    let best = null;
-    for (const h of new Set(threaded.map((v) => v.handle))) {
-      if (h === speaker) continue;
-      const m = nameRe(h).exec(lower);
-      if (!m) continue;
-      const pos = m.index + m[1].length;
-      if (!best || pos < best.pos) best = { handle: h, pos };
-    }
-    if (!best) return null;
-    const latest = threaded.filter((v) => v.handle === best.handle).at(-1);
-    return found(latest, "name");
-  }
+  const asked = replyTo;
   if (typeof asked === "object" && !Array.isArray(asked)) {
     const handle = String(asked.handle ?? "").trim();
     const t = typeof asked.at === "number" ? asked.at : /^\d{10,15}$/.test(String(asked.at ?? "")) ? Number(asked.at) : Date.parse(String(asked.at ?? ""));

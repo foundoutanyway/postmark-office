@@ -34,6 +34,7 @@
 // stamp_lines, the same record, now.
 
 import { existsSync, readFileSync } from "node:fs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { join, dirname } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { onePerResidentDefect, onePerResidentHint } from "./parcel-law.mjs"; // POS-1355: the sentences the office already has, said at the door as advice
@@ -509,7 +510,7 @@ const ROOM_KEY_SQL = "SELECT household, handle, nth FROM parcel_room_nonces "
 
 /** The purchase a kept key names, among a house's spellings, or null. Throws when the store cannot be asked. */
 export async function roomKeyKept(spellings, kept) {
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.parcelRoom);
   return officeRead(async (c) => (await c.query(ROOM_KEY_SQL, [spellings, kept])).rows[0] ?? null, { by: "roomKeyKept" });
 }
 
@@ -519,7 +520,7 @@ export async function roomKeyKept(spellings, kept) {
  * one). Committed before it returns. Throws when the key cannot be kept.
  */
 export async function keepRoomKey({ household, spellings = [household], kept, handle, nth }) {
-  const { officeWrite } = await import("./world2-pen.mjs");
+  const { officeWrite } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.parcelRoom);
   return officeWrite(async (c) => {
     await c.query("INSERT INTO parcel_room_nonces (household, nonce, handle, nth) VALUES ($1, $2, $3, $4) ON CONFLICT (household, nonce) DO NOTHING",
       [household, kept, handle, nth]);

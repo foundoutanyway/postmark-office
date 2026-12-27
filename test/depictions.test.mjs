@@ -186,7 +186,7 @@ test("the template rides a picture's answer until the household keeps its own sh
     const handed = await withSheetTemplate({ updated: "wick" }, "wick", { env, query, registry: registry() });
     assert.equal(handed.sheet_template.template, SHEET_TEMPLATE);
     assert.equal(handed.sheet_template.style_plate, null);
-    assert.match(handed.sheet_template.how, /update_profile \{ sheet/);
+    assert.match(handed.sheet_template.how, /household \{ do: "profile", args: \{ sheet/);
     await keepDepiction({ subject: "wick", url: `${M}/lantern-row/own.webp`, made_by: "lantern-row" }, env, query);
     assert.deepEqual(await withSheetTemplate({ updated: "wick" }, "wick", { env, query, registry: registry() }), { updated: "wick" },
       "a household with its own sheet is not handed the template again");

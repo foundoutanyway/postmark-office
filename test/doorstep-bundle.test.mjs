@@ -36,7 +36,9 @@ import { DatabaseSync } from "node:sqlite";
 import { DOORSTEP_SEGMENTS, INDEX_SEGMENTS, SEGMENT_META, BUNDLE_LAW, PSA_SLUG } from "../src/queries.mjs";
 import { storeIndexPooled, doorstep as storeDoorstep, __resetRosterForTest } from "../src/town-index-store.mjs";
 import { doorstepBundle } from "../src/doorstep-bundle.mjs";
+import { readAllPages } from "../src/page-rows.mjs"; // POS-732: the outcomes segment, held whole for the site, against its read's every page
 import { LADDER_NOTE } from "../src/paper-fresh.mjs";
+import { PAGE_BYTES, textBytes } from "../src/household-read-page.mjs"; // POS-732: the awaiting view's page budget
 import { appendTownJournal } from "../src/town-journal.mjs";
 import { callTool } from "../src/mcp.mjs";
 import { ACT_SHADOW_READS } from "../src/household-apex.mjs";
@@ -197,10 +199,23 @@ test("THE BUNDLE: every segment carries the DOMAIN of the read its `serves` name
     const [, readName] = seg.serves.split(".");
     const domain = ACT_SHADOW_READS.includes(readName) && asked && !asked.error
       ? asked[readName] : asked;
+    // HELD WHOLE FOR THE SITE (POS-732, Rivet's corrected Settled, 2026-12-11): `outcomes` is the one segment that is not its read's
+    // page. The read pages at the household door; the segment stays whole, because the site's household dashboard reads it whole
+    // (postmark-site src/lib/household-dashboard/fold.mjs). So it is held equal to its read walked over EVERY page, the pager's own
+    // fields set aside on both sides.
+    if (HELD_WHOLE_FOR_SITE.includes(name)) {
+      const whole = await readAllPages((page) => ask(seg.serves, { ...seg.args, ...page }), "events");
+      const strip = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !PAGER_FIELDS.includes(k)));
+      assert.ok(!("next_offset" in seg) && !("limit" in seg), `segment "${name}" carries a pager, so it is no longer whole`);
+      assert.deepEqual(strip(answerOf(seg)), strip(whole), `segment "${name}" is not its read's every page`);
+      continue;
+    }
     assert.deepEqual(answerOf(seg), domain,
       `segment "${name}" drifted from the DOMAIN of ${seg.serves} — the bundle is restating a read instead of carrying it`);
   }
 });
+const HELD_WHOLE_FOR_SITE = ["outcomes"];
+const PAGER_FIELDS = ["total", "shown", "limit", "offset", "complete", "next_offset", "more_note"];
 
 test("THE FLIP, ON THE RE-STRUNG LAW: DOMAIN drift in a SHADOW read's segment is still caught", async () => {
   // The guard on the 2026-08-31 law change: the assertion moved from the
@@ -313,7 +328,11 @@ test("awaiting is DERIVED FROM THE WHOLE LEDGER, then bounded", async () => {
   assert.equal(tight.conversations_total, 30, "the total is the ledger's, never the page's");
   assert.equal(tight.outgoing_total, 1);
   assert.equal(a.conversations_total, 30);
-  assert.equal(a.conversations.length, 20);
+  // until 2026-12-10 this asserted a 20-row page; POS-732 holds the view under the page budget (Rivet's Settled: "each list held and
+  // walked"), and this fixture's twenty rows of prose pass it, so the page is the rows that fit, said by its own counts
+  assert.ok(a.conversations.length >= 1 && a.conversations.length <= 20 && a.conversations.length === a.conversations_shown, `the held page says its own size (${a.conversations.length})`);
+  assert.ok(textBytes(a) <= PAGE_BYTES, `the view is ${textBytes(a)} bytes, under the page budget`);
+  assert.equal(a.conversations_next_offset, a.conversations.length, "and the walk goes on from where it was cut");
   assert.notEqual(a.conversations_total, a.conversations.length);
   assert.equal(a.summary.last_word_yours, 25, "the law's own numbers ride through untouched");
   assert.match(a.language, /sequence, never debt/);
@@ -698,7 +717,8 @@ test("THE CUT: slim drops the connector's fat blocks, and the REST bundle keeps 
   // The rows, and the per-row prose on them. THE NOUN: this view spells the
   // mail ledger's rows `letter_threads`; the REST page still says
   // `conversations`, and so does the read the pointer names.
-  assert.equal(fat.awaiting.conversations.length, 20);
+  // until 2026-12-10 this was 20; POS-732 holds the view under the page budget, and this fixture's twenty rows of prose pass it
+  assert.ok(fat.awaiting.conversations.length >= 5 && fat.awaiting.conversations.length <= 20 && fat.awaiting.conversations.length === fat.awaiting.conversations_shown);
   assert.equal(slim.awaiting.letter_threads.length, 5);
   assert.equal(slim.awaiting.conversations, undefined, "the old noun is gone from this view, not carried beside the new one");
   assert.ok(fat.awaiting.conversations.every((c) => "reason" in c), "the fixture's rows carry prose to cut");
@@ -846,5 +866,43 @@ test("POS-902 · THE DOORSTEP CARRIES NO MISTS BLOCK on any door, even where the
       const rest = await doorstepBundle(HANDLE, { ...ctx, nowMs: NOW_303 });
       for (const s of DOORSTEP_SEGMENTS) assert.deepEqual(rest[s], plain[s], `${why}: segment ${s} is untouched`);
     } finally { __setMistsDepsForTest(null); }
+  }
+});
+
+// ── THE OUTCOMES SEGMENT, HELD WHOLE OVER A WINDOW OF MORE THAN ONE PAGE (POS-732, truey-2 at a7c38cec; Rivet's FIX) ──────────────
+// THE BUNDLE test above holds the segment equal to its read's every page, but this fixture's window fits one page, so a segment that
+// paged would pass it too. Here the window holds 25 locked claims (50 events: each went forward and was locked), more than two pages of
+// the read's 20, read from the record store this file's index already runs on. The segment must carry every event and no pager; the
+// household door's read pages them (20 a page) and, walked over every page, is the segment.
+test("THE BUNDLE · the outcomes segment stays whole over a window of more than one page, equal to its read walked over every page", async () => {
+  const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  process.env.WORLD2_PG = "1";
+  process.env.WORLD2_PG_URL = IX.store.url("office_api");
+  const owner = await IX.store.connect("world2_owner");
+  const { currentCrossing } = await import("../src/crossings.mjs");
+  const now = Date.now();
+  const n = currentCrossing(now);
+  const iso = (t) => new Date(t).toISOString();
+  const slugs = Array.from({ length: 25 }, (_, i) => `${HANDLE}/a-bundle-outcome-${String(i).padStart(2, "0")}`);
+  try {
+    await owner.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, $3, 'closed') ON CONFLICT DO NOTHING", [n, iso(now - 3_600_000), iso(now)]);
+    for (const [i, slug] of slugs.entries())
+      await owner.query(`INSERT INTO claims (window_id, class, claimant, household, submitted_at, status, decided_at, slug, stake)
+        VALUES ($1, 'mark', $2, $3, $4, 'locked', $5, $6, 1)`, [n, HANDLE, `solo:${HANDLE}`, iso(now - 3_000_000 + i * 1000), iso(now - 600_000 + i * 1000), slug]);
+    const d = await doorstepBundle(HANDLE, { ...ctx, nowMs: now });
+    const seg = answerOf(d.outcomes);
+    assert.ok(Array.isArray(seg.events) && seg.events.length >= 50, `the window holds more than two pages of events (${seg.events?.length}): ${JSON.stringify(seg).slice(0, 300)}`);
+    for (const k of ["next_offset", "limit", "offset", "complete"]) assert.ok(!(k in seg), `the segment carries no pager (${k}): it is whole, for the site's dashboard`);
+    const first = await ask(d.outcomes.serves, d.outcomes.args);
+    assert.equal(first.complete, false, "the household door's read pages the same window (its first page is not the whole)");
+    assert.ok(first.events.length < seg.events.length, `…and carries fewer events than the segment (${first.events.length} of ${seg.events.length})`);
+    const whole = await readAllPages((page) => ask(d.outcomes.serves, { ...d.outcomes.args, ...page }), "events");
+    const strip = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !PAGER_FIELDS.includes(k)));
+    assert.deepEqual(strip(seg), strip(whole), "the segment is its read's every page");
+  } finally {
+    // the claims stay: the store refuses to delete a locked claim, by design, and this file's own store stops after its last test
+    await owner.end();
+    if (keep.on === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = keep.on;
+    if (keep.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = keep.url;
   }
 });

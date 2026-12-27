@@ -20,14 +20,9 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-// The round's World is this tree's pinned clone, older than the World the office's
-// own pins were read from, so the office would refuse its tools. The suite's helper
-// pins the clone at its own commit (WORLD_PINS_DIR), which officeEnv lets through.
-import "../../test/helpers/world-pins-env.mjs";
 
 const OFFICE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const g = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
@@ -44,11 +39,10 @@ const from = (office, rel) => import(pathToFileURL(join(office, rel)).href);
  * The World a round reads: the tree's clone at its pin, with only the settlement
  * tags its pin holds. A pool tree's clone gathers newer tags from the lanes that
  * use it, and the office reads the newest one, whose tools the pin's aren't.
+ * No files are checked out: the stand-in clones this and checks out its own.
  */
-export function worldAtPin(source) {
-  const dir = join(mkdtempSync(join(tmpdir(), "read-eval-world-")), "world-clone");
+export function worldAtPin(source, dir) {
   execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", "--no-tags", source, dir], { stdio: "ignore" });
-  g(dir, "checkout", "-q", "-B", "main", g(source, "rev-parse", "HEAD"));
   const tags = g(source, "for-each-ref", "--merged", "HEAD", "--format=create %(refname) %(objectname)", "refs/tags");
   if (tags) execFileSync("git", ["-C", dir, "update-ref", "--stdin"], { input: `${tags}\n` });
   return dir;
@@ -83,8 +77,14 @@ const envOf = (file) => Object.fromEntries(readFileSync(file, "utf8").trim().spl
  */
 export async function prepareRound({ handle, dir, seed = null, office = OFFICE, ingest = false, log = () => {} }) {
   const { localDevTarget, withTownPins } = await from(office, "test/helpers/dev-target.mjs");
+  // The round's World is this tree's pinned clone, older than the World the office's
+  // own pins were read from, so the office would refuse its tools. The suite's helper
+  // pins the clone at its own commit (WORLD_PINS_DIR), which officeEnv lets through.
+  await import("../../test/helpers/world-pins-env.mjs");
+  const { tempDir } = await import("../../test/helpers/temp-dir.mjs"); // removed when this process ends
+  const world = worldAtPin(join(OFFICE, "world-clone"), join(tempDir("read-eval-world-"), "world-clone"));
   // the sources are this tree's clones, whichever office is served (run.mjs § officeAt)
-  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: worldAtPin(join(OFFICE, "world-clone")), log });
+  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: world, log });
   try {
     // the world graph snapshot, written the way the box's hydration writes it
     const rows = join(dev.dir, "world-rows.json");

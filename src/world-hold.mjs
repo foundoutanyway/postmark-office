@@ -1886,8 +1886,12 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const stood = await standpointOfActor(actor);
       // A THING THAT HAS LEFT THE WORLD IS LET GO, NEVER SET DOWN (town #5753): no settlement prints a mark that is not
       // there, so there is no ground to judge and nothing for a stamp to stand behind. The holding ends, free.
-      if (face === "drop" && (await (await import("./held-view.mjs")).leftTheWorldNow())?.(String(args.thing), String(actor)) === true)
+      if (face === "drop" && (await (await import("./held-view.mjs")).leftTheWorldNow())?.(String(args.thing), String(actor)) === true) {
+        // a take of a thing in your own hands has the face of a drop, and this drop is for good (POS-1805)
+        if (verb === "take") throw bounce(409, `${args.thing} is not in the World, so it can't be taken`,
+          `it is already in your hands, and yours to keep. To let it go, free and for good: world { do: "drop", args: { thing: "${args.thing}" } }. Nothing was recorded.`);
         return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
+      }
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
       // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it

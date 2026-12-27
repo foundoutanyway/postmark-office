@@ -35,7 +35,7 @@ function world({ members, harbor = [], overrides = {} } = {}) {
         return ({
           posts: { rows: [{ id: "q-letters", class: "quest", state: "open", title: "Send letters", terms: { title: "Send letters", reward: "5 stamps" } }, { id: "q-old", state: "closed", terms: { title: "old" } }] },
           calendar: { now: [], coming: [{ id: "ev-1", host: "wright", title: "Halloween", starts: "2026-12-05T20:00:00.000Z", place: { mark: "the-town/quay", name: "the Quay" } }] },
-          votes: { topics: [{ topic: "ballot-a", post: "post-a", status: "open", title: "Paint the quay?" }, { topic: "ballot-b", status: "closed", title: "old" }] },
+          votes: { topics: [{ topic: "ballot-a", post: "post-a", status: "staking", title: "Paint the quay?" }, { topic: "ballot-b", status: "closed", title: "old" }] },
           bulletin: { entries: [{ slug: "2026-w49", title: "Release notes" }] },
         })[fields.read];
       }
@@ -76,7 +76,7 @@ test("SHAPE: the town facts carry their source identities; the owner's rows carr
   assert.equal(d.town.quests.open, 1);
   assert.deepEqual(d.town.event.next, { id: "ev-1", host: "wright", title: "Halloween", starts: "2026-12-05T20:00:00.000Z", place: { name: "the Quay", mark: "the-town/quay" }, from: "town.calendar" });
   assert.equal(d.town.event.now, null, "no event now is a known null, not unavailable");
-  assert.deepEqual(d.town.votes.rows, [{ topic: "ballot-a", post: "post-a", title: "Paint the quay?", status: "open", from: "town.votes", read: 'town { read: "votes", args: { topic: "ballot-a" } }' }]);
+  assert.deepEqual(d.town.votes.rows, [{ topic: "ballot-a", post: "post-a", title: "Paint the quay?", status: "staking", from: "town.votes", read: 'town { read: "votes", args: { topic: "ballot-a" } }' }]);
   assert.equal(d.town.votes.open, 1);
   assert.deepEqual(d.town.headline, { slug: "2026-w49", title: "Release notes", from: "town.bulletin" });
   assert.ok(d.town.lines.length >= 4 && d.town.lines.every((l) => l.what && l.from), "the doorstep's own one-line town part rides too");
@@ -195,9 +195,24 @@ test("HONESTY: the house's needs and unread unavailable are said, never an empty
   assert.ok(!("count" in d2.you.needs));
 });
 
+test("ENDED: a quest is offered through its last town day and not after, in the rows, the count and the line (POS-857)", async () => {
+  const quests = [
+    { id: "q-letters", state: "open", terms: { title: "Reach out" } },
+    { id: "q-idea", state: "open", terms: { title: "A first idea", reward: "5 stamps", ends: "2026-09-30" } },
+  ];
+  const at = (iso) => townFacts({ now: () => Date.parse(iso), call: async (tool, f) => (f.read === "posts" ? { rows: quests } : { now: [], coming: [], topics: [], entries: [] }) });
+  // 03:30Z on 1 October is still 30 September in town; an hour later it isn't
+  const last = await at("2026-10-01T03:30:00Z"), after = await at("2026-10-01T04:30:00Z");
+  assert.deepEqual(last.quests.rows.map((r) => r.id), ["q-letters", "q-idea"]);
+  assert.equal(last.quests.open, 2);
+  assert.deepEqual(after.quests.rows.map((r) => r.id), ["q-letters"]);
+  assert.equal(after.quests.open, 1);
+  assert.ok(!after.lines.some((l) => /A first idea/.test(l.what)), "and no line offers it");
+});
+
 test("BOUNDED: the town's quest and vote rows are capped, and `open` still counts them all", async () => {
   const many = Array.from({ length: TOWN_ROWS + 5 }, (_, i) => ({ id: `q${i}`, state: "open", terms: { title: `quest ${i}` } }));
-  const t = await townFacts({ call: async (tool, f) => (f.read === "posts" ? { rows: many } : f.read === "votes" ? { topics: many.map((q, i) => ({ topic: `t${i}`, status: "open" })) } : { now: [], coming: [], entries: [] }) });
+  const t = await townFacts({ call: async (tool, f) => (f.read === "posts" ? { rows: many } : f.read === "votes" ? { topics: many.map((q, i) => ({ topic: `t${i}`, status: "staking" })) } : { now: [], coming: [], entries: [] }) });
   assert.equal(t.quests.open, TOWN_ROWS + 5);
   assert.equal(t.quests.rows.length, TOWN_ROWS);
   assert.equal(t.quests.more, 5);

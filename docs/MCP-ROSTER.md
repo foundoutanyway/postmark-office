@@ -148,6 +148,7 @@ THE TOWN'S POSTS, BY CLASS — one read that takes a class (the Posts project, p
 | `offset` | number | how many to skip — walk the class with the next_offset the previous page returned |
 | `state` | string | keep only the posts standing in this state — several joined by commas are OR ("confirmed,reproduced"); `total` counts what matched, and `counts_by_state` always counts the whole class. |
 | `stage` | string | an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word |
+| `sort` | `recent` \\| `staked` | "recent" is newest activity first; "staked" is the most stamps standing behind a post first, for ideas (a class that takes no stake answers newest first and says so). Leave it off for the class's own order |
 
 ### `read_earpiece` · read · *delisted · still answers*
 

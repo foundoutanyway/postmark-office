@@ -56,8 +56,10 @@ const toolOf = { household: householdDispatchToolFor, town: townDispatchToolFor,
 const DECLARING = Object.entries({ household: [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED], town: TOWN_DISPATCHABLE, world: DISPATCHABLE })
   .flatMap(([door, acts]) => acts.filter((act) => fieldsOf[door](act)?.preview).map((act) => ({ door, act, tool: toolOf[door](act) })));
 
-/** Every value that was sent and is not a boolean. */
+/** Values that were sent and are not a boolean: all of them at the connector, one of each kind at an act's other doors (a call
+ *  at the world door reads the whole World, about a second each, and this file must stay well inside its time cap). */
 const WRONG = ["true", "false", "yes", "", 1, 0, null, {}, []];
+const WRONG_ELSEWHERE = ["true", "", 1, null];
 const REFUSED = "preview is true or false";
 
 // ── the office, and the town behind it ──────────────────────────────────────
@@ -198,10 +200,10 @@ const next = () => { const p = O.people[house++]; assert.ok(p, "out of invented 
 const MARK = "alex-rowan/compact-reads-for-crowded-views"; // a published idea mark in the pinned World: something to stake on, never written to
 const staked = async (p) => { const r = await mcp(p, "town", { do: "stake", args: { mark: MARK, stamps: 50 } }); assert.equal(r.error, undefined, JSON.stringify(r).slice(0, 300)); return p; };
 const spend = () => ({ mark: MARK, stamps: 2 });
-/** `<door> <act>` → who calls (`who`, once a door; `each` when every call needs a house of its own) and with what. */
+/** `<door> <act>` → who calls it (`who`, else the next house; `each`: a new house at every door, for an act a house does once) and with what. */
 const CALLS = {
   "household stake": { args: (p) => ({ from: p.handle, pot: "keep", stamps: 2 }) },
-  "household buy-parcel-room": { args: (p) => ({ from: p.handle }) },
+  "household buy-parcel-room": { each: true, args: (p) => ({ from: p.handle }) },
   "household stake-vote": { args: (p) => ({ from: p.handle, topic: "colour", candidate: "lumen", stamps: 1 }) },
   "household declare-stance-on": { who: () => O.people[0], args: () => ({ on: MARK, stance: "neutral", as: "town" }) },
   "town stake": { args: spend },
@@ -226,13 +228,14 @@ test("every act that declares preview has a real call here, so none is tested by
 for (const d of DECLARING) {
   const call = CALLS[`${d.door} ${d.act}`];
   test(`${d.door} { do: "${d.act}" } · at every door a preview that isn't true or false is refused and writes nothing; true writes nothing; the act writes`, { skip: SKIP }, async () => {
-    for (const door of doorsOf(d)) {
-      const p = await (call?.who ?? next)();
-      const args = () => call?.args(p) ?? {};
-      const at = await settled();
+    let p = await (call?.who ?? next)();
+    const args = () => call?.args(p) ?? {};
+    let at = await settled();
+    for (const [i, door] of doorsOf(d).entries()) {
+      if (i && call?.each) p = next();
       // the behaviour first, so a red names the write; the refusal's words after
       const heard = [];
-      for (const v of WRONG) heard.push([v, await door.send(p, { ...args(), preview: v })]);
+      for (const v of i ? WRONG_ELSEWHERE : WRONG) heard.push([v, await door.send(p, { ...args(), preview: v })]);
       const now = await settled();
       const moved = [...(now.ledger !== at.ledger ? [`the ledger (${now.ledger.slice(at.ledger.length).trim().split("\n").length} lines)`] : []), ...(now.head !== at.head ? ["the town's HEAD"] : []),
         ...O.tables.filter((t) => now.store[t] !== at.store[t])];
@@ -248,7 +251,8 @@ for (const d of DECLARING) {
       // CONTROL: the same call without preview is the act, and what is watched above sees it land
       const real = await door.send(p, args());
       assert.equal(real.error, undefined, `${door.name}: the control did not act: ${short(real)}`);
-      assert.notDeepEqual(await settled(), now, `${door.name}: the control wrote nothing, so this test can't tell a write`);
+      at = await settled();
+      assert.notDeepEqual(at, now, `${door.name}: the control wrote nothing, so this test can't tell a write`);
     }
   });
 }

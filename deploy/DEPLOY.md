@@ -1556,6 +1556,15 @@ nginx answers for an office that is down or slow never reaches the office's
 access log, and nginx's log is adm's too. The doors probes catch an office that
 is down, and a slow one is not counted.
 
+**A full disk never stops the alarm** (POS-1924). A write that fails is said in the
+alarm itself, and the last good board and state stay as they were. While the disk
+refuses the state, it is kept in `/run/postmark-sentinel/state.json`, in memory, so
+an outage is still announced once. That folder is the unit's `RuntimeDirectory`,
+and a deploy does not install units: until the new unit is copied in and
+`daemon-reload` is run, a watch that can't save its state says every DOWN and STALE
+again on every board, one it had already announced included, for as long as the disk
+is full. Only an acknowledged one stays quiet.
+
 **The change log.** Every tick appends one line to
 `/srv/postmark-sentinel/history.jsonl` for each probe whose verdict changed or
 that spoke: `at`, `key`, `from`, `to`, `reason`, `alert`, and `delivered` when a

@@ -103,6 +103,9 @@ put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }
 const HELD_CANON = [
   ...["the-cup", "the-far-cup"].map((slug) => ({ id: `alpha/${slug}`, by: "alpha", kind: "thing", tier: "market", held_by: "beta", owned_by: "beta", body: "an old cup" })),
   { ...sited("alpha/the-saucer", 114, 110, 1, 1), kind: "thing" },
+  // POS-1798: two of alpha's marks that hang on another, as the fold publishes them (`parent`, no place)
+  { id: "alpha/the-name", by: "alpha", kind: "naming", tier: "home", parent: "alpha/alpha-parcel", value: "Lamp", body: "a brass tag" },
+  { id: "alpha/the-colour", by: "alpha", kind: "predicate", tier: "home", parent: "alpha/alpha-parcel", slot: "colour", value: "red", body: "a brass tag" },
 ];
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [...PUBLISHED, ...HELD_CANON], parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 put("WORLD/filing-freeze.json", JSON.stringify({ law: "Filing is frozen as of 2026-08-25.", source: "LOGOS/state-and-time.md", frozen_at: "2026-08-25", marks: {} }));
@@ -472,15 +475,14 @@ test("CLEAR is refused by name: a field also sent, identity/body/place/size, a d
   assert.equal(plain.code, 422); assert.match(plain.message, /clear is for an amend/);
 });
 
-test("THE CARD NAMES WHAT AN AMEND STILL SENDS AGAIN: the door refuses an amend without each, and the card says so of the kind that needs it", { skip }, async () => {
+test("THE CARD NAMES WHAT AN AMEND STILL SENDS AGAIN: the door refuses an amend without each, its words alone, and the card says so", { skip }, async () => {
   // Until 2026-12-27 a mark with a place was asked for its kind, at and extent too (postmark#5743): POS-1798 keeps those, and the card says so.
   const { WORLD_TOOLS } = await import("../src/world.mjs");
   const card = WORLD_TOOLS.find((t) => t.name === "world_leave_mark").inputSchema.properties.amend.description;
   const every = { slug: "the-lantern", amend: true, body: "new words" };
   const shapes = [
-    [{ ...every }, ["body"], /so send body, which is asked for every time/],
-    [{ ...every, kind: "predicated", parent_id: "alpha/alpha-parcel", slot: "color", value: "red" }, ["parent_id", "slot", "value"], /A predicated mark also sends parent_id, slot and value again/],
-    [{ ...every, kind: "naming", parent_id: "alpha/alpha-parcel", value: "Lamp" }, ["parent_id", "value"], /a naming mark parent_id and value/],
+    [{ ...every }, ["body"], /so send body, which is asked for every time, and what changes/],
+    [{ ...every, slug: "the-colour" }, ["body"], /parent_id, slot and value of a predicated or naming mark/],
   ];
   for (const [whole, asked, says] of shapes) {
     assert.match(card, says);
@@ -985,12 +987,75 @@ test("POS-1798 THE OLD SPELLING keeps its class with its kind: a bounty notice c
   assert.ok(out.fields_kept.includes("kind"));
 });
 
-test("POS-1798 A NAMING MARK: its kind is kept; the mark it names and its value are still asked for", { skip }, async () => {
-  const claims = [draftClaim("the-name", { class: "naming", geometry: {}, data: { by: "alpha", kind: "naming", parent_id: "alpha/alpha-parcel", value: "Lamp" } })];
-  const e = await refusedBy(amend({ slug: "the-name", amend: true, body: "new words" }, [], { claims }));
-  assert.match(e.defect, /a naming mark needs parent_id/, "asked as a naming mark, so its kind was kept");
-  const { store } = await amend({ slug: "the-name", amend: true, body: "new words", parent_id: "alpha/alpha-parcel", value: "Lamp" }, [], { claims });
-  assert.deepEqual([persisted(store).kind, persisted(store).at], ["naming", undefined]);
+// ── a mark that hangs on another: its parent is its place (Jetto, 2026-12-27, reading POS-1322's "a change to a mark keeps everything it
+// does not mention" and POS-1798's place together) ──
+
+const HANGS = { slug: "the-name", amend: true, body: "new words" };
+const nameRow = (over = {}, data = {}) => ({ slug: "alpha/the-name", kind: "naming", owner: "alpha", body: "a brass tag", geometry: null, parent_slug: "alpha/alpha-parcel", ...over, data: { date: "2026-08-01", value: "Lamp", ...data } });
+const colourRow = (over = {}, data = {}) => ({ ...nameRow({ slug: "alpha/the-colour", kind: "predicate", ...over }), data: { date: "2026-08-01", slot: "colour", value: "red", ...data } });
+const hangOf = (r) => ({ kind: r.kind, parent_id: r.parent_id, slot: r.slot, value: r.value, at: r.at });
+
+test("POS-1798 A NAMING OR PREDICATED MARK, words only: the mark it hangs on, its slot and its value stay, and are named kept", { skip }, async () => {
+  const name = await amend(HANGS, [nameRow()]);
+  assert.deepEqual(hangOf(persisted(name.store)), { kind: "naming", parent_id: "alpha/alpha-parcel", slot: undefined, value: "Lamp", at: undefined });
+  assert.deepEqual(name.out.fields_kept, ["kind", "parent_id", "value"]);
+  assert.deepEqual(name.out.fields_dropped, []);
+  const colour = await amend({ ...HANGS, slug: "the-colour" }, [colourRow()]);
+  assert.deepEqual(hangOf(persisted(colour.store)), { kind: "predicated", parent_id: "alpha/alpha-parcel", slot: "colour", value: "red", at: undefined });
+  assert.deepEqual(colour.out.fields_kept, ["kind", "parent_id", "slot", "value"]);
+  const one = await amend({ ...HANGS, slug: "the-colour", value: "blue" }, [colourRow()]);
+  assert.deepEqual([persisted(one.store).slot, persisted(one.store).value, one.out.fields_kept], ["colour", "blue", ["kind", "parent_id", "slot"]], "what is sent changes, alone");
+  const rehung = await amend({ ...HANGS, slug: "the-colour", parent_id: "alpha/the-bench" }, [colourRow()]);
+  assert.deepEqual([persisted(rehung.store).parent_id, rehung.out.fields_kept], ["alpha/the-bench", ["kind", "slot", "value"]]);
+});
+
+test("POS-1798 A HANGING MARK'S DRAFT keeps the draft's own parent, and one filed by the door's word alone keeps that", { skip }, async () => {
+  const claims = [draftClaim("the-name", { class: "naming", geometry: null, data: { by: "alpha", kind: "naming", parent_id: "alpha/the-bench", value: "Bench" } })];
+  assert.deepEqual(hangOf(persisted((await amend(HANGS, [nameRow()], { claims })).store)), { kind: "naming", parent_id: "alpha/the-bench", slot: undefined, value: "Bench", at: undefined });
+  assert.equal(persisted((await amend(HANGS, [nameRow({ parent_slug: null }, { parent_id: "alpha/the-bench" })])).store).parent_id, "alpha/the-bench");
+});
+
+test("POS-1798 A KEPT PARENT MEETS EVERY CHECK A SENT ONE DOES: whose ground it is, and whether it may be hung on", { skip }, async () => {
+  const at = (id) => [{ ...HANGS, preview: true }, [nameRow({ parent_slug: id })]];
+  const send = (id) => [{ ...HANGS, kind: "naming", value: "Lamp", parent_id: id, preview: true }, [nameRow({ parent_slug: id })]];
+  const ground = [...HELD_GROUND, "beta/far-hut"];
+  const [home, homeSent, away, awaySent] = await walkedHeld("amendment_loss_1798_hang", async () => [
+    (await amend(...at("alpha/alpha-parcel"))).out, (await amend(...send("alpha/alpha-parcel"))).out, (await amend(...at("beta/far-hut"))).out, (await amend(...send("beta/far-hut"))).out], ground);
+  assert.deepEqual([home.ground_forecast?.standing, home.put_forward], ["home", true], JSON.stringify(home.ground_forecast));
+  assert.deepEqual([away.ground_forecast?.standing, away.put_forward], ["market", false], "another house's mark on the commons: a draft without a stamp, kept or sent");
+  for (const [k, s] of [[home, homeSent], [away, awaySent]]) for (const f of ["ground_forecast", "put_forward", "parent", "publishing", "dir"]) assert.deepEqual(k[f], s[f], f);
+  const kept = await refusedBy(amend(...at("alpha/the-colour"))), sent = await refusedBy(amend(...send("alpha/the-colour")));
+  assert.match(sent.defect, /cannot hold a description/, "control: a description may not be hung on");
+  assert.deepEqual([kept.code, kept.defect], [sent.code, sent.defect]);
+});
+
+test("POS-1798 A PARENT THAT HAS LEFT THE WORLD is said plainly, with the ways on, and nothing is written", { skip }, async () => {
+  const store = withStanding(guardStore(), [nameRow({ parent_slug: "beta/long-gone" })]);
+  const e = await refusedBy(amend(HANGS, [], {}, store));
+  assert.equal(e.code, 422);
+  assert.match(e.defect, /the mark alpha\/the-name hangs on, beta\/long-gone, is no longer in the World/);
+  assert.match(e.hint, /send parent_id/);
+  assert.match(e.hint, /withdraw/);
+  assert.match(e.hint, /Nothing was written/);
+  assert.equal(store.acts.length + store.claims.length, 0);
+  assert.equal((await amend({ ...HANGS, parent_id: "alpha/the-bench" }, [nameRow({ parent_slug: "beta/long-gone" })])).out.amended, true, "and a new parent is the way on");
+});
+
+test("POS-1798 A MARK NOW MADE A DESCRIPTION is asked for its parent, slot and value: a placed mark has none to keep", { skip }, async () => {
+  assert.match((await refusedBy(amend({ ...WORDS, kind: "naming" }))).defect, /a naming mark needs parent_id/);
+  assert.match((await refusedBy(amend({ ...WORDS, kind: "predicated", parent_id: "alpha/alpha-parcel" }, [POST]))).defect, /predicated marks need slot and value/);
+  assert.match((await refusedBy(amend({ ...HANGS, slug: "the-colour", clear: ["slot"] }, [colourRow()]))).defect, /predicated marks need slot and value/, "a cleared slot is not put back");
+});
+
+test("POS-1798 ONLY WHAT WAS LEFT OUT IS ASKED AGAIN: a change that sends its place is applied to a mark that moved meanwhile, as before", { skip }, async () => {
+  const store = withStanding(guardStore(), []);
+  const ask = store.client.query;
+  let reads = 0;
+  store.client.query = async (sql, args = []) => (/FROM marks WHERE slug = \$1 AND status = 'standing'/.test(sql)
+    ? { rows: [(reads += 1) === 1 ? POST : row({ geometry: { at: { x: 105, y: 95 }, extent: { w: 2, h: 2 } } })] } : ask(sql, args));
+  const { out } = await amend({ ...WORDS, at: { x: 112, y: 100 } }, [], {}, store);
+  assert.ok(reads >= 2);
+  assert.deepEqual(out.at, { x: 112, y: 100 });
 });
 
 test("POS-1798 THE GROUND JUDGES A KEPT PLACE exactly as it judges the same place sent, at home and on the commons", { skip }, async () => {

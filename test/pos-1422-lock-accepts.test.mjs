@@ -297,3 +297,24 @@ test("POS-1798 · EVERY DOOR KEEPS WHAT IS LEFT OUT: the apex, the flat tool, PO
   assert.deepEqual(off.fields_dropped, ["points"]);
   assert.deepEqual(await row(), { rows: 1, kind: "thing", body: "a kite, plain", at: { x: 1015, y: 13 }, extent: { w: 2, h: 2 }, points: undefined });
 });
+
+test("POS-1798 · THE PARENT A HANGING MARK KEEPS, read by the store's own query: the row's edge, one that has since left included, then the door's word", { skip }, async () => {
+  await seed();
+  const { amendmentBeforeRecord } = await import("../src/world2-guards.mjs");
+  const id = (n) => `c0000000-0000-4000-8000-00000000000${n}`;
+  await owner(async (c) => {
+    for (const [n, slug, kind, data, parent, status] of [
+      [1, "sbx-vermillion/shelf", "sited", {}, null, "standing"], [2, "sbx-vermillion/old-shelf", "sited", {}, null, "retired"],
+      [3, "sbx-vermillion/on-the-row", "naming", { value: "Shelf" }, 1, "standing"], [4, "sbx-vermillion/on-a-gone-one", "naming", { value: "Old" }, 2, "standing"],
+      [5, "sbx-vermillion/by-word", "predicated", { slot: "s", value: "v", parent_id: "sbx-vermillion/shelf" }, null, "standing"], [6, "sbx-vermillion/filed", "sited", { _parentMarkId: "sbx-vermillion/shelf" }, null, "standing"]]) {
+      const g = kind === "sited" ? JSON.stringify({ at: { x: n * 10, y: 0 }, extent: { w: 1, h: 1 } }) : null, box = g ? `((${n * 10 - 0.5},-0.5),(${n * 10 + 0.5},0.5))` : null;
+      await c.query("INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug) VALUES ($1, 300, $2, 'sbx-vermillion', 'sbx-vermillion', 'locked', now(), 'b', $3, $4::box, 0, $5, $6)", [id(n), kind, g, box, JSON.stringify(data), slug]);
+      await c.query("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data, parent) VALUES ($1, $2, $3, 'sbx-vermillion', 'sbx-vermillion', 'b', $4, $5::box, $6, 300, $7, $8)", [id(n), slug, kind, g, box, status, JSON.stringify(data), parent == null ? null : id(parent)]);
+    }
+  });
+  const parentOf = async (slug) => (await amendmentBeforeRecord(`sbx-vermillion/${slug}`, { household: "sbx-vermillion", actor: "sbx-vermillion" })).settled.parent_id;
+  assert.equal(await parentOf("on-the-row"), "sbx-vermillion/shelf");
+  assert.equal(await parentOf("on-a-gone-one"), "sbx-vermillion/old-shelf", "named although it has left, so the refusal can say which it was");
+  assert.equal(await parentOf("by-word"), "sbx-vermillion/shelf");
+  assert.equal(await parentOf("filed"), undefined, "a placed mark's filing is no parent of its own");
+});

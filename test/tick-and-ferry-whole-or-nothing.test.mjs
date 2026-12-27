@@ -331,7 +331,7 @@ if (a.includes("--prepare")) {
     console.error("FATAL: the town's record moved after this snapshot was taken");
     process.exit(4);
   }
-  const rows =process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
+  const rows = process.env.STUB_APPEND ? process.env.STUB_APPEND.split("|") : [];
   const arrived = readFileSync(ledger, "utf8");
   for (const r of rows) appendFileSync(ledger, r + "\\n");
   if (readFileSync(ledger, "utf8").split("\\n").some((l) => l.includes("RED"))) {
@@ -1048,7 +1048,7 @@ test("ferry · POS-1912 STAMP_LINES=store: a line the store holds and the town l
   assert.equal(head(fx), originHead(fx));
 });
 
-test("tick · STAMP_LINES=store: the store's plan is made off the lock and lands under it,the mint's rows and the welcome's in its one transaction's commit", { skip }, () => {
+test("tick · STAMP_LINES=store: the store's plan is made off the lock and lands under it, the mint's rows and the welcome's in its one transaction's commit", { skip }, () => {
   const fx = fixture(["row 1", "row 2"]);
   const r = run(fx, [tickScript(fx)], { ...STORE, STUB_APPEND: "mint row 3", STUB_WELCOME: "welcome row 4" });
   assert.equal(r.status, 0, r.stderr);

@@ -458,6 +458,35 @@ test("POS-1912 · a line the store holds and the town does not is refused as bef
   } finally { await fx.stop(); }
 });
 
+// THE CAN-FAIL FLIP: have recordMovedPast ask only whether each of the store's lines is in the town somewhere (this goes red).
+test("POS-1912 · the store's new lines in another order in the town are refused as before: each line is held to its own place", async (t) => {
+  if (skip) return t.skip(skip);
+  const fx = await planFixture("pos1912_order");
+  try {
+    const held = (await stampLinesVia(fx.off)).length;
+    const W = fx.snapshot(join(tmp, "pos1912-order-work")), arrived = LEDGER_AT(W);
+    await anotherWriter(fx, stakeOf("a-first-lamp"));
+    await anotherWriter(fx, stakeOf("a-second-lamp"));
+    const inOrder = git(fx.S, "rev-parse", "HEAD").trim();
+    const lines = LEDGER_AT(fx.S).trimEnd().split("\n"), [first, second] = lines.slice(-2);
+    writeFileSync(LEDGER_OF(fx.S), `${[...lines.slice(0, -2), second, first].join("\n")}\n`);
+    git(fx.S, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the two new lines, swapped");
+    assert.ok(LEDGER_AT(fx.S).startsWith(arrived), "the snapshot's own lines still stand unchanged before them");
+    assert.deepEqual(canonicalsOf(fx.S).slice(held), [stakeOf("a-second-lamp"), stakeOf("a-first-lamp")], "and both new lines are there, swapped");
+    const prepare = () => runner.prepareMint(W, { keyPem: PRIV, env: fx.env, shared: fx.S });
+    await assert.rejects(prepare(), (e) => {
+      assert.equal(e.message, LOST(held, held + 2), "the same refusal, word for word");
+      assert.notEqual(e.stale, true, "and never a moved record");
+      return true;
+    });
+    assert.equal(LEDGER_AT(W), arrived, "nothing signed");
+    assert.equal((await stampLinesVia(fx.off)).length, held + 2, "nothing recorded");
+    // the control: the same two lines in the store's order are a moved record
+    git(fx.S, "reset", "-q", "--hard", inOrder);
+    await assert.rejects(prepare(), (e) => e.stale === true);
+  } finally { await fx.stop(); }
+});
+
 test("POS-1912 · a changed past (the same length, a different line) is refused as before", async (t) => {
   if (skip) return t.skip(skip);
   const fx = await planFixture("pos1912_past");

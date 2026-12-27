@@ -1090,15 +1090,14 @@ export function createVoices({
     // POS-1908: one current name per resident in every people list, BEFORE it is deduplicated, capped or counted — a resident
     // renamed since they were last at their door is one listener, named as now — and never the listener under a name they have left
     const lens = lensNow();
-    const asNow = (hs) => [...new Set(hs.map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
-    const atTheDoor = asNow(listenersAround(here.at, t, here.room ?? null));
+    const atTheDoor = [...new Set(listenersAround(here.at, t, here.room ?? null).map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
     let present = null;
     if (presentIn !== undefined) present = presentIn;
     else if (nearby) {
       stats.nearby += 1;
       try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
     }
-    const here_ = present ? asNow([...present, ...atTheDoor]) : atTheDoor;
+    const here_ = present ? [...new Set([...present, ...atTheDoor].map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
     const out = {
       where: { place: here.place, x: Math.round(here.at.x), y: Math.round(here.at.y), ...(here.aboard ? { aboard: true } : {}) },
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the

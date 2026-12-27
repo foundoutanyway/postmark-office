@@ -1053,6 +1053,14 @@ export function classifySiteRefresh({
 // side of the upstream the clone is on, because the repairs differ: behind is
 // a pull that is not landing; ahead is signed rows the pen never pushed, which
 // the tick's `pull --ff-only` then refuses on too (the 2026-08-26 race).
+//
+// MOVED OR DELETED FILES GET THE SAME GRACE, FROM WHEN THIS WATCH FIRST SAW THEM
+// (POS-1790). A mail crossing moves its letters and commits them seconds later;
+// a board read in between barked DOWN twice (2026-11-30 and 2026-12-22). Those
+// files carry no time of their own, so `seen.moved_since` holds it, and the next
+// board, ten minutes on, is past the grace: a clone still like that is DOWN then,
+// whoever left it. It reads no lock and no crossing's marker, on purpose: a stale
+// one can hide nothing, and crossing-snapshot/commit is cut only after that commit.
 export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_GRACE_MS, behindAfterMs, label = "the clone" }) {
   if (!state || state.exists === false) {
     return { verdict: "UNKNOWN", reason: `there is no clone at ${state?.path ?? "the configured path"} — this probe reads the office box's own clone (TOWN_CLONE in the sentinel's unit)`, seen };
@@ -1061,30 +1069,36 @@ export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_
     return { verdict: "UNKNOWN", reason: `git could not read ${state.path}: ${state.error ?? "no reason given"}`, seen };
   }
 
+  const dirt = judgeDirt(state, { nowMs, graceMs: dirtyGraceMs, movedSince: seen?.moved_since ?? null });
+  // the divergence memory, with this watch's own beside it while there are moved files, and without it once there are none
+  const remember = (s) => {
+    const { moved_since: _was, ...rest } = s ?? {};
+    return dirt.moved_since == null ? (s ? rest : s) : { ...rest, moved_since: dirt.moved_since };
+  };
   const clock = state.remote_tip
     ? classifyStamp({ served: state.head, reference: state.remote_tip, seen, nowMs, staleAfterMs: behindAfterMs, what: label, referenceName: "the town's main" })
     : { verdict: "UNKNOWN", seen };
+  clock.seen = remember(clock.seen);
 
-  const dirt = judgeDirt(state, { nowMs, graceMs: dirtyGraceMs });
   if (dirt.dirty && !dirt.in_grace) {
-    const age = dirt.age_ms == null ? "an unknown time (every changed path is a deletion, so there is no mtime to read)" : humanDuration(dirt.age_ms);
+    const age = `${dirt.at_least ? "at least " : ""}${humanDuration(dirt.age_ms)}`;
     return {
       verdict: "DOWN",
       reason: `${state.path} has ${dirt.files.length} uncommitted tracked file${dirt.files.length > 1 ? "s" : ""}, the oldest changed ${age} ago: ${nameFiles(state)}. Every office write that pulls this clone (git pull --rebase) now refuses by name, \"the office's town copy needs tending; nothing was written\" (a 503, POS-382), until a person commits the change or restores the file. Letters keep sailing meanwhile, so this is where it shows`,
       seen: clock.seen,
-      detail: { files: dirt.files, dirty_since: dirt.since_ms == null ? null : new Date(dirt.since_ms).toISOString() },
+      detail: { files: dirt.files, dirty_since: new Date(dirt.since_ms).toISOString() },
     };
   }
 
+  const inFlight = !dirt.dirty ? "" : ` (${dirt.files.length} tracked change${dirt.files.length > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight${dirt.moved ? `; ${dirt.moved} of them moved or deleted, which is how a mail crossing looks before it commits its letters, and DOWN if the next ten-minute board still sees it` : ""})`;
   if (!state.remote_tip) {
-    return { verdict: "UNKNOWN", reason: `${state.path} is clean, but the town's main tip could not be read to say whether it is current`, seen };
+    return { verdict: "UNKNOWN", reason: `${state.path} is ${dirt.dirty ? `mid-write${inFlight}` : "clean"}, but the town's main tip could not be read to say whether it is current`, seen: clock.seen };
   }
   const side = state.against_remote;
   const at = String(state.head).slice(0, 10);
   const tip = String(state.remote_tip).slice(0, 10);
-  const inFlight = dirt.dirty ? ` (${dirt.files.length} tracked change${dirt.files.length > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight)` : "";
   if (side === "at" || clock.verdict === "OK") {
-    const where = side === "at" ? `clean and at the town's main (${at})` : `${side} the town's main (clone ${at}, main ${tip}) — inside the ${humanDuration(behindAfterMs)} pull window`;
+    const where = side === "at" ? `${dirt.dirty ? "" : "clean and "}at the town's main (${at})` : `${side} the town's main (clone ${at}, main ${tip}) — inside the ${humanDuration(behindAfterMs)} pull window`;
     return { verdict: "OK", reason: `${state.path} is ${where}${inFlight}`, seen: clock.seen };
   }
   const behindFor = humanDuration(nowMs - clock.seen.diverged_since);

@@ -234,19 +234,62 @@ export async function mintFromStore(clone, { keyPem, message = "mint: crossing p
 // committing last, exactly as mintFromStore does. A lost push race unmakes the commit (penCommit) and nothing is decided again in
 // this tick: a plan is never re-signed onto another tail, and the next tick decides from the new head.
 
-/** A plan another writer overtook: nothing landed, and it is the next tick's to decide again (the CLI's exit 4). */
+/** A plan, or a snapshot (POS-1912), another writer overtook: nothing landed, and it is the caller's to decide again (the CLI's exit 4). */
 const stale = (message) => Object.assign(new Error(message), { stale: true });
 
-/** Steps 1–3 of mintFromStore on a snapshot clone, no lock and no write transaction: `{ appended: 0, summary }` or a plan. */
-export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null } = {}) {
+/**
+ * THE STORE IS AHEAD OF THE SNAPSHOT: DID THE RECORD MOVE, OR DID THE EXPORT LOSE LINES? (POS-1912)
+ *
+ * The plan is made off the town lock, so another writer (a stake, a gift) may land after the snapshot was cut: its line is in the
+ * store and in the town, and not in the snapshot. That is ordinary. A line the store holds and the town does not is a lost line,
+ * and stays a refusal. `rows` are the store's lines, read BEFORE this looks at the town (a stamped write commits git before the
+ * store, § the pen's transaction, so a line the store shows is already in the shared clone's commit). True only when ALL hold:
+ *   · the store holds more lines than the snapshot's ledger;
+ *   · the ledger COMMITTED in the shared clone (never its working tree, which a writer may be halfway through) begins with the
+ *     snapshot's exact bytes: nothing was changed or taken away, only added to;
+ *   · that committed ledger carries every line the store holds, each one byte for byte at its own place.
+ * Anything else, a read that fails included, is false, and the caller refuses as it always did. True lets nothing be minted: it
+ * only says that a new snapshot is worth planning from, and that plan meets every one of the same checks.
+ */
+export function recordMovedPast(snapshot, shared, rows, engine) {
+  try {
+    const held = readFileSync(join(snapshot, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+    if (rows.length <= engine.parseStampLedger(held).length) return false;
+    // the ledger is over 10 MB: Node's 1 MB default would fail this read, and every moved record would read as a lost line
+    const now = execFileSync("git", ["-C", shared, "cat-file", "blob", "HEAD:WHITE_PAGES/stamp-ledger.md"], { encoding: "utf8", maxBuffer: 1 << 29 });
+    if (!now.startsWith(held)) return false;
+    const town = engine.parseStampLedger(now);
+    return rows.every((r, i) => town[i]?.raw === r.raw);
+  } catch { return false; }
+}
+
+const movedPast = () => stale("the town's record moved after this snapshot was taken (another writer's lines are in the store and in the town's committed ledger, and not in the snapshot); nothing was signed or written: plan again from a new snapshot");
+
+/**
+ * Steps 1–3 of mintFromStore on a snapshot clone, no lock and no write transaction: `{ appended: 0, summary }` or a plan. With
+ * `shared` (the crossing names the shared town clone; the keep tick does not), a store that is ahead of the snapshot because the
+ * record moved (§ recordMovedPast) is thrown as stale, the caller's to plan again; without it, and for a line truly lost, the
+ * refusal is stampRowsPast's own.
+ */
+export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null, shared = null } = {}) {
   const eng = engine ?? await engineOf(clone);
   const { officeRead, officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintRun);
   // POS-1546: the same verifier and key plan mintFromStore uses, from the caller's env (UAT's handoff; null in production)
   const verifyLedger = verify ?? await pinnedVerifier(clone, { env });
   const keyPlan = await stampKeyPlanFor(clone, env);
-  await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng, env, keyPlan }), { env });
+  try {
+    await officeWrite((client) => syncStampLinesVia(client, clone, { engine: eng, env, keyPlan }), { env });
+  } catch (e) {
+    if (shared) {
+      const rows = await officeRead((client) => stampLinesVia(client), { env }).catch(() => null);
+      if (rows && recordMovedPast(clone, shared, rows, eng)) throw movedPast();
+    }
+    throw e;
+  }
   const { inputs, entries } = await officeRead(async (client) =>
     ({ inputs: await mintInputsVia(client), entries: await stampLinesVia(client) }), { env });
+  // POS-1912: a line that landed between the store's sync above and this read, the same race a moment later
+  if (shared && recordMovedPast(clone, shared, entries, eng)) throw movedPast();
   if (!inputs.rooms.size) throw new Error("town_rooms is empty: the store has no key base yet (apply 067 and run the town-index ingest)");
   if (!inputs.mailLines.length) throw new Error("town_mail_lines is empty: the store has no deliveries yet (apply 067 and run the town-index ingest)");
   if (!entries.length) throw new Error("stamp_lines is empty: record the chain first (stamp-lines.mjs --sync)");
@@ -322,8 +365,9 @@ function arg(name, fallback = null) { const i = process.argv.indexOf(`--${name}`
 
 async function main() {
   const clone = resolve(arg("clone", process.env.TOWN_CLONE ?? process.cwd()));
-  // POS-1166: the keep tick's two halves. --prepare <plan> on a snapshot (no lock): exit 0 with the plan written (or nothing owed),
-  // 1 refused. --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
+  // POS-1166: the keep tick's two halves, and the crossing's (POS-1320). --prepare <plan> on a snapshot (no lock): exit 0 with the
+  // plan written (or nothing owed), 1 refused; with --shared <the shared town clone> (the crossing, POS-1912), 4 when the record
+  // moved after the snapshot was taken, nothing signed or written (§ recordMovedPast). --land <plan> in the shared clone, under the lock: exit 0 landed; 4 overtaken (the chain's head moved, or the push
   // lost its race), nothing landed; 1 refused, nothing landed; 5 LANDED and NOT recorded by the store (UNRECORDED_EXIT, POS-1309).
   // --append (the ferry): 0 landed, 1 refused, 5 landed and not recorded.
   const prepare = arg("prepare"), land = arg("land");
@@ -333,7 +377,7 @@ async function main() {
       if (prepare) {
         const keyPath = arg("key");
         if (!keyPath || !existsSync(keyPath)) { console.error("--prepare needs --key <ed25519-private-pem>"); return 1; }
-        const plan = await prepareMint(clone, { keyPem: readFileSync(keyPath, "utf8") });
+        const plan = await prepareMint(clone, { keyPem: readFileSync(keyPath, "utf8"), shared: arg("shared") });
         writeFileSync(prepare, `${JSON.stringify(plan)}\n`);
         console.log(plan.summary);
       } else {

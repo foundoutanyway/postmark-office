@@ -11,6 +11,12 @@ import { fileURLToPath } from "node:url";
 
 const TOOL = resolve(dirname(fileURLToPath(import.meta.url)), "..", "tools", "train-week-check.mjs");
 const run = (...args) => spawnSync(process.execPath, [TOOL, ...args], { encoding: "utf8", timeout: 60_000 });
+/** The CLI with no --on, its clock frozen at an instant, in the workflows' own TZ. */
+const at = (iso, ...args) => {
+  const freeze = `const D = Date; globalThis.Date = class extends D { constructor(...a) { super(...(a.length ? a : [${Date.parse(iso)}])); } static now() { return ${Date.parse(iso)}; } };`;
+  return spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(freeze)}`, TOOL, ...args],
+    { encoding: "utf8", timeout: 60_000, env: { ...process.env, TZ: "America/New_York" } });
+};
 
 test("--self-test: every case answers as its law says, the year's end included (POS-1786)", () => {
   const r = run("--self-test");
@@ -138,24 +144,73 @@ test("--on takes a date or a UTC minute and nothing else: a clock it can't read 
 });
 
 test("run as the workflows run it, with no --on, it reads the clock's own hour in UTC (POS-1903)", () => {
-  const at = (iso, ...args) => {
-    const freeze = `const D = Date; globalThis.Date = class extends D { constructor(...a) { super(...(a.length ? a : [${Date.parse(iso)}])); } static now() { return ${Date.parse(iso)}; } };`;
-    return spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(freeze)}`, TOOL, ...args],
-      { encoding: "utf8", timeout: 60_000, env: { ...process.env, TZ: "America/New_York" } });
-  };
   assert.equal(at("2027-01-02T05:59:59Z", "train/y1-w32").status, 1);
   assert.equal(at("2027-01-02T06:00:00Z", "train/y1-w32").status, 0);
   // the frozen clock is really what it read: a year on, the same train is behind
   assert.match(at("2028-01-02T06:00:00Z", "train/y1-w32").stderr, /week\(s\) behind/);
 });
 
-test("a tag's rules don't move with the opening: its day is still New York's, and no tag comes before its launch Sunday (POS-1903)", () => {
+test("a tag's rules don't move with the opening: no tag comes before its launch Sunday (POS-1903)", () => {
   // the Saturday w33 opens, w31's launch is a day away: no tag for it, nor for the train that just opened
   for (const tag of ["release/y1-w31", "release/y1-w32", "release/y1-w33"]) assert.equal(run(tag, "--on", "2027-01-09T06:00Z").status, 1, tag);
   // a week on, the opening Saturday's tag base is the live release's, and the new train has none
   assert.equal(run("--tag-for", "train/y1-w32", "--on", "2027-01-16T06:00Z").stdout.trim(), "release/y1-w31");
   assert.equal(run("--tag-for", "train/y1-w34", "--on", "2027-01-16T06:00Z").status, 1);
-  // the tag's day turns at New York's midnight (05:00 UTC in winter), as it did before
-  assert.equal(run("release/y1-w32", "--on", "2027-01-17T04:59Z").status, 1);
-  assert.equal(run("release/y1-w32", "--on", "2027-01-17T05:00Z").status, 0);
+});
+
+// POS-1919. LAW SHIPPING.md § 2.1: the launch is "Sunday, 00:00 to 06:00 (Saturday night in New York)". Until this, the
+// launch's own tag waited for New York's midnight, so a launch in the window's first five hours (four in summer) took
+// the week before's name, and train/y1-w31, whose week before has an old name, took none and would not have gone live.
+
+const LAUNCHES = [
+  // [train, its launch Sunday, New York's midnight that day in UTC, its tag base the minute before the window]
+  ["2026-w38", "2026-09-13", "04:00", "release/2026-w37"], // the old form, in summer time
+  ["2026-w54", "2027-01-03", "05:00", "release/2026-w53"], // the turn of the year
+  ["y1-w31", "2027-01-10", "05:00", null],                 // the turn from the old names to the new
+  ["y1-w32", "2027-01-17", "05:00", "release/y1-w31"],
+  ["y2-w1", "2027-06-13", "04:00", "release/y1-w52"],      // the turn of the town's year, in summer time
+];
+const minuteBefore = (iso) => new Date(Date.parse(iso) - 60_000).toISOString().slice(0, 16) + "Z";
+
+test("from 00:00 UTC on its launch Sunday the launching train gets its own week's tag, and not a minute before (POS-1919)", () => {
+  for (const [week, sunday, midnight, before] of LAUNCHES) {
+    const early = minuteBefore(`${sunday}T00:00Z`);
+    const was = run("--tag-for", `train/${week}`, "--on", early);
+    assert.equal(was.stdout.trim(), before ?? "", `${week} at ${early}`);
+    assert.equal(was.status, before ? 0 : 1);
+    assert.equal(run(`release/${week}`, "--on", early).status, 1, `release/${week} refused at ${early}`);
+    // the window's first minute, the last before New York's midnight, and that midnight: one answer throughout
+    for (const at of [`${sunday}T00:00Z`, minuteBefore(`${sunday}T${midnight}Z`), `${sunday}T${midnight}Z`]) {
+      const base = run("--tag-for", `train/${week}`, "--on", at);
+      assert.equal(base.stdout.trim(), `release/${week}`, `${week} at ${at}: ${base.stderr}`);
+      const judged = run(`release/${week}`, "--on", at);
+      assert.equal(judged.status, 0, `release/${week} at ${at}: ${judged.stderr}`);
+    }
+  }
+});
+
+test("the workflow's two calls at 7 PM on Saturday 9 January in New York: week 31's launch is tagged, and a second merge of it is too (POS-1919)", () => {
+  const base = at("2027-01-10T00:00:00Z", "--tag-for", "train/y1-w31");
+  assert.equal(base.stdout.trim(), "release/y1-w31", base.stderr);
+  // the workflow adds .N when the base exists, then asks the check about that name
+  for (const tag of ["release/y1-w31", "release/y1-w31.1"]) assert.equal(at("2027-01-10T00:00:00Z", tag).status, 0, tag);
+  assert.equal(at("2027-01-09T23:59:59Z", "--tag-for", "train/y1-w31").status, 1, "the second before the window");
+});
+
+test("nobody else's tag moves in those hours: a hotfix, last week's train, the next train (POS-1919)", () => {
+  const base = (train, on) => { const r = run("--tag-for", train, "--on", on); return r.status === 0 ? r.stdout.trim() : null; };
+  for (const on of ["2027-01-16T23:59Z", "2027-01-17T00:00Z", "2027-01-17T04:59Z"]) {
+    assert.equal(run("release/y1-w31.7", "--on", on).status, 0, `a hotfix keeps the week's next number at ${on}`);
+    assert.equal(base("train/y1-w31", on), "release/y1-w31", `a patch from the week's own train at ${on}`);
+    assert.equal(run("release/y1-w33", "--on", on).status, 1, `a week whose launch hasn't come at ${on}`);
+  }
+  assert.equal(base("train/y1-w33", "2027-01-17T04:59Z"), null, "the train after the launch's is still two ahead on New York's Saturday");
+  assert.equal(base("train/y1-w33", "2027-01-17T05:00Z"), "release/y1-w32", "... and a patch of the launch from New York's midnight, as before");
+  // across the change of names: the live release is still week 54's until week 31 launches
+  for (const on of ["2027-01-09T23:59Z", "2027-01-10T00:00Z", "2027-01-10T04:59Z"]) {
+    assert.equal(run("release/2026-w54.3", "--on", on).status, 0, `a hotfix of week 54 at ${on}`);
+    assert.equal(base("train/2026-w54", on), "release/2026-w54");
+    assert.equal(run("release/y1-w30", "--on", on).status, 1, "never a name");
+    assert.equal(base("train/2026-w55", on), null, "never a name");
+  }
 });

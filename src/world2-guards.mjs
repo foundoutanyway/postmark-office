@@ -376,7 +376,7 @@ export async function guardedDraftsForKey(repo, key) {
     // POS-1874: the door's note-folder rule (world-journal.mjs § doorNoteRule), so a draft's path is the one its write and the settlement
     // plan. A parent no copy carries is named by its id's maker (`<by>/<slug>`); one with no filing at all has no path before the rule asks.
     const notePlace = journal.doorNoteRule(repo, sha, {
-      houses: await (await import("./households.mjs")).householdLookup(),
+      houseOf: await (await import("./households.mjs")).noteHouseLookup(),
       parentMakerOf: (pid) => canonById.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null),
     });
 

@@ -77,7 +77,7 @@ import { findOf } from "./circles.mjs"; // POS-1035: ?circle= / ?room= on the co
 import { createHearingWindow } from "./hearing-window.mjs"; // earshot: speech at a position (the party line)
 import { createSayPush, waitMsOf, serveSayStream } from "./say-push.mjs"; // POS-265: the waiters — a listen that waits, and the page's stream
 import { placementRelations } from "./placement-relations.mjs"; // POS-1156: what a placement overlaps and contains, beside its parent
-import { householdLookup, humanHandFor, pinnedLoginOf, placeHouseholdNames } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
+import { householdLookup, humanHandFor, noteHouseLookup, pinnedLoginOf, placeHouseholdNames } from "./households.mjs"; // the human speaker's label wears the town's name, never the login
 import { householdLockPath, poolEnabled, pushDraftBranch, withDraftLease } from "./world-pool.mjs";
 import { NOTE_KEPT, noteOf, writeNote } from "./note-store.mjs"; // POS-392: the note's one home is the store
 import { cannotAnswer, pointAnswerable, servedRead, storeEpoch, storeShadowEnabled } from "./world-serve.mjs";
@@ -5263,13 +5263,14 @@ export function footprintGate(clean) {
 /**
  * THE DOOR'S ANSWER TO THE NOTE-FOLDER RULE (POS-1874; world-journal.mjs § makerFolderRule), so the `dir` a preview or a write says is where
  * the settlement files the note: a note on another household's mark under `<parent dir>/<maker>/<slug>/`. The houses are the store's
- * registry (`householdLookup`; a handle no house holds is its own, `solo:<handle>`, as the settlement's stored spelling is); a registry
- * the door cannot read tells no house, and the note's `dir` is then the hold's (null), never a guess. The parent's maker is its record's
- * `by` (the live drafts, then canon), and the maker folder is a record when main files a mark at `<dir>/mark.md`.
+ * registry through the deriver the settlement asks (households.mjs § noteHouseLookup / noteHouseIn); a registry the door cannot read
+ * tells no house, and the note's `dir` is then the hold's (null), never a guess. The parent's maker is its record's `by` (the live
+ * drafts, then canon); the maker folder is a record when main files a mark at `<dir>/mark.md`, and a plain note's folder already holds
+ * marks when main files one beneath it (world-journal.mjs § doorNoteRule).
  */
 async function doorNotePlace({ liveById, canon }) {
   return doorNoteRule(WORLD_CLONE, mainRef(WORLD_CLONE), {
-    houses: await householdLookup(),
+    houseOf: await noteHouseLookup(),
     parentMakerOf: (pid) => (liveById.get(pid) ?? canon.byId.get(pid))?.by ?? null,
   });
 }

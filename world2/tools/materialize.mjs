@@ -249,28 +249,6 @@ export async function liveHouseOfVia(q) {
 }
 
 /**
- * THE HOUSES A NOTE'S FILING ASKS ABOUT (POS-1874), read once from the store this transaction sees: the household of each standing mark (a parent
- * outside the batch) and the live house of every spelling (§ liveHouseOfVia, the candle's own). Handed to the write-down planner
- * (store-writedown.mjs § filingHolds) by the seal's decision (settlement-decides.mjs § filingHoldsBeforeSeal) and by the printout alike, so both plan
- * a note under the same folder. It lives here, not beside the seal, because the printout imports it: settlement-decides.mjs imports the printout,
- * and a printout run as a command is still evaluating its top-level `await main()`, so importing the seal's module from it would wait forever.
- */
-export async function noteHouseFactsVia(q, marks = []) {
-  const { rows } = await q("SELECT slug, household FROM marks WHERE status = 'standing'");
-  const standing = new Map(rows.map((r) => [String(r.slug), r.household ?? null]));
-  // A PARENT ON MAIN WITH NO STANDING ROW (a mark the store never held): its maker, the id's own `<by>`, read through the roll as every
-  // claimant is (household-deriver.mjs § houseKeyOfVia), its own `solo:` spelling when no house holds it, the town's by name.
-  const elsewhere = new Map();
-  for (const m of marks) {
-    const pid = m?.fileRec?.parent_id ?? m?.parent_id ?? null;
-    if (!pid || standing.has(String(pid)) || elsewhere.has(String(pid))) continue;
-    const by = String(pid).split("/")[0];
-    elsewhere.set(String(pid), by === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME : ((await houseKeyOfVia(queryableFor(q), by)) ?? `solo:${by}`));
-  }
-  return { parentHouseholdOf: (id) => standing.get(String(id)) ?? elsewhere.get(String(id)) ?? null, liveHouseOf: await liveHouseOfVia(q) };
-}
-
-/**
  * ── ONE BAD CLAIM REFUSES ONLY ITSELF (POS-356, ruling R5) ──────────────────
  *
  * THE INSTANCE. At 06:00Z on 2026-10-04 one claimant in window 228 (gabo) stood

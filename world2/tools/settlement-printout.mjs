@@ -85,12 +85,13 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { planStoreWriteDown, normalizeMark, handOffPrint, sketchbookNameFor, wallRegistryAt, FoldInputRefusal } from "../../src/store-writedown.mjs";
-import { isNestedFiling } from "../../src/world-journal.mjs";
+import { isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
+import { noteHouseIn } from "../../src/households.mjs";
 import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
 import { snapshotHeader, snapshotRows, snapshotRegisterRows, registerOfVersions, firstClaimedBySlug } from "../../src/world-snapshot.mjs";
 import { keyOfSlug, resolveHouse } from "../../src/household-deriver.mjs";
-import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME, noteHouseFactsVia } from "./materialize.mjs";
+import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "./materialize.mjs";
 import { stakesFromStore } from "./fold-input.mjs";
 import { withWelcomes } from "../../src/ground-welcome.mjs";
 
@@ -210,15 +211,7 @@ export function deltaOf(pRows, sRows) {
  * keep `marks.household` itself; this is the sealed answer, and the receipt says so (`filed_from`).
  */
 async function sealedHouseOf(q, S) {
-  if (!S.register_digest)
-    throw new PrintoutRefusal("sealed-without-register",
-      `S${S.sealed_settlement} (window ${S.window_id}) carries no sealed register (064), so where its marks are filed cannot be read from the seal; nothing was printed`);
-  const rows = await snapshotRegisterRows({ query: q }, S.register_digest);
-  const lost = rows.filter((r) => r.row == null).map((r) => r.key);
-  if (!rows.length || lost.length)
-    throw new PrintoutRefusal("sealed-register-unreadable",
-      `S${S.sealed_settlement}'s sealed register ${rows.length ? `is missing ${lost.length} version(s) (first: ${lost.slice(0, 3).join(", ")})` : "holds no rows"}; nothing was printed`);
-  const { registry, pins } = await registerOfVersions(rows);
+  const { registry, pins } = await sealedRegisterOf(q, S);
   return (owner) => {
     const handle = String(owner ?? "").trim();
     if (handle === TOWN_CLAIMANT) return TOWN_HOUSEHOLD_BY_NAME;
@@ -228,6 +221,19 @@ async function sealedHouseOf(q, S) {
         `the register sealed with S${S.sealed_settlement} names no house for ${JSON.stringify(handle)}, so its mark has nowhere the seal files it; nothing was printed`);
     return key;
   };
+}
+
+/** S's sealed register (064) as `{ registry, pins }`, or a refusal by name: the one read sealedHouseOf and the note-folder rule share. */
+async function sealedRegisterOf(q, S) {
+  if (!S.register_digest)
+    throw new PrintoutRefusal("sealed-without-register",
+      `S${S.sealed_settlement} (window ${S.window_id}) carries no sealed register (064), so where its marks are filed cannot be read from the seal; nothing was printed`);
+  const rows = await snapshotRegisterRows({ query: q }, S.register_digest);
+  const lost = rows.filter((r) => r.row == null).map((r) => r.key);
+  if (!rows.length || lost.length)
+    throw new PrintoutRefusal("sealed-register-unreadable",
+      `S${S.sealed_settlement}'s sealed register ${rows.length ? `is missing ${lost.length} version(s) (first: ${lost.slice(0, 3).join(", ")})` : "holds no rows"}; nothing was printed`);
+  return registerOfVersions(rows);
 }
 
 /** The window whose seal first carried each changed version: when it was locked, as the seals record it. */
@@ -500,10 +506,11 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
-    // POS-1874: the houses a note's folder is decided by, the same facts the seal's decision asked (materialize.mjs § noteHouseFactsVia)
-    const normalized = marks.map(normalizeMark);
-    const houses = await noteHouseFactsVia(q, normalized);
-    plan = planStoreWriteDown(normalized, { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world), ...houses });
+    // POS-1874: a note's folder is decided over S's sealed register (the register the seal's decision saved and asked; never today's
+    // `marks` rows or roll), for its maker and its parent's maker alike, and over main's marks beneath a plain note's folder
+    const { registry, pins } = await sealedRegisterOf(q, S);
+    plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world),
+      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head) });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;

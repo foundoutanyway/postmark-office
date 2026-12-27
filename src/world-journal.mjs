@@ -974,27 +974,46 @@ export function pathFor(record, { parentPathOf = null, publishedPathOf = null, n
  * they are." Returns `pathFor`'s `notePlace(record, parentDir)`:
  *   · "plain"  — the note's maker and its parent's maker are one household: `<parent dir>/<slug>/`, as every note was filed before;
  *   · "nested" — another household's mark: `<parent dir>/<maker>/<slug>/`, always, not only when the title is taken;
- *   · "hold"   — the note is held by name, never filed on a guess: either house cannot be told ("household-unresolved"), or
+ *   · "hold"   — the note is held by name, never filed on a guess: either house cannot be told ("household-unresolved");
  *                `<parent dir>/<maker>/` is itself a record ("maker-folder-is-a-record": filing under it would make that record
- *                the note's parent, an ancestry nobody declared).
+ *                the note's parent, an ancestry nobody declared); or, THE SAME FOLDER FROM THE OTHER SIDE, a plain note's own
+ *                `<parent dir>/<slug>/` already holds marks beneath it ("title-is-a-maker-folder": a housemate's note titled with an
+ *                outside maker's handle would put a mark.md over that maker's folder, and the World's loader, which takes the nearest
+ *                folder holding a mark.md for the parent, would silently re-parent every note in it, slot and all, for good).
  * Gate A comes before this in `pathFor`: a note already filed keeps its file, whichever form it has (the freeze).
  *
  * The caller answers what only it can see, so the settlement and the door ask one rule over their own facts:
- *   `householdOf(handle)`       the note's maker's live house key, or null when it cannot be told;
- *   `parentHouseholdOf(id)`     the parent mark's maker's live house key, or null;
+ *   `householdOf(handle)`       the note's maker's house key, or null when it cannot be told;
+ *   `parentHouseholdOf(id)`     the parent mark's maker's house key, or null;
  *   `isRecordDir(dir)`          true when `<dir>/mark.md` is a record (main's, or planned in the same batch), false when not, null unknown;
+ *   `hasMarksBeneath(dir)`      true when a mark is filed (main's, or planned in the same batch) anywhere beneath `<dir>/`, false when
+ *                               not, null unknown; a caller that supplies none is not asked (it plans as before);
  *   `onHold(record, reason)`    optional: told why a note is held.
+ * Only a maker folder is a folder with no mark.md and marks beneath it, so `hasMarksBeneath` on a plain note's own folder is exactly
+ * the reverse case (a folder that holds a mark.md is a record: another id's filing, held as before by the planner's collision check).
  */
-export function makerFolderRule({ householdOf, parentHouseholdOf, isRecordDir, onHold = null }) {
+export function makerFolderRule({ householdOf, parentHouseholdOf, isRecordDir, hasMarksBeneath = null, onHold = null }) {
   return (record, parentDir) => {
-    const { by } = idPartsOf(record);
+    const { by, slug } = idPartsOf(record);
     const mine = by ? householdOf(by) : null;
     const theirs = parentHouseholdOf(record?.parent_id);
     if (!mine || !theirs) { onHold?.(record, "household-unresolved"); return "hold"; }
-    if (mine === theirs) return "plain";
+    if (mine === theirs) {
+      if (typeof hasMarksBeneath === "function" && hasMarksBeneath(`${parentDir}/${slug}`) !== false) { onHold?.(record, "title-is-a-maker-folder"); return "hold"; }
+      return "plain";
+    }
     if (isRecordDir(`${parentDir}/${by}`) !== false) { onHold?.(record, "maker-folder-is-a-record"); return "hold"; }
     return "nested";
   };
+}
+
+/**
+ * WHETHER `pathFor` FILES THIS RECORD UNDER ITS PARENT (and so asks `notePlace`): a declared parent, neither a spark nor a sited mark.
+ * PURE. The planners use it to tell, without planning it, a batch note that would take the plain path (world-journal.mjs §
+ * makerFolderRule's reverse case), so the two checks of one maker folder decide the same way in either encounter order.
+ */
+export function takesNoteBranch(record) {
+  return Boolean(record?.parent_id) && kindFieldOf(record) !== SPARK_KIND && !isSited(record, classExtendsOf());
 }
 
 /**
@@ -1324,19 +1343,42 @@ export function isPublishedPathAt(repo, ref) {
 
 /**
  * THE DOOR'S FACTS FOR THE NOTE-FOLDER RULE, over main at `ref` (POS-1874), so the path a preview, a write or a draft shows is where the
- * settlement files the note. The houses are the registry's (`houses`, households.mjs § householdLookup): a handle no house holds is its
- * own, `solo:<handle>`, as the settlement's stored spelling is, and an unreadable registry (`houses` null) tells no house, so the note is
- * held, never guessed. The parent's maker is `parentMakerOf(pid)`; a maker folder is a record when main files a mark at `<dir>/mark.md`.
- * One function for world.mjs § doorNotePlace and world2-guards.mjs § guardedDraftsForKey, so the door and the drafts view cannot differ.
+ * settlement files the note. The houses are `houseOf` (households.mjs § noteHouseLookup: the registry's, through the one deriver the
+ * settlement asks, § noteHouseIn), and an unreadable registry (`houseOf` null) tells no house, so the note is held, never guessed. The
+ * parent's maker is `parentMakerOf(pid)`; a maker folder is a record when main files a mark at `<dir>/mark.md`, and a plain note's folder
+ * holds marks when main files one beneath it (§ marksBeneathAt). One function for world.mjs § doorNotePlace and world2-guards.mjs §
+ * guardedDraftsForKey, so the door and the drafts view cannot differ.
  */
-export function doorNoteRule(repo, ref, { houses, parentMakerOf }) {
-  const keyOf = (h) => (!h || !houses ? null : (houses(h)?.key ?? `solo:${h}`));
+export function doorNoteRule(repo, ref, { houseOf, parentMakerOf }) {
+  const keyOf = (h) => (!h || typeof houseOf !== "function" ? null : houseOf(h));
   const onMain = isPublishedPathAt(repo, String(ref));
+  const beneath = marksBeneathAt(repo, String(ref));
   return makerFolderRule({
     householdOf: (by) => keyOf(by),
     parentHouseholdOf: (pid) => keyOf(parentMakerOf(pid)),
     isRecordDir: (dir) => onMain(`${dir}/mark.md`),
+    hasMarksBeneath: (dir) => beneath(dir),
   });
+}
+
+/**
+ * WHETHER MAIN FILES A MARK ANYWHERE BENEATH `<dir>/` (POS-1874 § makerFolderRule's reverse case): every strict ancestor folder of a
+ * filed mark's folder, from the same index as § isPublishedPathAt. `(dir) => boolean`.
+ */
+export function marksBeneathAt(repo, ref) {
+  const idx = publishedPathIndex(repo, commitAt(repo, ref));
+  if (!idx.beneath) {
+    idx.beneath = new Set();
+    for (const p of [...idx.byId.values(), ...[...idx.bySlug.values()].flat()]) {
+      const parts = p.split("/").slice(0, -2);          // drop the mark's own folder and mark.md: its strict ancestors remain
+      for (let i = parts.length; i > 0; i--) {
+        const d = parts.slice(0, i).join("/");
+        if (idx.beneath.has(d)) break;
+        idx.beneath.add(d);
+      }
+    }
+  }
+  return (dir) => idx.beneath.has(String(dir));
 }
 
 /** Drop the cached path indexes — for tests that rewrite a repo in place at the same sha. */

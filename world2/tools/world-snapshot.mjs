@@ -150,7 +150,7 @@ try {
     const { lawEngineAt } = await import("../../src/world-settlement.mjs");
     const { engine, consent } = await lawEngineAt(worldRepo, header.law_sha);
     const { fold } = engine;
-    const { filingAt, inFilingOrder } = await import("../../src/world-filing-order.mjs");
+    const { filingAt } = await import("../../src/world-filing-order.mjs");
     const filing = filingAt(worldRepo, header.law_sha);
     const { state: derived, args, stakesSource, householdsSource } = await foldOfSnapshot(client, header, { fold, townRepo, filing });
     console.log(`  · world: derived from the snapshot's sources — the engine, class marks and terrain at law ${header.law_sha.slice(0, 12)}; stakes ${stakesSource}; households ${householdsSource}; the marks in their filing order (${filing.frozen.size} frozen, ${filing.filed.size} filed at that sha, the rest by the write-down's rule)`);
@@ -159,8 +159,8 @@ try {
       const { rows: storeRows } = await client.query(
         "SELECT id, slug, kind, owner, household, body, geometry, status, locked_window, parent, data FROM marks WHERE status = 'standing' ORDER BY slug");
       const inputs = await snapshotFoldInputs(client, header, { townRepo });
-      const { withClaimedAt } = await import("../../src/world-snapshot.mjs");
-      const storeMarks = await withClaimedAt(client, inFilingOrder(marksFromRows(storeRows, inputs.lawRows), filing));
+      const { withClaimedAt, orderedSnapshotMarks } = await import("../../src/world-snapshot.mjs");
+      const storeMarks = await withClaimedAt(client, await orderedSnapshotMarks(client, header, marksFromRows(storeRows, inputs.lawRows), filing));
       const storeFold = fold({ marks: storeMarks, terrain: inputs.terrain, stakes: inputs.stakes, households: inputs.households });
       compareFolds("world vs the store rows' fold", derived, storeFold);
     }

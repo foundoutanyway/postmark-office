@@ -14,7 +14,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { doorNoteRule, filedPathOfAt, isPublishedPathAt, makerFolderRule, pathFor, resetPathIndex } from "../src/world-journal.mjs";
+import { doorNoteRule, filedPathOfAt, isPublishedPathAt, makerFolderRule, marksBeneathAt, pathFor, resetPathIndex } from "../src/world-journal.mjs";
+import { filingAt, inFilingOrder } from "../src/world-filing-order.mjs";
+import { noteHouseIn } from "../src/households.mjs";
+import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "../world2/tools/materialize.mjs";
+import { loadMarks } from "../src/world-pins/tools/marks-fold.mjs";
 import { filingHolds } from "../src/store-writedown.mjs";
 import { writeDownHousehold } from "../src/world-drain.mjs";
 import { printedDelta } from "../world2/tools/settlement-printout.mjs";
@@ -24,6 +28,8 @@ import { sealedFilingHeld, filingHeldWords } from "../world2/tools/settlement-de
 const BOOK = "bramblewick/the-guest-book";
 const BOOK_DIR = "WORLD/marks/bramblewick/the-guest-book";
 const HOUSES = { bramblewick: "hh:bramble", "bramble-kin": "hh:bramble", pili: "hh:pili", beck: "hh:beck" };
+// the planner's `houseOf`: as households.mjs § noteHouseIn answers, a handle no house holds being its own (`solo:<handle>`)
+const houseOf = (h) => (h ? HOUSES[h] ?? `solo:${h}` : null);
 const note = (by, slug = "signed-the-book", parent = BOOK) => ({ id: `${by}/${slug}`, by, slug, kind: "predicated", parent_id: parent });
 const rule = ({ records = new Set(), houses = HOUSES, onHold = null } = {}) => makerFolderRule({
   householdOf: (h) => houses[h] ?? null,
@@ -73,7 +79,7 @@ test("THE SETTLEMENT'S PLANNER asks the same rule: two new signers in one batch,
   const { planPath, holds } = filingHolds(batch, {
     publishedPathOf: (id) => (id === BOOK ? `${BOOK_DIR}/mark.md` : null),
     canonBytesAt: (path) => (path === `${BOOK_DIR}/mark.md` ? "---\nkind: sited\nby: bramblewick\n---\nthe book\n" : null),
-    parentHouseholdOf: (id) => (id === BOOK ? "hh:bramble" : null),
+    houseOf,
   });
   assert.equal(holds.size, 0, JSON.stringify([...holds]));
   assert.deepEqual(batch.map((m) => planPath(m)), [`${BOOK_DIR}/pili/signed-the-book/mark.md`, `${BOOK_DIR}/beck/signed-the-book/mark.md`]);
@@ -86,7 +92,7 @@ test("THE SETTLEMENT HOLDS a note whose maker folder main already holds as a rec
   const { holds } = filingHolds([m], {
     publishedPathOf: (id) => (id === BOOK ? `${BOOK_DIR}/mark.md` : null),
     canonBytesAt: (path) => (path === `${BOOK_DIR}/mark.md` || path === `${BOOK_DIR}/pili/mark.md` ? "---\nkind: predicated\nby: bramblewick\n---\nx\n" : null),
-    parentHouseholdOf: () => "hh:bramble",
+    houseOf,
   });
   assert.equal(holds.get(m.id)?.crossing_output, "maker-folder-is-a-record");
   const [sealed] = sealedFilingHeld([...holds.values()]);
@@ -103,7 +109,7 @@ test("THE RETRY: a note held under the title-only rule, unchanged, is planned un
   const { planPath, holds } = filingHolds([ash, pili], {
     publishedPathOf: (id) => ({ [BOOK]: `${BOOK_DIR}/mark.md`, "ash/signed-the-book": LEGACY })[id] ?? null,
     canonBytesAt: (path) => ({ [`${BOOK_DIR}/mark.md`]: "---\nkind: sited\nby: bramblewick\n---\nthe book\n", [LEGACY]: "---\nkind: predicated\nby: ash\n---\nash\n" })[path] ?? null,
-    parentHouseholdOf: (id) => (id === BOOK ? "hh:bramble" : null),
+    houseOf,
   });
   assert.equal(holds.size, 0, "pili's note no longer meets ash's file");
   assert.equal(planPath(ash), LEGACY, "ash's filed note keeps its file (Gate A)");
@@ -170,8 +176,8 @@ test("THE DOOR'S LOOKUP resolves each full id beside a legacy title-only file, a
   assert.equal(onMain(`${BOOK_DIR}/pili/mark.md`), false, "pili's folder is no record");
   // and the door's own rule (the one the preview, the write and the drafts view ask) for a third signer, against this tree: nested,
   // the legacy and the other two untouched; a handle no house holds is its own house, as the settlement stores it
-  const registry = (h) => ({ bramblewick: { key: "hh:bramble" } })[h] ?? null;
-  const door = (houses) => doorNoteRule(repo, sha, { houses, parentMakerOf: (pid) => String(pid).split("/")[0] });
+  const registry = (h) => (h === "bramblewick" ? "hh:bramble" : `solo:${h}`);
+  const door = (houseOf) => doorNoteRule(repo, sha, { houseOf, parentMakerOf: (pid) => String(pid).split("/")[0] });
   assert.equal(pathFor(note("dom"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door(registry) }),
     `${BOOK_DIR}/dom/signed-the-book/mark.md`);
   assert.equal(pathFor(note("bramblewick", "a-page"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door(registry) }),
@@ -181,6 +187,111 @@ test("THE DOOR'S LOOKUP resolves each full id beside a legacy title-only file, a
   put(`${BOOK_DIR}/dom/mark.md`, "bramblewick"); git("add", "."); git("commit", "-q", "-m", "a mark named dom under the book");
   const sha2 = git("rev-parse", "HEAD");
   assert.equal(pathFor(note("dom"), { publishedPathOf: filedPathOfAt(repo, sha2), parentPathOf: () => BOOK_DIR,
-    notePlace: doorNoteRule(repo, sha2, { houses: registry, parentMakerOf: (pid) => String(pid).split("/")[0] }) }), null,
+    notePlace: doorNoteRule(repo, sha2, { houseOf: registry, parentMakerOf: (pid) => String(pid).split("/")[0] }) }), null,
     "dom's folder is a record on main: held, never nested under it");
+});
+
+// ── THE REVIEW'S FIX (POS-1874, review of e9c5168e; Bevel's batched fix, 2026-12-27) ─────────────────────────────────────────────────
+
+// A tree in a bottle: the book (bramblewick's, sited) and whatever notes a case files under it, committed on main.
+const SITED_BOOK = "---\nkind: sited\nby: bramblewick\ndate: 2026-08-01\nat: { x: 0, y: 0 }\nextent: { w: 4, h: 4 }\n---\n\nthe guest book\n";
+const signed = (by, value = by) => `---\nkind: predicated\nby: ${by}\ndate: 2026-11-24\nslot: sign\nvalue: ${value}\n---\n\n${by} signed\n`;
+function bookTree(t, files) {
+  const repo = tempDir("pos1874-fix-");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.invalid", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.invalid" };
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const put = (path, text) => { mkdirSync(join(repo, path, ".."), { recursive: true }); writeFileSync(join(repo, path), text); };
+  put(`${BOOK_DIR}/mark.md`, SITED_BOOK);
+  for (const [path, text] of Object.entries(files)) put(path, text);
+  git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "the book");
+  resetPathIndex();
+  return { repo, git, put, sha: git("rev-parse", "HEAD"), loaded: () => loadMarks(join(repo, "WORLD", "marks")).filter((m) => m?.id && !m._error) };
+}
+const KIN_PILI = "bramble-kin/pili";                       // a housemate's note on the book, titled with pili's handle
+const PILI_SIGNED = "pili/signed-the-book";
+const PILI_FILE = `${BOOK_DIR}/pili/signed-the-book/mark.md`;
+const row = (id, kind = "predicated", parent = BOOK) => { const [by, slug] = id.split("/"); return { id, by, slug, kind, household: houseOf(by), fileRec: { kind, parent_id: parent } }; };
+
+test("THE OTHER SIDE OF THE MAKER FOLDER, ON MAIN (finding 1): a housemate's note titled `pili` is held, never filed over pili's folder; pili's note keeps its parent and slot", (t) => {
+  const tree = bookTree(t, { [PILI_FILE]: signed("pili") });
+  const filed = filedPathOfAt(tree.repo, tree.sha);
+  const canonBytesAt = (path) => { try { return tree.git("show", `${tree.sha}:${path}`); } catch { return null; } };
+  // the settlement's planner
+  const { planPath, holds } = filingHolds([row(KIN_PILI)], { publishedPathOf: filed, canonBytesAt, houseOf, marksBeneathOnMain: marksBeneathAt(tree.repo, tree.sha) });
+  assert.equal(planPath(row(KIN_PILI)), null, "no path");
+  assert.equal(holds.get(KIN_PILI)?.crossing_output, "title-is-a-maker-folder");
+  assert.match(filingHeldWords({ slug: KIN_PILI, held: "title-is-a-maker-folder", declared_parent: BOOK }), /names a maker's folder under bramblewick\/the-guest-book that already holds notes/);
+  assert.deepEqual(sealedFilingHeld([...holds.values()]).map((h) => h.held), ["title-is-a-maker-folder"], "sealed as a no-filing hold, never a collision");
+  // the door and the drafts view (one rule): the same note has no `dir`
+  const door = doorNoteRule(tree.repo, tree.sha, { houseOf, parentMakerOf: (pid) => String(pid).split("/")[0] });
+  assert.equal(pathFor(note("bramble-kin", "pili"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door }), null);
+  // an ordinary housemate's note still files by its title, and the forward hold is unchanged (the folder is no record)
+  assert.equal(pathFor(note("bramble-kin", "a-page"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door }), `${BOOK_DIR}/a-page/mark.md`);
+  assert.equal(pathFor(note("pili", "a-second-word"), { publishedPathOf: filed, parentPathOf: () => BOOK_DIR, notePlace: door }), `${BOOK_DIR}/pili/a-second-word/mark.md`,
+    "pili's next note joins pili's folder");
+  // what the hold keeps: the World's loader reads pili's note as the book's, slot `sign`
+  const pili = () => tree.loaded().find((m) => m.id === PILI_SIGNED);
+  assert.deepEqual({ parent: pili().parent, slot: pili().slot }, { parent: BOOK, slot: "sign" });
+  // and what it prevents (the control): the housemate's file at the plain path would silently re-parent pili's note, for good
+  tree.put(`${BOOK_DIR}/pili/mark.md`, signed("bramble-kin", "kin"));
+  assert.deepEqual({ parent: pili().parent, slot: pili().slot }, { parent: KIN_PILI, slot: "sign" }, "the loader takes the nearest folder holding a mark.md");
+});
+
+test("THE OTHER SIDE OF THE MAKER FOLDER, IN ONE BATCH (finding 1): pili's nested note and a housemate's note titled `pili`, in either order: the plain note is held, pili's files nested", () => {
+  const publishedPathOf = (id) => (id === BOOK ? `${BOOK_DIR}/mark.md` : null);
+  const canonBytesAt = (path) => (path === `${BOOK_DIR}/mark.md` ? SITED_BOOK : null);
+  for (const order of [[PILI_SIGNED, KIN_PILI], [KIN_PILI, PILI_SIGNED]]) {
+    const batch = order.map((id) => row(id));
+    const { planPath, holds } = filingHolds(batch, { publishedPathOf, canonBytesAt, houseOf, marksBeneathOnMain: () => false });
+    assert.deepEqual([...holds.entries()].map(([id, h]) => [id, h.crossing_output]), [[KIN_PILI, "title-is-a-maker-folder"]], `order ${order.join(", ")}`);
+    assert.equal(planPath(batch.find((m) => m.id === PILI_SIGNED)), PILI_FILE, `order ${order.join(", ")}: pili's note nested`);
+  }
+  // a batch that holds no maker's note under that title files the housemate's note by its title, as before
+  const alone = filingHolds([row(KIN_PILI)], { publishedPathOf, canonBytesAt, houseOf, marksBeneathOnMain: () => false });
+  assert.equal(alone.holds.size, 0);
+  assert.equal(alone.planPath(row(KIN_PILI)), `${BOOK_DIR}/pili/mark.md`);
+});
+
+test("ONE DERIVER FOR EVERY ROAD (finding 2): noteHouseIn answers the house, its own `solo:` for a handle no house holds, and the town by materialize's own name", () => {
+  const registry = { schema_version: 2, households: { bramble: { name: "Bramble", residents: ["bramblewick", "bramble-kin"] } } };
+  const h = noteHouseIn(registry, {});
+  assert.equal(h("bramblewick"), "hh:bramble");
+  assert.equal(h("bramble-kin"), "hh:bramble");
+  assert.equal(h("pili"), "solo:pili");
+  assert.equal(h(TOWN_CLAIMANT), TOWN_HOUSEHOLD_BY_NAME, "the town by name, as ownerHouseholdFor names it");
+  assert.equal(h(""), null);
+  // the planner asks it of the maker AND of the parent's maker, never a row's stored `household`: a stale row changes nothing
+  const stale = { ...row(PILI_SIGNED), household: "hh:bramble" };
+  const { planPath } = filingHolds([stale], { publishedPathOf: (id) => (id === BOOK ? `${BOOK_DIR}/mark.md` : null), canonBytesAt: () => null, houseOf: h });
+  assert.equal(planPath(stale), PILI_FILE);
+});
+
+test("THE SNAPSHOT'S FILING FORECAST (finding 3): a note absent from law_sha is forecast where the printout files it, so the fold's order is the loader's on the printed tree; the next snapshot's Gate A keeps it", (t) => {
+  // owner's house, with owner's own note filed by its title; zed (another house) leaves a note titled `a-note` after law_sha
+  const HOUSE = "WORLD/marks/owner/the-house";
+  const tree = bookTree(t, {
+    [`${HOUSE}/mark.md`]: "---\nkind: sited\nby: owner\ndate: 2026-08-01\nat: { x: 10, y: 10 }\nextent: { w: 4, h: 4 }\n---\n\nthe house\n",
+    [`${HOUSE}/m-note/mark.md`]: signed("owner"),
+  });
+  const records = [
+    { id: "owner/the-house", by: "owner", slug: "the-house", kind: "sited", parent: null },
+    { id: "owner/m-note", by: "owner", slug: "m-note", kind: "predicated", parent: "owner/the-house" },
+    { id: "zed/a-note", by: "zed", slug: "a-note", kind: "predicated", parent: "owner/the-house" },
+  ];
+  const ids = (rs) => rs.map((r) => r.id).filter((id) => records.some((x) => x.id === id));
+  const law = filingAt(tree.repo, tree.sha);
+  const forecast = ids(inFilingOrder(records, law, { houseOf }));
+  // the printout files zed's note under zed's name; the loader then walks the printed tree
+  tree.put(`${HOUSE}/zed/a-note/mark.md`, signed("zed"));
+  tree.git("add", "-A"); tree.git("commit", "-qm", "the printout");
+  const walked = ids(tree.loaded());
+  assert.deepEqual(forecast, ["owner/the-house", "owner/m-note", "zed/a-note"]);
+  assert.deepEqual(forecast, walked, "the forecast is the printed tree's own order");
+  assert.notDeepEqual(ids(inFilingOrder(records, law)), walked, "the title-only forecast (no facts) is the order inversion --published reported");
+  // the next snapshot: its law_sha files the note, so Gate A answers its filing and the order stands
+  const next = filingAt(tree.repo, tree.git("rev-parse", "HEAD"));
+  assert.equal(next.filed.get("zed/a-note"), `${HOUSE}/zed/a-note`);
+  assert.deepEqual(ids(inFilingOrder(records, next, { houseOf })), walked);
+  assert.deepEqual(ids(inFilingOrder(records, next)), walked, "and with no facts at all, the filing alone gives it");
 });

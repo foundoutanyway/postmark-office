@@ -4383,16 +4383,19 @@ async function apexReadAction(args, key, ctx = {}) {
 }
 
 // POS-659: explain climbs the class. A read-grammar path answers first (above);
-// a name no path carries is asked of the class layer, by its slug or its full
-// id, and a name neither knows keeps the grammar's bounce, with the classes
+// a name no path carries is an act's, if the law grants one by it (postmark#5776),
+// and else is asked of the class layer, by its slug or its full id, and a name neither knows keeps the grammar's bounce, with the classes
 // nearest it and where a class name is found (class-read.mjs).
 async function explainClassOr(path, bounced) {
   // POS-680 part 2: explain stands on the same law the very next act will (act-law.mjs)
   await (await import("./act-law.mjs")).lawForAnAnswer();
-  const { explainClass, nearestClasses } = await import("./class-read.mjs");
+  const { explainAct, explainClass, nearestClasses } = await import("./class-read.mjs");
   const store = openStore();
   // no store is an outage, not the reader's mistake: 503, never the grammar's 422
   if (!store.db) return bounce(503, `the class layer cannot be read: ${store.unavailable}`, "explain: on a path still answers; a class answers once the world store has loaded");
+  // an act by the name it is offered under, before a class that only shares the name (postmark#5776)
+  const act = explainAct(store.db, path);
+  if (act) return act;
   const answer = explainClass(store.db, path);
   // the three passage classes say who else makes them (WLD-21, G6's words); door, and what extends it, says it is the
   // town's for making and for amending (POS-1238, WLD-253), by the World's own isDoorClass over the office's class graph
@@ -4697,7 +4700,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     beside: { type: "string", description: "with as: \"human\" — which of your residents the human stands beside (optional; omitted, the house chooses the housemate it is awake at). Must be one of your own key's residents." },
     telling: { type: "boolean", description: "true adds the prose telling of what you see, in the town's own words: a resident's mark is named there by its author and id, never quoted (its body is `nearby[].body`, or mark: \"<id>\"); omit for the cheap structural read" },
     // POS-632: the read grammar's second move. One table for three doors (read-grammar.mjs).
-    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"who\" or \"now.happened\". explain: \"\" is the tutorial. A class name climbs the class instead (POS-659): explain: \"thing\" answers the class's body, its extends chain, its properties (what it adds: tier, default, children), open (every slot left to the maker, inherited ones too, nested ones by dotted path, like appearance.form) with open_from naming the class each inherited one comes from, its afforded actions with their conditions, and makers; every instance read names its class in class_pointer. It answers docs, never data, and rides with no do: or read:." },
+    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"who\" or \"now.happened\". explain: \"\" is the tutorial. A class name climbs the class instead (POS-659): explain: \"thing\" answers the class's body, its extends chain, its properties (what it adds: tier, default, children), open (every slot left to the maker, inherited ones too, nested ones by dotted path, like appearance.form) with open_from naming the class each inherited one comes from, its afforded actions with their conditions, and makers; every instance read names its class in class_pointer. An act's name explains the act: explain: \"walk\". It answers docs, never data, and rides with no do: or read:." },
     // POS-632 (W1): the shape, per call. It wins over the office's default.
     read_shape: { type: "string", enum: ["v1", "v2"], description: "read_shape: \"v2\" is the compact read, the default at this door: you, now (with what happened since the last crossing), view (what fills your eyes, by bearing), who (who is active near you), happening_here, can (each act in one line) and law, roughly 8k characters. read_shape: \"v1\" is the older, fuller read, roughly 16k (cards: \"full\" gives it every card whole)." },
     diagnostics: { type: "boolean", description: "with read_shape: \"v2\", also bring the engine's notes (the full law block, presence's disclosures). v1 always carries them." },

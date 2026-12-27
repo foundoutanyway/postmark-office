@@ -42,7 +42,7 @@ import { RSVP_HINT } from "./events.mjs";
 // `law.unavailable` / `law.stale`, and returns no affordances. (The deriver's
 // law — refuse or disclose absent inputs, never quietly substitute.)
 
-import { renamedRow, DOOR_FIELDS, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
+import { renamedRow, DOOR_FIELDS, previewRefusal, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
 import { actUnderNonce, nonceDefect } from "./act-nonce.mjs"; // POS-246: a world act's retry key
 import { noteActWritten } from "./act-watch.mjs"; // POS-637: the crossing pass's row, told to the act door's creatures
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act's phases, timed under its request (measurement only)
@@ -3677,6 +3677,8 @@ async function apexDo(args, key, ctx = {}) {
           { unknown_fields: unknown, allowed: declaredNames,
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
       }
+      const preview = previewRefusal({ tool: handler.tool, declared, fields: envelope }); // POS-1532: the other doors' one check
+      if (preview) return bounce(preview.code, preview.defect, preview.hint);
     }
 
     // ── ONE ACTOR PER CALL (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix") ──

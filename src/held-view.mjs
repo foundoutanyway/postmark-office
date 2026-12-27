@@ -71,7 +71,8 @@ export async function holdSeen(id) {
   try {
     const record = await (await import("./world-kinds.mjs")).holdRecordNow();
     const { from } = await keptFor(`${record?.top ?? "-"}|${record?.epoch ?? "-"}`).catch(() => ({ from: null }));
-    return record?.top == null ? null : { top: Number(record.top), from, row: latestRows(record.attachments).get(String(id)) ?? null, drop: record.drops.get(String(id)) ?? null };
+    // no newest act is a store where nothing has ever changed hands (a record that could not be read threw): everything is read from the start
+    return { top: Number(record.top ?? 0), from, row: latestRows(record.attachments).get(String(id)) ?? null, drop: record.drops.get(String(id)) ?? null };
   } catch { return null; }
 }
 export async function heldNow(client, id, seen) {

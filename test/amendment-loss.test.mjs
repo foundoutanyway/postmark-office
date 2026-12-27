@@ -742,6 +742,9 @@ const FAR_CUP = heldRow("alpha/the-far-cup", { x: 300, y: 250 });    // last sto
 const SAUCER = { slug: "alpha/the-saucer", kind: "thing", owner: "alpha", body: "a saucer", geometry: { at: { x: 114, y: 110 }, extent: { w: 1, h: 1 } }, data: { date: "2026-08-01" } };
 const HELD_ROWS = [CUP, FAR_CUP, SAUCER];
 
+/** The acts a hold query asks for: one thing's when it names one, as the store answers. */
+const ofOne = (rows, args) => (typeof args[1] === "string" && args[1].includes("/") ? rows.filter((r) => r.object === args[1]) : rows);
+
 /** The hold record's own reads, answered: beta took both cups (acts 500 and 501). `unread` is a hold record the store cannot give. */
 const withHands = (store, { unread = false } = {}) => {
   const ask = store.client.query.bind(store.client);
@@ -753,7 +756,7 @@ const withHands = (store, { unread = false } = {}) => {
     if (hands && unread) throw new Error("the hold record could not be read");
     if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: "501" }] };
     if (/class = 'stance'/.test(sql)) return { rows: [] };
-    if (hands) return { rows };
+    if (hands) return { rows: ofOne(rows, args) };
     if (/hold_through/.test(sql)) return { rows: [{ from: "400", through: "600" }] };
     return ask(sql, args);
   };
@@ -1154,7 +1157,7 @@ const withHoldActs = (store, acts, { from = "400", through = "600" } = {}) => {
     const flat = sql.replace(/\s+/g, " ");
     if (/GREATEST\(\(SELECT max\(id\) FROM acts/.test(sql)) return { rows: [{ top: rows.at(-1).id }] };
     if (/class = 'stance'/.test(sql)) return { rows: [] };
-    if (/FROM acts WHERE (action = ANY\(\$1\)|class = \$1)/.test(flat)) return { rows };
+    if (/FROM acts WHERE (action = ANY\(\$1\)|class = \$1)/.test(flat)) return { rows: ofOne(rows, args) };
     if (/hold_through/.test(sql)) return { rows: [{ from, through }] };
     return ask(sql, args);
   };

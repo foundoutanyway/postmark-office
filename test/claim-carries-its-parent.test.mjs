@@ -25,7 +25,7 @@ function scriptedClient({ standing = {}, draft = false } = {}) {
     async query(sql, params = []) {
       const text = String(sql).replace(/\s+/g, " ");
       log.push({ text, params });
-      if (text.startsWith("SELECT pg_advisory_xact_lock_shared(")) return { rows: [{}], rowCount: 1 };
+      if (/^SELECT pg_advisory_xact_lock(_shared)?\(/.test(text)) return { rows: [{}], rowCount: 1 };
       if (text.includes("FROM windows")) return { rows: [{ id: 237 }], rowCount: 1 };
       if (text.includes("FROM marks WHERE slug") && text.includes("status = 'standing'")) {
         const id = standing[params[0]] ?? null;

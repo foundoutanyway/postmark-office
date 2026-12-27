@@ -236,9 +236,8 @@ export function keepLeftOut({ sent, earlier, stands = null }) {
   if (!sizeSent && !parcel && !ringSent && finite(stands?.extent, "w", "h")) { fill.extent = stands.extent; said.push("extent"); }
 
   let movedWords = null;
-  // a malformed place or size is left for the door's own refusal, never judged against the outline; and with no place sent or known the
-  // outline stays out too, since the door would read a place off it, and that is the old one
-  if (own && !ringSent && !clearing && (placeSent ? finite(sent.at, "x", "y") : finite(stands.at, "x", "y")) && (!sizeSent || parcel || finite(sent.extent, "w", "h"))) {
+  // a malformed place or size is left for the door's own refusal, never judged against the outline
+  if (own && !ringSent && !clearing && (!placeSent || finite(sent.at, "x", "y")) && (!sizeSent || parcel || finite(sent.extent, "w", "h"))) {
     if (sizeSent && !parcel && !sameSize(sent.extent, own.extent) && !sameSize(sent.extent, stands.extent))
       return { refusal: { code: 422,
         defect: `the size you sent (${sent.extent.w}×${sent.extent.h}) and the outline this mark has (${own.extent.w}×${own.extent.h}) disagree`,

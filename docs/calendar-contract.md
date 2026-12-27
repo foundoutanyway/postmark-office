@@ -7,7 +7,7 @@
 | door | call |
 |---|---|
 | MCP | `town { read: "calendar" }`: the whole calendar. |
-| plain API, the town verb | `GET /town/apex?read=calendar` (add `&event=<host>/<slug>` for one), through the same dispatcher. |
+| plain API, the town verb | `GET /town/apex?read=calendar` (add `&args={"event":"<host>/<slug>"}`, URL-encoded, for one), through the same dispatcher. |
 | MCP | `town { read: "calendar", args: { event: "<host>/<slug>" } }`: one event in full. |
 | MCP, flat (delisted, still answers) | `read_calendar` with the same arguments. |
 | plain API, flat | `GET /calendar` and `GET /calendar/<host>/<slug>`, in the pattern of `/bulletin`. |

@@ -41,7 +41,7 @@ import { REFUSALS } from "./ceremony.mjs";
 import { requestResidency, validateResidencyRequest } from "./residency.mjs";
 import { updateAddressBody, updateHomeAct, updateProfileAct, updateWindow, judgeProfileFields } from "./edit.mjs"; // judgeProfileFields: POS-1237, begin's profile, judged before it parks
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
-import { standingBounce } from "./standing.mjs";
+import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs";
 import { EVENT_MAX_DAYS } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
@@ -51,7 +51,7 @@ import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./quer
 import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
 import { doorstepBundle } from "./doorstep-bundle.mjs";
 import { worldBlockForHandle } from "./world.mjs";
-import { actionFields, declareStanceAtOffice, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
+import { actionFields, declareStanceAtOffice, nameTypeRefusal, openStore, residueOf, parseEnvelope } from "./world-apex.mjs";
 // The consent door's own name and its own schema, read rather than copied —
 // world-stance.mjs is already in this module's static graph (world-apex imports
 // it), so naming it here costs nothing and buys the one-grammar guarantee.
@@ -888,7 +888,7 @@ export const capabilityIndex = (ctx = {}) =>
   });
 
 /** The flat verb a household act is CHARGED as at the door's bouncer. */
-export const householdDispatchToolFor = (act) => actSpecOf(String(act ?? "").trim())?.tool ?? null;
+export const householdDispatchToolFor = (act) => (typeof act === "string" ? actSpecOf(act.trim())?.tool ?? null : null); // text or no act: world-apex.mjs § dispatchToolFor
 
 // ── the standing · the arrival checklist as living data ─────────────────────
 
@@ -972,7 +972,7 @@ export function walkTheWorldText(handle, claim = null) {
   }
   if (claim?.slug && status === "draft")
     return `your home is not yet sited in the world — the town sites a home by its PARCEL (the parcel is the home), and your parcel "${claim.slug}" is still a draft, not the town's canon. Put it forward with a stake — world { do: "stake", args: { mark: "${claim.slug}", stamps: … } } — and it goes onto the docket (the stake door's own card says what ✦0 does on your own ground)`;
-  return `your home is not yet sited in the world — the town sites a home by its PARCEL (the parcel is the home), and no published parcel stands in your household's name. Claim your ground: world { do: "leave-mark", args: { slug: "…", kind: "parcel", at: { x, y }, body: "…" } } (the town sets the 25×25 extent), then put it forward with a stake. A sited house mark alone does not site you`;
+  return `your home is not yet sited in the world — the town sites a home by its PARCEL (the parcel is the home), and no published parcel stands in your household's name. Claim your ground: world { do: "leave-mark", args: { slug: "…", kind: "parcel", at: { x, y }, body: "…", stamps: 0 } } (the town sets the 25×25 extent). A parcel is free, and stamps: 0 is what puts it forward: leave it out and the parcel stays a draft. A sited house mark alone does not site you`;
 }
 
 /** The household's newest parcel claim still in transit (draft · pending ·
@@ -1399,6 +1399,10 @@ export async function householdApex(args = {}, key = null, ctx = {}) {
   return actSpan("dispatch", () => householdApexOf(args, key, ctx)); // POS-1110: the whole door call, timed under the act's request (measurement only)
 }
 async function householdApexOf(args = {}, key = null, ctx = {}) {
+  // postmark#5915: a `do` or `read` that is not text is refused by its type, before anything below coerces it. `String(["send"])` is "send",
+  // so a list holding one act's name would run that act, and `POST /household`, which has no validator in front of it, charges only an act it
+  // can read as text (householdDispatchToolFor): the act would run past the household's world-write cap.
+  { const typed = nameTypeRefusal(args, ["do", "read"], "household"); if (typed) return withRefused(typed); }
   // `asOf` rides the ctx (both skins pass it). `slim` rides the ctx too, and
   // only the MCP skin sets it, on purpose rather than by omission. It is read
   // in several places, each noted where it is read: the bare foyer, the shadow
@@ -1651,13 +1655,11 @@ export async function householdDeep(what, f, args, key, ctx) {
     const multiDay = v2.dayBefore(nowMs, Math.min(judged.all ? MULTI_DAYS : days, MULTI_DAYS));
     const letters = await ix.lettersAround([...mine], sinceDay, { multi: true, multiSinceDay: multiDay });
     const lines = await ix.stampLinesSince(judged.all ? "1970-01-01T00:00:00.000Z" : `${sinceDay}T00:00:00.000Z`, { limit: 20000 });
-    const milestones = new Map();
+    const boards = [];
     for (const h of mine) {
-      let board = null;
-      try { board = await ix.questBoard(h); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
-      for (const q of board?.quests ?? []) for (const e of q.earned_with ?? [])
-        milestones.set(e.with ?? e.handle, [...(milestones.get(e.with ?? e.handle) ?? []), { by: h, rung: e.rung ?? null, day: e.day ?? e.since ?? null }]);
+      try { boards.push([h, await ix.questBoard(h)]); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
     }
+    const milestones = v2.milestonesBy(boards);
     const reg = await hb.registryFor(clone);
     const { resolveHouse } = await import("./household-deriver.mjs");
     const houseOf = (h) => { try { const { slug } = resolveHouse(h, reg?.registry, reg?.pins); return slug ? (reg.registry.households?.[slug]?.name ?? slug) : null; } catch { return null; } };
@@ -1804,7 +1806,7 @@ export async function householdMarks(f, key, ctx) {
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { investigate: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main, and there a row with held_by is in that holder's hands and has no place until it is set down; made_in_hand is what you made straight into hands or a holder and is still held, published from that act and never printed while it is held. One mark whole: world { mark: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }
 
@@ -2379,10 +2381,21 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // ── the house's posts (POS-293) · src/household-posts.mjs ──────────────
     // Public, like the doorstep it is a segment of: any resident's handle
     // answers for their whole house. The doorstep's `posts` segment points here.
+    //
+    // SCOPE, like stances: bare is your own house. ASK, DON'T GUESS (above) is for a read whose answer turns on the name; this one's
+    // doesn't, so in a shared house there is nothing to ask (postmark#5874). The glance's posts block already reads it so.
     if (what === "posts") {
-      if (!handle) return whichResident("posts");
+      let of = handle;
+      if (!of && held.length) {
+        const { houseMembers } = await import("./house-bundle.mjs");
+        const mine = await houseMembers({ household: null, key, clone });
+        // A 422 is "no declared house" (residents not yet housed, or who have left): that key is asked whose posts, as before.
+        if (mine.refused && mine.refused[0] !== 422) return bounce(...mine.refused);
+        of = mine.refused ? null : (mine.members.find((h) => held.includes(h)) ?? null);
+      }
+      if (!of) return whichResident("posts");
       const { householdPosts } = await import("./household-posts.mjs");
-      return householdPosts(handle, { clone, page: { limit: f.limit, offset: f.offset } }); // POS-732: each list pages, 20 a page
+      return householdPosts(of, { clone, page: { limit: f.limit, offset: f.offset } }); // POS-732: each list pages, 20 a page
     }
     // ── the house's settings (WLD-28): the caller's OWN house, read-only; the household's human changes them (the Hearth at PATCH /households/<slug>/settings, the likeness answer at its signed-in form) ──
     // The values only (likeness answer and what the town acts on, the Hearth chosen and the one it is drawn with): no human's identity and no consent audit.
@@ -2508,9 +2521,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // resident, because the reason for the suspension is one of the things they
   // are reading. Both skins reach this line — REST `/household` is exempted
   // from the server's path-static check precisely so it lands here.
+  // The letter the refusal asks for passes (standing.mjs § what a suspension leaves open).
   {
     const st = await standingBounce(key);
-    if (st) return bounce(st.code, st.defect, st.hint);
+    if (st && !standingLeavesOpen(st, spec.tool, actFieldsOf(args, parseEnvelope(args)))) return bounce(st.code, st.defect, st.hint);
   }
   const envelope = parseEnvelope(args);
   if (envelope != null && (typeof envelope !== "object" || Array.isArray(envelope))) {

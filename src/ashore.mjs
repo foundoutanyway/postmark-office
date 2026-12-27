@@ -64,7 +64,7 @@ export async function ashoreOf(handles, env = process.env) {
   const list = [...new Set(handles ?? [])].filter((h) => typeof h === "string" && h);
   if (!list.length) return new Set();
   try {
-    const rows = await actsQuery(`${LINEAGE_SQL} SELECT DISTINCT l.asked AS handle FROM lineage l JOIN ashore a ON a.handle = l.handle WHERE ${ASKED_STANDS_SQL}`, [list], env);
+    const rows = await actsQuery(`${LINEAGE_SQL} SELECT DISTINCT l.asked AS handle FROM ashore a JOIN lineage l ON l.handle = a.handle WHERE ${ASKED_STANDS_SQL}`, [list], env);
     return rows === null ? null : new Set(rows.map((r) => r.handle));
   } catch { return null; }
 }
@@ -98,7 +98,7 @@ const ASKED_STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
 export async function admittedRecord(handle, env = process.env) {
   if (typeof handle !== "string" || !handle) return false;
   // the earliest row of the lineage: the day this resident came ashore, under whichever name they did (POS-1908)
-  const rows = await actsQuery(`${LINEAGE_SQL} SELECT a.at, a.road FROM lineage l JOIN ashore a ON a.handle = l.handle WHERE ${ASKED_STANDS_SQL} ORDER BY a.at NULLS LAST LIMIT 1`, [[handle]], env);
+  const rows = await actsQuery(`${LINEAGE_SQL} SELECT a.at, a.road FROM ashore a JOIN lineage l ON l.handle = a.handle WHERE ${ASKED_STANDS_SQL} ORDER BY a.at NULLS LAST LIMIT 1`, [[handle]], env);
   if (rows === null) return null;
   if (!rows.length) return false;
   return { at: rows[0].at ? new Date(rows[0].at).toISOString() : null, road: rows[0].road };

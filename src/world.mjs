@@ -125,7 +125,7 @@ import { footprintCaps, footprintRefusal } from "./mark-footprint.mjs"; // POS-1
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { trailingFlight } from "./store-pool.mjs"; // POS-1048: one enter-record scan for a whole burst of acts
 import { actSpan } from "./read-timing.mjs"; // POS-1110: that scan's wait, timed under the act's request (measurement only)
-import { residentLens, actorsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's records, read under the name they hold now
+import { residentLens, lensNow, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's records, read under the name they hold now
 
 // ── engine + world cache ─────────────────────────────────────────────────────
 let _mods = null;         // { verbs, build }
@@ -2944,7 +2944,9 @@ export function worldConversations(query = null, page = null, latestOut = null) 
   const voicesBefore = conversationCursor(query?.get("voices_before"));
   // POS-1035: ?circle= / ?room= finds a named conversation in memory (the record's read, where engaged, is handed in as `page`)
   const find = page ? null : findOf(query);
-  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut })) };
+  // POS-1908: who took part, one name each — a resident renamed since they spoke is one participant, named as now. Read at this
+  // output, not inside voices.mjs, whose thread derivation world2/tools/conversations.mjs vendors and pins byte for byte (POS-779).
+  const base = { pinned: activeNotices(), ...bodyParticipantsThrough(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut }), lensNow()) };
   return emissionsEnabled()
     ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until the next settlement; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;

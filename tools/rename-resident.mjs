@@ -84,7 +84,7 @@ import { collectingDrain } from "../src/ceremony.mjs";
 import { NOT_LANDED, penTransaction, penCommit } from "../src/write.mjs";
 import { REGISTRY_PATH, PINS_PATH, isResidentHandle, isReservedHandle } from "../src/residency.mjs";
 import { reservedHandleRefusal } from "../vendor/tools/reserved-handles.mjs";
-import { townTool, isPinStop } from "../src/town-tool.mjs";
+import { importTownTool, isPinStop } from "../src/town-tool.mjs";
 import { LEDGER_REL } from "../src/house-key.mjs";
 import { datedPayLines, DATED_PAY_KINDS, planIdOf, canonicalJson } from "../src/resident-rename.mjs";
 import { easternDate } from "./rekey-household.mjs";
@@ -269,7 +269,7 @@ export function pendingMail(clone, handle) {
 /** The pinned town classifier (census-fold.mjs § classifyEntry), checked against the clone; a pin stop refuses. */
 export async function pinnedClassifier(clone) {
   try {
-    const { classifyEntry } = await import(pathToFileURL(townTool(clone, "census-fold.mjs")).href);
+    const { classifyEntry } = await importTownTool(clone, "census-fold.mjs");
     return classifyEntry;
   } catch (e) {
     if (isPinStop(e)) throw refuse(RENAME_REFUSALS.PIN_STOP, e.message);
@@ -359,8 +359,11 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const moved = [];
   for (const k of new Set([...Object.keys(filesHouses), ...Object.keys(printedHouses)]))
     if (k !== hh.slug && JSON.stringify(filesHouses[k]) !== JSON.stringify(printedHouses[k])) moved.push(k);
-  for (const k of new Set([...Object.keys(printedPins), ...Object.keys(printedPinsAfter)]))
-    if (k !== from && k !== to && JSON.stringify(printedPins[k]) !== JSON.stringify(printedPinsAfter[k])) moved.push(`${PINS_PATH}: ${k}`);
+  // (a register path read and named here, never written: the drain is the registers' one writer, test/registry-no-file-writer.test.mjs)
+  for (const k of new Set([...Object.keys(printedPins), ...Object.keys(printedPinsAfter)])) {
+    const behind = `${PINS_PATH}: ${k}`;
+    if (k !== from && k !== to && JSON.stringify(printedPins[k]) !== JSON.stringify(printedPinsAfter[k])) moved.push(behind);
+  }
   if (moved.length) throw refuse(RENAME_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
 
   const pinAfter = pinOf(after.pins.find((p) => p.handle === from));
@@ -479,8 +482,10 @@ export function describe(plan, { dryRun }) {
   out.push("town files (one pen commit):");
   out.push(`  ${plan.town.move.from}/ -> ${plan.town.move.to}/ (${plan.town.move.files} file(s), moved whole)`);
   out.push(`  ${plan.town.card.path}: handle: ${plan.town.card.handle.before} -> ${plan.town.card.handle.after}`);
-  out.push(`  ${REGISTRY_PATH}: ${plan.town.registry.household} residents ${JSON.stringify(plan.town.registry.before?.residents ?? null)} -> ${JSON.stringify(plan.town.registry.after?.residents ?? null)}`);
-  for (const h of [plan.from, plan.to]) out.push(`  ${PINS_PATH}: ${h} ${JSON.stringify(plan.town.pins[h].before)} -> ${JSON.stringify(plan.town.pins[h].after)}`);
+  // the drain writes the registers; these lines only say what it will print (test/registry-no-file-writer.test.mjs)
+  const registryText = `  ${REGISTRY_PATH}: ${plan.town.registry.household} residents ${JSON.stringify(plan.town.registry.before?.residents ?? null)} -> ${JSON.stringify(plan.town.registry.after?.residents ?? null)}`;
+  const pinsTexts = [plan.from, plan.to].map((h) => `  ${PINS_PATH}: ${h} ${JSON.stringify(plan.town.pins[h].before)} -> ${JSON.stringify(plan.town.pins[h].after)}`);
+  out.push(registryText, ...pinsTexts);
   out.push("not changed: any act, room line, reply, snapshot, letter or envelope, the journal, any stamp line; no welcome, admission or mint.");
   out.push(`plan: ${plan.id}`);
   if (dryRun) out.push(`to run exactly this plan: node tools/rename-resident.mjs --from ${plan.from} --to ${plan.to} --apply --plan ${plan.id}`);

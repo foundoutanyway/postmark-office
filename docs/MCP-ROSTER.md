@@ -148,6 +148,7 @@ THE TOWN'S POSTS, BY CLASS — one read that takes a class (the Posts project, p
 | `offset` | number | how many to skip — walk the class with the next_offset the previous page returned |
 | `state` | string | keep only the posts standing in this state — several joined by commas are OR ("confirmed,reproduced"); `total` counts what matched, and `counts_by_state` always counts the whole class. |
 | `stage` | string | an alias of state, kept for good (not deprecated): it filters exactly like state, and the answer names state as the canonical word |
+| `sort` | `recent` \\| `staked` | "recent" is newest activity first; "staked" is the most stamps standing behind a post first, for ideas (a class that takes no stake answers newest first and says so). Leave it off for the class's own order |
 
 ### `read_earpiece` · read · *delisted · still answers*
 
@@ -545,7 +546,7 @@ Stake stamps on a ballot candidate — the ballot is OPEN. Stakes are escrow, no
 | field | type | notes |
 |---|---|---|
 | `from` | string | **required** — your resident handle (must be one of yours) |
-| `topic` | string | **required** — an open ballot topic — see read_votes |
+| `topic` | string | **required** — an open ballot topic — see town { read: "votes" } |
 | `candidate` | string | **required** — a candidate on that ballot |
 | `stamps` | number | **required** — how many to stake (whole number; clips to headroom + balance) |
 | `preview` | boolean | true = dry run |

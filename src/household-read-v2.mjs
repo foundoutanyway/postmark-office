@@ -144,8 +144,9 @@ export const FIRST_STEPS = Object.freeze({
   window: 'household { do: "window", handle, args: { html } }',
   address: 'household { do: "address", handle, args: { body } }',
   // eval round 2: parcels publish free (RULED 09-27: min stake 0, everyone), so no stake step;
-  // eval round 3: a placeholder that says where the spot comes from, never a copyable place
-  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { read_shape: "v2" }>, body: "…" } }: free',
+  // eval round 3: a placeholder that says where the spot comes from, never a copyable place;
+  // `stamps: 0` is what puts it forward: a call without it leaves a draft (postmark#5837)
+  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { }>, body: "…", stamps: 0 } }: free',
   // POS-947/c (Darko 2026-11-08: "acts should be reserved for always-relevant verbs; not one-offs"; Wright 19:34Z):
   // the one-off naming of a household's inviter, offered here only while its record names none (`naming` below),
   // gone once named, never in `can`. The house's, not a member's, so no handle; the card is read: "invited-by".
@@ -301,7 +302,7 @@ export const WAITING_KEY = 'count = marks + set_downs + marks_at_risk + key_asks
 // second derivation. A zero is left out, and a block with nothing in it is.
 
 /** The marks block's key: what each count is, and the reads behind it. */
-export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { investigate: "<id>" } · more: read "marks"';
+export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { mark: "<id>" } · more: read "marks"';
 // round 4 (Wright's look): a refusal's cause is said whole, on one line, never cut mid-sentence
 const oneLine = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
 /** One at-risk mark, what happens and why; the keeping call is the key's `keep:`. */
@@ -608,6 +609,25 @@ export const HAPPENED_SHOWN = 5;
 export const LOOKBACK_MS = 12 * 3_600_000;
 
 /**
+ * The friendship milestones the house's residents have passed, by correspondent:
+ * `{ by, rung, day }`, oldest first, as the pair read orders them. `boards` is
+ * [[handle, quest board]]. A board names a rung's number `threshold` and its day
+ * `date` (queries.mjs § standingJoin's earned_with; pair-read.mjs reads the same).
+ */
+export function milestonesBy(boards) {
+  const out = new Map();
+  for (const [by, board] of boards ?? []) {
+    for (const q of board?.quests ?? []) for (const e of q.earned_with ?? []) {
+      const other = e.with ?? e.handle;
+      if (!other) continue;
+      out.set(other, [...(out.get(other) ?? []), { by, rung: e.threshold ?? e.rung ?? null, day: e.date ?? e.day ?? e.since ?? null }]);
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => String(a.day ?? "").localeCompare(String(b.day ?? "")) || (Number(a.rung) || 0) - (Number(b.rung) || 0) || String(a.by).localeCompare(String(b.by)));
+  return out;
+}
+
+/**
  * Pairs between the house and everyone outside it, from the letters
  * (lettersAround's rows), each as the design's typed row. A letter counts once
  * for every outside party on it, as the correspondents view counts it. D6: no
@@ -692,9 +712,10 @@ export function wentKind(to, why, ideaIds = null, postClasses = null) {
 
 // POS-1659: what `went` leaves out, said on its answer. The return is confirmed where the office already answers it: the cancellation's own
 // receipt (events-store.mjs § closeEvent: `stake: { returned, to, note }`, on household { do: "cancel-event" } and town { do: "close" } alike).
-// POS-1683: the rows are only the lines the store's stamp_lines holds (town-index-store.mjs § stampLinesSince), and until the store path is
-// on (STAMP_LINES=store, POS-1309) the writers land in git and that table runs behind. So the note promises no row, and names the receipt.
-export const WENT_RETURNS_NOTE = "went lists the house's stamps that LEFT it as the office's store records them: a stake (an event's hosting stake reads as kind: event when the store holds its line), a gift outside the house, a burn. The store runs behind the town's ledger until its store path is switched on, so a stamp that left may not be here; meanwhile each act's own receipt is the authority for what it moved. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved. When the store catches up, it records older movements then, so for a while this window can fill with stamps that left earlier, until those rows age out of it.";
+// POS-1683: the rows are only the lines the store's stamp_lines holds (town-index-store.mjs § stampLinesSince). While the writers landed in
+// git, that table ran behind and the note said so. The store path is on since 22 December 2026 (STAMP_LINES=store, POS-1309), so it doesn't
+// (postmark#5857). Turned off again, the table would run behind again and the note would need those words back.
+export const WENT_RETURNS_NOTE = "went lists the house's stamps that LEFT it as the office's store records them: a stake (an event's hosting stake reads as kind: event when the store holds its line), a gift outside the house, a burn. Each act's own receipt is the authority for what it moved. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved.";
 
 /**
  * The house's stamps that WENT, as dated ledger rows, newest first: every

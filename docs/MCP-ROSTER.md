@@ -863,7 +863,7 @@ What a mark carries on the LEDGER: its raw escrow (`stamps`/`escrow`), who stake
 
 ### `world_hold` · **write (credentialed)** · *delisted · still answers*
 
-Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else.
+Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it; one that has left the World is let go instead, for good) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else.
 
 | field | type | notes |
 |---|---|---|

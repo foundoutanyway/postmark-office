@@ -22,6 +22,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { engineOf, syncStampLinesVia, verifyStampLinesVia } from "../../src/stamp-lines.mjs";
+import { PEN_CALLERS } from "../../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 function arg(name, fallback = null) { const i = process.argv.indexOf(`--${name}`); return i === -1 ? fallback : process.argv[i + 1]; }
@@ -31,7 +32,7 @@ async function main() {
   const clone = resolve(arg("clone", process.env.TOWN_CLONE ?? resolve(HERE, "..", "..", "town-clone")));
   if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 2; }
   const engine = await engineOf(clone);
-  const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
+  const { officeRead, officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampLinesTool);
   if (process.argv.includes("--sync")) {
     try {
       const out = await officeWrite((c) => syncStampLinesVia(c, clone, { engine }));

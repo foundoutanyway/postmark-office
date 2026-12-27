@@ -92,7 +92,7 @@ describe("the fold", { skip: wallText ? false : "no town checkout carrying the P
   test("what the cap holds back is DISCLOSED, never silently dropped", () => {
     const f = psaFoldOf(jsonOf(wallText), { now: DAY });
     if (f.more) {
-      assert.match(f.more_note, /read_bulletin/, "the overflow note must say where the rest is");
+      assert.match(f.more_note, /town \{ read: "bulletin"/, "the overflow note must say where the rest is");
     }
     // the wall as of this writing carries more than a cap's worth in a week,
     // so the disclosure is exercised rather than merely defined

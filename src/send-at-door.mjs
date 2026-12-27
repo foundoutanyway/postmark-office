@@ -94,5 +94,13 @@ export async function sendAtDoor(fields, key, { db, clone, odb }) {
     }
     hintIx = await probeWithMailState(f.from, { standing }).catch(() => null);
   }
+  // A duplicate receipt belongs to the original letter, whose fields can
+  // differ from this call. Only a newly accepted letter gets an observation.
+  if (result?.letter_id && !result.error && !result.duplicate && f.to === "postmaster"
+      && f.stake_topic && f.stake_candidate && f.stake_stamps != null) {
+    const { ballotMailAdvisory } = await import("./ballots-store.mjs");
+    const advisory = await ballotMailAdvisory(f.stake_topic, f.stake_candidate.trim());
+    if (advisory) result = { ...result, ballot_advisory: advisory };
+  }
   return { fields: f, result: withThreadlessHint(result, hintIx, f) };
 }

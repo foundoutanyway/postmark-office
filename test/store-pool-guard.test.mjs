@@ -204,7 +204,10 @@ test("a pen connection reaches the store with the server-side idle-transaction l
       app: (await c.query("SELECT current_setting('application_name') AS a")).rows[0].a,
     }));
     assert.equal(got.idle, "30s");
-    assert.match(got.app, /^postmark-office:pen:t\d+$/);
+    // the pool's own name is kept as the prefix, and the lease adds its caller (POS-1697): a bare call is `unnamed`, a bound one names itself
+    assert.match(got.app, /^postmark-office:pen:t\d+:unnamed$/);
+    const bound = await pen.pen.penFor("guards").officeRead(async (c) => (await c.query("SELECT current_setting('application_name') AS a")).rows[0].a);
+    assert.match(bound, /^postmark-office:pen:t\d+:guards$/);
   } finally { await pen.done(); }
 });
 

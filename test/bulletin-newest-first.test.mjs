@@ -94,7 +94,15 @@ test("the pinned town: the slugs are out of date order, and the store's reader l
   const want = expectedOrder(postings);
   const bySlugReversed = postings.map((p) => p.slug).sort().reverse();
   assert.notDeepEqual(bySlugReversed, want, "the pinned town's slug order must differ from its date order, or this proves nothing");
-  const all = await store.bulletinTeaser(api, { limit: 200 });
+  // until 2026-12-10 one read at limit 200 was every posting; POS-732 holds the teaser under the page budget, so the whole order is
+  // its pages walked by next_offset to complete
+  const all = { entries: [] };
+  for (let at = await store.bulletinTeaser(api, { limit: 200 }), guard = 0; ; guard++) {
+    assert.ok(guard < 100, "the walk ended");
+    all.entries.push(...at.entries);
+    if (at.complete) break;
+    at = await store.bulletinTeaser(api, { limit: 200, offset: at.next_offset });
+  }
   assert.deepEqual(all.entries.map((e) => e.slug), want);
   // the doorstep's segment is the same read at its own bound
   const page = await store.bulletinTeaser(api, { limit: 3 });

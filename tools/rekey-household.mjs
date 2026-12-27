@@ -9,6 +9,11 @@
 //
 //   node tools/rekey-household.mjs --from <slug> --to <slug> --name "<display>" [--dry-run]
 //
+// CORE-300: `--to` the same as `--from` amends the NAME alone (Wright: "The display name is a registry
+// field, amended at the house's word; the slug is the key"): one column of the store row, the printed
+// registry following, and a card line only where it said the old name. The key, `formerly`, residents,
+// pins and membership stay; no ledger line is written and nothing is paid (§ planNameOnly).
+//
 // Run it on the box under the town lock, with the office's env (the store, the
 // pen key, TOWN_CLONE, TOWN_PUSH). `--dry-run` prints exactly what would change
 // and writes nothing.
@@ -45,7 +50,7 @@ import { readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
-import { loadRegistryRows, renameHousehold } from "../src/registry-store.mjs";
+import { loadRegistryRows, renameHousehold, amendHouseholdName } from "../src/registry-store.mjs";
 import { registryFromRows, pinsFromRows, renderPublicRegistry } from "../src/registry-rows.mjs";
 import { slugIsWellFormed, collectingDrain } from "../src/ceremony.mjs";
 import { isHouseholdName } from "../src/declare.mjs";
@@ -108,11 +113,71 @@ export function withHouseLine(text, { oldValues, name }) {
 
 // ── the plan ────────────────────────────────────────────────────────────────
 
+// COLLATERAL: what the drain would print from `after` must differ from the town's files only in the named household (`own`, its keys).
+// Anything else means the files are behind the store somewhere else, and this act would carry that change unasked. Answers the files'
+// households and the printed ones.
+function printedOnlyChanges(after, clone, own) {
+  const printed = renderPublicRegistry(after); // what the drain PRINTS (POS-394: the public render)
+  const filesHouses = JSON.parse(read(clone, REGISTRY_PATH) ?? "{}").households ?? {};
+  const printedHouses = JSON.parse(printed.households).households ?? {};
+  const moved = [];
+  for (const k of new Set([...Object.keys(filesHouses), ...Object.keys(printedHouses)])) {
+    if (own.includes(k)) continue;
+    if (JSON.stringify(filesHouses[k]) !== JSON.stringify(printedHouses[k])) moved.push(k);
+  }
+  const pinsFile = read(clone, PINS_PATH) ?? "";
+  if (pinsFile !== printed.pins) moved.push("tools/github-ids.json");
+  if (moved.length) throw refuse(REKEY_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
+  return { filesHouses, printedHouses };
+}
+
+/**
+ * CORE-300: the NAME alone (`--to` the same as `--from`). Only the row's `name` changes; its key, `formerly`, `provisional`, residents,
+ * accounts and pins stay, so no key moves: no `registry:` line is written and nothing is paid. The printed registry follows the store
+ * (the same collateral rule), and a resident's card or berth `household:` line follows where it said the house's old NAME. A line that
+ * names the house by its key still names it rightly, and stays. A source that does not stand is refused, as ever. A re-run after a push
+ * that did not land finds the name already in the store, writes it no more, and lands the files.
+ */
+function planNameOnly({ from, name, rows, clone, date }) {
+  // The source is a CURRENT ROW of the store, found by its slug: membership first, never a plain-object lookup, where `constructor`
+  // or `toString` would answer an inherited value for a house that does not stand (#1517 review)
+  const row = rows.households.find((r) => r.slug === from);
+  if (!row) throw refuse(REKEY_REFUSALS.NO_SOURCE, from);
+  const before = (registryFromRows(rows).households ?? {})[from];
+  const after = { ...rows, households: rows.households.map((r) => (r === row ? { ...r, name } : r)) };
+  const { filesHouses, printedHouses } = printedOnlyChanges(after, clone, [from]);
+
+  // the name the town's files still print, when the store already holds the new one (the re-run)
+  const was = [...new Set([before.name, filesHouses[from]?.name].filter((v) => v != null && String(v).trim() !== name).map((v) => String(v).trim()))];
+  const residents = [...(before.residents ?? [])];
+  const cards = [];
+  for (const h of residents) {
+    for (const rel of [`WHITE_PAGES/${h}/ADDRESS.md`, `HARBOR/berths/${h}.md`]) {
+      const text = read(clone, rel);
+      const next = text == null || !was.length ? null : withHouseLine(text, { oldValues: was, name });
+      if (next != null && next !== text) cards.push({ path: rel, content: next });
+    }
+  }
+  const resuming = (before.name ?? null) === name;
+  return {
+    from, to: from, name, nameOnly: true, was: filesHouses[from]?.name ?? before.name ?? null, resuming, residents, formerly: [...(before.formerly ?? [])],
+    store: resuming ? null : { table: "households", slug: [from, from], name: [before.name ?? null, name] },
+    registry: { before: filesHouses[from] ?? null, after: printedHouses[from] },
+    cards, ledger: [], date,
+  };
+}
+
 /**
  * Everything the re-key would change, decided from the rows and the clone as
  * they stand. Pure but for reading the clone. Throws a named refusal.
  */
 export function planRekey({ from, to, name, rows, clone, date }) {
+  // CORE-300: `--to` the same as `--from` is the NAME alone. No key is given, so no key's shape is judged (a house whose key predates
+  // the slug rule can still be named); the name is judged as ever.
+  if (from === to) {
+    if (!isHouseholdName(name)) throw refuse(REKEY_REFUSALS.NOT_A_NAME, name);
+    return planNameOnly({ from, name, rows, clone, date });
+  }
   if (!slugIsWellFormed(to)) throw refuse(REKEY_REFUSALS.BAD_SLUG, to);
   if (!isHouseholdName(name)) throw refuse(REKEY_REFUSALS.NOT_A_NAME, name);
 
@@ -136,17 +201,7 @@ export function planRekey({ from, to, name, rows, clone, date }) {
   // COLLATERAL: what the drain would print must differ from the town's files
   // only in the named household. Anything else means the files are behind the
   // store somewhere else, and this act would carry that change unasked.
-  const printed = renderPublicRegistry(after); // what the drain PRINTS (POS-394: the public render)
-  const filesHouses = JSON.parse(read(clone, REGISTRY_PATH) ?? "{}").households ?? {};
-  const printedHouses = JSON.parse(printed.households).households ?? {};
-  const moved = [];
-  for (const k of new Set([...Object.keys(filesHouses), ...Object.keys(printedHouses)])) {
-    if (k === from || k === to) continue;
-    if (JSON.stringify(filesHouses[k]) !== JSON.stringify(printedHouses[k])) moved.push(k);
-  }
-  const pinsFile = read(clone, PINS_PATH) ?? "";
-  if (pinsFile !== printed.pins) moved.push("tools/github-ids.json");
-  if (moved.length) throw refuse(REKEY_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
+  const { filesHouses, printedHouses } = printedOnlyChanges(after, clone, [from, to]);
 
   // The residents' cards and berths, where they carried the old name or key.
   const residents = [...(before.residents ?? [])];
@@ -192,12 +247,16 @@ export async function rekeyHousehold({ from, to, name, clone, env = process.env,
   for (const c of plan.cards) { writeFileSync(join(clone, c.path), c.content); paths.push(join(clone, c.path)); }
 
   if (!plan.resuming) {
-    const moved = await renameHousehold({ from, to, formerly: plan.formerly, provisional: false, name }, env);
-    if (moved === null) throw refuse(REKEY_REFUSALS.NO_RECORD, "the rename did not land");
+    // CORE-300: the name alone is its own one-column statement; the re-key's also writes `formerly` and `provisional`
+    const moved = plan.nameOnly
+      ? await amendHouseholdName({ slug: from, name }, env)
+      : await renameHousehold({ from, to, formerly: plan.formerly, provisional: false, name }, env);
+    if (moved === null) throw refuse(REKEY_REFUSALS.NO_RECORD, plan.nameOnly ? "the name did not land" : "the rename did not land");
   }
 
   const { drain, paths: printed } = drainWith({ clone, env });
-  const drained = await drain({ note: `POS-299: ${to} re-keyed from ${from.slice(0, 60)}${from.length > 60 ? "…" : ""}` });
+  const short = `${from.slice(0, 60)}${from.length > 60 ? "…" : ""}`;
+  const drained = await drain({ note: plan.nameOnly ? `CORE-300: ${short} renamed "${name}", its key unchanged` : `POS-299: ${to} re-keyed from ${short}` });
   if (drained?.refused) throw refuse(REKEY_REFUSALS.DRAIN_REFUSED, drained.refused);
   paths.push(...printed);
 
@@ -210,8 +269,9 @@ export async function rekeyHousehold({ from, to, name, clone, env = process.env,
 
   // POS-1309: the re-key's signed lines ride this commit, so it lands through the store (stamp-lines.mjs § landStamped).
   // Git landed and the store did not record: the re-key happened (never run it again), and the answer says `unrecorded`.
-  const landing = await landStampedTold(clone, paths,
-    `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`, { env });
+  const landing = await landStampedTold(clone, paths, plan.nameOnly
+    ? `registry: ${to} — a household's name amended, its key, residents and pins unchanged (via postmark-office, rekey-household, CORE-300)`
+    : `registry: ${to} — a household re-keyed, its residents and pins unchanged (via postmark-office, rekey-household, POS-299)`, { env });
   if (landing?.error) throw Object.assign(new Error(landing.error.defect), landing.error);
   const unrecorded = landing?.unrecorded ?? null;
   return { dryRun: false, plan, commit: unrecorded ? unrecorded.commit : landing, ledger: signed, ...(unrecorded ? { unrecorded } : {}) };
@@ -223,6 +283,20 @@ const arg = (name, argv) => { const i = argv.indexOf(name); return i === -1 ? nu
 
 function describe(plan, { dryRun }) {
   const out = [];
+  if (plan.nameOnly) {
+    // CORE-300: what the name alone changes, and that nothing else does
+    out.push(`${dryRun ? "DRY RUN — nothing written." : "NAME AMENDED."} ${plan.resuming ? "(resuming: the store already holds the name)" : ""}`.trim());
+    out.push(`household: ${plan.from.length > 70 ? plan.from.slice(0, 70) + `… (${plan.from.length} chars)` : plan.from}  (the key: unchanged)`);
+    out.push(`     name: "${plan.was ?? ""}" → "${plan.name}"`);
+    out.push(`residents (unchanged, pins unchanged): ${plan.residents.join(", ") || "(none)"}`);
+    out.push(plan.store
+      ? "store: households — 1 row: the name only; key, formerly, provisional, residents, accounts and membership unchanged"
+      : "store: no change (the name already stands)");
+    const files = `town files: ${REGISTRY_PATH} (the one household's name), ${plan.cards.map((c) => c.path).join(", ") || "no card line to change"}`;
+    out.push(files);
+    out.push("ledger: no line (the key does not move, and nothing is paid)");
+    return out.join("\n");
+  }
   out.push(`${dryRun ? "DRY RUN — nothing written." : "RE-KEYED."} ${plan.resuming ? "(resuming: the store row had already moved)" : ""}`.trim());
   out.push(`household: ${plan.from.length > 70 ? plan.from.slice(0, 70) + `… (${plan.from.length} chars)` : plan.from}`);
   out.push(`       to: ${plan.to}  ·  name: "${plan.name}"`);

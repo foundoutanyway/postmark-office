@@ -30,6 +30,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { SH_OK, g, bottle, cross } from "./helpers/settlement-bottle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RETRY = join(HERE, "..", "deploy", "settlement-retry.sh");
@@ -140,4 +141,44 @@ test("every attempt is told its own number — the body must be able to tell it 
   // wrapper and fork a retry loop inside every retry.
   const r = drive(3, [2, 2, 0]);
   assert.deepEqual(r.attempts, ["1", "2", "3"]);
+});
+
+// ── §4 a rejected push is the re-run, never a rebase (POS-1629) ─────────────
+//
+// Darko, POS-1628/a, 2026-12-15: "1". The cheap salvage rebased a finished
+// printout onto a main raced by disjoint paths and pushed it unfolded; the
+// World now reads the welcome relation, the records and the households all at
+// the printout P, so P must be the frame its fold read. The bottle runs the REAL
+// settlement-auto.sh; its harm gate lands one write on origin's main, on a path
+// nothing in the crossing touched, between the printout and publish_main. That
+// is exactly the race the salvage used to rebase over.
+
+test("A DISJOINT RACE ON MAIN IS THE SAME-SEAL RE-RUN: exit 2, receipt `race`, nothing rebased or pushed; the re-run prints S214 on the moved main", { skip: !SH_OK && "no POSIX sh" }, () => {
+  const b = bottle({ suiteRed: false, raceMain: true });
+  const raced = cross(b);
+  const why = `exit ${raced.res.status}\n${raced.res.stderr}`;
+  assert.equal(raced.res.status, 2, why);
+  assert.equal(raced.receipt.status, "race", why);
+  assert.match(raced.receipt.detail, /moved underneath the printout/);
+  assert.doesNotMatch(raced.res.stderr, /rebased and pushed/, "the salvage rebased the printout");
+  // origin holds the racer's write and nothing of the crossing: no printout, no tag
+  const racedMain = g(b.origin, "log", "--format=%s", "main").split("\n");
+  assert.equal(racedMain[0], "raced: a disjoint write on main", racedMain.join(" | "));
+  assert.ok(!racedMain.some((s) => s.startsWith("settlement: S214 printout")), racedMain.join(" | "));
+  assert.equal(raced.after.split("\n").filter((l) => l.includes("refs/tags/")).length, 0, raced.after);
+  // and the clone's printout was never rebased: it still stands on the main it was folded on, not on the racer's commit
+  const printout = g(raced.clone, "log", "-n", "1", "--format=%H", "--grep=^settlement: S214 printout", "main");
+  assert.ok(printout, "the crossing printed before it raced");
+  assert.notEqual(g(raced.clone, "rev-parse", `${printout}^`), g(b.origin, "rev-parse", "main"), "the printout was moved onto the raced main");
+  assert.throws(() => g(raced.clone, "merge-base", "--is-ancestor", g(b.origin, "rev-parse", "main"), "main"), "the clone's main took the raced write in");
+
+  // THE RE-RUN: the same sealed settlement, under the same number, folded and printed on the moved main
+  const rerun = cross(b);
+  assert.equal(rerun.res.status, 0, `exit ${rerun.res.status}\n${rerun.res.stderr}`);
+  assert.equal(rerun.receipt.status, "published");
+  const landed = g(b.origin, "log", "--format=%s", "main").split("\n");
+  assert.equal(landed.filter((s) => s === "settlement: S214 printout — 1 written, 1 removed, 0 re-framed").length, 1, landed.join(" | "));
+  const p = g(b.origin, "log", "-n", "1", "--format=%H", "--grep=^settlement: S214 printout", "main");
+  assert.equal(g(b.origin, "merge-base", "--is-ancestor", g(b.origin, "log", "-n", "1", "--format=%H", "--grep=^raced:", "main"), p).length, 0, "the re-run's printout stands on the raced main");
+  assert.equal(g(b.origin, "rev-parse", "settlement/S214^{commit}"), p, "S214's tag stands on the re-run's printout");
 });

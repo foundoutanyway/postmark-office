@@ -12,7 +12,8 @@
 // So the equality here is against 1.0's own DECISIONS, imported rather than
 // re-expressed:
 //
-//   markPage    src/world.mjs   the page bound and the `withheld` naming. The
+//   portfolioTail src/world.mjs the page bound and the `withheld` count (POS-732;
+//                               `markPage` and its naming before it). The
 //                               twin is handed the ORIGINAL function, so a
 //                               changed bound moves both doors or neither.
 //   backedRow   src/world-stake.mjs   `yours`, `holder_weight`, and the `unread`
@@ -68,7 +69,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 
-import { markPage } from "../src/world.mjs";
+import { markPage, portfolioTail } from "../src/world.mjs";
 import { backedRow } from "../src/world-stake.mjs";
 import { lockedRowsFrom } from "../src/claim-effects.mjs";
 import { portfolioAnswerFrom, splitLive, publishedRowOf, PORTFOLIO_LABELS } from "../world2/tools/portfolio-reads.mjs";
@@ -258,12 +259,17 @@ test("counts are the WHOLE, shown is the page, and the pager is 1.0's own", () =
   // against a fixture large enough to trip it — a fixture that never reaches the
   // bound would make this assertion silent.
   const many = Array.from({ length: 25 }, (_, i) => ({ id: `wright/m${String(i).padStart(2, "0")}` }));
-  const body = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], published: many, backed: [], pager: markPage });
+  const body = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], published: many, backed: [], pager: portfolioTail });
   assert.equal(body.counts.published, 25, "the count is the whole of what you own");
   assert.equal(body.shown.published, markPage(many, 0).page.length, "the page is the pager's");
   assert.equal(body.complete, false);
-  assert.equal(body.withheld.published.length, 25 - body.shown.published);
+  // POS-732 (Darko, POS-1524/a): what the page holds back is counted, and `next_offset` walks every shelf together
+  assert.equal(body.withheld, 25 - body.shown.published);
   assert.match(body.withheld_note, /counts is the whole of what you own/);
+  assert.equal(body.next_offset, 20);
+  const next = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], published: many, backed: [], offset: body.next_offset, pager: portfolioTail });
+  assert.deepEqual([...body.published, ...next.published].map((m) => m.id), many.map((m) => m.id), "the walk reaches every mark once");
+  assert.equal(next.complete, true);
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -392,15 +398,15 @@ const lockedEvent = (mark, over = {}) => ({
 
 test("`locked` is a shelf of its own in the composer: counted whole, paged by 1.0's pager, its overflow named", () => {
   const rows = Array.from({ length: 25 }, (_, i) => ({ id: `wright/l${String(i).padStart(2, "0")}`, by: "wright", window: 259, locked_at: null, says: "locked" }));
-  const body = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], locked: rows, published: [], backed: [], pager: markPage });
+  const body = portfolioAnswerFrom({ household: HOUSEHOLD, residents: ["wright"], live: [], locked: rows, published: [], backed: [], pager: portfolioTail });
   const page = markPage(rows, 0);
   assert.equal(body.counts.locked, 25, "the count is the whole of what is waiting, counted before the page cuts it");
   assert.equal(body.shown.locked, page.page.length);
   assert.deepEqual(body.locked.map((m) => m.id), page.page.map((m) => m.id), "the page is 1.0's pager's");
   assert.equal(body.complete, false, "a shelf the page did not hold whole makes the answer incomplete");
-  assert.deepEqual(body.withheld.locked, page.rest, "and names what it withheld, by id");
+  assert.equal(body.withheld, page.rest, "and counts what it held back (POS-732: a count, no longer the ids)");
   assert.match(body.withheld_note, new RegExp(`${25 - page.page.length} of your marks`), "and the note counts the locked shelf's overflow in the total");
-  assert.deepEqual(portfolioAnswerFrom({ household: HOUSEHOLD, live: [], pager: markPage }).locked, [], "no locked claim, no rows — an empty shelf, present");
+  assert.deepEqual(portfolioAnswerFrom({ household: HOUSEHOLD, live: [], pager: portfolioTail }).locked, [], "no locked claim, no rows — an empty shelf, present");
 });
 
 test("THE LOCKED SHELF reaches the twin from the one derivation, handed this door's whole roster and its own canon", async () => {

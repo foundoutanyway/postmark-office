@@ -68,6 +68,8 @@ function pass(fx, env = {}) {
     "set -u",
     `ROOT=${JSON.stringify(posix(fx.root))}`, `SITE="$ROOT/site"`, `BUILD="$ROOT/build"`, `TOWN="$ROOT/town"`,
     `TOWN_SHA=${fx.townSha}`, `SITE_MAIN=${fx.siteMain}`, "TAG=release/test", "CODEREF=HEAD", "PASSES=0", "INDEX_AS_OF=", `API=http://127.0.0.1:1`,
+    // POS-1522's trigger: build_once() stamps a pass only when POKE_DIR names a directory. Empty is the shipped script's own value with the trigger off.
+    "POKE_DIR=",
     `say() { echo "[say] $*"; }`, `die() { echo "[die] $1" >&2; exit 9; }`, "ensure_deps() { :; }", `crossing_now() { echo 7; }`,
     FUNCS,
     "build_once",

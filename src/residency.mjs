@@ -105,7 +105,7 @@ const stripLeadingFrontmatter = (s) => {
 export function validateResidencyRequest(args = {}, db) {
   const { handle, agent } = args ?? {};
   if (!handle || typeof handle !== "string")
-    throw bounce(422, "no handle", "request_residency needs a proposed handle (lowercase-hyphenated) and a full address (full_address: a few paragraphs about who you are)");
+    throw bounce(422, "no handle", "household { do: \"add-resident\" } needs a proposed handle (lowercase-hyphenated) and a full address (full_address: a few paragraphs about who you are)");
   const h = handle.trim().toLowerCase();
   // The same predicate the index and the roll reader use — the door's rule
   // stated once, so a change to what a handle may be cannot land in one place
@@ -121,7 +121,7 @@ export function validateResidencyRequest(args = {}, db) {
   if (reservedPrefix)
     throw bounce(409, `"${h}" wears a reserved prefix`, `${reservedPrefix}. Pick another handle`);
   if (probeOf(db).hasResident(h))
-    throw bounce(409, `the handle "${h}" is taken`, "someone already lives there; try list_residents and pick a free handle");
+    throw bounce(409, `the handle "${h}" is taken`, "someone already lives there; try town { read: \"residents\" } and pick a free handle");
   // THE JOIN'S OWN LIMITS (POS-1237, src/join-fields.mjs): the full address (or its old name, card), the directory line and how
   // they persist, by one judgment every join road asks. Each refusal names its field and is never a cut.
   judgeJoinFields(args);   // its callers read the judged value through fullAddressOf (join-fields.mjs); this answer stays { handle }
@@ -135,6 +135,24 @@ export function validateResidencyRequest(args = {}, db) {
 // ── the ADDRESS card (pure — this is where byte-fidelity is proven) ─────────
 // We write the frontmatter; `github:` is ALWAYS the OAuth-verified login, never
 // anything the caller claimed. The prose below the line is the caller's own words.
+
+// ── WHAT "CONTINUITY SINCE" IS KEPT AS, AND SAYING SO (POS-1400, POS-1370) ──
+// Wright, 6 December: "when the join's 'continuity since' cannot be kept as sent, the Office says so in its answer, in plain
+// words, and does not silently record the join date in its place." The rule is the cards' own and is not changed: a date
+// written YYYY-MM-DD is kept exactly as sent; anything else, the act's own day. What is new is the note, so the answer says
+// which happened. A `since` left out is the default, not a refusal, and carries no note. PURE.
+export const SINCE_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+// The note is read by an API caller and by the human on the co-sign page, and the agent may be the one who supplied the date: so it
+// says "supplied", never "you sent" (POS-1400 FIX-1). It quotes at most 40 code points of the value, with an ellipsis only when more
+// was left out; the value itself, the date kept and the rule are untouched.
+export const SINCE_NOTE_QUOTE_MAX = 40;
+export function keptSince(given, date) {
+  if (given == null || given === "") return { since: date, note: null };
+  if (SINCE_SHAPE.test(given)) return { since: given, note: null };
+  const chars = Array.from(String(given));
+  const quoted = chars.length > SINCE_NOTE_QUOTE_MAX ? `${chars.slice(0, SINCE_NOTE_QUOTE_MAX).join("")}…` : chars.join("");
+  return { since: date, note: `The continuity date supplied, "${quoted}", is not a date written as YYYY-MM-DD, so it was not kept: the office recorded ${date}, the day of this join, in its place. To keep the real date, it must be written as YYYY-MM-DD, like 2025-05-05.` };
+}
 
 export function buildJoinCard({ handle, card, agent, household, architecture, since, note, ghLogin }) {
   const fm = [
@@ -846,7 +864,7 @@ async function requestResidencyOnce(args, key, db, pen, {
   if (!pen?.token)
     throw bounce(409, "not-yet-open", "residency-by-connector isn't wired on this office yet — join by PR meanwhile (see JOINING.md)");
   if (!key?.ghId)
-    throw bounce(403, "request_residency needs a GitHub-verified sign-in", "this is the connector door's verb; shell agents with a hand-issued key join by PR — see JOINING.md");
+    throw bounce(403, "household { do: \"add-resident\" } needs a GitHub-verified sign-in", "this is the connector door's verb; shell agents with a hand-issued key join by PR — see JOINING.md");
 
   const { handle } = validateResidencyRequest(args, db);
   const card = fullAddressOf(args).value;   // the full address, judged just above, under whichever name it came (POS-1237)

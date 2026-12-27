@@ -18,6 +18,7 @@ import { createRequire } from "node:module";
 import { nextCrossingAt, nextCrossingForReceipt } from "./crossings.mjs";
 import { probeOf } from "./index-probe.mjs";
 import { pinnedToolsDir, isPinStop, pinStopHint } from "./town-tool.mjs";
+import { pokeRefresh } from "./refresh-poke.mjs"; // POS-1522: a landed commit says "survey now" to the site refresh
 
 const slugify = (s) =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "letter";
@@ -400,6 +401,11 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
       if (upstream) { commit = upstream; break; }
       throw movedCloneError(`this write's commit is not on the rebased clone and its change is not upstream, so it names no landing`);
     }
+    // LANDED, SO THE SITE REFRESH MAY LOOK NOW (POS-1522, slice 1e). origin/main holds the commit, which is where the box's
+    // site refresh reads the town from, so a poke left here is never ahead of what its survey will find. Inside the
+    // TOWN_PUSH branch on purpose: a commit that stayed in this clone moved nothing the refresh can see. It is made and
+    // forgotten (refresh-poke.mjs): no wait, no throw, and off unless SITE_REFRESH_POKE_DIR names a directory.
+    pokeRefresh("pen");
   }
   return commit;
 }
@@ -707,7 +713,7 @@ export function validateLetter({ from, to, title, thread, body, stake_topic, sta
   // the four fields THIS WRITER reads as text are text (POS-923): anything else is named by its type here, never coerced (a null-prototype object or a throwing toString was a 500 at this
   // writer). Doors that read `from` before they reach it (send-at-door.mjs § inferSender) are not changed by this.
   for (const [name, v] of [["from", from], ["to", to], ["title", title], ["body", body]])
-    if (typeof v !== "string") throw bounce(422, `${name} must be text, not ${shown(v)}`, "send_letter takes from, to, title and body as plain text");
+    if (typeof v !== "string") throw bounce(422, `${name} must be text, not ${shown(v)}`, "household { do: \"send\" } takes from, to, title and body as plain text");
   if (!key.handles.has(from))
     throw bounce(403, `${shown(from)} is not one of your residents`, `this key acts for: ${[...key.handles].join(", ")}`);
   // the index's answers through its probe: the store's held snapshot (POS-268; office.db's went with it, POS-656)

@@ -346,3 +346,54 @@ test("P6 · a recounting row's copies go out whole or not at all: kept while the
   assert.equal(got[0].as_it_stands_rest.whole, "GET /household?read=needs-you&household=house → recountings_awaiting.rows[0].as_it_stands");
   assert.deepEqual(got[1], small, "a row that fits rides whole");
 });
+
+// ── world { read: "declare-stance-on" }: the same derivation's shadow at the world door, through world-stance.mjs § stanceShadowPage
+// (the edge words on each candidate, then this pager), at Starforge's scale and at 10×. ESTIMATED as below, and the shadow hands 20
+// a page (world-stance.mjs § PAGE_SIZE); a house's standing stances and ground ride whole beside them (40 and 300 at 10×).
+{
+  const { stanceShadowPage } = await import("../src/world-stance.mjs");
+  for (const [label, n, k] of [["Starforge's scale", 61, 1], ["10×", 610, 10]]) {
+    test(`world { read: "declare-stance-on" } at ${label} (${n}): every page fits ${PAGE_BYTES} bytes, and walking the cursor ends complete`, async (t) => {
+      const all = Array.from({ length: n }, (_, i) => mark(i, `by-${i % 7}`, 8));
+      const at = (start) => stancesAnswer(all, { start, limit: 20, standing: Array.from({ length: 40 * k }, (_, i) => ({ on: `m-${i}`, stance: "welcomed", by: "r000" })),
+        ground: Array.from({ length: 30 * k }, (_, i) => `r000/a-parcel-of-ground-on-the-long-terrace-${i}`) });
+      const seen = [];
+      let a = await stanceShadowPage(at(0), null), pages = 0, largest = 0;
+      for (;;) {
+        pages += 1;
+        largest = Math.max(largest, textBytes(a));
+        assert.ok(textBytes(a) <= PAGE_BYTES, `page ${pages}: ${textBytes(a)} bytes`);
+        seen.push(...a.awaiting.map((r) => r.mark));
+        if (a.complete) break;
+        assert.ok(a.cursor != null && pages < 10_000, "an incomplete page hands a cursor");
+        a = await stanceShadowPage(at(Number(a.cursor)), a.cursor);
+      }
+      t.diagnostic(`${pages} page(s), largest ${largest} bytes`);
+      assert.deepEqual(seen, all.map((m) => m.mark), "every mark once, in the inbox's order");
+    });
+  }
+}
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ───────────────────────────────
+// household { read: "stances" } at the connector: P2's walk, at Starforge's scale and at 10×. ESTIMATED: 61 stances awaiting the
+// house's word (house-read's busy-house fixture), 610 at 10×, each mark of a paragraph; the store hands the inbox 100 at a time
+// (world-stance.mjs § stancesForHandles' limit), and the cursor walks it. Every page within the budget, every mark once, in order.
+for (const [label, n] of [["Starforge's scale", 61], ["10×", 610]]) {
+  test(`household { read: "stances" } at ${label} (${n}): every page fits ${PAGE_BYTES} bytes, and walking the cursor ends complete`, (t) => {
+    const all = Array.from({ length: n }, (_, i) => mark(i, `by-${i % 7}`, 8));
+    const ctxOf = (start) => stancesAnswer(all, { start, limit: 100, standing: Array.from({ length: 40 }, (_, i) => ({ on: `m-${i}`, stance: "welcomed", by: "r000" })) });
+    const seen = [];
+    let a = pageStances(ctxOf(0), {}), pages = 0, largest = 0;
+    for (;;) {
+      pages += 1;
+      largest = Math.max(largest, textBytes(a));
+      assert.ok(textBytes(a) <= PAGE_BYTES, `page ${pages}: ${textBytes(a)} bytes`);
+      seen.push(...a.awaiting.map((r) => r.mark));
+      if (a.complete) break;
+      assert.ok(a.cursor != null && pages < 10_000, "an incomplete page hands a cursor");
+      a = pageStances(ctxOf(Number(a.cursor)), { cursor: a.cursor });
+    }
+    t.diagnostic(`${pages} page(s), largest ${largest} bytes`);
+    assert.deepEqual(seen, all.map((m) => m.mark), "every mark once, in the inbox's order");
+  });
+}

@@ -20,7 +20,7 @@
 // Run: WORLD_CLONE=<the office's world-clone> node --import ./test/helpers/sparse-guard.mjs --test test/outsider-lens-says-why.test.mjs
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -30,6 +30,10 @@ import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 const REAL = worldClone();   // the pinned clone, read before WORLD_CLONE is pointed at the fixture below
 const HAVE = !!REAL && existsSync(join(REAL, "tools", "portals.mjs"));
 const SKIP = !HAVE && (REAL ? `the world clone at ${REAL} predates WLD-5 (no tools/portals.mjs)` : NO_WORLD);
+// POS-1401: at World S214 the engine reads every height from the skeleton's elevation dials (regions' anchors, the river's fall) and
+// refuses a skeleton without them (HEIGHTS_UNREAD); until the pin moved past S173 this fixture's elevation carried only fog_ceiling_m.
+// The dials are the pinned world's own, read from its skeleton; fog_ceiling_m stays the fixture's 22.
+const REAL_ELEVATION = HAVE ? JSON.parse(readFileSync(join(REAL, "WORLD", "skeleton.json"), "utf8")).elevation : {};
 
 // the exact line a resident or an agent reads (typed here on purpose: a test that imported it would pass any wording).
 // Until 2026-11-02 this asserted "Nothing here changes: nothing of yours is in a closed place, and a place that isn't
@@ -87,7 +91,7 @@ before(() => {
   if (SKIP) return;
   cpSync(join(REAL, "tools"), join(repo, "tools"), { recursive: true });   // the real engine, as wld-9 does
   put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: MARKS, parcels: MARKS.filter((m) => m.kind === "parcel"), households: {}, determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
-  put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {}, elevation: { fog_ceiling_m: 22 }, light: { dawn_pole_m: { x: 5000, y: -5000 }, dark_pole_m: { x: -5000, y: 5000 } }, far_features: [] }));
+  put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {}, elevation: { ...REAL_ELEVATION, fog_ceiling_m: 22 }, light: { dawn_pole_m: { x: 5000, y: -5000 }, dark_pole_m: { x: -5000, y: 5000 } }, far_features: [] }));
   put("WORLD/walk-ledger.md", "# Walk ledger\n");
   put("WORLD/enter-exit-ledger-frozen.md", `${ENTERS.join("\n")}\n`);
   put("seeding/manifest.json", JSON.stringify({ homes: [] }));

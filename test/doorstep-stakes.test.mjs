@@ -524,9 +524,16 @@ test("WLD-51 · THE CONTROLS the note must not touch: an unheld ✦0 commons row
   const home = await stakesFor([TINKER], heldReaders([thing("a-hearth-stone", { tier: "home" })]));
   assert.equal(home.at_risk, 0);
   assert.equal(home.note, SAFE_NOTE, "a mark that walks home is never swept: quiet");
-  const founding = await stakesFor([TINKER], heldReaders([thing("a-founders-lamp")], { registry: async () => ({}) }));
-  assert.equal(founding.at_risk, 0, "no registry row: founding estate stays published");
+  // WLD-252 (Darko, 2026-11-25; World S214, the pin of POS-1401): a missing registry row no longer keeps a mark by itself. Until then this asserted
+  // "no registry row: founding estate stays published" for a market mark; the engine now judges a no-row mark by its walk and its filing. So the
+  // founding estate that stays published is one that does not stand (the walk reaches no ground: not-standing), and a no-row mark that does
+  // stand, with its filing unread, is NOT called safe: no quiet note (the rule's own "filing-unread", never "no").
+  const founding = await stakesFor([TINKER], heldReaders([thing("a-founders-lamp", { tier: null })], { registry: async () => ({}) }));
+  assert.equal(founding.at_risk, 0, "no registry row, and it stands nowhere: founding estate stays published");
   assert.equal(founding.note, SAFE_NOTE);
+  const unfiled = await stakesFor([TINKER], heldReaders([thing("a-founders-lamp")], { registry: async () => ({}) }));
+  assert.equal(unfiled.rows[0].at_risk, null, "no registry row, standing on market ground, its filing unread: unjudged, never safe");
+  assert.equal(unfiled.note, undefined, "and no quiet note beside an unjudged row");
   const empty = await stakesFor(["nobody-at-all"], heldReaders([placed]));
   assert.equal(empty.count, 0);
   assert.match(empty.note, /^no published mark of yours stands on world main/, "an empty page keeps its own note");

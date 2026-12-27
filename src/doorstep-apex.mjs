@@ -29,6 +29,7 @@ import { explainAnswer, explainPath } from "./read-grammar.mjs";
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
+import { readAllPages } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
 export const DOORSTEP_BUDGET = 2600;
@@ -206,7 +207,7 @@ async function doorstepAnswer(args, key, ctx) {
   // the town's four
   const quests = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
   const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
-  const votes = await safe(() => ctx.call("town", { read: "votes" }));
+  const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics")); // POS-732: open votes counted over every topic
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 
   // the calendar's places are marks: read them whole, once

@@ -318,3 +318,31 @@ test("POS-1102 · a house with 200 staked marks: a bare stakes read pages both p
   const fits = await householdApex({ read: "stakes", args: { handle: R0 } }, key, ctx);
   assert.equal("next_offset" in fits, false);
 });
+
+// ── the size-at-scale test (POS-732, test 2; named in paged-reads-at-scale.test.mjs § COVERAGE) ───────────────────────────────
+// MEASURED: the POS-1100 lane's house, 200 staked marks with ~210 characters of body (69,796 bytes with every row), is Starforge's
+// scale here; 2,000 at 10×, each with a stake row beside it. The read through the door: every page within the pager's budget
+// (PAGE_BYTES, measured with textBytes), the five fields on every page, and walking the top level's next_offset reaches every mark
+// and every stake row once, ending complete.
+for (const [label, n] of [["Starforge's scale", MANY], ["10×", MANY * 10]]) {
+  test(`household { read: "stakes" } at ${label} (${n} marks, ${n} stakes): the default page fits the budget, and walking it ends complete`, { skip }, async (t) => {
+    const { textBytes, PAGE_BYTES } = await import("../src/household-read-page.mjs");
+    const readers = manyReaders(210, n);
+    const marks = [], stakes = [];
+    let pages = 0, largest = 0, page;
+    for (let off = 0; ; pages++) {
+      assert.ok(pages < 10_000, "the walk ends");
+      page = await householdApex({ read: "stakes", args: off ? { offset: off } : {} }, key, { ...ctx, stakesReaders: readers });
+      largest = Math.max(largest, textBytes(page));
+      assert.ok(textBytes(page) <= PAGE_BYTES, `page ${pages}: ${textBytes(page)} bytes, over the page budget of ${PAGE_BYTES}`);
+      for (const f of ["total", "shown", "limit", "offset", "complete"]) assert.ok(page[f] !== undefined, `page ${pages} carries \`${f}\``);
+      marks.push(...page.rows.map((r) => r.mark)); stakes.push(...(page.allocation?.rows ?? []).map((r) => r.id));
+      if (page.complete) break;
+      assert.match(page.more_note, new RegExp(`offset: ${page.next_offset}`));
+      off = page.next_offset;
+    }
+    t.diagnostic(`${pages + 1} page(s), largest ${largest} bytes`);
+    assert.equal(new Set(marks).size, n, "every mark"); assert.equal(marks.length, n, "…once");
+    assert.equal(new Set(stakes).size, n, "every stake row"); assert.equal(stakes.length, n, "…once");
+  });
+}

@@ -27,12 +27,23 @@ const STAKE_IN_PROCESS = async (p, env) => (p.mode === "post"
     stake: { id: await nextEventId(p.handle, p.input?.title, { now: p.now, env }), n: 20, by: p.handle, land: async () => ({}) } })
   : closeStakedEvent(p.handle, p.id, { now: p.now, env, door: p.door, stakeReturn: { n: 20, to: p.handle, land: async () => ({}) } }));
 stakeExecutorForTests(STAKE_IN_PROCESS);
-import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText } from "../src/events.mjs";
+import { phaseAt, calendarFrom, judgeInterval, EVENT_MAX_DAYS, FELL_BACK_NO_ECHO, BUDGET_DEFAULT, SECRET_NOTE, ANNOUNCE_TEXT_MAX, scheduleNoticeText, cancellationNoticeText, noticeDay, noticeClock, rsvpPreferenceCounts, rsvpPreferenceLine } from "../src/events.mjs";
 import { compareRebuild, dryRun, NEVER_TOUCHED_LINE } from "../world2/tools/events-rebuild.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const H = 3_600_000;
 const iso = (t) => new Date(t).toISOString();
+// The Machine-Mumble Midge: an independent reading of how the office's notice should write a time (built from the ISO string and Intl, not
+// from src's helpers), so the notice tests check the words, not the code against itself. `prev` is the time written just before it, if any.
+const ISO_INSTANT = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const readable = (v, prev) => {
+  const s = iso(Date.parse(v));
+  const sec = s.slice(17, 19), ms = s.slice(20, 23);
+  const clock = `${s.slice(11, 16)}${ms !== "000" ? `:${sec}.${ms}` : sec !== "00" ? `:${sec}` : ""} UTC`;
+  if (prev != null && iso(Date.parse(prev)).slice(0, 10) === s.slice(0, 10)) return clock;
+  const day = new Date(s).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  return `${day}, ${clock}`;
+};
 
 // ── the two tables, in memory ───────────────────────────────────────────────
 
@@ -142,6 +153,12 @@ function eventTables() {
     [/^SELECT \* FROM responses WHERE kind = \$1 ORDER BY post, handle$/i, (q, p) => {
       const rows = [...responses.values()].filter((r) => r.kind === p[0])
         .sort((a, b) => a.post.localeCompare(b.post) || a.handle.localeCompare(b.handle)).map((r) => ({ ...r, fields: { ...r.fields } }));
+      return { rows, rowCount: rows.length };
+    }],
+    // POS-1661: the receipts' count of the standing guests' stored RSVP preferences (events-store.mjs § rsvpPreferencesOf)
+    [/^SELECT handle, fields FROM responses WHERE post = \$1 AND kind = \$2 AND state = \$3 ORDER BY handle$/i, (q, p) => {
+      const rows = [...responses.values()].filter((r) => r.post === p[0] && r.kind === p[1] && r.state === p[2])
+        .map((r) => ({ handle: r.handle, fields: { ...r.fields } })).sort((a, b) => a.handle.localeCompare(b.handle));
       return { rows, rowCount: rows.length };
     }],
     [/SELECT handle FROM responses WHERE post = \$1 AND kind = \$2/i, (q, p) => {
@@ -450,10 +467,15 @@ test("POS-1655 P2 office · the real calendar read of a cancelled event: phase c
   assert.equal(one.phase, "cancelled", "not `announced` beside `cancelled: true`");
   assert.equal(one.starts_in_s, null, "no countdown to a start that will not happen");
   assert.equal(one.ends_in_s, null);
-  assert.deepEqual(besides(one), besides(before), "its schedule, place, guest list, revisions and announcements stand as they were");
+  // POS-1656 (week 53's, met here at its take of main): the cancellation records one office notice, the announcements' last; it alone is added
+  const notice = one.announcements.at(-1);
+  assert.deepEqual([one.announcements.length, notice.office, notice.text], [before.announcements.length + 1, true, cancellationNoticeText({ title: before.title })],
+    "the cancellation's one office notice is added to the announcements");
+  assert.deepEqual(besides({ ...one, announcements: one.announcements.slice(0, -1) }), besides(before),
+    "its schedule, place, guest list, revisions and the announcements before the notice stand as they were");
   assert.deepEqual([one.starts, one.ends, one.doors_open], [before.starts, before.ends, before.doors_open], "the actual schedule is kept");
   assert.deepEqual(one.rsvps.residents, ["errant"]);
-  assert.equal(one.announcements.at(-1).text, "Bring a lamp.");
+  assert.equal(one.announcements.at(-2).text, "Bring a lamp.");
   // the whole calendar lists it where its interval does, and its uncancelled neighbour is the control
   const cal = await calendarAtOffice({}, { now: READ_AT });
   const listed = cal.coming.find((e) => e.id === event.id);
@@ -701,11 +723,13 @@ test("rebuild · the tables equal what the act log alone derives — and a hand-
   await rsvpAtOffice({ event: a.event.id, harness: { kind: "webhook", url: "https://hooks.example.org/c1" } }, ERRANT, { fetchImpl: echoing([]) });
   await rsvpAtOffice({ event: a.event.id, budget: 3 }, ERRANT);   // a second RSVP replaces the first
   const acts = await eventActs(pen);
-  assert.equal(acts.length, 6);
+  // 6 until POS-1656: the cancellation now also records its office notice, an announce act, which no table derives from (the rebuild reads it
+  // as the log's and changes no row for it)
+  assert.equal(acts.length, 7);
   const stored = () => ({ posts: [...posts.values()], responses: [...responses.values()] });
   const ok = compareRebuild(stored(), acts);
   assert.deepEqual(ok.drift, []); assert.equal(ok.equal, true);
-  assert.deepEqual(ok.counts, { acts: 6, posts: 2, responses: 1 });
+  assert.deepEqual(ok.counts, { acts: 7, posts: 2, responses: 1 });
   posts.get(a.event.id).title = "edited by hand";
   const bad = compareRebuild(stored(), acts);
   assert.equal(bad.equal, false);
@@ -815,7 +839,8 @@ test("announce · the host's word is an act of class event, action announce, obj
   assert.deepEqual(first.announcement, { n: 1, at: iso(now + 1000), text: "Doors at half past nine, not ten." });
   assert.equal(second.announcement.n, 2);
   assert.equal(second.announcement.text, "Bring a lamp.", "the text is trimmed");
-  assert.match(first.receipt, /wakes the 1 resident who RSVPed, each once, outside their wake budget/);
+  // POS-1661: the guest's stored preference, labelled as one (this env's earpiece is off: W2_EARPIECE is not set to 1 here)
+  assert.match(first.receipt, /1 resident RSVPed; their stored RSVP preferences: 1 webhook wake, 0 mail/);
   const act = pen.rows().find((r) => r.action === "announce");
   assert.deepEqual({ class: act.class, action: act.action, object: act.object, actor: act.actor },
     { class: "event", action: "announce", object: event.id, actor: "wright" });
@@ -834,6 +859,75 @@ test("announce · the host's word is an act of class event, action announce, obj
   // Another event's read carries none of them.
   const other = await hostAtOffice({ ...HOST(now), title: "Reading by the lamp" }, WRIGHT, { now });
   assert.deepEqual((await calendarAtOffice({ event: other.event.id }, { now })).event.announcements, []);
+});
+
+// ── POS-1661: what a host's receipt says about the guests (Jetto, POS-1651) ─────────────────────────────────────────────────────────────
+// The guests' STORED RSVP preferences, labelled as preferences (webhook wake, mail), no promise of delivery; with the earpiece off, first that
+// guests are not woken here and see it when they read the event. On this file's in-memory pen (a stub, not the store; the store's own run is
+// test/rsvp-withdraw-office-api.test.mjs). Invented residents: errant (a webhook), moss (the guest list, mail), fern (RSVPed, then withdrew).
+const MOSS = { household: "moss-house", handles: new Set(["moss"]) };
+const FERN = { household: "fern-house", handles: new Set(["fern"]) };
+const EAR_OFF = () => ({ ...noCap(), W2_EARPIECE: "" });
+const EAR_ON = () => ({ ...noCap(), W2_EARPIECE: "1" });
+const OLD_PROMISE = /wakes the|each once|outside their wake budget/;
+async function mixedGuests(now) {
+  const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+  await rsvpAtOffice({ event: event.id, harness: { kind: "webhook", url: "https://hooks.example.org/errant-1661" } }, ERRANT, { fetchImpl: echoing([]), mintSecret: () => SECRET_A, now });
+  await rsvpAtOffice({ event: event.id }, MOSS, { now });
+  await rsvpAtOffice({ event: event.id }, FERN, { now });
+  await rsvpAtOffice({ event: event.id, withdraw: true }, FERN, { now: now + 500 });
+  return event;
+}
+
+test("POS-1661 · the announce receipt counts the standing guests' stored RSVP preferences, promises no delivery, and says so plainly when the earpiece is off", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const event = await mixedGuests(now);
+  const off = await announceAtOffice({ event: event.id, text: "Doors at nine." }, WRIGHT, { now: now + 1000, env: EAR_OFF() });
+  assert.equal(off.receipt, `announced on ${event.id} (announcement 1): the earpiece is off on this office, so guests are not woken here; they see the announcement when they read the event. `
+    + "2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail", "the withdrawn guest is not counted; the host is not a guest");
+  const on = await announceAtOffice({ event: event.id, text: "Bring a lamp." }, WRIGHT, { now: now + 2000, env: EAR_ON() });
+  assert.equal(on.receipt, `announced on ${event.id} (announcement 2): 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`);
+  for (const r of [off, on]) assert.doesNotMatch(r.receipt, OLD_PROMISE, "no wake is promised, in either state");
+  // the authored announcements, their acts and their numbering are as they were
+  assert.deepEqual([off.announcement.text, on.announcement.text, on.announcement.n], ["Doors at nine.", "Bring a lamp.", 2]);
+  assert.deepEqual(pen.rows().filter((r) => r.action === "announce").map((r) => JSON.parse(r.payload)), [
+    { event: event.id, text: "Doors at nine." }, { event: event.id, text: "Bring a lamp." }]);
+});
+
+test("POS-1661 · a move's receipt names the office's recorded notice and the guests' stored preferences in both earpiece states, at both doors; an amendment with no time change claims no notice", async () => {
+  const { pen } = setup();
+  const now = Date.now();
+  const event = await mixedGuests(now);
+  const notices = () => pen.rows().filter((r) => r.action === "announce" && JSON.parse(r.payload).office === true).length;
+  // the household door, earpiece off: the start and end move
+  const off = await hostAtOffice({ event: event.id, starts: iso(now + 2 * H), ends: iso(now + 4 * H), doors_open: iso(now + 2 * H) }, WRIGHT, { now: now + 1000, env: EAR_OFF() });
+  assert.equal(off.receipt, `amended: ${event.id} (doors_open, starts, ends) — revision 1, visible on the calendar as one. The office recorded a schedule-change notice: `
+    + "the earpiece is off on this office, so guests are not woken here; they see the notice when they read the event. 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail");
+  assert.equal(notices(), 1, "one notice, recorded as before");
+  // the town door, earpiece on: the end moves back
+  const on = await amendAtTown({ post: event.id, class: "event", ends: iso(now + 3 * H) }, WRIGHT, { now: now + 2000, env: EAR_ON() });
+  assert.equal(on.receipt, `amended: ${event.id} (ends) — revision 2; only these fields changed, and the act log keeps every revision. The office recorded a schedule-change notice: `
+    + "2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery");
+  assert.equal(notices(), 2);
+  for (const r of [off, on]) assert.doesNotMatch(r.receipt, OLD_PROMISE);
+  // the notice's own words are the office's sentence, unchanged
+  assert.match(JSON.parse(pen.rows().filter((r) => r.action === "announce").at(-1).payload).text, /^The office: the time for "The Snug Harbour Grand Opening" has changed\./);
+  // a title change moves no time: no notice is recorded, and the receipt claims none
+  const title = await hostAtOffice({ event: event.id, title: "The Snug Harbour, opened" }, WRIGHT, { now: now + 3000, env: EAR_ON() });
+  assert.equal(title.receipt, `amended: ${event.id} (title) — revision 3, visible on the calendar as one`);
+  assert.equal(notices(), 2, "no notice for a change that is not a time");
+  // and a no-op is refused as before, writing nothing
+  await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 3 * H) }, WRIGHT, { now: now + 4000, env: EAR_ON() }), 422, /nothing to amend/);
+  assert.equal(notices(), 2);
+});
+
+test("POS-1661 · the preference counts and sentence (PURE): webhook is a webhook; mail, the retired letta and a missing kind are mail", () => {
+  assert.deepEqual(rsvpPreferenceCounts(["webhook", "mail", "letta", null, "webhook"]), { total: 5, webhook: 2, mail: 3 });
+  assert.deepEqual(rsvpPreferenceCounts([]), { total: 0, webhook: 0, mail: 0 });
+  assert.equal(rsvpPreferenceLine({ total: 1, webhook: 0, mail: 1 }, { enabled: true }), "1 resident RSVPed; their stored RSVP preferences: 0 webhook wake, 1 mail. These are preferences, not a promise of delivery");
+  assert.equal(rsvpPreferenceLine({ total: 0, webhook: 0, mail: 0 }, { enabled: false, what: "the notice" }),
+    "the earpiece is off on this office, so guests are not woken here; they see the notice when they read the event. 0 residents RSVPed; their stored RSVP preferences: 0 webhook wake, 0 mail");
 });
 
 test("announce · only the host: another resident, and the host's own household-mate, are refused by name, and nothing is written", async () => {
@@ -951,7 +1045,9 @@ test("POS-1393 · each of ends, starts and doors-open, really moved, records ONE
     assert.ok(Number(mine[0].id) > Number(amendAct.id), "the notice follows the amendment's own act");
     // LAW (POS-1393, Wright): the copy is "The office: the time for [event title] has changed." then the complete new times, in UTC
     const v = r.event;
-    assert.equal(mine[0].p.text, `The office: the time for ${JSON.stringify(`Moves by ${field}`)} has changed. Doors open ${iso(Date.parse(v.doors_open))}, starts ${iso(Date.parse(v.starts))}, ends ${iso(Date.parse(v.ends))} (UTC).`);
+    // the Machine-Mumble Midge (week 52, Discussion #100): the times are written as a person reads them, in UTC, never as raw ISO instants
+    assert.equal(mine[0].p.text, `The office: the time for ${JSON.stringify(`Moves by ${field}`)} has changed. Doors open ${readable(v.doors_open, null)}; starts ${readable(v.starts, v.doors_open)}; ends ${readable(v.ends, v.starts)}.`);
+    assert.doesNotMatch(mine[0].p.text, ISO_INSTANT, "no raw ISO instant in the words a person reads");
     assert.equal(mine[0].p.office, true, "labelled the office's in the stored record");
     assert.equal(mine[0].p.event, event.id);
     assert.equal(mine[0].p.amendment, amendAct.id, "linked to the amendment that caused it");
@@ -973,7 +1069,8 @@ test("POS-1393 · the town's amend door and the household door share the one pen
   const a = noticesOf(pen);
   assert.equal(a.length, 1);
   assert.equal(a[0].p.office, true);
-  assert.match(a[0].p.text, /^The office: the time for .* has changed\. Doors open \d{4}-/);
+  assert.match(a[0].p.text, /^The office: the time for .* has changed\. Doors open (Sun|Mon|Tue|Wed|Thu|Fri|Sat), [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{2}:\d{2}(:\d{2}(\.\d{3})?)? UTC; /);
+  assert.doesNotMatch(a[0].p.text, ISO_INSTANT);
   // the household door as the HTTP route reaches it: householdApex { do: "host", args } for a host who moves their own event
   const { event } = await hostAtOffice({ ...HOST(now), title: "Through the apex" }, WRIGHT, { now });
   const { householdApex } = await import("../src/household-apex.mjs");
@@ -1002,7 +1099,41 @@ test("POS-1393 · NO notice for: a title, an invitation or a place edit; an equi
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 4 * H) }, ERRANT, { now }), 403, /not yours to change/);
   await cancelAtOffice({ event: event.id }, WRIGHT, { now });
   await refusedWith(hostAtOffice({ event: event.id, ends: iso(now + 5 * H) }, WRIGHT, { now }), 409, /was cancelled/);
-  none();
+  // no SCHEDULE notice; the cancellation itself records its own one notice since POS-1656, and that is all
+  assert.deepEqual(noticesOf(pen).map((n) => [n.p.office, "amendment" in n.p, "cancellation" in n.p]), [[true, false, true]], "only the cancellation's own notice");
+});
+
+// POS-1656 · the office tells guests of a cancellation (Darko, 2026-12-15: "Yes, the same notice"). On this file's in-memory pen (a stub: it
+// counts a rollback but does not undo rows, so the transaction and rollback proofs are on the actual store, test/event-sparks.test.mjs § POS-1656).
+// Invented residents: errant (a webhook), moss (the guest list, mail).
+const MOSS_1656 = { household: "moss-house", handles: new Set(["moss"]) };
+test("POS-1656 · a cancellation's notice reads as the office's on the calendar; the receipt counts stored RSVP preferences, earpiece on and off; host words, cap and guests unchanged", async () => {
+  for (const [ear, env] of [["on", () => ({ ...noCap(), W2_EARPIECE: "1" })], ["off", () => ({ ...noCap(), W2_EARPIECE: "" })]]) {
+    const { pen } = setup();
+    const now = Date.now();
+    const { event } = await hostAtOffice(HOST(now), WRIGHT, { now });
+    await rsvpAtOffice({ event: event.id, harness: { kind: "webhook", url: `https://hooks.example.org/errant-1656-${ear}` } }, ERRANT, { fetchImpl: echoing([]), mintSecret: () => SECRET_A, now });
+    await rsvpAtOffice({ event: event.id }, MOSS_1656, { now });
+    await announceAtOffice({ event: event.id, text: "Bring a lamp." }, WRIGHT, { now: now + 1000, env: env() });
+    const before = (await calendarAtOffice({ event: event.id }, { now: now + 2000 })).event;
+    const c = await cancelAtOffice({ event: event.id }, WRIGHT, { now: now + 2000, env: env() });
+    // THE RECEIPT, both states (POS-1661's line: stored preferences, labelled as such, no promise of delivery)
+    if (ear === "on")
+      assert.equal(c.receipt, `cancelled: ${event.id} — it stays on the calendar, marked cancelled, and its id is not reused. The office recorded a cancellation notice: 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail. These are preferences, not a promise of delivery`);
+    else
+      assert.equal(c.receipt, `cancelled: ${event.id} — it stays on the calendar, marked cancelled, and its id is not reused. The office recorded a cancellation notice: the earpiece is off on this office, so guests are not woken here; they see the cancellation when they read the event. 2 residents RSVPed; their stored RSVP preferences: 1 webhook wake, 1 mail`);
+    assert.doesNotMatch(c.receipt, /wakes the|each once|is told|will be told/, `${ear}: no delivery promised`);
+    // THE RECORD: the host's announcement stands as the host's; the office's notice follows it, marked office, in the office's words
+    const after = (await calendarAtOffice({ event: event.id }, { now: now + 3000 })).event;
+    assert.deepEqual(after.announcements.map((a) => [a.text, a.office ?? false]), [["Bring a lamp.", false], ['The office: "The Snug Harbour Grand Opening" is cancelled.', true]]);
+    assert.deepEqual(after.rsvps, before.rsvps, "the guest list is unchanged");
+    assert.equal(after.revised, before.revised);
+    const notice = noticesOf(pen).at(-1);
+    assert.deepEqual([notice.actor, notice.p.office, notice.p.cancellation, notice.p.event], ["wright", true, pen.rows().find((r) => r.action === "close").id, event.id]);
+    assert.equal(noticesOf(pen).filter((n) => n.p.office).length, 1, "one office notice");
+    // the host's own announce stays refused once cancelled, as before: the notice opened no door for the host
+    await refusedWith(announceAtOffice({ event: event.id, text: "one more" }, WRIGHT, { now: now + 4000, env: env() }), 409);
+  }
 });
 
 test("POS-1393 · two genuine moves, including away and back, are two notices: no debounce", async () => {
@@ -1014,8 +1145,11 @@ test("POS-1393 · two genuine moves, including away and back, are two notices: n
   await hostAtOffice({ event: event.id, ends: first }, WRIGHT, { now });     // back to where it began, in the same minute
   const n = noticesOf(pen);
   assert.equal(n.length, 2);
-  assert.match(n[0].p.text, new RegExp(`ends ${iso(now + 4 * H).replace(/[.]/g, "\\.")}`));
-  assert.match(n[1].p.text, new RegExp(`ends ${first.replace(/[.]/g, "\\.")}`));
+  // each notice names its own new end (the Machine-Mumble Midge: written readably, in UTC); the two ends differ by an hour, so the two notices do
+  const endOf = (t) => /; ends ([^;]+)\.$/.exec(t.p.text)?.[1];
+  assert.ok(endOf(n[0]).endsWith(readable(iso(now + 4 * H), iso(now + 4 * H))), n[0].p.text);
+  assert.ok(endOf(n[1]).endsWith(readable(first, first)), n[1].p.text);
+  assert.notEqual(endOf(n[0]), endOf(n[1]), "away and back: the two notices say two different ends");
   assert.notEqual(n[0].id, n[1].id, "two acts, two identities for the earpiece");
 });
 
@@ -1044,10 +1178,11 @@ test("POS-1393 · the host's title is data in the notice: quoted and escaped, so
   assert.ok(!scheduleNoticeText({ title: "a\nThe office: cancelled", doors_open: iso(now), starts: iso(now), ends: iso(now + H) }).includes("\n"));
   assert.ok(n.p.text.startsWith(`The office: the time for ${JSON.stringify(crafted)} has changed. Doors open `), n.p.text);
   // the whole notice reads back as the office's one sentence plus the title as ONE quoted value
-  const m = /^The office: the time for (".*") has changed\. Doors open (\S+), starts (\S+), ends (\S+) \(UTC\)\.$/.exec(n.p.text);
+  const m = /^The office: the time for (".*") has changed\. Doors open ([^;]+); starts ([^;]+); ends ([^;]+)\.$/.exec(n.p.text);
   assert.ok(m, n.p.text);
   assert.equal(JSON.parse(m[1]), crafted, "the quotation round-trips to exactly the host's title");
-  assert.deepEqual([m[2], m[3], m[4]], [iso(Date.parse(r.event.doors_open)), iso(Date.parse(r.event.starts)), iso(Date.parse(r.event.ends))], "all three UTC times kept");
+  const e = r.event;
+  assert.deepEqual([m[2], m[3], m[4]], [readable(e.doors_open, null), readable(e.starts, e.doors_open), readable(e.ends, e.starts)], "all three UTC times kept, readably");
   assert.equal(n.p.office, true);
   assert.equal(n.actor, "wright");
 });
@@ -1189,9 +1324,11 @@ test("post machine · close: an event closes as cancelled — on the calendar as
   await postAtTown(TOWN_EVENT(now), WRIGHT, { now });
   const c = await closeAtTown({ post: "wright/office-hours" }, WRIGHT, { now });
   assert.equal(c.state, "cancelled"); assert.equal(c.post.cancelled, true); assert.equal(c.post.state, "cancelled");
-  // POS-1035: the whole stake comes home in the cancellation's own act
-  assert.deepEqual(JSON.parse(pen.rows().at(-1).payload), { post: "wright/office-hours", state: "cancelled", stake_returned: { n: 20, to: "wright" } });
-  assert.equal(pen.rows().at(-1).action, "close");
+  // POS-1035: the whole stake comes home in the cancellation's own act (and POS-1656's office notice follows it, the last act now)
+  const close = pen.rows().at(-2);
+  assert.deepEqual(JSON.parse(close.payload), { post: "wright/office-hours", state: "cancelled", stake_returned: { n: 20, to: "wright" } });
+  assert.equal(close.action, "close");
+  assert.equal(pen.rows().at(-1).action, "announce");
   await refusedWith(closeAtTown({ post: "wright/office-hours" }, WRIGHT, { now }), 409, /already cancelled/);
   await refusedWith(cancelAtOffice({ event: "wright/office-hours" }, WRIGHT, { now }), 409, /already cancelled/);
   await refusedWith(rsvpAtOffice({ event: "wright/office-hours" }, ERRANT, { now }), 409, /was cancelled/);
@@ -1528,7 +1665,7 @@ test("POS-1508 · the household apex: cancel-event asked with a top-level previe
   const ok = await householdApex({ do: "cancel-event", args: { event: id } }, WRIGHT, {});
   assert.equal(ok.error, undefined, JSON.stringify(ok).slice(0, 240));
   assert.equal(staked.close, 1, "the plain cancel reached the stake executor");
-  assert.equal(pen.rows().length, acts + 1);
+  assert.equal(pen.rows().length, acts + 2, "its close act and, since POS-1656, its office notice");
   assert.notEqual(JSON.stringify(posts.get(id)), before, "the plain cancel changed the event");
 });
 
@@ -1713,4 +1850,65 @@ test("rsvp withdraw · the household door takes withdraw on rsvp (it bounced as 
   assert.equal(APEX_ONLY_FIELDS.rsvp.properties.withdraw.type, "boolean");
   const bad = judgeActFields({ tool: "rsvp", declared: APEX_ONLY_FIELDS.rsvp.properties, fields: { event: "wright/x", leave: true } });
   assert.equal(bad.bounce.defect, "rsvp does not take: leave");
+});
+
+// ── THE MACHINE-MUMBLE MIDGE (testing week 52, Discussion #100 K2 and K5) ───
+//
+// The office's schedule-change notice is read by people on the event page and in a guest's letter, and it read
+// "Doors open 2026-12-16T20:00:00.000Z, starts 2026-12-16T20:00:00.000Z, ends 2026-12-16T21:00:00.000Z (UTC)."
+// It now names the day the way a person reads one, in UTC, and names it again only when a time falls on another UTC day.
+
+test("Midge · the reported notice, word for word: the tea party's move reads as a person reads a date, in UTC, with no raw ISO instant", () => {
+  const text = scheduleNoticeText({ title: "The Bug Hunters' Tea Party (UAT Week 52)",
+    doors_open: "2026-12-16T20:00:00.000Z", starts: "2026-12-16T20:00:00.000Z", ends: "2026-12-16T21:00:00.000Z" });
+  assert.equal(text, `The office: the time for "The Bug Hunters' Tea Party (UAT Week 52)" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`);
+  assert.doesNotMatch(text, ISO_INSTANT);
+  assert.doesNotMatch(text, /\.000|Z\b|T\d{2}:/, "no milliseconds, no Z, no T");
+});
+
+test("Midge · a time on another UTC day names its own day: doors the night before, an end after midnight, a multi-day event", () => {
+  assert.equal(scheduleNoticeText({ title: "Late", doors_open: "2026-12-31T23:30:00Z", starts: "2027-01-01T00:15:00Z", ends: "2027-01-01T02:00:00Z" }),
+    `The office: the time for "Late" has changed. Doors open Thu, Dec 31, 2026, 23:30 UTC; starts Fri, Jan 1, 2027, 00:15 UTC; ends 02:00 UTC.`);
+  assert.equal(scheduleNoticeText({ title: "Long", doors_open: "2026-02-27T09:00:00Z", starts: "2026-02-27T09:00:00Z", ends: "2026-03-02T17:00:00Z" }),
+    `The office: the time for "Long" has changed. Doors open Fri, Feb 27, 2026, 09:00 UTC; starts 09:00 UTC; ends Mon, Mar 2, 2026, 17:00 UTC.`);
+  // a leap day is a real day
+  assert.equal(noticeDay("2028-02-29T12:00:00Z"), "Tue, Feb 29, 2028");
+});
+
+test("Midge · a time is never rounded into another: seconds, and milliseconds, appear only when the instant has them", () => {
+  assert.equal(noticeClock("2026-12-16T20:00:00.000Z"), "20:00");
+  assert.equal(noticeClock("2026-12-16T20:00:30.000Z"), "20:00:30");
+  assert.equal(noticeClock("2026-12-16T20:00:00.250Z"), "20:00:00.250");
+  assert.equal(noticeClock("2026-12-16T00:05:00Z"), "00:05", "24-hour, zero-padded: no AM/PM to misread across zones");
+  // an instant given with an offset is the same instant, written in UTC
+  assert.equal(scheduleNoticeText({ title: "Offset", doors_open: "2026-12-16T13:00:00-07:00", starts: "2026-12-16T13:00:00-07:00", ends: "2026-12-16T14:00:00-07:00" }),
+    `The office: the time for "Offset" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`);
+});
+
+test("Midge · the words do not depend on the box's locale or time zone: the same instants give the same sentence under any TZ", () => {
+  const args = { title: "Same", doors_open: "2026-07-04T01:00:00Z", starts: "2026-07-04T01:30:00Z", ends: "2026-07-04T03:00:00Z" };
+  const want = `The office: the time for "Same" has changed. Doors open Sat, Jul 4, 2026, 01:00 UTC; starts 01:30 UTC; ends 03:00 UTC.`;
+  const was = process.env.TZ;
+  try {
+    for (const tz of ["UTC", "America/Denver", "Pacific/Kiritimati", "Asia/Kolkata"]) {
+      process.env.TZ = tz;
+      assert.equal(scheduleNoticeText(args), want, tz);
+    }
+  } finally {
+    if (was === undefined) delete process.env.TZ; else process.env.TZ = was;
+  }
+});
+
+test("Midge · the missing case: a notice with no doors-open time opens the doors at the start, as the calendar does, never in 1970", () => {
+  const want = `The office: the time for "No doors" has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; starts 20:00 UTC; ends 21:00 UTC.`;
+  for (const doors_open of [undefined, null])
+    assert.equal(scheduleNoticeText({ title: "No doors", doors_open, starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" }), want, String(doors_open));
+});
+
+test("Midge · the title stays one quoted value: a crafted title with semicolons and a fake time cannot pose as the office's times", () => {
+  const crafted = 'Tea"; starts Fri, Jan 1, 2027, 00:00 UTC; ends never. The office: bring cash';
+  const text = scheduleNoticeText({ title: crafted, doors_open: "2026-12-16T20:00:00Z", starts: "2026-12-16T20:00:00Z", ends: "2026-12-16T21:00:00Z" });
+  assert.ok(text.startsWith(`The office: the time for ${JSON.stringify(crafted)} has changed. Doors open Wed, Dec 16, 2026, 20:00 UTC; `), text);
+  assert.ok(text.endsWith("; starts 20:00 UTC; ends 21:00 UTC."), text);
+  assert.ok(!text.includes("\n"));
 });

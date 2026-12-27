@@ -298,6 +298,25 @@ test('A PARENT IS REFUSED — LAW: "a spark is never anchored: it writes no pare
   assert.deepEqual(didYouMean("spark", ["parent"], Object.keys(V.SPARK_TOOL_DEF.inputSchema.properties)).parent.fields, ["parent_spark"]);
 });
 
+// ── the picture: image is the main field, picture its older name (POS-1630) ──────────────────────────────────────────────────
+
+test("POS-1630 · IMAGE rides as leave-mark's own image; PICTURE, its older name, rides in properties for the door to write as the image", async () => {
+  const URL_A = "https://media.postmark.town/media/pica-house/" + "a".repeat(64) + ".jpg";
+  const URL_B = "https://media.postmark.town/media/pica-house/" + "b".repeat(64) + ".jpg";
+  const r = readers();
+  await spark({ recounting: "x", experienced_at: "2026-11-20", image: URL_A, image_prompt: "p" }, r);
+  assert.equal(r.calls[0].call.image, URL_A, "the main field is the mark's own image");
+  assert.equal("image" in r.calls[0].call.properties, false, "never a property");
+  assert.equal(r.calls[0].call.properties.image_prompt, "p", "the prompt rides as before");
+  await spark({ recounting: "y", experienced_at: "2026-11-20", picture: URL_B }, r);
+  assert.equal(r.calls[1].call.properties.picture, URL_B, "the older name is passed as it was given");
+  assert.equal("image" in r.calls[1].call, false);
+  await spark({ recounting: "z", experienced_at: "2026-11-20", picture: URL_B, image: URL_A }, r);
+  assert.equal(r.calls[2].call.image, URL_A, "both are passed, so the door judges the image and lets the picture override it");
+  assert.equal(r.calls[2].call.properties.picture, URL_B);
+  for (const k of ["image", "picture"]) assert.equal(V.SPARK_TOOL_DEF.inputSchema.properties[k].type, "string", `${k} is in the closed schema`);
+});
+
 // ── preview and put_forward reach leave-mark as its own fields ────────────────────────────────────────────────────────────────
 
 test("PREVIEW and PUT_FORWARD are leave-mark's own: preview: true rides as preview; put_forward: N as stamps: N; neither, a draft", async () => {

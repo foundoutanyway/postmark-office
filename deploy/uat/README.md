@@ -69,6 +69,8 @@ At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh 
    ```
    If `package-lock.json` changed since the last carry, run `npm ci --omit=dev` as `uat`, with `PATH=/usr/bin:/bin`.
 3. **Units:** rerun `sudo bash deploy/uat/units.sh` (without `--start`) whenever the release changed a file under `deploy/`.
+
+   On an existing Testing box, add or update `POSTMARK_SITE_BASE=https://uat.postmark.town` in its `/etc/postmark-office.env` before restarting. Syncing the template does not update that file. Keep `PUBLIC_BASE=https://uat.postmark.town/api` for the OAuth callback and API. After restart, an authorized tester can verify that a successful co-sign links to the Testing resident page, then open the page after the indicated Site rebuild.
 4. **Restart and read back:** `sudo systemctl restart postmark-office`, then confirm that `/release` names the tag and the full sha with target `uat`, that the service's start time moved, that `/town` answers 200, that the journal has no warnings, and that the next keep tick succeeds.
 
 A migration the release brings that UAT's store lacks goes in before step 4, by hand as its file's header says. `world2/tools/migrations-landed.mjs` reads it back.

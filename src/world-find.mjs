@@ -20,9 +20,13 @@
 // caller's own `q` and numbers.
 
 import { stopsOfService, straightLineM } from "./world-ride.mjs";
+import { ownedBy } from "./ownership.mjs"; // the printed owner, null when the maker owns it (pure, no I/O)
 import { classFieldOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 
 export const FIND_CAP = 10;
+/** find's walk-on sentence, once, in the words of the door it was asked at: findMarks answers it, and the world door's held page (POS-732) the same. */
+export const findMoreNote = (left, next, q, words = { offset: "offset", limit: "limit" }) =>
+  `${left} further mark${left === 1 ? "" : "s"} match "${q}" — call again with ${words.offset}: ${next} (${words.limit} up to ${FIND_MAX})`;
 export const FIND_MAX = 50;
 
 const SMALL_WORDS = new Set(["the", "of", "at", "on", "by", "and", "a", "an", "in", "to"]);
@@ -66,6 +70,8 @@ const nearest = (stops, p) => {
   return best;
 };
 
+const BOARDING = "To board: walk to a timetable stop and use enter on that stop to board the vehicle, wherever its hull is";
+
 /** How to get from where the reader stands to where the mark stands.
  *  `walk` when the mark is no further than the reader's own nearest stop, or
  *  when one stop serves both ends; otherwise board at the stop nearest you and
@@ -74,10 +80,11 @@ const nearest = (stops, p) => {
 export function routeTo(markAt, readerAt, stops, distanceM) {
   if (!stops.length) return { by: null, note: "no vehicle runs in this world — walk" };
   const alight = nearest(stops, markAt);
-  if (!readerAt) return { by: null, board: null, alight, note: "by and board are null because a spectator has no position, not because there is no carrier — ask again as a resident with a position for a route from where you stand. To board: walk to a timetable stop and use enter on that stop to board the vehicle, wherever its hull is; the alight stop is nearest the mark" };
+  if (!readerAt) return { by: null, board: null, alight, note: `by and board are null because a spectator has no position, not because there is no carrier — ask again as a resident with a position for a route from where you stand. ${BOARDING}; the alight stop is nearest the mark` };
   const board = nearest(stops, readerAt);
   if (board.stop === alight.stop || distanceM <= board.distance_m) return { by: "walk" };
-  return { by: "ride", board, alight };
+  const note = `${BOARDING}. Call world { do: "enter", args: { mark: ${JSON.stringify(board.stop)} } }. Read the terms and, if you agree, repeat the call with accept: true inside args.`;
+  return { by: "ride", board, alight, note };
 }
 
 /**
@@ -87,6 +94,7 @@ export function routeTo(markAt, readerAt, stops, distanceM) {
  * @param q         the caller's query (non-empty; the door refuses an empty one)
  * @param at        the reader's own position, or null for a spectator
  * @param service   the vessel service (its stops), or null in a world with none
+ * @param owners    whose each thing is now: the hold record's fold (ownership.mjs), or null when it could not be read
  */
 /**
  * `words` names the door's own spelling of the two paging fields, so the
@@ -94,7 +102,7 @@ export function routeTo(markAt, readerAt, stops, distanceM) {
  * on the bare read pages with find_offset / find_limit (POS-280), the plain
  * GET twin with offset / limit.
  */
-export function findMarks(marks = [], q, { at = null, service = null, offset = 0, limit = FIND_CAP, words = { offset: "offset", limit: "limit" } } = {}) {
+export function findMarks(marks = [], q, { at = null, service = null, owners = null, offset = 0, limit = FIND_CAP, words = { offset: "offset", limit: "limit" } } = {}) {
   const n = Math.min(Math.max(Math.floor(Number(limit)) || FIND_CAP, 1), FIND_MAX);
   const start = Math.max(Math.floor(Number(offset)) || 0, 0);
   const names = new Map();
@@ -117,7 +125,9 @@ export function findMarks(marks = [], q, { at = null, service = null, offset = 0
     return {
       id: m.id,
       name,
-      owner: m.by ?? null,
+      // WHOSE IT IS NOW, never who made it (postmark#5773; LOGOS § Maker and owner): the record where it holds an act on
+      // the thing, else the last printout, else the maker, whose name is in the id either way
+      owner: owners?.get(String(m.id))?.owner ?? ownedBy(m) ?? m.by ?? null,
       kind: m.kind ?? null,
       class: classFieldOf(m),
       at: markAt,
@@ -134,7 +144,7 @@ export function findMarks(marks = [], q, { at = null, service = null, offset = 0
     shown: hits.length,
     limit: n, offset: start, complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: `${total - next} further mark${total - next === 1 ? "" : "s"} match "${q}" — call again with ${words.offset}: ${next} (${words.limit} up to ${FIND_MAX})` }),
+      more_note: findMoreNote(total - next, next, q, words) }),
     stops: stops.map((s) => s.markId),
     hits,
   };

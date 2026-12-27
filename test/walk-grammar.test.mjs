@@ -62,7 +62,8 @@ test("ruling 1 — a do: carrying top-level x/y bounces NAMING the spectator lan
   assert.equal(r.error, "bounce");
   assert.equal(r.code, 422);
   assert.match(r.defect, /the apex speaks only to the embodied/);
-  for (const lane of ["world_orient", "world_open_your_eyes", "/world/apex?x=&y="])
+  // POS-1859: the look as nobody a connector caller has is world { at } (WLD-187); world_orient and the eyes are off its list
+  for (const lane of ["world { at: ", "/world/apex?x=&y="])
     assert.ok(r.hint.includes(lane), `the refusal names the ${lane} lane rather than just saying no`);
 });
 

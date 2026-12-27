@@ -143,6 +143,15 @@ class FakeClient {
     const wait = store.queryDelay ? Number(store.queryDelay(t, params)) || 0 : 0;
     if (wait) await new Promise((r) => setTimeout(r, wait));
 
+    // THE LEASE'S CALLER NAME (POS-1697): a session setting, set before the
+    // lease's BEGIN and set back after its end, so outside any transaction it
+    // takes effect at once, as Postgres has it, rather than waiting on a COMMIT.
+    if (/^SELECT set_config\('application_name', \$1, false\)$/i.test(t)) {
+      this.staged = this.staged.filter((e) => e !== entry);
+      entry.committed = !this.open;
+      this.applicationName = params[0] ?? null;
+      return { rows: [{ set_config: this.applicationName }], rowCount: 1 };
+    }
     if (/^BEGIN/i.test(t)) { this.open = true; return { rows: [], rowCount: 0 }; }
     if (/^COMMIT/i.test(t)) {
       this.open = false;

@@ -115,6 +115,7 @@ import { loadRegistryRows } from "../src/registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "../src/registry-rows.mjs";
 import { keyBaseVia, keyBaseJson, takesKeyBase } from "../src/mint-inputs.mjs";
 import { stampLinesOn } from "../src/stamp-lines.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this pass's fixed pen caller name (POS-1697)
 
 /** The town's own household-key grammar (stamp-mint.mjs HOUSEHOLD_KEY). */
 const HOUSEHOLD_KEY_RE = /^[a-z0-9][a-z0-9-]*:[a-z0-9][a-z0-9._-]*$/;
@@ -236,7 +237,7 @@ export async function storeKeyBase(town, { env = process.env, base = undefined }
   const engine = await importTownTool(town, "stamp-mint.mjs"); // POS-994: the pinned copy
   if (!takesKeyBase(engine, town)) throw new Error("STAMP_LINES=store, but this town checkout's engine takes no key base (town #3540)");
   if (base !== undefined) return base;
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.welcomePass);
   return officeRead((q) => keyBaseVia(q, engine), { env });
 }
 

@@ -43,6 +43,7 @@ import { mintInputsVia, keyBaseOf, sealedDatesOf, deliveriesOf } from "../../src
 import { engineOf, stampLinesVia, syncStampLinesVia, stampRowsPast, stampHeadVia, lockStampLinesVia, insertStampRowsVia, landedNotRecorded, UNRECORDED_EXIT, stampKeyPlanFor } from "../../src/stamp-lines.mjs";
 import { LOST_RACE, penCommit } from "../../src/write.mjs";
 import { uatHandoff, withHandoff } from "../../src/stamp-trust.mjs"; // POS-1214: UAT's trust, one policy for every verifier
+import { PEN_CALLERS } from "../../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -145,7 +146,7 @@ const racedNote = (n) => n ? ` (decided again after ${n} lost push race${n === 1
  */
 export async function mintFromStore(clone, { keyPem, message = "mint: crossing pass", env = process.env, engine = null, verify = null } = {}) {
   const eng = engine ?? await engineOf(clone);
-  const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
+  const { officeRead, officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintRun);
   const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
   let arrived, arrivedAt;
   const arrive = () => {
@@ -239,7 +240,7 @@ const stale = (message) => Object.assign(new Error(message), { stale: true });
 /** Steps 1–3 of mintFromStore on a snapshot clone, no lock and no write transaction: `{ appended: 0, summary }` or a plan. */
 export async function prepareMint(clone, { keyPem, env = process.env, engine = null, verify = null } = {}) {
   const eng = engine ?? await engineOf(clone);
-  const { officeRead, officeWrite } = await import("../../src/world2-pen.mjs");
+  const { officeRead, officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintRun);
   // POS-1546: the same verifier and key plan mintFromStore uses, from the caller's env (UAT's handoff; null in production)
   const verifyLedger = verify ?? await pinnedVerifier(clone, { env });
   const keyPlan = await stampKeyPlanFor(clone, env);
@@ -276,7 +277,7 @@ export async function prepareMint(clone, { keyPem, env = process.env, engine = n
  */
 export async function landPlannedMint(clone, plan, { message = "mint: tick catch-up pass", env = process.env, engine = null } = {}) {
   const eng = engine ?? await engineOf(clone);
-  const { officeWrite } = await import("../../src/world2-pen.mjs");
+  const { officeWrite } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintRun);
   const ledger = join(clone, "WHITE_PAGES", "stamp-ledger.md");
   if (!plan?.head || !Array.isArray(plan.sigs))
     throw new Error("the plan names no store head (a plan written before POS-1309): nothing landed; the next tick plans again");

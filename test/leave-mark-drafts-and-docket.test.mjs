@@ -204,6 +204,6 @@ test("COUNT FIRST, SLICE AFTER survives the fourth list", () => {
   const k = markPage(docket, 0);
   assert.equal(counts.docket, 25, "the count is the whole of what you own");
   assert.equal(k.page.length, 20, "the page is bounded");
-  assert.equal(k.rest.length, 5, "and the rest are NAMED, not dropped");
+  assert.equal(k.rest, 5, "and the rest are COUNTED, not dropped (POS-732, Darko's POS-1524/a: held-back ids become a count; offset walks to them)");
   assert.equal(k.complete, false);
 });

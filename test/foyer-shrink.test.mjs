@@ -1375,6 +1375,48 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  28352 -> 28348 (-4) · slim  25913 -> 25909 (-4) · the file 54419 -> 54415 B,
   //   sha256 0f622f7b9827992514486f3619eae93d555e8ef75965c52834cc0add2f638291
   //
+  // ⚠ AND RE-CAPTURED A TWENTY-FIFTH TIME, 2026-12-06 (lane POS-1401, the dev seed advance's pin move, POS-1174), because the PR
+  // moved the clone pins to World S214 and its town: world 90a869e1 -> 9ae5cf39 (461 commits on, none behind) and town e9cb5e87 ->
+  // 3cce44ba (3334 on, none behind). The source is this PR's own, with no doorstep segment changed:
+  // tools/capture-doorstep-golden.mjs unchanged at GOLDEN_NOW_MS, run once, exit 0, on CI-shaped clones (HEAD and origin/main at
+  // the pins, the world's settlement tags S174..S214 and both sandbox/seed tags as GitHub holds them, no tag newer than the pin,
+  // the clones sparse per this PR's test/clone-sparse.json). The diff was run leaf by leaf against the previous golden BEFORE it
+  // was replaced: 1301 -> 1385 leaves (658 changed, 88 added, 4 removed), and every one sits in two segments, on both skins: `stances`
+  // (332 leaves each skin) and `stakes` (43 each), the world's own data at the pin (the stakes count 285 -> 329, the rows the world
+  // holds now, the stances' awaiting rows and `ground`); the other 25 of the golden's 27 segments are byte-identical, none added or
+  // removed. No leaf holds a carriage return. Not captured with the OLD town as a control: this lane's clones carry no second
+  // checkout of the old pair.
+  //
+  //   full  28345 -> 30742 (+2397) · slim  25906 -> 28303 (+2397) · the file 54409 -> 59207 B,
+  //   sha256 b13e5fcb52a3f33f21a616674d6ba86b1c168b20c3fefb34a93ceb37679bc579
+  //
+  // ⚠ AND RE-CAPTURED A TWENTY-SIXTH TIME, 2026-12-12 (lane POS-1401, the same pin move carried onto train/2026-w53), at the same
+  // pins, because week 53's code judges one stance differently from week 50's, where the twenty-fifth was taken. The diff, leaf by
+  // leaf against that golden BEFORE replacing it: 2 leaves, `full.stances.stances_awaiting` and `slim.stances.stances_awaiting`,
+  // 134 -> 133; the other 26 segments and every other stances leaf are byte-identical (the stakes included: WLD-252's judgement is
+  // on week 53, restored by POS-1518). The one stance gone is landfall/low-tide-a-bird-folds-and-the-beach-hands-it-back, a spark,
+  // no longer awaiting `wright` because a spark is no longer stance ground: src/town-stance.mjs § awaitingOf, "A spark is never
+  // ground either" (a2927c51, the bug-post fix carried to main as #1389; the World's law, tools/mark-kind.mjs: "A SPARK HAS A PLACE
+  // AND IS NOT GROUND", WLD-173; CORE-70). A lawful judgment gained, not one lost. Its flip, measured: with that one line removed on
+  // week 53 the capture is byte-identical to the twenty-fifth golden, and restored it is this one. Captured once with
+  // tools/capture-doorstep-golden.mjs, unchanged at GOLDEN_NOW_MS, exit 0, on a CI-shaped world clone (HEAD and origin/main at
+  // 9ae5cf39, settlement tags to S214, none newer, sparse per test/clone-sparse.json); a control capture of #1335's head (week 50's
+  // code) on the same clone gave the twenty-fifth golden byte for byte.
+  //
+  //   full  30742 -> 30742 (0) · slim  28303 -> 28303 (0) · the file 59207 -> 59207 B,
+  //   sha256 2edb435368f47830a2aa0b72e0a855c797ae18afc7dee369d2159b94706da26f
+  //
+  // ⚠ AND RE-CAPTURED A TWENTY-SEVENTH TIME, 2026-12-12 (lane POS-1401), where week 53 took Office #1418 (POS-732, every read
+  // pages), which had changed this golden at the old pins and met this one as a whole-file conflict. Captured once on the merged
+  // code, on the same CI-shaped clone as the twenty-sixth, and diffed leaf by leaf both ways before resolving: from the twenty-sixth
+  // golden it moves exactly the 4 leaves #1418 moved at the old pins (`bulletin.offset` 0 and `bulletin.limit` 3, added, on both
+  // skins), with the same values, and nothing else; so the merge is the two changes side by side, with no interaction.
+  //
+  //   full  30742 -> 30763 (+21) · slim  28303 -> 28324 (+21) · the file 59207 -> 59249 B,
+  //   sha256 fab85a539b75e6d40a12056faf4b843e20c15d166a386d4b7f1e6730dbd3d296
+  //
+  // Main's own line, from the same 54409 B golden the twenty-fifth started from, until week 53 took main at c3d331e2:
+  //
   // ⚠ AND MOVED BY ONE LEAF, 2026-11-30 (lane POS-1295; WLD-267/a, Darko: "Say it at the door, and confirm"; the golden allowed by
   // Rivet 21:10Z), NOT RE-CAPTURED: the teaching block (stanceTeach) gained `scope`, which says the response function's quotes and
   // `after_it_is_published` are a ground edge's law and gives a thing's three words (neutral lends it, welcomed gives it for good,
@@ -1397,6 +1439,19 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //
   //   full  28840 -> 28957 (+117) · slim  25974 (unchanged) · the file 54831 -> 54948 B,
   //   sha256 8ab7e5bf5bd459b1dec83f86f544cfa9fe1dc68440bb3dd66484c04cdee0ad45
+  //
+  // ⚠ AND RE-CAPTURED A TWENTY-EIGHTH TIME, 2026-12-14 (POS-1316's week-53 take-main of main at c3d331e2, release/2026-w50.6, the
+  // set-down hotfix), where the two lines above met as a whole-file conflict. Captured once on the merged code with
+  // tools/capture-doorstep-golden.mjs, unchanged at GOLDEN_NOW_MS, exit 0, on CI-shaped clones built by .github/scripts/suite-clones.sh
+  // into an empty place (world 9ae5cf39, town 3cce44ba, no tag newer than either pin, sparse per test/clone-sparse.json); a control
+  // capture of week 53's tip a708cb02 on the same clones gave the twenty-seventh golden byte for byte. Diffed leaf by leaf against both
+  // parents before resolving: from the twenty-seventh golden it adds exactly main's one leaf, `full.stances.teach.scope`, with main's
+  // value (the whole of main's delta from the shared 54409 B golden); from main's golden it moves exactly the 754 leaves week 53 moved
+  // from that same golden, with the same values. So the merge is the two lines side by side, with no interaction; the slim skin
+  // takes no new leaf.
+  //
+  //   full  30763 -> 31302 (+539) · slim  28324 (unchanged) · the file 59249 -> 59788 B,
+  //   sha256 fd1dad55f4f07999f0d6b1453457459a02368719487963e5d2aa51100323de63
   //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:

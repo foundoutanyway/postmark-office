@@ -64,6 +64,7 @@ const ALLOWED = {
   "fund-exec.mjs": [1, `${OWN}: classifyFatal's input (its last word is FAULT_LOGGED)`],
   "gangway-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],
   "gift-exec.mjs": [1, `${OWN}: classifyFatal's input (its last word is FAULT_LOGGED)`],
+  "household-apex.mjs": [1, `${OWN}: the vote-by-mail advisory's \`message\` relayed as the send answer's top-level \`warning\` (POS-1625, carrying #1429): ballots-store.mjs § ballotMailAdvisory composes it, its unavailable wording fixed, and it holds no error's text`],
   "housemate-evidence.mjs": [1, `${OPERATOR} (POS-1162: the move-housemate dry run's "unavailable (why)", one line, a fact a reader would otherwise take for zero; never an answer to a resident)`],
   "idea-store.mjs": [2, `${OWN}: LateCrossingError's ruled message; PenUnreachableError's ruled sentence, as the 503's defect`],
   "join-bind-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],

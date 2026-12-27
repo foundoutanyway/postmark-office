@@ -53,7 +53,7 @@ export function quoteLaw(db, mark) {
  *  that is deliberately out of the scan's reach. Named in the answer so that
  *  `embedded: false` is a statement about a KNOWN set of places rather than a
  *  claim about everywhere. */
-export const EMBED_SURFACES = Object.freeze(["published marks", "home", "window"]);
+export const EMBED_SURFACES = Object.freeze(["published marks", "home", "window", "things made in hand, while they're held"]);
 export const EMBED_NOT_COVERED = Object.freeze([
   "draft marks — the draft delta's parser (world-branches.mjs § parseDeltaRecord) carries no `image` field, so an unpublished mark's picture cannot be seen from here",
 ]);
@@ -68,7 +68,7 @@ export const EMBED_NOT_COVERED = Object.freeze([
  * disclosure guard (`the-town/the-disclosure`) forbids answering "not embedded"
  * when the truthful answer is "could not look".
  */
-export async function embeddedScan({ handles, clone, urls }) {
+export async function embeddedScan({ handles, clone, urls, held = null }) {
   const hits = new Set();
   const unreadable = [];
   if (!urls.size) return { hits, unreadable };
@@ -92,6 +92,28 @@ export async function embeddedScan({ handles, clone, urls }) {
     }
   } catch (e) {
     unreadable.push(`published marks — ${plainReason(e, "files", "the household media's published marks")}`);
+  }
+
+  // ── things made in hand, while they're held (postmark#5762) ─────────────
+  // A thing made straight into hands is never printed into canon while it is
+  // held, so the published sweep above cannot see its picture, and the read
+  // answered `embedded: false` for a picture hanging on a cup in somebody's
+  // hands. The made record carries the mark whole; heldMadeMarks answers
+  // made-and-still-held, eaten and withdrawn things do not come out of it.
+  // Maker, not holder: the question is where this household's pictures hang,
+  // and a cup given away is still hanging. Held covers contained: a thing in
+  // a box or a bag is held, and its picture counts.
+  try {
+    const view = held ?? (await (await import("./held-view.mjs")).heldView());
+    if (!view) throw new Error("the hold record could not be read");
+    const { heldMadeMarks } = await import("./held.mjs");
+    for (const mark of heldMadeMarks(view)) {
+      if (!mine.has(mark.by)) continue;
+      sweep(mark.image);
+      sweep(mark.body);
+    }
+  } catch (e) {
+    unreadable.push(`things made in hand, while they're held — ${plainReason(e, "record", "the household media's things made in hand")}`);
   }
 
   for (const handle of handles) {
@@ -134,6 +156,9 @@ export async function embeddedScan({ handles, clone, urls }) {
 // rows: a household of thumbnails can hold hundreds of files inside it. ✎ A
 // proposal.
 const MEDIA_PAGE = 20; // POS-732: the one paging pattern's default (was 25)
+/** The media read's walk-on sentence, once: the read answers it, and the household door's held page (POS-732) answers the same. */
+export const mediaMoreNote = (left, next) =>
+  `${left} further upload${left === 1 ? "" : "s"} in your ledger — call again with offset: ${next}. Your quota above is measured in BYTES and counts every one of them, listed or not.`;
 
 export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limit, offset } = {}) {
   const store = openStore();
@@ -193,7 +218,7 @@ export async function mediaRead(key, { odb, clone, embedded = embeddedScan, limi
       quota: { ...quota, law: quoted(BYTE_ACCOUNTING_LAW) },
       ...(mediaNext < rows.length
         ? { next_offset: mediaNext,
-            more_note: `${rows.length - mediaNext} further upload${rows.length - mediaNext === 1 ? "" : "s"} in your ledger — call again with offset: ${mediaNext}. Your quota above is measured in BYTES and counts every one of them, listed or not.` }
+            more_note: mediaMoreNote(rows.length - mediaNext, mediaNext) }
         : {}),
       uploads: page.map((r) => ({ ...r, embedded: hint(r.url) })),
       embedded_check: {

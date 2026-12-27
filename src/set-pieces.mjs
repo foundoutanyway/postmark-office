@@ -39,6 +39,7 @@
 //   persuade  actor the resident, object the creature   { words, household, window }  (the door's own row)
 
 import { NERVE_ACTION, STRIKE_ACTION, windowAt, resolveOf, isFinishable, liveShieldOn } from "./encounter.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 
 export const PHASE_ACTION = "phase";
 export const HURL_ACTION = "hurl";
@@ -263,7 +264,7 @@ export const PRIOR_UNMASKED_SQL = `SELECT 1 AS hit FROM acts WHERE class = 'crea
  * them already written. Answers { rows } (none when they were).
  */
 export async function writeOnce(rows, { lock, prior, officeWrite: ow = null, insertAct: ins = null }) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.setPieces);
   const officeWrite = ow ?? pen.officeWrite, insertAct = ins ?? pen.insertAct;
   return officeWrite(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lock]);

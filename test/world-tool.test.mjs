@@ -416,23 +416,33 @@ test("a stop's sentence carries no path on the box (the World folder is logged b
   }
 });
 
-// ── THE SHIPPED PINS (c7c66b79, World main on 2026-12-16 after World #495, POS-1560) AND DEV'S TWO WORLDS ────────────────────────────────
+// ── THE PINS THIS OFFICE BUILD BUNDLES (b5e34550, World train/2026-w53 as it ships, POS-1795) AND DEV'S TWO WORLDS ──────
 
-const SHIPPED = { pin: "c7c66b7944c3d7d549d8cd48555d50ed910bc3d2", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf" };
+// pin: the World commit this build's src/world-pins/ was written from: the head of World train/2026-w53 after it took World main at the
+// settlement before the launch, which is what World #591 merges into main (POS-1795). No pinned file moved from the previous pin, only the
+// commit named: World main's newest settlement is then the pin's ancestor and runs its own code until #591 lands. seed: an ancestor, which
+// runs its own code; previous: the earlier pins (e9ef3604, World #530's merge; 25f885cf) and World #517's merge on main (fb9977d0), all
+// ancestors of the pin, so each runs its own code.
+const SHIPPED = { pin: "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61", seed: "90a869e12bb403bc897b3d46066fd364693b4bdf",
+  previous: ["e9ef3604afe310c064c8f0d205037b1ea3a2497c", "25f885cf11e8f566f34e56354f68bd92c44b5a1a", "fb9977d0111a719df8ca87ed134e383c3127befe"] };
 const cloneHas = (sha) => { try { execFileSync("git", ["-C", join(ROOT, "world-clone"), "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" }); return true; } catch { return false; } };
 
-test("the shipped pins name World main c7c66b79 (POS-1560)", () => {
+test("the pins this build bundles name World b5e34550", () => {
   assert.equal(readPins(WORLD_PIN_ROOT).world_commit, SHIPPED.pin);
 });
 
-test("DEV, both Worlds green under one pin at c7c66b79: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit itself too", (t) => {
+test("DEV, both Worlds green under one pin at b5e34550: its seed tree (90a869e1, an ancestor) runs its own code, and the pinned commit too", (t) => {
   const clone = join(ROOT, "world-clone");
   if (!cloneHas(SHIPPED.pin)) return t.skip(`the World clone does not hold ${SHIPPED.pin.slice(0, 12)} (CI fetches only test/clone-pins.json's commit)`);
   for (const sha of [SHIPPED.seed, SHIPPED.pin]) {
     const dir = materializeAtRef(clone, sha, "tools");
     for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, sha, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(dir, "tools", m), `${m} at ${sha.slice(0, 8)} runs its own code`);
   }
-  // (the check that a later World main runs the pinned copy went with the old pin: the pin is World main itself today, POS-1639, POS-1560)
+  // and the previous pin and World #517's merge, now ancestors of the pin, run their own code (the at rule's first branch)
+  for (const sha of SHIPPED.previous.filter(cloneHas)) {
+    const dir = materializeAtRef(clone, sha, "tools");
+    for (const m of WORLD_MODULES) assert.equal(worldToolAt(dir, sha, m, { gitRepo: clone, root: WORLD_PIN_ROOT }), join(dir, "tools", m), `${m} at ${sha.slice(0, 8)}, an ancestor of the pin, runs its own code`);
+  }
 });
 
 // ── --covers, THE MERGER'S CHECK ─────────────────────────────────────────────────────────────────────────────────────────

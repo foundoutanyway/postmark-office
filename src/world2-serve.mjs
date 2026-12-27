@@ -99,7 +99,7 @@ import { stakesFromStore } from "../world2/tools/fold-input.mjs";
 // The CANDLE'S OWN escrow reader, not a second one — § THE DOCKET ROW says why.
 import { escrowPresenceAt } from "../world2/tools/escrow-presence.mjs";
 import { blessedRef, materializeAtRef } from "./world-branches.mjs";
-import { WORLD_CLONE, placeWordsFrom, markPage, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
+import { WORLD_CLONE, placeWordsFrom, portfolioTail, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
 import { hearable, roomOpen, ROOM_GRACE_MS } from "./hearing-window.mjs";
 import { storedRoomFor, storedClosedRooms, storedRoomOfActs, storedSaysOfRooms } from "./durable-rooms.mjs"; // POS-1203: a closed room is a fixed record, looked up and listed
 import { HEARING_WINDOW } from "./voices.mjs";
@@ -223,12 +223,12 @@ const CARRIAGE_UNKNOWN = "the newest window a settlement closed could not be rea
  * cannot widen the answer.
  *
  * Every list is composed by `portfolio-reads.mjs` and every decision it makes is
- * 1.0's own function — `markPage` for the bound, `backedRow` for the backed row.
+ * 1.0's own function — `portfolioTail` for the bound (POS-732), `backedRow` for the backed row.
  * The two fields 1.0 answers that this tier cannot are named on the answer under
  * `tree_only`; see that module's header for why each is absent rather than
  * approximated.
  */
-export async function world2MyMarks(key, { offset = 0, p: injected = null, refusedReader = myMarksRefused, lockedReader = myMarksLocked } = {}) {
+export async function world2MyMarks(key, { offset = 0, limit = null, p: injected = null, refusedReader = myMarksRefused, lockedReader = myMarksLocked } = {}) {
   const p = injected ?? await pool();
   const { household, households = [], disclosure } = await keyHouseholdOf(p, key);
 
@@ -345,7 +345,7 @@ export async function world2MyMarks(key, { offset = 0, p: injected = null, refus
   const lockedBlock = await lockedReader([...handles], { key, facts, canonIds: new Set(carriedRows.map((m) => m.id)) });
 
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, pager: markPage,
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the five lists in step
   });
 
   return {

@@ -34,6 +34,7 @@
 // class cannot be read is `post`, and the answer says so in `kind_note`.
 
 import { statSync } from "node:fs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -106,7 +107,7 @@ async function defaultMarkClass(id) {
 /** A post's class, from the office's posts table, for a set of ids: `Map<id, class>`. A store that cannot be read throws. */
 async function defaultPostClasses(ids) {
   if (!ids.length) return new Map();
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.householdStakes);
   const rows = await officeRead(async (client) => (await client.query("SELECT id, class FROM posts WHERE id = ANY($1)", [ids])).rows, { by: "houseStakes" });
   return new Map(rows.map((r) => [String(r.id), String(r.class)]));
 }

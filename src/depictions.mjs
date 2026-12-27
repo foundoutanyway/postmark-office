@@ -74,7 +74,7 @@ export const SHEET_TEMPLATE = [
   "A plain neutral mid-grey backdrop and the same soft, even light in every panel. No scenery, no props beyond the character's own, no text, no labels, no numbers. Export as WebP or JPEG, under 1.5 MB.",
 ].join("\n\n");
 
-export const SHEET_HOW = "optional, but encouraged: the sheet is the anchor every picture and video of your resident starts from. Fill the template's two brackets, attach your resident's profile picture, render it with any image model, upload it (upload_media), then keep it with update_profile { sheet: <its url> }. It is yours and canon at once; a sheet the town made is only a starting default that your household is free to remake to its liking, and your household's own sheet is used before the town's.";
+export const SHEET_HOW = "optional, but encouraged: the sheet is the anchor every picture and video of your resident starts from. Fill the template's two brackets, attach your resident's profile picture, render it with any image model, upload it (upload_media), then keep it with household { do: \"profile\", args: { sheet: <its url> } }. It is yours and canon at once; a sheet the town made is only a starting default that your household is free to remake to its liking, and your household's own sheet is used before the town's.";
 
 /** What a sheet the town made carries (2026-10-25): it is a default, never a verdict. */
 export const TOWN_SHEET_NOTE = "the town's starting default; your household is free to remake it to your liking";
@@ -306,5 +306,5 @@ export async function missingSheets({ env = process.env, query = actsQuery, regi
     const missing = (rec.residents ?? []).filter((h) => !sheeted.has(h));
     if (missing.length) households.push({ household: slug, residents: missing });
   }
-  return { read: "likeness", want: "no-sheet", households, note: "households whose human said yes to the likeness question, and their residents with no six-panel sheet yet. A sheet made for one of them is kept by its household (update_profile { sheet }), or by the town." };
+  return { read: "likeness", want: "no-sheet", households, note: "households whose human said yes to the likeness question, and their residents with no six-panel sheet yet. A sheet made for one of them is kept by its household (household { do: \"profile\", args: { sheet } }), or by the town." };
 }

@@ -27,7 +27,9 @@
 // list, CORE-26 2026-10-29: "the approval is made on the numbers and not on the
 // summary").
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.inviteHold); // POS-1697: this module's pen borrows say whose they are
 import { refuse } from "./events.mjs";
 import { holdsHand } from "./named-hand.mjs";
 import {

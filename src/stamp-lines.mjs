@@ -47,6 +47,7 @@
 // nothing is imported and every line verifies under the base key exactly as before.
 
 import { createPublicKey, verify as edVerify } from "node:crypto";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -286,7 +287,7 @@ export async function verifyStampLinesVia(q, clone, { engine = null, pubkeyPem =
  */
 export async function stampedCommit(clone, addPaths, message, { env = process.env, engine = null, log = (l) => console.error(l) } = {}) {
   if (!stampLinesOn(env) || !addPaths.some((p) => isLedger(clone, p))) return penCommit(clone, addPaths, message);
-  const { officeWrite } = await import("./world2-pen.mjs");
+  const { officeWrite } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.stampLines);
   const eng = engine ?? await engineOf(clone);
   const keyPlan = await stampKeyPlanFor(clone, env); // UAT only, loaded before the transaction; null in production
   const landed = { commit: undefined };
@@ -376,7 +377,7 @@ export async function landStampedTold(clone, addPaths, message, opts = {}) {
 /** The plan, or null with the switch off: `{ head, rows }`. Reads the store once; computes outside any transaction. */
 export async function planStampedCommit(clone, { env = process.env, engine = null } = {}) {
   if (!stampLinesOn(env)) return null;
-  const { officeRead } = await import("./world2-pen.mjs");
+  const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.stampLines);
   const eng = engine ?? await engineOf(clone);
   const head = await officeRead((q) => stampHeadVia(q), { env });
   const keyPlan = await stampKeyPlanFor(clone, env); // UAT only; null in production, and the plan carries nothing more

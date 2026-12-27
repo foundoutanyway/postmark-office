@@ -487,7 +487,7 @@ async function townApexAnswer(args, key, ctx) {
       }
       return { read: what, card, [shadow.key]: await call(shadow.tool, shadowFields), reading_law };
     }
-    const spec = TOWN_READS[what];
+    const spec = Object.hasOwn(TOWN_READS, what) ? TOWN_READS[what] : null; // "constructor" is every object's, and no read
     if (!spec)
       return bounce(422, `"${what}" is not a town read`,
         `readable: ${TOWN_READABLE.join(", ")} — the bare call carries each one's blurb, and any act name (${TOWN_DISPATCHABLE.join(", ")}) reads back its card`);
@@ -532,7 +532,7 @@ async function townApexAnswer(args, key, ctx) {
 
   // ── the act ───────────────────────────────────────────────────────────────
   const act = String(args.do).trim();
-  const spec = TOWN_ACTS[act];
+  const spec = Object.hasOwn(TOWN_ACTS, act) ? TOWN_ACTS[act] : null;
   if (!spec) {
     // THE REGISTER FALSIFIER'S OWN BOUNCE. A caller reaching for their pen or
     // their feet at this door is not making a typo — they have understood that

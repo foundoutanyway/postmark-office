@@ -372,11 +372,10 @@ export const explainPath = (args) => (args && Object.hasOwn(args, "explain") && 
 
 /** The row for `path` at `door`: the exact path, else its parent's wildcard ("view.NE" → "view.*"). */
 export function explainRow(door, path) {
-  const table = EXPLAIN[door] ?? {};
-  if (table[path]) return table[path];
+  // a row of the table's own: "constructor" and the like are every object's, and no row (they answered with no words at all)
+  const own = (key) => (Object.hasOwn(EXPLAIN[door] ?? {}, key) ? EXPLAIN[door][key] : null);
   const cut = path.lastIndexOf(".");
-  if (cut > 0 && table[`${path.slice(0, cut)}.*`]) return table[`${path.slice(0, cut)}.*`];
-  return null;
+  return own(path) ?? (cut > 0 ? own(`${path.slice(0, cut)}.*`) : null);
 }
 
 /**

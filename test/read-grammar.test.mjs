@@ -190,3 +190,23 @@ test("POS-778: explain: \"posts\" names state as the canonical word, stage as it
   assert.match(explainAnswer("town", "posts.stage").what, /alias of state/);
   assert.ok(explainAnswer("town", "posts.counts_by_state").what);
 });
+
+const { TOOLS } = await import("../src/mcp.mjs");
+const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}]));
+const schemaRequired = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.required ?? []]));
+
+test("a name every object has (constructor, toString) is no part of a read, and no town read or act: refused in words, never answered empty", async () => {
+  for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"]) {
+    for (const door of EXPLAIN_DOORS) {
+      const r = explainAnswer(door, name);
+      assert.equal(r.code, 422, `${door} explain ${name}`);
+      assert.match(r.defect, /nothing here is called/);
+    }
+    assert.equal(explainRow("world", `${name}.x`), null);
+    const called = [];
+    const ctx = { schemas, schemaRequired, call: async (tool) => { called.push(tool); return {}; } };
+    assert.match((await townApex({ read: name }, null, ctx)).defect, /is not a town read/, `town read ${name}`);
+    assert.match((await townApex({ do: name }, null, ctx)).defect, /is not a town act/, `town do ${name}`);
+    assert.deepEqual(called, [], "and nothing was dispatched");
+  }
+});

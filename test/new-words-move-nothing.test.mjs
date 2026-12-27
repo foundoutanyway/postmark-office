@@ -102,7 +102,7 @@ const owner = async (fn) => fn(ownerClient ??= await store.connect("world2_owner
 const box = (at, e) => `((${at.x - e.w / 2},${at.y - e.h / 2}),(${at.x + e.w / 2},${at.y + e.h / 2}))`;
 // for the tests after the walk: a thing unless it says otherwise, and standing unless it is new
 const EXTRA = [["a settlement"], ["a set-down"], ["a draft"], ["a minute"], ["the gap"], ["a running settlement"], ["a move"], ["a classless piece", "sited"], ["a note", "note"], ["a table", "sited"], ["a table left alone", "sited"],
-  ...["words first", "refile first", "a move since"].flatMap((w) => [[`${w}, waiting`, "thing", true], [`${w}, private`, "thing", true]])]
+  ...["words first", "refile first", "a move since"].flatMap((w) => [[`${w}, waiting`, "thing", true], [`${w}, private`, "thing", true]]), ["a withdrawal", "thing", true], ["a stake", "thing", true]]
   .map(([why, kind = "thing", fresh = false], k) => ({ why, kind, fresh, n: HISTORIES.length * 2 + k, slug: `extra-${k}` }));
 /** A mark of ash's, standing since the window before the first. */
 async function stand(c, slug, kind, { at, extent, points }) {
@@ -430,6 +430,28 @@ test("POS-1798 · A NEW PIECE SET DOWN while new words are being written: the wo
     assert.equal(refiled.filed, true, `${state}: ${JSON.stringify(refiled)}`);
     assert.deepEqual((await leave({ slug, amend: true, body: "new words" })).at, at);
     assert.deepEqual(await live(slug), [["new words", STATUS[state], at]], state);
+  }
+});
+
+test("POS-1798 · A WITHDRAWAL AND A STAKE wait for words being written on the same piece, so neither is written over", { skip }, async () => {
+  const later = (act) => { let landed = null; return { during: () => { landed = act(); return Promise.race([landed, beat(1000)]); }, landed: () => soon(landed, "the other act") }; };
+  {
+    const { slug, n } = extra("a withdrawal");
+    await leave({ slug, kind: "thing", body: "first words", at: LEFT.waiting(n), extent: { w: 2, h: 1 }, stamps: 0 });
+    const { journalWithdraw } = await import("../src/world.mjs"); // the withdraw door's own write; the door before it reads the stamp ledger
+    const gone = later(() => journalWithdraw({ by: "ash", slug, household: "ash" }));
+    assert.equal((await wordsWhile(slug, gone.during, THE_ACT)).amended, true);
+    assert.equal((await gone.landed()).error, undefined);
+    assert.deepEqual(await live(slug), [], "withdrawn is withdrawn");
+  }
+  {
+    const { slug, n } = extra("a stake");
+    await leave({ slug, kind: "thing", body: "first words", at: LEFT.private(n), extent: { w: 2, h: 1 } });
+    const { promoteDraftOnStake } = await import("../src/world2-claims.mjs");
+    const staked = later(() => promoteDraftOnStake({ actor: "ash", householdName: "ash", key: KEY, slug: `ash/${slug}`, stamps: 1 }));
+    assert.equal((await wordsWhile(slug, staked.during, "UPDATE claims SET status = $12")).amended, true);
+    assert.equal((await staked.landed()).promoted, true);
+    assert.deepEqual(await live(slug), [["new words", "pending", LEFT.private(n)]], "the stake puts the new words forward");
   }
 });
 

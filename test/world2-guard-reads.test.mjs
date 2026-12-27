@@ -77,7 +77,7 @@ test("`by` falls back to the id's prefix, exactly as 1.0's liveMarks does", () =
 
 test("the plumbing keys never reach a mark record", () => {
   const { mark } = guards.liveMarkOf(claim({
-    data: { by: "alfa", _journal_seq: 7, _act_id: "4242", _deferred_act: { actor: "alfa", payload: "{}" } },
+    data: { by: "alfa", _journal_seq: 7, _act_id: "4242", _place_from: { act: "4100" }, _deferred_act: { actor: "alfa", payload: "{}" } },
   }));
   assert.equal("_deferred_act" in mark, false, "_deferred_act is a whole journal row; spreading it would put a second payload inside the mark");
   assert.equal("_journal_seq" in mark, false);
@@ -87,6 +87,7 @@ test("the plumbing keys never reach a mark record", () => {
   // the resident declared — and B1's guards are what PERMIT, so a stray field
   // there travels straight into a door's answer.
   assert.equal("_act_id" in mark, false);
+  assert.equal("_place_from" in mark, false, "nor which act gave the place (POS-1798)");
 });
 
 test("the stake seam: stamps appears only when there is a stake", () => {

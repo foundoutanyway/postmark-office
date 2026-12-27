@@ -2531,7 +2531,7 @@ export function composeMessage({ alerts, board, nowIso, boardRefused = null, sai
 
   lines.push("");
   // what the run itself could not do (§24) rides in the last line, which fitMessage never drops
-  lines.push([board.summary, boardRefused ? `The board could not be written (${boardRefused}), so the one there is older.`
+  lines.push([board.summary, boardRefused ? `The board could not be written (${boardRefused}), so any board there is an older one.`
     : `The full board is ${board.published_at ?? "on the box at /srv/postmark-sentinel/status.json"}.`, ...said].join(" "));
   return lines.join("\n");
 }
@@ -2681,29 +2681,29 @@ export async function ghJson(path, { fetchImpl = fetch, token = null } = {}) {
  * A post that fits Discord's limit and still says how many alerts it left out
  * (Wright, #978 review): the lines composeMessage writes are kept whole from
  * the top until the next one would not fit, and the post ends "…and N more".
- * The board and the journal (run's errLog on a refused post) carry every one.
+ * The board and the journal carry every one; `whole` names the journal when the board could not be written (§24).
  */
 export const DISCORD_MAX = 1900;
-export function fitMessage(content, max = DISCORD_MAX) {
+export function fitMessage(content, max = DISCORD_MAX, whole = "the board") {
   const text = String(content ?? "");
   if (text.length <= max) return text;
   const lines = text.split("\n");
   // composeMessage's shape: the header, a blank, one line per alert, a blank, the board's sentence.
   const head = lines.slice(0, 2), body = lines.slice(2, -2), foot = lines.slice(-2);
   for (let keep = body.length - 1; keep >= 0; keep--) {
-    const more = `…and ${body.length - keep} more not shown here; the board has every one.`;
+    const more = `…and ${body.length - keep} more not shown here; ${whole} has every one.`;
     const out = [...head, ...body.slice(0, keep), ...foot, more].join("\n");
     if (out.length <= max) return out;
   }
-  const more = `\n…and ${Math.max(body.length, 1)} more not shown here; the board has every one.`;
+  const more = `\n…and ${Math.max(body.length, 1)} more not shown here; ${whole} has every one.`;
   return text.slice(0, max - more.length) + more;
 }
 
-export async function postDiscord(webhook, content, { fetchImpl = fetch } = {}) {
+export async function postDiscord(webhook, content, { fetchImpl = fetch, whole } = {}) {
   const res = await fetchImpl(webhook, {
     method: "POST",
     headers: { "content-type": "application/json", "user-agent": CONFIG.userAgent },
-    body: JSON.stringify({ content: fitMessage(content), allowed_mentions: { parse: [] } }),
+    body: JSON.stringify({ content: fitMessage(content, DISCORD_MAX, whole), allowed_mentions: { parse: [] } }),
     signal: AbortSignal.timeout(CONFIG.requestTimeoutMs),
   });
   if (!res.ok) throw new Error(`webhook -> HTTP ${res.status}`);
@@ -3350,11 +3350,12 @@ export async function run({
   if (kept.refused.length) said.push(kept.put
     ? `Its state file could not be written (${kept.refused.join("; ")}); it is kept off the disk until it can be.`
     : `Its state could not be saved (${kept.refused.join("; ")}), so this may be said again on every board until it can be.`);
-  if (interrupted) said.push(`The run at ${interrupted} stopped before it recorded what it sent, so some of this may be a repeat.`);
+  if (interrupted) said.push(`The run at ${interrupted} did not record what it sent, so some of this may be a repeat.`);
   const message = composeMessage({ alerts, board, nowIso, boardRefused, said });
   let delivered = null;
   if (message && webhook && !dryRun) {
-    try { await postDiscord(webhook, message, { fetchImpl }); delivered = true; }
+    // a board that was not written has none of them; the journal always does (the log lines below)
+    try { await postDiscord(webhook, message, { fetchImpl, ...(boardRefused ? { whole: "the journal" } : {}) }); delivered = true; }
     catch (e) { delivered = false; errLog(`site-sentinel: the webhook refused the alert (${e.message}) — the alert text follows so it is not lost:\n${message}`); }
   } else if (message) {
     errLog(`site-sentinel: ${dryRun ? "--dry-run" : "no webhook"}; the alert that would have been sent:\n${message}`);

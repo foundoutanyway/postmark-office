@@ -44,6 +44,7 @@ import {
   handlerFailureLine,
   diskUsage,
   readDiskState,
+  readMemory,
   MINUTE,
   HOUR,
   CONFIG,
@@ -3787,14 +3788,14 @@ const FULL_DISK = () => ({ path: "/", usedPct: 100, freeBytes: 0 });
 const DAILY_DOWN = { ...GREEN_TABLE, "https://postmark.town/daily/": { status: 502, body: "" } };
 
 /** The whole CLI with a webhook: every post it made, and how the run ended. `onPost` runs at the moment of the post. */
-async function alarmRun(dir, nowMs, { table = DAILY_DOWN, readDisk = GREEN_DISK, spare = null, onPost = () => {} } = {}) {
+async function alarmRun(dir, nowMs, { table = DAILY_DOWN, readDisk = GREEN_DISK, spare = null, onPost = () => {}, hook = { status: 204 } } = {}) {
   const posts = [], errs = [];
-  const answer = stubFetch({ ...table, "https://discord.test/hook": { status: 204 } });
+  const answer = stubFetch({ ...table, "https://discord.test/hook": hook });
   let threw = null;
   await run({
     argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")],
     env: { SENTINEL_DISCORD_WEBHOOK: "https://discord.test/hook", ...(spare ? { RUNTIME_DIRECTORY: spare } : {}) },
-    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") { posts.push(JSON.parse(init.body).content); onPost(); } return answer(url, init); },
+    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") { posts.push(JSON.parse(init.body).content); await onPost(init); } return answer(url, init); },
     exec: stubExec(), nowMs, log: () => {}, errLog: (m) => errs.push(String(m)), readDisk,
     config: { ...FIXTURE_CONFIG, clones: [] }, // the fixture's clone is never at the town's tip, so past 25 minutes it would speak too
   }).catch((e) => { threw = e; });
@@ -3815,7 +3816,7 @@ test("§24 THE DISK FILLS: the alarm goes out, once, names the disk, and says wh
   assert.equal(a.posts.length, 1);
   assert.match(a.posts[0], /DOWN — the box's root disk/, "the disk is named");
   assert.match(a.posts[0], /DOWN — the Daily page/, "and so is everything else that is wrong");
-  assert.match(a.posts[0], /The board could not be written \(.*status\.json: no space left on the disk \(ENOSPC\)\), so the one there is older\./);
+  assert.match(a.posts[0], /The board could not be written \(.*status\.json: no space left on the disk \(ENOSPC\)\), so any board there is an older one\./);
   assert.match(a.posts[0], /Its state file could not be written \(.*state\.json: no space left on the disk \(ENOSPC\)\); it is kept off the disk until it can be\./);
   assert.doesNotMatch(a.posts[0], /The full board is/);
   assert.match(String(a.threw?.message), /status\.json.*state\.json/s, "the run still ends as a failure, so the unit shows it");
@@ -3875,11 +3876,88 @@ test("§24 A RUN THAT DIES AS IT SENDS: the next one is never quiet, says it may
   const next = await alarmRun(dead, T0 + 2 * TEN);
   assert.equal(next.posts.length, 1, "whether the dead run's post went out cannot be known, so it is said");
   assert.match(next.posts[0], /DOWN — the Daily page/);
-  assert.ok(next.posts[0].includes(`The run at ${new Date(T0 + TEN).toISOString()} stopped before it recorded what it sent, so some of this may be a repeat.`), next.posts[0]);
+  assert.ok(next.posts[0].includes(`The run at ${new Date(T0 + TEN).toISOString()} did not record what it sent, so some of this may be a repeat.`), next.posts[0]);
   assert.deepEqual((await alarmRun(dead, T0 + 3 * TEN)).posts, []);
   // CONTROL: the run that lived is followed by silence, and its next alarm carries no such words
   assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN)).posts, []);
   assert.doesNotMatch((await alarmRun(dir, T0 + 3 * TEN, { table: GREEN_TABLE })).posts[0], /may be a repeat/);
+});
+
+test("§24 A FOLDER WHERE THE BOARD GOES: the alarm goes out and points at no board, the state is saved, and the run ends as a failure", async () => {
+  const dir = tempDir("sentinel-folder-");
+  _mk(join(dir, "status.json"));
+  const a = await alarmRun(dir, T0);
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /The board could not be written \(.*status\.json: E[A-Z]+\), so any board there is an older one\./);
+  assert.doesNotMatch(a.posts[0], /The full board is/);
+  assert.ok(a.threw);
+  assert.equal(onDisk(dir, "state.json").probes.site_daily.last_alert_at, T0);
+  assert.deepEqual((await alarmRun(dir, T0 + TEN)).posts, [], "so the next board does not say it again");
+});
+
+test("§24 A FOLDER WHERE THE STATE GOES: the alarm has gone out before that is known, and every board says it again", async () => {
+  const dir = tempDir("sentinel-folder-");
+  _mk(join(dir, "state.json"));
+  const a = await alarmRun(dir, T0), b = await alarmRun(dir, T0 + TEN);
+  assert.deepEqual([a.posts.length, b.posts.length], [1, 1]);
+  assert.ok(a.threw);
+  assert.match(b.posts[0], /did not record what it sent, so some of this may be a repeat\./);
+  assert.equal(onDisk(dir, "status.json").generated_at, new Date(T0 + TEN).toISOString(), "the board is written all the same");
+});
+
+test("§24 A MESSAGE THAT CANNOT BE SENT, or that hangs, holds up neither the board nor the state", async () => {
+  const wrote = (dir) => assert.deepEqual([onDisk(dir, "status.json").generated_at, onDisk(dir, "state.json").last_run], Array(2).fill(new Date(T0).toISOString()));
+  const refused = tempDir("sentinel-refused-post-");
+  const r = await alarmRun(refused, T0, { hook: { status: 500 } });
+  assert.match(r.errs, /the webhook refused the alert .*DOWN — the Daily page/s, "and the words are kept in the journal");
+  wrote(refused);
+
+  const hangs = tempDir("sentinel-hung-post-");
+  const real = CONFIG.requestTimeoutMs;
+  let boardWasThere = false;
+  CONFIG.requestTimeoutMs = 50;
+  const awake = setInterval(() => {}, 10); // AbortSignal.timeout does not hold the process open by itself
+  try {
+    const h = await alarmRun(hangs, T0, { onPost: (init) => {
+      boardWasThere = existsSync(join(hangs, "status.json"));
+      return new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)));
+    } });
+    assert.match(h.errs, /the webhook refused the alert \(.*(timeout|aborted)/);
+  } finally { clearInterval(awake); CONFIG.requestTimeoutMs = real; }
+  assert.ok(boardWasThere, "the board is up before the message is tried");
+  wrote(hangs);
+});
+
+test("§24 AN ALARM CUT TO FIT never points at a board that was not written", async () => {
+  const long = Array.from({ length: 40 }, (_, i) => `DOWN — probe ${i}: ${"y".repeat(100)}.`).join("\n");
+  assert.match(fitMessage(`**h**\n\n${long}\n\nboard.`), /more not shown here; the board has every one\.$/);
+  // through the real road: a town where every door is down is longer than Discord takes
+  const dir = tempDir("sentinel-cut-");
+  const table = Object.fromEntries(Object.entries(GREEN_TABLE).map(([u, v]) => [u, { ...v, status: 502, body: "z".repeat(10) }]));
+  const labels = FIXTURE_CONFIG.doors.map((d) => ({ ...d, label: `${d.label} ${"long ".repeat(80)}` }));
+  const posts = [];
+  await onAFullDisk(dir, () => run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")], env: { SENTINEL_DISCORD_WEBHOOK: "https://discord.test/hook" },
+    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") posts.push(JSON.parse(init.body).content); return stubFetch({ ...table, "https://discord.test/hook": { status: 204 } })(url, init); },
+    exec: stubExec(), nowMs: T0, log: () => {}, errLog: () => {}, readDisk: FULL_DISK, config: { ...FIXTURE_CONFIG, clones: [], doors: labels },
+  }).catch(() => {}));
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].length <= DISCORD_MAX);
+  assert.match(posts[0], /…and \d+ more not shown here; the journal has every one\.$/);
+  assert.match(posts[0], /The board could not be written/, "and what could not be written survives the cut");
+});
+
+test("§24 ASKING WHETHER THE STATE CAN BE WRITTEN leaves it byte for byte as it was, on a disk with room and on a full one", async () => {
+  const dir = tempDir("sentinel-ask-"), state = join(dir, "state.json");
+  await alarmRun(dir, T0);
+  const was = readFileSync(state, "utf8");
+  assert.ok(was.length > 100, "there is something to lose");
+  assert.equal(readMemory([state]).forgets, null);
+  assert.equal(readFileSync(state, "utf8"), was);
+  const asked = await onAFullDisk(dir, async () => readMemory([state]));
+  assert.match(asked.forgets, /cannot be written: no space left on the disk/);
+  assert.equal(asked.state.last_run, new Date(T0).toISOString(), "and what it held is still read");
+  assert.equal(readFileSync(state, "utf8"), was);
 });
 
 test("§24 the kernel's own ENOSPC, off /dev/full, meets the same answer", { skip: existsSync("/dev/full") ? false : "no /dev/full here (Linux only)" }, async () => {

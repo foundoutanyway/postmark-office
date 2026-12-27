@@ -21,6 +21,7 @@
 // UNAVAILABLE IS NOT EMPTY. A reader that did not answer says `unavailable` with its reason; a known empty is a zero or an empty list. A held resident not yet ashore is
 // `state: "not_ashore"`, never a silent omission.
 
+import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { youPart, herePart, townPart, firstLive, offeredQuests } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
 import { readAllPages } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
@@ -52,7 +53,7 @@ export async function townFacts(ctx) {
   const lines = townPart({ quests: ok(posts), calendar: ok(calendar), votes: ok(votes), bulletin: ok(bulletin), markOf, today });
 
   const open = failed(posts) ? null : offeredQuests(posts, today);
-  const topics = failed(votes) ? null : (votes.topics ?? []).filter((t) => t?.status === "open");
+  const topics = failed(votes) ? null : openTopics(votes);
   const now = failed(calendar) ? null : firstLive(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
   const head = failed(bulletin) ? null : bulletin.entries?.[0];
   return {

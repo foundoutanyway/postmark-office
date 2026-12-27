@@ -16,8 +16,11 @@
 // Explain never returns data, and read never returns docs.
 //
 // ONE TABLE, FOUR DOORS. world-apex.mjs, household-apex.mjs, doorstep-apex.mjs
-// and town-apex.mjs each answer `explain:` from EXPLAIN below and from nothing
-// else, so the docs live in one place. Like one-contract.mjs, this imports no
+// and town-apex.mjs each answer `explain:` for a part of their read from EXPLAIN
+// below and from nothing else, so those docs live in one place. An act or a read,
+// asked by its name, is explained in the words its own door already says of it
+// (§ explainAnswer; postmark#5776), and the world's classes and acts in the law's
+// (class-read.mjs). Like one-contract.mjs, this imports no
 // door: the doors import it.
 //
 // A PATH is a dotted key path into that door's bare read: "view", "who.active",
@@ -385,15 +388,17 @@ export function explainRow(door, path) {
  *
  * `actSays(name)` is the door's own line for an act it offers, or null
  * (postmark#5776): an act's name is explained by that line and sent to its card.
- * A row above answers first.
+ * `readSays(name)` is the same for a read it offers. A row above answers first.
  * The world's acts are the law's (class-read.mjs § explainAct).
  */
-export function explainAnswer(door, path, { actSays = () => null } = {}) {
+export function explainAnswer(door, path, { actSays = () => null, readSays = () => null } = {}) {
   if (path === "") return { explains: "", door, what: `the ${door} door, and the moves every door shares`, tutorial: TUTORIAL, changes: "weekly" };
   const r = explainRow(door, path);
   if (r) return { explains: path, ...r };
   const says = actSays(path);
   if (says) return { explains: path, act: true, what: says, deeper: `${door} { read: "${path}" } is its card, every field it takes`, changes: "weekly" };
+  const holds = readSays(path);
+  if (holds) return { explains: path, read: true, what: holds, deeper: `${door} { read: "${path}" } answers it`, changes: "weekly" };
   return {
     error: "bounce", code: 422, defect: `nothing here is called "${path}"`,
     hint: `explain: takes a key path into this door's bare read, like "${Object.keys(EXPLAIN[door] ?? {})[0] ?? ""}". An empty explain: "" is the tutorial.`,

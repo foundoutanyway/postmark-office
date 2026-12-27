@@ -15,10 +15,10 @@ import assert from "node:assert/strict";
 process.env.WORLD_APEX = "1";
 const { EXPLAIN, EXPLAIN_DOORS, TUTORIAL, explainAnswer, explainRow, explainPath, keyPaths, unexplained, encodeCursor, decodeCursor, CURSOR_RE } = await import("../src/read-grammar.mjs");
 const { liveLines, LIVE_KINDS, LIVE_SCAN, LIVE_HW_SQL, LIVE_AFTER_SQL, LIVE_NEWEST_SQL } = await import("../src/world-happened.mjs");
-const { shapeV2 } = await import("../src/world-read-v2.mjs");
+const { shapeV2, BLOCK_READS } = await import("../src/world-read-v2.mjs");
 const { worldApex } = await import("../src/world-apex.mjs");
-const { townApex, TOWN_DISPATCHABLE } = await import("../src/town-apex.mjs");
-const { householdApex, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED } = await import("../src/household-apex.mjs");
+const { townApex, TOWN_DISPATCHABLE, TOWN_READABLE } = await import("../src/town-apex.mjs");
+const { householdApex, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED, HOUSEHOLD_READABLE } = await import("../src/household-apex.mjs");
 const { TOOLS } = await import("../src/mcp.mjs");
 
 const NOW = Date.parse("2026-10-15T00:08:00Z");
@@ -217,6 +217,24 @@ test("postmark#5776: every act the town and household doors offer is explained b
   }
   assert.equal((await householdApex({ explain: "block" }, null, {})).act, undefined, "a row written for an act still answers, unchanged");
   assert.equal((await townApex({ explain: "send" }, null, {})).code, 422, "a household act is not a town act");
+});
+
+test("postmark#5776: every read a door offers by name is explained by that name", async () => {
+  const doors = { town: [townApex, TOWN_READABLE], household: [householdApex, HOUSEHOLD_READABLE], world: [worldApex, Object.keys(BLOCK_READS)] };
+  for (const [door, [ask, reads]] of Object.entries(doors)) {
+    assert.ok(reads.length >= 5, `${door}: the door's own list of reads (${reads.length})`);
+    for (const read of reads) {
+      const r = await ask({ explain: read }, null, {});
+      assert.ok(!r.error, `${door} ${read}: ${r.defect ?? ""}`);
+      assert.equal(r.explains, read);
+      assert.ok(typeof r.what === "string" && r.what.length > 0, `${door} ${read} says what it answers`);
+      if (r.read) assert.equal(r.deeper, `${door} { read: "${read}" } answers it`);
+    }
+  }
+  const standing = await householdApex({ explain: "standing" }, null, {});
+  assert.equal(standing.read, true, "the read everyone has is explained");
+  assert.doesNotMatch(JSON.stringify(standing), /quarantine|revoke/, "and the operator act of the same name is not");
+  assert.equal((await townApex({ explain: "posts" }, null, {})).read, undefined, "a row written for a part of the read still answers first");
 });
 
 test("postmark#5776: the call each act's explanation names is made, and it answers with that act's card", async () => {

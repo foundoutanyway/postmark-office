@@ -53,7 +53,7 @@ import { refShaFromDisk } from "./world-branches.mjs";
 import { arrivesAt, nextCrossingAt } from "./crossings.mjs"; // POS-331 part 3: a walker's arrival on the wall clock; POS-632: v2's next crossing
 import { cardsSchemaAt, describeAt, readShape, shapeRead, READ_SHAPES } from "./world-read-shape.mjs"; // POS-486: the bare read's shape, one env var; v0 untouched
 import { shapeV2, shapeV2Focus, activeOf, paceFrom, inWords, hourZ, eventsHere, markIdsShown, BLOCK_READS, blockFields, AROUND_SHOWN } from "./world-read-v2.mjs"; // POS-632: the world read v2, opt-in per call
-import { explainAnswer, explainPath, encodeCursor, decodeCursor, CURSOR_RENAMES_UNTIL, moreLine } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table; the one cursor; the more line
+import { explainAnswer, explainPath, explainRow, encodeCursor, decodeCursor, CURSOR_RENAMES_UNTIL, moreLine } from "./read-grammar.mjs"; // POS-632: explain:, the read grammar's one table; the one cursor; the more line
 import { entityKindOf, investigateResident, RECENT_SQL, RECENT_CAP } from "./world-investigate-entity.mjs"; // POS-632 PR-4: the entity read
 import { PUBLIC_ACTS as PUBLIC_ACTS_FOR_INVESTIGATE, ACTIVE_WINDOW_MS as ACTIVE_WINDOW_FOR_INVESTIGATE } from "./world-read-v2.mjs"; // POS-632 PR-4: the entity read's public acts and window
 import { SOURCE_ACT_READ, readSourceAct } from "./source-act.mjs"; // WLD-146: the Worldkeeper reads one source act
@@ -1260,6 +1260,8 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // POS-745 F2: the v2 blocks answer read: too, though no act is behind them. A bounce that lists
 // what is readable here lists them with the acts, so the road sign is whole.
 const BLOCK_NAMES = Object.freeze(Object.keys(BLOCK_READS));
+// The two blocks whose read name is not their key in the bare read: explain: by the read's name says that key's row (postmark#5776).
+const BLOCK_PATHS = Object.freeze({ happened: "now.happened", happening: "happening_here" });
 // POS-811: a say receipt's `latest` is a millisecond stamp (about 1.8e12 now); a crossing number is
 // in the hundreds. Handed to a world read's since: it used to ride as a crossing nobody could read,
 // and the delta came back "could not be read" with no word why. Name the mismatch instead.
@@ -4534,7 +4536,7 @@ async function worldApexAnswer(args, key, ctx) {
     if (path != null) {
       if ((args.do != null && args.do !== "") || (args.read != null && args.read !== ""))
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
-      const answer = explainAnswer("world", path);
+      const answer = explainAnswer("world", path, { readSays: (read) => (Object.hasOwn(BLOCK_PATHS, read) ? explainRow("world", BLOCK_PATHS[read]).what : null) });
       return answer.error ? explainClassOr(path, answer) : answer;
     }
   }

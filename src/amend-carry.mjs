@@ -151,36 +151,45 @@ const hungOn = (record) => record?.parent_id ?? record?.parent ?? null;
 const KEPT_BY_THE_DOOR = Object.freeze(["kind", "at", "extent", "points", "parent_id", "slot", "value"]);
 export const leftOutOf = (sent) => KEPT_BY_THE_DOOR.filter((k) => leftOut(sent?.[k]));
 const finite = (o, a, b) => o != null && Number.isFinite(Number(o[a])) && Number.isFinite(Number(o[b]));
-// a size read back may be rounded to a tenth of a metre: that is the size the mark has, not a new one
-const SAME_SIZE_M = 0.1;
-const sameSize = (a, b) => finite(a, "w", "h") && finite(b, "w", "h")
-  && Math.abs(Number(a.w) - Number(b.w)) <= SAME_SIZE_M && Math.abs(Number(a.h) - Number(b.h)) <= SAME_SIZE_M;
+export const samePoint = (a, b) => finite(a, "x", "y") && finite(b, "x", "y") && Number(a.x) === Number(b.x) && Number(a.y) === Number(b.y);
+// a size read back may be rounded to a tenth of a metre: that is the size the mark has, not a new one. On a small mark a tenth is a
+// real change, so never more than a twentieth of the side it has
+const sameSide = (sent, has) => Math.abs(Number(sent) - Number(has)) <= Math.min(0.1, Number(has) / 20) + 1e-9;
+const sameSize = (sent, has) => finite(sent, "w", "h") && finite(has, "w", "h") && sameSide(sent.w, has.w) && sameSide(sent.h, has.h);
 
 /**
- * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held? }`. A thing changes
- * hands without its maker, so the version Carry reads can name a place it has since left; kept, that place would read as the maker
- * moving it back. So, in order:
- *   held       where it last stood (held.mjs § lastPlaceOfHeld), marked `held`: it stands nowhere, and the settlement prints it so
- *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with
- *              it, or its standing row once that is printed
- *   otherwise  the earlier version's own place, which is every mark that never changed hands
- * A set-down from before the first printout moves nothing in canon (POS-138, D2), so it is not read here. `read` is
- * world2-guards.mjs § amendmentBeforeRecord's `{ settled, live }`, `earlier` the version Carry keeps from. PURE.
+ * WHERE A MARK STANDS, FOR ITS MAKER'S AMEND THAT KEEPS ITS PLACE (POS-1798): `{ at, extent, points?, held?, unread? }`.
+ *
+ * SIZE AND OUTLINE ARE ALWAYS THE EARLIER VERSION'S, the one every other field is kept from (POS-1322). Nobody but the maker writes them.
+ * Only the PLACE has another writer: a thing changes hands without its maker, so that version can name a place the thing has since left,
+ * and kept, it would read as the maker moving it back. So the place is, in order:
+ *   held       the earlier version's, or where the settlement noted it last stood (held.mjs § PLACED), marked `held`: it stands nowhere,
+ *              and the settlement prints it so
+ *   set down   after the maker's newest waiting declaration, or with none waiting: where it was set down, its outline moved with it
+ *   otherwise  the earlier version's own, which is every mark that never changed hands
+ * A set-down moves only a thing with a standing row (hold-through.mjs prints no other), and one from before the first printout moves
+ * nothing in canon (POS-138, D2).
+ *
+ * NEVER A GUESS. `unread`, with no `at`, when the hold record, the settlement's cutoffs or the set-down's own place cannot be read: the
+ * door asks the maker instead. `thing` says the mark can change hands at all; `read` is world2-guards.mjs § amendmentBeforeRecord's
+ * `{ settled, live }`, `earlier` the version Carry keeps from. PURE.
  */
-export function standsForAmend(id, view, { read, earlier }) {
-  const settled = read?.settled ?? null;
-  const held = lastPlaceOfHeld(id, view, settled);
+export function standsForAmend(id, view, { read, earlier, thing = true }) {
+  const settled = read?.settled ?? null, waiting = read?.live?.[0] ?? null;
+  const own = finite(earlier?.at, "x", "y") ? earlier : earlier?.[PLACED] ?? earlier;
+  const { at: _left, ...shape } = own ?? {};
+  if (!thing) return own;
+  if (!view) return { ...shape, unread: true };
+  const held = lastPlaceOfHeld(id, view, earlier ?? settled);
   if (held) return { ...held, held: true };
-  const row = view?.last.get(String(id));
-  const printing = view?.from != null && row?.policy === "detach" && actIdOf(row) > view.from;
-  const waiting = read?.live?.[0] ?? null;
-  if (printing && (!waiting || new Date(waiting._submitted_at) < new Date(row.born_at))) {
-    const was = finite(settled?.at, "x", "y") ? settled : settled?.[PLACED];
-    const down = placeOf(id, view, settled);
-    if (down && was?.extent) return { at: down.at, extent: was.extent, ...(ringBox(was.points) ? { points: ringMovedTo(was.points, down.at) } : {}) };
-    if (finite(settled?.at, "x", "y")) return settled;
-  }
-  return earlier;
+  const row = view.last.get(String(id));
+  if (row?.policy !== "detach" || !settled || (waiting && !(new Date(waiting._submitted_at) < new Date(row.born_at)))) return own;
+  if (view.from == null) return { ...shape, unread: true };
+  if (actIdOf(row) <= view.from) return own;
+  const printed = view.through != null && actIdOf(row) <= view.through && finite(settled.at, "x", "y") ? settled.at : null;
+  const at = placeOf(id, view, settled)?.at ?? printed;
+  if (!at) return { ...shape, unread: true };
+  return { ...shape, at, ...(ringBox(shape.points) && !samePoint(at, own.at) ? { points: ringMovedTo(shape.points, at) } : {}) };
 }
 
 /**
@@ -225,13 +234,14 @@ export function keepLeftOut({ sent, earlier, stands = null }) {
   if (!sizeSent && !parcel && !ringSent && finite(stands?.extent, "w", "h")) { fill.extent = stands.extent; said.push("extent"); }
 
   let movedWords = null;
-  // a malformed place or size is left for the door's own refusal, never judged against the outline
-  if (own && !ringSent && !clearing && (!placeSent || finite(sent.at, "x", "y")) && (!sizeSent || parcel || finite(sent.extent, "w", "h"))) {
+  // a malformed place or size is left for the door's own refusal, never judged against the outline; and with no place sent or known the
+  // outline stays out too, since the door would read a place off it, and that is the old one
+  if (own && !ringSent && !clearing && (placeSent ? finite(sent.at, "x", "y") : finite(stands.at, "x", "y")) && (!sizeSent || parcel || finite(sent.extent, "w", "h"))) {
     if (sizeSent && !parcel && !sameSize(sent.extent, own.extent) && !sameSize(sent.extent, stands.extent))
       return { refusal: { code: 422,
         defect: `the size you sent (${sent.extent.w}×${sent.extent.h}) and the outline this mark has (${own.extent.w}×${own.extent.h}) disagree`,
         hint: 'a mark\'s size is its outline\'s, so send points with the outline at its new size (the town derives at and extent from it), or leave extent off to keep the outline as it is, or send clear: ["points"] with the extent to make it a plain box. Nothing was written.' } };
-    const to = placeSent && !(Number(sent.at.x) === Number(stands.at?.x) && Number(sent.at.y) === Number(stands.at?.y)) ? sent.at : null;
+    const to = placeSent && !samePoint(sent.at, stands.at ?? own.at) ? sent.at : null;
     fill.points = to ? ringMovedTo(stands.points, to) : stands.points;
     (to ? moved : kept).push("points");
     if (to) movedWords = outlineMovedWords(own.at, to);

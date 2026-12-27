@@ -370,3 +370,12 @@ test("POS-1798 · A SPARK CHANGED BY ONE WORD keeps its frame, its room and its 
   const unroomed = await refusalOf(leaveDoor({ handle: "pos1630", slug: "k-room", amend: true, body: "b", clear: ["properties.rooms"] }));
   assert.match(unroomed?.defect ?? "", /a spark with no room stands in the locked circle/);
 });
+
+test("POS-1798 · A STALE if_version ON A SPARK is told so, not that the spark lacks what the change left out", { skip: SKIP }, async () => {
+  await setup();
+  await leaveSpark("k-stale");
+  const e = await refusalOf(leaveDoor({ handle: "pos1630", slug: "k-stale", amend: true, body: "b", if_version: "v1-0000000000000000" }));
+  assert.equal(e?.code, 409, JSON.stringify(e?.defect));
+  assert.match(e.defect, /changed since the version you read/);
+  assert.match(e.current_version, /^v1-/);
+});

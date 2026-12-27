@@ -1213,9 +1213,70 @@ test("POS-1798 COULD NOT LOOK IS NOT NOBODY: a thing whose hold record cannot be
   const e = await refusedBy(amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped" }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true })));
   assert.equal(e.code, 422);
   assert.match(e.defect, /need at \{x,y\}/);
-  assert.match(e.hint, /could not read who holds this thing/);
+  assert.match(e.hint, /could not read who holds this thing, or where it was set down/);
   const said = await amend({ slug: "the-saucer", amend: true, body: "a saucer, chipped", at: { x: 114, y: 110 } }, HELD_ROWS, {}, withHands(withStanding(guardStore(), HELD_ROWS), { unread: true }));
   assert.equal(said.out.amended, true, "control: with its place sent it goes through, its size and kind kept");
+});
+
+// ── the review of #1710 (d6042228): new words never undo the maker's own waiting size, and never guess a place ──
+//
+// The waiting saucer is 3×3 with a new picture; the published one is 1×1. Only its PLACE may come from the hold record.
+const BIGGER = { at: { x: 100, y: 96 }, extent: { w: 3, h: 3 }, points: [[98.5, 94.5], [101.5, 94.5], [101.5, 97.5]] };
+const madeBigger = () => [draftClaim("the-saucer", { class: "thing", body: "a saucer, made bigger", geometry: BIGGER, data: { by: "alpha", kind: "thing", image: "https://media.example/new.png" }, submitted_at: new Date("2026-10-22T00:00:00Z") })];
+const movedRing = (dx, dy) => BIGGER.points.map(([x, y]) => [x + dx, y + dy]);
+
+test("POS-1798 THE MAKER'S WAITING SIZE AND OUTLINE STAY after somebody sets the thing down, printed or not: only the place is the set-down's", { skip }, async () => {
+  const { out, store } = await amendSaucer({}, { claims: madeBigger(), acts: [{ ...SET_DOWN, id: "703" }] });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", at: { x: 105, y: 100 }, extent: { w: 3, h: 3 }, points: movedRing(5, 4) });
+  assert.equal(persisted(store).image, "https://media.example/new.png", "one version: the picture and the size from the same one");
+  assert.deepEqual(out.extent, { w: 3, h: 3 });
+  const printed = { ...SAUCER, geometry: { at: { x: 105, y: 100 }, extent: { w: 1, h: 1 } } };
+  const after = await amendSaucer({}, { rows: [printed], cut: { from: "400", through: "800" }, acts: [{ ...SET_DOWN, id: "704" }], claims: madeBigger() });
+  assert.deepEqual(shapeOf(persisted(after.store)), { kind: "thing", at: { x: 105, y: 100 }, extent: { w: 3, h: 3 }, points: movedRing(5, 4) });
+});
+
+test("POS-1798 THE SAME FOR A HELD THING (#5732): its maker's waiting size and outline stay while it is in somebody's hands", { skip }, async () => {
+  const taken = { id: "705", at: "2026-10-23T00:00:00Z", actor: "beta", action: "take", object: "alpha/the-saucer" };
+  const { store } = await amendSaucer({}, { claims: madeBigger(), acts: [taken] });
+  assert.deepEqual(shapeOf(persisted(store)), { kind: "thing", ...BIGGER });
+});
+
+test("POS-1798 NEVER A GUESS: with the settlement's cutoffs unread, or a set-down whose place cannot be worked out, the door asks for the place", { skip }, async () => {
+  const cutoffsGone = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [{ ...SET_DOWN, id: "706" }]), ask = cutoffsGone.client.query;
+  cutoffsGone.client.query = async (sql, args = []) => { if (/hold_through/.test(sql)) throw new Error("connection lost"); return ask(sql, args); };
+  const words = { slug: "the-saucer", amend: true, body: "words" };
+  for (const run of [() => amend(words, [SAUCER_RING], {}, cutoffsGone), () => amendSaucer({}, { acts: [{ ...SET_DOWN, id: "707", at_anchor: "alpha/nowhere-now" }] })]) {
+    const e = await refusedBy(run());
+    assert.equal(e.code, 422);
+    assert.match(e.defect, /need at \{x,y\}/);
+    assert.match(e.hint, /could not read who holds this thing, or where it was set down/);
+  }
+  assert.equal(cutoffsGone.acts.length + cutoffsGone.claims.length, 0);
+});
+
+test("POS-1798 SET DOWN WHILE IT WAS BEING JUDGED is refused: another household's act is never undone by new words", { skip }, async () => {
+  const acts = [{ id: "390", at: "2026-10-20T00:00:00Z", actor: "beta", action: "drop", object: "alpha/the-crate", at_dx: 1, at_dy: 1 }];
+  let store = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), acts, { from: "300", through: "600" });
+  const ask = store.client.query;
+  let reads = 0, live = false;
+  const later = withHoldActs(withStanding(guardStore(), [SAUCER_RING]), [...acts, { ...SET_DOWN, id: "731" }], { from: "300", through: "600" }).client.query;
+  store.client.query = async (sql, args = []) => {
+    if (/FROM marks WHERE slug = \$1 AND status = 'standing'/.test(sql) && (reads += 1) === 2) live = true; // it lands after the door has read
+    return live && /FROM acts/.test(sql) && !/^INSERT/.test(sql.trim()) ? later(sql, args) : ask(sql, args);
+  };
+  const e = await refusedBy(amend({ slug: "the-saucer", amend: true, body: "words" }, [], {}, store));
+  assert.equal(e.code, 409);
+  assert.match(e.defect, /changed while/);
+  assert.equal(store.acts.length + store.claims.length, 0);
+});
+
+test("POS-1798 THE SMALL ONES: a tiny outline's size is not rounded away, and a cap refusal on a change names clear", { skip }, async () => {
+  const tiny = (e) => row({ geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: e, h: e }, points: [[118 - e / 2, 112 - e / 2], [118 + e / 2, 112 - e / 2], [118 + e / 2, 112 + e / 2]] } });
+  for (const [has, sent] of [[0.1, 0.2], [0.1, 0.05], [0.3, 0.4], [1, 1.1]])
+    assert.equal((await refusedBy(amend({ ...WORDS, extent: { w: sent, h: sent } }, [tiny(has)]))).code, 422, `${sent} is a new size for an outline of ${has}`);
+  const ring = Array.from({ length: 300 }, (_, i) => [118 + Math.cos((2 * Math.PI * i) / 300), 112 + Math.sin((2 * Math.PI * i) / 300)]);
+  const big = row({ geometry: { slug: "alpha/the-lantern", at: { x: 118, y: 112 }, extent: { w: 2, h: 2 }, points: ring } });
+  assert.match((await refusedBy(amend(LANTERN, [big]))).hint, /clear: \["points"\]/);
 });
 
 test("POS-1798 THE CARD AND THE SCHEMA ask an amend for its slug and words alone, and a first leave for the rest at the door", { skip }, async () => {

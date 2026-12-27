@@ -5257,7 +5257,9 @@ export function footprintGate(clean) {
   const caps = footprintCaps(classDials("mark"));
   if (caps.points == null) return;
   const r = footprintRefusal(clean, { caps });
-  if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint: r.hint });
+  // a change may be judged on an outline it did not send (POS-1798), so it is told the way past it
+  const hint = r && clean.amend === true ? `${r.hint} To take the outline off this mark and leave a plain box, send clear: ["points"].` : r?.hint;
+  if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
 // `keptFrom` (POS-1798) is what the leave door kept: `earlier`, the version it kept from, and `leftOut`, the fields the maker did not send.
@@ -5298,8 +5300,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       const earlier = earlierToKeep(amendRead, { priorCanon, priorLive });
       carryEarlier = earlier;
       if (keptFrom && earlier && !sameWhereLeftOut(keptFrom.earlier, earlier, keptFrom.leftOut))
-        throw bounce(409, "this mark changed while your change was being judged",
-          "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
+        throw changedWhileJudged(bounce);
       const carried = await carriedFrom(clean, earlier);
       if (carried.refusal) {
         const { code, defect, hint, ...more } = carried.refusal;
@@ -5613,6 +5614,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       };
     }
 
+    if (amending) await refuseIfSetDownSince(id, keptFrom, { read: amendRead, earlier: carryEarlier }, bounce); // POS-1798
     const { at, witnesses } = await actSpan("m_witness", () => witnessStamp(clean.by)); // POS-1221
     const entry = {
       crossing, actor: clean.by, household,
@@ -5914,8 +5916,8 @@ async function placingOnBehalf(by, payload, key, bounce) {
  * keepLeftOut is the rule, § standsForAmend the place). Null when nothing is left out, or there is no mark to read.
  *
  * Answers the rule's own answer, with `earlier` (the version it was read from, which journalLeaveMark asks again) and
- * `placeUnread`: this is a thing and the hold record could not be read, so nobody can say whether it stands where its record
- * says or is in somebody's hands. Its place is then asked for, as it was before; its kind, size and outline are kept.
+ * `placeUnread`: this is a thing, and who holds it or where it was set down could not be read, so nobody can say where it stands.
+ * Its place is then asked for, as it was before; its kind, size and outline are kept.
  *
  * THE GIT LANE (WORLD_SINGLE_LOG off, which prod does not run) keeps what it did: this office cannot read a household's
  * sketchbook here, so only a held thing's last place is filled in, and the rest is asked for.
@@ -5929,12 +5931,24 @@ async function keptForAmend(payload, { id, household, actor, priorLive, priorCan
   const earlier = singleLogEnabled() ? carry.earlierToKeep(read, { priorCanon, priorLive }) : null;
   if (!earlier && singleLogEnabled()) return { refusal: carry.UNREAD_EARLIER };
   const thing = isThingMark(earlier ?? priorCanon, { classOf: markClassOf, extendsOf: classExtendsOf() });
-  const view = thing ? await heldView() : null;
-  const placeUnread = thing && !view;
-  const stands = carry.standsForAmend(id, view, { read, earlier });
-  const { at, ...unplaced } = stands ?? {};
-  return { ...carry.keepLeftOut({ sent: payload, earlier, stands: placeUnread && payload.at == null ? unplaced : stands }), earlier, leftOut, placeUnread };
+  const stands = carry.standsForAmend(id, thing ? await heldView() : null, { read, earlier, thing });
+  return { ...carry.keepLeftOut({ sent: payload, earlier, stands }), earlier, leftOut, stands, thing, placeUnread: stands?.unread === true };
 }
+
+/**
+ * A THING SET DOWN WHILE ITS MAKER'S NEW WORDS WERE BEING JUDGED (POS-1798). A set-down writes no version of the mark, so reading the mark
+ * again cannot see it: the hold record is asked again, last thing before the write. Filed with the old place, the change would be the later
+ * word, and the settlement would undo another household's act. Only a place that was kept is asked about; one that was sent stands.
+ */
+async function refuseIfSetDownSince(id, keptFrom, { read, earlier }, bounce) {
+  if (!keptFrom?.thing || !keptFrom.leftOut.includes("at") || !keptFrom.stands?.at) return;
+  const [{ standsForAmend, samePoint, UNREAD_EARLIER }, { heldView }] = await Promise.all([import("./amend-carry.mjs"), import("./held-view.mjs")]);
+  const now = standsForAmend(id, await heldView(), { read, earlier });
+  if (now?.unread) throw bounce(UNREAD_EARLIER.code, UNREAD_EARLIER.defect, UNREAD_EARLIER.hint);
+  if (!samePoint(now?.at, keptFrom.stands.at)) throw changedWhileJudged(bounce);
+}
+const changedWhileJudged = (bounce) => bounce(409, "this mark changed while your change was being judged",
+  "nothing was written: something your change left out (its kind, place, size, outline, or what it hangs on) is no longer what the mark has. Send it again, and it keeps what stands now.");
 
 /** A detail is laid on a mark that stands on the ground, never on one made in hand (POS-766), whether its parent was sent or kept. */
 function refuseMadeParent(parentId, made, bounce) {
@@ -6329,7 +6343,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (!at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) throw isSpark
       ? bounce(422, "a spark needs at {x,y}, its frame's centre", "the room's centre, or the place you name with no conversation")
       : bounce(422, "sited/parcel marks need at {x,y}", kept?.placeUnread
-        ? "an amend keeps the place it does not send, but the town could not read who holds this thing just now, so it cannot say where it stands: send at (grid meters east/south of the Origin), or try again shortly. Nothing was written."
+        ? "an amend keeps the place it does not send, but the town could not read who holds this thing, or where it was set down, just now, so it cannot say where it stands: send at (grid meters east/south of the Origin), or try again shortly. Nothing was written."
         : "grid meters east/south of the Origin");
     // A SPARK'S FRAME MAY BE A POINT OR A LINE (POS-1035 frozen frame; Bevel 16:25:14Z): a real single-point room keeps its explicit
     // zero width/height, never padded. Its frame is the event's or the circle's, not ground it stands on.
@@ -6659,7 +6673,12 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   // An amend is judged as the spark it will be: the recounting, the room and the time it leaves out are kept (Carry), and a kept
   // frame is its room's, which only the kept room explains (POS-1798).
   if (isSpark) {
-    const whole = kept?.earlier ? (await carriedFrom(clean, kept.earlier)).declaration ?? clean : clean;
+    let whole = clean;
+    if (kept?.earlier) {
+      const { declaration, refusal } = await carriedFrom(clean, kept.earlier);
+      if (refusal) { const { code, defect, hint, ...more } = refusal; throw Object.assign(bounce(code, defect, hint), more); } // a stale if_version, a clear it cannot take: its own words
+      whole = declaration;
+    }
     const w = await sparkWorld();
     if (typeof w?.sp?.sparkProblems === "function") {
       const radiusM = typeof w.sp.sparkRadiusM === "function" ? w.sp.sparkRadiusM(canonForGuards()?.marks ?? []) : null;

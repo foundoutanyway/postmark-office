@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { doorNoteRule, filedPathOfAt, isPublishedPathAt, makerFolderRule, pathFor, resetPathIndex } from "../src/world-journal.mjs";
 import { filingHolds } from "../src/store-writedown.mjs";
+import { writeDownHousehold } from "../src/world-drain.mjs";
+import { printedDelta } from "../world2/tools/settlement-printout.mjs";
 import { sealedFilingHeld, filingHeldWords } from "../world2/tools/settlement-decides.mjs";
 
 // the guest book: bramblewick's (hh:bramble), and two visitors of other houses who both sign it "signed-the-book"
@@ -91,6 +93,58 @@ test("THE SETTLEMENT HOLDS a note whose maker folder main already holds as a rec
   assert.deepEqual(sealed, { slug: "signed-the-book", held: "maker-folder-is-a-record", path: null, declared_parent: BOOK }, "sealed as a no-filing hold, never a collision");
   assert.match(filingHeldWords({ ...sealed, slug: m.id }), /its maker's folder under bramblewick\/the-guest-book is itself a mark/);
   assert.match(filingHeldWords({ slug: m.id, held: "household-unresolved", declared_parent: BOOK }), /household cannot be told/);
+});
+
+test("THE RETRY: a note held under the title-only rule, unchanged, is planned under its maker's name and printed at the next settlement; a filed note is not replayed", () => {
+  const LEGACY = `${BOOK_DIR}/signed-the-book/mark.md`;
+  const row = (by) => ({ id: `${by}/signed-the-book`, by, slug: "signed-the-book", kind: "predicated", household: HOUSES[by] ?? `solo:${by}`,
+    fileRec: { kind: "predicated", parent_id: BOOK } });
+  const [ash, pili] = [row("ash"), row("pili")];
+  const { planPath, holds } = filingHolds([ash, pili], {
+    publishedPathOf: (id) => ({ [BOOK]: `${BOOK_DIR}/mark.md`, "ash/signed-the-book": LEGACY })[id] ?? null,
+    canonBytesAt: (path) => ({ [`${BOOK_DIR}/mark.md`]: "---\nkind: sited\nby: bramblewick\n---\nthe book\n", [LEGACY]: "---\nkind: predicated\nby: ash\n---\nash\n" })[path] ?? null,
+    parentHouseholdOf: (id) => (id === BOOK ? "hh:bramble" : null),
+  });
+  assert.equal(holds.size, 0, "pili's note no longer meets ash's file");
+  assert.equal(planPath(ash), LEGACY, "ash's filed note keeps its file (Gate A)");
+  assert.equal(planPath(pili), `${BOOK_DIR}/pili/signed-the-book/mark.md`, "pili's held note is planned under its maker's name");
+  // the printout's delta (settlement-printout.mjs § printedDelta, 095): P held pili's (the old collision), S does not; neither version moved
+  const P = [{ slug: ash.id, digest: "a1" }, { slug: pili.id, digest: "p1" }], S = [{ slug: ash.id, digest: "a1" }, { slug: pili.id, digest: "p1" }];
+  assert.deepEqual(printedDelta(P, S, { pHeld: new Set([pili.id]) }), { changed: [pili.id], removed: [] },
+    "pili's is printed now, though its version did not change; ash's filed, unchanged note is not written again");
+  assert.deepEqual(printedDelta(P, [{ slug: ash.id, digest: "a1" }, { slug: pili.id, digest: "p2" }], { pHeld: new Set([pili.id]) }), { changed: [pili.id], removed: [] },
+    "superseded while held: the one written is S's current version, once");
+  assert.deepEqual(printedDelta(P, S, { pHeld: new Set([pili.id]), sHeld: new Set([pili.id]) }), { changed: [], removed: [] }, "still held: still not");
+});
+
+test("THE WRITER (world-drain.mjs § writeDownHousehold, its findMarkPath) resolves each full id: a new note lands where planned, an amend keeps its own file, nothing is overwritten", (t) => {
+  const repo = tempDir("pos1874-writer-");
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "seed", GIT_AUTHOR_EMAIL: "seed@example.invalid", GIT_COMMITTER_NAME: "seed", GIT_COMMITTER_EMAIL: "seed@example.invalid" };
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const rec = (by, body) => `---\nkind: predicated\nby: ${by}\ndate: 2026-08-01\nparent_id: ${BOOK}\nslot: sign\nvalue: ${by}\n---\n\n${body}\n`;
+  const put = (path, text) => { mkdirSync(join(repo, path, ".."), { recursive: true }); writeFileSync(join(repo, path), text); };
+  const LEGACY = `${BOOK_DIR}/signed-the-book/mark.md`, PILI = `${BOOK_DIR}/pili/signed-the-book/mark.md`, BECK = `${BOOK_DIR}/beck/signed-the-book/mark.md`;
+  put(`${BOOK_DIR}/mark.md`, "---\nkind: sited\nby: bramblewick\ndate: 2026-08-01\n---\n\nthe book\n");
+  put(LEGACY, rec("ash", "ash signed, long ago"));
+  put(PILI, rec("pili", "pili signed"));
+  git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "the book, signed twice");
+  const up = (by, path, body) => ({ id: `${by}/signed-the-book`, by, slug: "signed-the-book", path,
+    fileRec: { kind: "predicated", by, date: "2026-11-24", parent_id: BOOK, slot: "sign", value: by }, body });
+  const write = (household, u) => writeDownHousehold(repo, { household, upserts: [u], removals: [] }, { whenIso: "2026-11-24T20:00:00.000Z", message: `pos-1874 ${household}` });
+  // beck, new: lands at the nested path the plan gives, beside pili's, never on it
+  assert.deepEqual(write("beck", up("beck", BECK, "beck signed")).touched.map((x) => [x.op, x.path, x.kept_filing ?? null]), [["write", BECK, null]]);
+  // pili amends, under a plan that (wrongly) says the title path: the writer finds pili's own file by maker and leaf and keeps it
+  assert.deepEqual(write("pili", up("pili", LEGACY, "pili signed, amended")).touched.map((x) => [x.op, x.path, x.kept_filing ?? null]), [["write", PILI, PILI]]);
+  // ash amends, under a plan that says a nested path: ash's legacy title-only file is ash's, and stays where it is
+  assert.deepEqual(write("ash", up("ash", `${BOOK_DIR}/ash/signed-the-book/mark.md`, "ash, amended")).touched.map((x) => [x.op, x.path, x.kept_filing ?? null]), [["write", LEGACY, LEGACY]]);
+  const filesOn = (branch) => git("ls-tree", "-r", "--name-only", branch, "--", BOOK_DIR).split("\n").filter(Boolean).sort();
+  assert.deepEqual(filesOn("draft/beck"), [`${BOOK_DIR}/mark.md`, BECK, PILI, LEGACY].sort());
+  assert.match(git("show", `draft/beck:${PILI}`), /\npili signed$/, "pili's bytes, untouched by beck's write");
+  assert.match(git("show", `draft/pili:${PILI}`), /pili signed, amended/);
+  assert.match(git("show", `draft/pili:${LEGACY}`), /ash signed, long ago/, "and ash's file, untouched by pili's");
+  assert.match(git("show", `draft/ash:${LEGACY}`), /ash, amended/);
+  assert.deepEqual(filesOn("draft/ash"), [`${BOOK_DIR}/mark.md`, PILI, LEGACY].sort(), "no second file for ash");
 });
 
 test("THE DOOR'S LOOKUP resolves each full id beside a legacy title-only file, and knows a record-bearing maker folder", (t) => {

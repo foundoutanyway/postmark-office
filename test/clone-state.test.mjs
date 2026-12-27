@@ -137,7 +137,10 @@ test("a tracked change younger than the grace is a write in flight, not dirt", (
   assert.equal(sentinelOn(readCloneState(clone, { remoteTip: state.head })).verdict, "DOWN");
 });
 
-test("a STAGED change and a deleted tracked file are dirt too — the deletion's age is unknown and never excused", () => {
+// Until POS-1790 (2026-12-27) the sentinel barked a deletion on the first board that saw it. A mail crossing's letters are
+// deletions for the seconds before its commit, so it now ages them from when it first saw them; the roll-call, which keeps
+// no memory between runs, still never excuses one. The crossing itself is test/site-sentinel.test.mjs § 8.
+test("a STAGED change and a deleted tracked file are dirt too — the deletion's age is unknown: the sentinel counts it from its first look, the roll-call never excuses it", () => {
   const { clone } = townPair();
   strandLine(clone);
   git(clone, "add", LEDGER);
@@ -145,9 +148,17 @@ test("a STAGED change and a deleted tracked file are dirt too — the deletion's
 
   const { clone: c2 } = townPair();
   rmSync(join(c2, ".gitignore"));
-  const s = sentinelOn(readCloneState(c2, { remoteTip: "x" }));
+  const deleted = readCloneState(c2, { remoteTip: "x" });
+  const first = sentinelOn(deleted);
+  assert.equal(first.verdict, "OK", first.reason);
+  const inside = sentinelOn(deleted, first.seen, NOW + DIRTY_GRACE_MS - 1000);
+  assert.equal(inside.verdict, "OK", "inside the grace");
+  assert.match(inside.reason, /first seen 4m ago/);
+  const s = sentinelOn(deleted, first.seen, NOW + DIRTY_GRACE_MS);
   assert.equal(s.verdict, "DOWN");
-  assert.match(s.reason, /unknown time/);
+  assert.match(s.reason, /at least 5m ago/);
+  assert.equal(rowOn(deleted).verdict, ALARM_DIRTY_CLONE);
+  assert.match(rowOn(deleted).reason, /unknown time/);
 });
 
 test("reading the clone never writes its index — the watcher must not take the lock a write's `git add` needs", () => {
@@ -199,6 +210,22 @@ test("AHEAD — a local-only signed row the pen never landed — is named as tha
   const r = rowOn(state);
   assert.equal(r.verdict, ALARM_DIRTY_CLONE);
   assert.match(r.reason, /1 commit\(s\) ahead of origin\/main/);
+});
+
+test("moved files are never called clean when the town's tip cannot be read, and that board still starts their clock (POS-1790)", () => {
+  const { clone } = townPair();
+  rmSync(join(clone, ".gitignore"));
+  const first = sentinelOn(readCloneState(clone));
+  assert.equal(first.verdict, "UNKNOWN");
+  assert.match(first.reason, /is not clean \(1 tracked file moved or deleted, first seen on this board/);
+  assert.doesNotMatch(first.reason, /mid-write|under 5m old|write in flight/);
+  assert.equal(sentinelOn(readCloneState(clone), first.seen, NOW + 10 * MINUTE).verdict, "DOWN");
+  // and a board that finds the clone clean ends it, tip or no tip: the next moved file starts a clock of its own
+  git(clone, "checkout", "-q", "--", ".gitignore");
+  const clean = sentinelOn(readCloneState(clone), first.seen, NOW + 10 * MINUTE);
+  assert.match(clean.reason, /is clean/);
+  rmSync(join(clone, ".gitignore"));
+  assert.equal(sentinelOn(readCloneState(clone), clean.seen, NOW + 20 * MINUTE).verdict, "UNKNOWN", "not DOWN: ten minutes ago it was clean");
 });
 
 test("a clone that is not there, or that git cannot read, is never reported clean", () => {

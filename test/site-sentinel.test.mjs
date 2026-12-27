@@ -1334,6 +1334,280 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
   assert.ok(!WATCHED_WORKFLOWS.some((w) => /atlas/i.test(w.name)), "the atlas sync is dispatch-only; watching it can only raise stale alarms");
 });
 
+// ── §8: the town clone through a mail crossing (POS-1790) ───────────────────
+//
+// A crossing renames every delivered letter from an outbox to an inbox, then `git add`s and commits. Two real boards were
+// read inside those seconds and both barked DOWN on a healthy crossing (/srv/postmark-sentinel/history.jsonl):
+//   2026-12-22T12:00:18Z  200 files, "every changed path is a deletion": the letters moved, `git add` not yet done;
+//   2026-11-30T00:00:16Z  277 files, "the oldest changed 11h25m ago", all (R): added, not yet committed. A renamed file
+//                         keeps the mtime it had in the outbox, so its mtime says when it was written, not when it moved.
+// Real clones, real renames, and the real tick with its state carried through JSON, as the box's state file does.
+
+import { renameSync as _mv, appendFileSync as _af, chmodSync as _ch } from "node:fs";
+
+const _gitIn = (clone, ...args) => _ex("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { encoding: "utf8" }).trim();
+
+/** A town clone with `n` letters waiting in an outbox since eleven hours before T0, and a mail ledger beside them. */
+function mailTown(n = 12) {
+  const clone = join(tempDir("sentinel-crossing-"), "town-clone");
+  _ex("git", ["init", "-q", "-b", "main", clone]);
+  const outbox = join(clone, "WHITE_PAGES", "ada", "outbox"), inbox = join(clone, "WHITE_PAGES", "bo", "inbox");
+  _mk(outbox, { recursive: true });
+  _mk(inbox, { recursive: true });
+  const old = new Date(T0 - 11 * HOUR);
+  const put = (path, text) => { _wf(path, text); _ut(path, old, old); };
+  put(join(clone, "WHITE_PAGES", "mail-ledger.md"), "# the mail ledger\n");
+  for (let i = 0; i < n; i++) put(join(outbox, `letter-${i}.md`), `letter ${i}, whose words are its own: ${"abc".repeat(i + 1)}\n`);
+  _gitIn(clone, "add", ".");
+  _gitIn(clone, "commit", "-qm", "the drain");
+  const ledger = join(clone, "WHITE_PAGES", "mail-ledger.md");
+  return {
+    clone, ledger, n,
+    /** the ferry's own move: renameSync, exactly as the town's tools/ferry.mjs delivers a letter (a second call moves them back) */
+    move: () => {
+      const sent = Array.from({ length: n }, (_, i) => [join(outbox, `letter-${i}.md`), join(inbox, `ada-letter-${i}.md`)]);
+      for (const [out, inn] of sent) if (existsSync(out)) _mv(out, inn); else _mv(inn, out);
+    },
+    stage: () => _gitIn(clone, "add", "-A", "--", "WHITE_PAGES"),
+    commit: () => _gitIn(clone, "commit", "-qm", `ferry: ${n} delivered, 0 bounced`),
+    /** the ledger edited and left uncommitted, its mtime `ageMs` before `nowMs` */
+    editLedger: (nowMs, ageMs) => { _af(ledger, "- a line\n"); const t = new Date(nowMs - ageMs); _ut(ledger, t, t); },
+    codes: () => [...new Set(_gitIn(clone, "status", "--porcelain", "--untracked-files=no").split("\n").filter(Boolean).map((l) => l.trim().split(" ")[0]))].sort(),
+  };
+}
+
+/** One board: the real tick over this clone, returning what it said of the clone and the state the next board reads. */
+async function cloneBoard(clone, state, nowMs) {
+  const t = await tick({
+    token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ townTip: _gitIn(clone, "rev-parse", "HEAD") }),
+    state, nowMs, config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: clone }] }, readDisk: GREEN_DISK,
+  });
+  const p = t.probes.find((x) => x.key === "town_clone");
+  return { verdict: p.verdict, reason: p.reason, alerts: t.alerts.filter((a) => a.key === "town_clone").map((a) => a.alert.kind), state: JSON.parse(JSON.stringify(t.nextState)) };
+}
+const BOARD_MS = 10 * MINUTE;
+/** The two shapes a crossing's letters show between the move and the commit, and git's own code for each. */
+const SHAPES = [
+  { name: "moved, `git add` not yet done (22 December)", code: "D", make: (town) => town.move() },
+  { name: "added, not yet committed (30 November)", code: "R", make: (town) => { town.move(); town.stage(); } },
+];
+
+for (const shape of SHAPES) {
+  test(`§8 AN ORDINARY CROSSING is not DOWN, and the board says why: ${shape.name}`, async () => {
+    const town = mailTown();
+    const before = await cloneBoard(town.clone, {}, T0 - BOARD_MS);
+    assert.equal(before.verdict, "OK");
+    shape.make(town);
+    assert.deepEqual(town.codes(), [shape.code], "the fixture must be the shape the box really showed");
+    const during = await cloneBoard(town.clone, before.state, T0);
+    assert.equal(during.verdict, "OK", during.reason);
+    assert.deepEqual(during.alerts, []);
+    assert.match(during.reason, /12 tracked files moved or deleted, first seen on this board, so how long ago is not known/);
+    assert.match(during.reason, /mail crossing/, "the board says what this looks like");
+    assert.doesNotMatch(during.reason, /under 5m old|write in flight/, "and claims no age it cannot read");
+    assert.doesNotMatch(during.reason, /is clean/, "and never calls a clone with moved letters clean");
+    town.stage();
+    town.commit();
+    const after = await cloneBoard(town.clone, during.state, T0 + BOARD_MS);
+    assert.equal(after.verdict, "OK");
+    assert.match(after.reason, /is clean and at the town's main/);
+    assert.deepEqual(after.alerts, [], "nothing barked, so nothing recovers");
+  });
+
+  test(`§8 A CROSSING THAT DIED HALFWAY barks on the next board, whatever it left behind: ${shape.name}`, async () => {
+    const town = mailTown();
+    shape.make(town);
+    // what a killed crossing leaves beside the clone: its lock file and a named snapshot. Neither is evidence that one is running.
+    _wf(join(town.clone, "..", "town.lock"), "");
+    _mk(join(town.clone, "..", "crossing-snapshot"), { recursive: true });
+    _wf(join(town.clone, "..", "crossing-snapshot", "commit"), `${_gitIn(town.clone, "rev-parse", "HEAD")}\n`);
+    const first = await cloneBoard(town.clone, {}, T0);
+    assert.equal(first.verdict, "OK", "one look cannot tell it from a crossing at work");
+    const second = await cloneBoard(town.clone, first.state, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", second.reason);
+    assert.deepEqual(second.alerts, ["onset"]);
+    assert.match(second.reason, /has 12 uncommitted tracked files, the oldest changed at least 10m ago/);
+    assert.doesNotMatch(second.reason, /11h/, "a moved letter's own mtime is not how long the clone has been dirty");
+  });
+
+  test(`§8 THE MEMORY CLEARS: two crossings in a row, each caught mid-move with a clean board between, never bark: ${shape.name}`, async () => {
+    const town = mailTown();
+    shape.make(town);
+    const a = await cloneBoard(town.clone, {}, T0);
+    town.stage();
+    town.commit();
+    const b = await cloneBoard(town.clone, a.state, T0 + BOARD_MS);
+    shape.make(town);
+    assert.deepEqual(town.codes(), [shape.code]);
+    const c = await cloneBoard(town.clone, b.state, T0 + 2 * BOARD_MS);
+    assert.deepEqual([a.verdict, b.verdict, c.verdict], ["OK", "OK", "OK"], c.reason);
+  });
+}
+
+test("§8 AN EDIT LEFT IN THE CLONE barks on the first board that sees it, as before, alone or beside moved letters", async () => {
+  const alone = mailTown();
+  alone.editLedger(T0, 13 * MINUTE);
+  const a = await cloneBoard(alone.clone, {}, T0);
+  assert.equal(a.verdict, "DOWN");
+  assert.match(a.reason, /the oldest changed 13m ago/, "an edit's mtime is when it happened, so it is said as before");
+
+  const beside = mailTown();
+  beside.move();
+  beside.editLedger(T0, 13 * MINUTE);
+  assert.deepEqual(beside.codes(), ["D", "M"]);
+  const b = await cloneBoard(beside.clone, {}, T0);
+  assert.equal(b.verdict, "DOWN", "moved letters never excuse an edit older than the grace");
+  assert.match(b.reason, /13m ago/);
+
+  // a letter renamed, staged, then edited (RM): the edit's own mtime is the clock again
+  const after = mailTown();
+  after.move();
+  after.stage();
+  const letter = join(after.clone, "WHITE_PAGES", "bo", "inbox", "ada-letter-3.md");
+  _af(letter, "one more line\n");
+  _ut(letter, new Date(T0 - 13 * MINUTE), new Date(T0 - 13 * MINUTE));
+  assert.deepEqual(after.codes(), ["R", "RM"]);
+  const c = await cloneBoard(after.clone, {}, T0);
+  assert.equal(c.verdict, "DOWN", c.reason);
+  assert.match(c.reason, /the oldest changed 13m ago/);
+});
+
+test("§8 A FRESH EDIT BESIDE MOVED LETTERS: each is said in its own words, and only the edit is given an age", async () => {
+  const town = mailTown();
+  town.move();
+  town.editLedger(T0, 20 * 1000);
+  const { verdict, reason } = await cloneBoard(town.clone, {}, T0);
+  assert.equal(verdict, "OK");
+  assert.match(reason, /\(1 tracked change under 5m old — a write in flight; 12 tracked files moved or deleted, first seen on this board/);
+});
+
+for (const [name, bad] of [["an hour ahead", T0 + HOUR], ["thirty days ahead", T0 + 720 * HOUR], ["a word", "abc"], ["an object", {}], ["a number no date can hold", -1e300]]) {
+  test(`§8 A REMEMBERED TIME THAT CANNOT BE TRUE counts as never seen: ${name}`, async () => {
+    const town = mailTown();
+    town.move();
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const first = await cloneBoard(town.clone, state, T0);
+    assert.equal(first.verdict, "OK");
+    assert.match(first.reason, /first seen on this board/);
+    assert.equal(first.state.stamps.town_clone.moved_since, T0, "the bad value is replaced in the state file");
+    const second = await cloneBoard(town.clone, first.state, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "one fresh grace, never silence until the remembered time comes");
+    assert.match(second.reason, /at least 10m ago/);
+  });
+
+  test(`§8 and it does not outlive a board that cannot read the clone, or one that finds it clean: ${name}`, async () => {
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const at = (path) => tick({
+      token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state, nowMs: T0,
+      config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path }] }, readDisk: GREEN_DISK,
+    });
+    for (const path of [join(tempDir("sentinel-no-clone-"), "gone"), mailTown().clone]) {
+      const { stamps } = (await at(path)).nextState;
+      assert.equal("moved_since" in stamps.town_clone, false);
+    }
+  });
+}
+
+test("§8 A CLOCK THAT STEPS BACK between boards costs one fresh grace, not an hour's silence", async () => {
+  const town = mailTown();
+  town.move();
+  const ahead = await cloneBoard(town.clone, {}, T0 + HOUR);
+  const back = await cloneBoard(town.clone, ahead.state, T0);
+  const next = await cloneBoard(town.clone, back.state, T0 + BOARD_MS);
+  assert.deepEqual([ahead.verdict, back.verdict, next.verdict], ["OK", "OK", "DOWN"]);
+});
+
+test("§8 A DELETED FILE WITH NO CROSSING barks one board later than an edit, and a board that could not read the clone does not reset it", async () => {
+  const town = mailTown();
+  _ex("git", ["-C", town.clone, "rm", "-q", "--", "WHITE_PAGES/mail-ledger.md"]);
+  const a = await cloneBoard(town.clone, {}, T0);
+  assert.equal(a.verdict, "OK");
+  const hidden = `${town.clone}-away`;
+  _mv(town.clone, hidden);
+  const gone = await tick({
+    token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: a.state, nowMs: T0 + BOARD_MS,
+    config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: town.clone }] }, readDisk: GREEN_DISK,
+  });
+  assert.equal(gone.probes.find((p) => p.key === "town_clone").verdict, "UNKNOWN");
+  _mv(hidden, town.clone);
+  const c = await cloneBoard(town.clone, JSON.parse(JSON.stringify(gone.nextState)), T0 + 2 * BOARD_MS);
+  assert.equal(c.verdict, "DOWN");
+  assert.match(c.reason, /at least 20m ago/);
+});
+
+/** The whole CLI over this clone, its state file real: what the board on disk says, what was sent, and how the run ended. */
+async function cloneRun(clone, dir, nowMs) {
+  const sent = [];
+  let threw = null;
+  await run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")], env: {},
+    fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ townTip: _gitIn(clone, "rev-parse", "HEAD") }), nowMs, log: () => {}, errLog: (m) => sent.push(String(m)),
+    readDisk: GREEN_DISK, config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: clone }] },
+  }).catch((e) => { threw = e; });
+  const board = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
+  return { ...board.probes.find((p) => p.key === "town_clone"), notes: board.alerting.notes, said: sent.join("\n"), threw };
+}
+
+for (const shape of SHAPES) {
+  test(`§8 A STATE FILE THAT CANNOT BE WRITTEN never quiets the probe: moved files are DOWN on the first look, on every board, and it says why: ${shape.name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unwritable-"), statePath = join(dir, "state.json");
+    assert.equal((await cloneRun(town.clone, dir, T0 - 2 * BOARD_MS)).threw, null);
+    _ch(statePath, 0o444);
+    try {
+      const quiet = await cloneRun(town.clone, dir, T0 - BOARD_MS);
+      assert.equal(quiet.verdict, "OK", "a clean clone is clean with or without a memory");
+      assert.ok(quiet.notes.some((n) => /cannot remember/.test(n)), "and the board says so before it matters");
+      assert.ok(quiet.threw, "the run still fails, as it did, so the unit shows it");
+      shape.make(town);
+      for (const at of [T0, T0 + BOARD_MS, T0 + 2 * BOARD_MS]) {
+        const b = await cloneRun(town.clone, dir, at);
+        assert.equal(b.verdict, "DOWN", b.reason);
+        assert.match(b.reason, /This watch cannot remember one board to the next \(its state file .*state\.json cannot be written: E[A-Z]+\)/);
+        assert.match(b.reason, /mail crossing/);
+        assert.match(b.said, /DOWN — the office's town clone/, "and the alert goes out before the save fails");
+      }
+    } finally { _ch(statePath, 0o644); }
+  });
+}
+
+for (const [name, spoil] of [["cut short, as a full disk leaves it", ""], ["not a state at all", "null"]]) {
+  test(`§8 A STATE FILE THAT CANNOT BE READ BACK is DOWN on that board, and stays DOWN on the next, which remembers: ${name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unreadable-");
+    town.move();
+    _wf(join(dir, "state.json"), spoil);
+    const first = await cloneRun(town.clone, dir, T0);
+    assert.equal(first.verdict, "DOWN", first.reason);
+    assert.match(first.reason, /cannot remember one board to the next \(its state file .* could not be read back/);
+    const second = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "never OK in between: the first board left the time it saw them");
+    assert.match(second.reason, /at least 10m ago/);
+    assert.doesNotMatch(second.reason, /cannot remember/);
+    town.stage();
+    town.commit();
+    assert.equal((await cloneRun(town.clone, dir, T0 + 2 * BOARD_MS)).verdict, "OK");
+  });
+}
+
+test("§8 A FIRST BOARD EVER has no memory either: moved files are DOWN, and a clean clone is OK", async () => {
+  const town = mailTown(), dir = tempDir("sentinel-first-");
+  assert.equal((await cloneRun(town.clone, dir, T0)).verdict, "OK");
+  town.move();
+  const fresh = await cloneRun(town.clone, tempDir("sentinel-first-"), T0);
+  assert.equal(fresh.verdict, "DOWN");
+  assert.match(fresh.reason, /there is no state file at/);
+  // CONTROL: the same moved letters, with a memory that works, are the crossing's few seconds
+  const kept = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+  assert.equal(kept.verdict, "OK", kept.reason);
+  assert.ok(!kept.notes.some((n) => /cannot remember/.test(n)));
+});
+
+test("§8 the box's own cadence is longer than the grace, so a clone still dirty on the next board always barks", () => {
+  const timer = readFileSync(new URL("../deploy/postmark-site-sentinel.timer", import.meta.url), "utf8");
+  const every = Number(/^OnCalendar=\*:0\/(\d+)$/m.exec(timer)[1]) * MINUTE;
+  const jitter = Number(/^RandomizedDelaySec=(\d+)$/m.exec(timer)[1]) * 1000;
+  assert.ok(every - jitter > CONFIG.cloneDirtyGraceMs, `boards come at least ${(every - jitter) / 1000} s apart, against a ${CONFIG.cloneDirtyGraceMs / 1000} s grace`);
+});
+
 // ── §9: the ground (POS-556, ONE alarm route) ───────────────────────────────
 //
 // THE INSTANCE. On 2026-10-09 the root disk filled (38G of 38G): Postgres went

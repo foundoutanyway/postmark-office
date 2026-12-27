@@ -217,6 +217,12 @@ test("moved files are never called clean when the town's tip cannot be read, and
   assert.equal(first.verdict, "UNKNOWN");
   assert.doesNotMatch(first.reason, /is clean/);
   assert.equal(sentinelOn(readCloneState(clone), first.seen, NOW + 10 * MINUTE).verdict, "DOWN");
+  // and a board that finds the clone clean ends it, tip or no tip: the next moved file starts a clock of its own
+  git(clone, "checkout", "-q", "--", ".gitignore");
+  const clean = sentinelOn(readCloneState(clone), first.seen, NOW + 10 * MINUTE);
+  assert.match(clean.reason, /is clean/);
+  rmSync(join(clone, ".gitignore"));
+  assert.equal(sentinelOn(readCloneState(clone), clean.seen, NOW + 20 * MINUTE).verdict, "UNKNOWN", "not DOWN: ten minutes ago it was clean");
 });
 
 test("a clone that is not there, or that git cannot read, is never reported clean", () => {

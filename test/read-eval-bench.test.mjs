@@ -9,13 +9,14 @@ import assert from "node:assert/strict";
 
 import { createServer } from "node:http";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { BENCH_TASKS, SALIENCE, SALIENCE_PASS, callsBeforeAnswer, hasNumber } from "../tools/read-eval/bench-tasks.mjs";
 import { agentEnv, claudeCommand, countingProxy, isStoreName } from "../tools/read-eval/agent.mjs";
-import { officeEnv } from "../tools/read-eval/office.mjs";
+import { officeEnv, worldAtPin } from "../tools/read-eval/office.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
 
 const task = (name) => BENCH_TASKS.find((t) => t.name === name);
 const grade = (name, answer, extra = {}) => task(name).grade({ answer, truth: TRUTH, ...extra });
@@ -249,6 +250,23 @@ test("the office's env is an allowlist: none of the runner's store, bucket or se
   assert.deepEqual(Object.keys(e).sort(), ["HOME", "LANG", "PATH", "TOWN_PUSH", "WORLD2_PG_URL"], "only the allowlist and the stand-in's own");
   assert.equal(e.WORLD2_PG_URL, "postgres://127.0.0.1:5432/read_eval_run_x", "the stand-in's store, not the shell's");
   assert.equal(officeEnv({}, { Path: "C:/x", SystemRoot: "C:/Windows" }).SystemRoot, "C:/Windows", "Windows spellings kept");
+});
+
+test("the office gets the pins its World is held to (WORLD_PINS_DIR)", () => {
+  assert.equal(officeEnv({}, { PATH: "/bin", WORLD_PINS_DIR: "/tmp/pins" }).WORLD_PINS_DIR, "/tmp/pins");
+});
+
+test("the round's World: its own pin, only the tags the pin holds, and no files written", () => {
+  const dir = tempDir("read-eval-pin-"), src = join(dir, "src"), out = join(dir, "out");
+  const git = (repo, ...a) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "-b", "main", src]);
+  for (const n of [1, 2, 3]) { writeFileSync(join(src, "a"), String(n)); git(src, "add", "a"); git(src, "commit", "-qm", String(n)); git(src, "tag", "-a", `settlement/S${n}`, "-m", String(n)); }
+  git(src, "checkout", "-q", "--detach", "settlement/S2"); // the pin, with a newer tag beside it
+  worldAtPin(src, out);
+  assert.equal(git(out, "rev-parse", "HEAD"), git(src, "rev-parse", "settlement/S2^{commit}"));
+  assert.deepEqual(git(out, "tag", "-l").split("\n"), ["settlement/S1", "settlement/S2"], "S3 is newer than the pin");
+  assert.equal(git(out, "cat-file", "-t", "settlement/S1"), "tag", "an annotated tag stays one");
+  assert.deepEqual(readdirSync(out), [".git"]);
 });
 
 test("the agent's env drops the session's CLAUDECODE and CLAUDE_CODE_*, and every store name, and keeps its login", () => {

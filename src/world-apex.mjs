@@ -1242,7 +1242,9 @@ export const RESOLVED_ACTOR_KINDS = Object.freeze(["resident", "berth", "human"]
 /** The flat tool an action dispatches to, or null. Read by the MCP door's
  *  bouncer preflight so an apex act is CHARGED as the verb it becomes — the
  *  household world-write ledger must not grow a second, uncounted door. */
-export const dispatchToolFor = (action) => DISPATCH[String(action ?? "").trim()]?.tool ?? null;
+// An act's name is text (POS-1093). Anything else names no act: this is asked at the connector's front, before a door
+// has judged the call, so it answers null and never throws, and the door says what was wrong with it.
+export const dispatchToolFor = (action) => (typeof action === "string" ? DISPATCH[action.trim()]?.tool ?? null : null);
 
 // ── the mail asymmetry, kept ────────────────────────────────────────────────
 //
@@ -4514,12 +4516,13 @@ export async function spectatorLook(args = {}, ctx = {}) {
 // Omitted (null/undefined) and "" are as they were. `since`, `since_crossing` and the other cursors are numbers, not names, and are not judged here.
 const NAME_ARGS = ["do", "read", "mark", "find", "investigate", "as", "handle", "beside", "lens", "explain", "read_shape"];
 const typeWord = (v) => (Array.isArray(v) ? "a list" : typeof v === "object" ? "an object" : typeof v === "boolean" ? "a boolean" : typeof v === "number" ? "a number" : `a ${typeof v}`);
-/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world. */
-export function nameTypeRefusal(args) {
-  for (const name of NAME_ARGS) {
+/** The refusal for a name sent as something other than text, or null. Exported and pure so the decision is falsifiable without a world.
+ *  The household door asks it of its own two names, `do` and `read` (postmark#5915). */
+export function nameTypeRefusal(args, names = NAME_ARGS, door = "world") {
+  for (const name of names) {
     const v = args?.[name];
     if (v == null || typeof v === "string") continue;
-    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in world { ${name}: "…" }. Nothing was done`);
+    return bounce(422, `${name}: is a name — text, not ${typeWord(v)}`, `send ${name} as a string, as in ${door} { ${name}: "…" }. Nothing was done`);
   }
   return null;
 }

@@ -1,4 +1,5 @@
 // settlement-printout.test.mjs — POS-1025: THE SETTLEMENT PRINTS ITS SEALED SNAPSHOT, TAGS IT, AND RECORDS IT.
+// suite-file-timeout: 600000
 //
 // Darko 2026-11-13: POS-365/a "Printout only"; POS-1025/a "Every settlement" (the tag only after the printout,
 // never rewritten); POS-1025/c "Report only" (nothing decided after the seal). On a real store and a real

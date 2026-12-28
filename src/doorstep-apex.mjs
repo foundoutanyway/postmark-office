@@ -26,7 +26,7 @@
 
 import { createHash } from "node:crypto";
 import { explainAnswer, explainPath } from "./read-grammar.mjs";
-import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
+import { openTopics, cut } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
@@ -171,7 +171,7 @@ export function townPart({ quests, calendar, votes, bulletin, markOf = () => nul
   if (on) {
     const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
     // the count rides the event's own line: a line of its own takes a newcomer's doorstep past DOORSTEP_BUDGET
-    out.push(item(`on now: ${on.title}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
+    out.push(item(`on now: ${cut(on.title, 60)}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
   }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
   const topics = openTopics(votes);
@@ -230,7 +230,7 @@ async function doorstepAnswer(args, key, ctx) {
   const world = await safe(() => ctx.call("world", { handle, read_shape: "v2" }));
   // the town's four
   const quests = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"])); // it pages too, and the events on now are counted
+  const calendar = await safe(() => (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"]))); // whole: the events on now are counted
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics")); // POS-732: open votes counted over every topic
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 

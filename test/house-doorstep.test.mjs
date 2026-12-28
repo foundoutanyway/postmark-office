@@ -60,6 +60,7 @@ function world({ members, harbor = [], overrides = {} } = {}) {
     unread: async (handles) => { calls.unread.push([...handles]); if (overrides.unread) throw new Error("store down"); return new Map(handles.map((h, i) => [h, Array.from({ length: i }, () => ({}))])); },
     steps: async (h) => { calls.steps.push(h); if (overrides.steps?.[h] === "boom") throw new Error("x"); return [{ kind: "quest", id: "q-letters", title: "Send letters", what: "Send a letter. (1/5 today)" }, { kind: "paper", id: "p" }]; },
   };
+  readers.calendar = () => readers.call("town", { read: "calendar" }, { asKey: false });
   const ix = { hasResident: async (h) => members.includes(h) };
   return { calls, readers, ix, ask: (key, extra = {}) => houseDoorstep({ household: SLUG, key, ...extra }, { clone: null, odb: null, asOf: "as-of", ix, readers }) };
 }
@@ -259,4 +260,8 @@ test("POS-1893: the house's doorstep says how many more events are on now, over 
   assert.deepEqual(await at([ev(1), off]), ["ev-1", undefined, "on now: Event 1, at the Quay"]);
   assert.deepEqual(await at([ev(1), ev(2)]), ["ev-1", 1, "on now: Event 1, at the Quay (1 more on now)"]);
   assert.deepEqual(await at([ev(1), ev(2), ev(3), ev(4), off]), ["ev-1", 3, "on now: Event 1, at the Quay (3 more on now)"]);
+  // given the calendar whole, as the office gives it, the paged read is never asked
+  let paged = 0;
+  const whole = await townFacts({ calendar: async () => ({ now: [ev(1), ev(2)], coming: [] }), call: async (_t, a) => { if (a.read === "calendar") paged++; return null; } });
+  assert.deepEqual([whole.event.more_on_now, paged], [1, 0]);
 });

@@ -387,4 +387,11 @@ test("POS-1893 — the event on now says how many more are on: over every page, 
   assert.deepEqual(await at([ev(1), off]), ["on now: Event 1, at the Quay Reach"], "a cancelled one is not on");
   assert.deepEqual(await at([ev(1), ev(2)]), ["on now: Event 1, at the Quay Reach (1 more on now)"]);
   assert.deepEqual(await at([ev(1), ev(2), ev(3), ev(4), off], arrivingSteps(7)), ["on now: Event 1, at the Quay Reach (3 more on now)"], "and a newcomer's doorstep still fits");
+  const long = (await at([ev(1, { title: "A title as long as the town lets one be ".repeat(3) }), ev(2), ev(3)], arrivingSteps(7)))[0];
+  assert.match(long, /^on now: A title as long .{1,45}…, at the Quay Reach \(2 more on now\)$/, "and so it does under the longest title");
+  // given the calendar whole, as the office gives it, the paged read is never asked
+  const { ctx, asked } = doors();
+  const d = await doorstepApex({}, KEY, { ...ctx, calendar: async () => calendar([ev(1), ev(2)]) });
+  assert.equal(d.town.find((i) => i.from === "town.calendar").what, "on now: Event 1, at the Quay Reach (1 more on now)");
+  assert.ok(!asked.some(([, a]) => a.read === "calendar"));
 });

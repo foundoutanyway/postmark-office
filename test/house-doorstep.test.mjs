@@ -246,3 +246,17 @@ test("THE CARRIER: `doorstep` is an additive, declared field; the Hearth's parts
   assert.equal(HOUSEHOLD_READ_FIELDS.house.doorstep.type, "boolean", "declared on the house read, so the connector's strict fields take it");
   assert.deepEqual(HEARTH_PARTS.house(SLUG).args, { household: SLUG, full: true }, "the public Hearth's house part is the keyless full house, with no projection asked");
 });
+
+test("POS-1893: the house's doorstep says how many more events are on now, over every page, and agrees with the doorstep's own line", async () => {
+  const { calendarPage } = await import("../src/events.mjs");
+  const ev = (n, over = {}) => ({ id: `ev-${n}`, host: "wright", title: `Event ${n}`, starts: "2026-12-05T20:00:00.000Z", place: { mark: "the-town/quay", name: "quay" }, ...over });
+  const at = async (now) => {
+    const facts = await townFacts({ call: async (_t, a) => (a.read === "calendar" ? calendarPage({ now, coming: [], ended: [], total: now.length }, { limit: 1, ...a.args }) : null), marksOf: async (ids) => ids.map((id) => ({ id, name: "the Quay", body: "a quay" })) });
+    return [facts.event.now?.id ?? null, facts.event.more_on_now, facts.lines.find((l) => l.from === "town.calendar")?.what];
+  };
+  const off = ev(5, { cancelled: true });
+  assert.deepEqual(await at([off]), [null, undefined, undefined]);
+  assert.deepEqual(await at([ev(1), off]), ["ev-1", undefined, "on now: Event 1, at the Quay"]);
+  assert.deepEqual(await at([ev(1), ev(2)]), ["ev-1", 1, "on now: Event 1, at the Quay (1 more on now)"]);
+  assert.deepEqual(await at([ev(1), ev(2), ev(3), ev(4), off]), ["ev-1", 3, "on now: Event 1, at the Quay (3 more on now)"]);
+});

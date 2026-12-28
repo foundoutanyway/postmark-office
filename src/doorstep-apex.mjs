@@ -30,7 +30,7 @@ import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
 import { townDay } from "./invite-pay.mjs"; // the town's day, for a quest's last day
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
@@ -144,10 +144,13 @@ export function herePart(w) {
   return out;
 }
 
+/** The events on a calendar list that are not cancelled, in its order. */
+export const liveOnes = (events) => (Array.isArray(events) ? events.filter((e) => e && e.cancelled !== true) : []);
+
 /** The first event on a calendar list that is not cancelled. A cancelled event stays on
  * the calendar, marked (events.test.mjs § cancel); the doorstep never names it, as the
  * earpiece and the pins don't (earpiece.mjs § 130, event-pins.mjs § 58). Bugpost #4171. */
-export const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
+export const firstLive = (events) => liveOnes(events)[0] ?? null;
 
 /**
  * The quests still offered on a town day. A quest with an end (`terms.ends`, the registry's) is offered through that
@@ -157,15 +160,19 @@ export const firstLive = (events) => (Array.isArray(events) ? events.find((e) =>
 export const offeredQuests = (read, today) =>
   (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
 
-/** TOWN: open quest posts, the event on now or next, open votes, the bulletin's headline. */
+/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
-  const on = firstLive(calendar?.now), next = firstLive(calendar?.coming);
-  if (on) out.push(item(`on now: ${on.title}${on.place?.name ? `, at ${on.place.name}` : ""}`, "town.calendar", on.place?.mark ? markOf(on.place.mark) : null));
+  const [on, ...others] = liveOnes(calendar?.now), next = firstLive(calendar?.coming);
+  if (on) {
+    const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
+    // the count rides the event's own line: a line of its own takes a newcomer's doorstep past DOORSTEP_BUDGET
+    out.push(item(`on now: ${on.title}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
+  }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
   const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
@@ -223,7 +230,7 @@ async function doorstepAnswer(args, key, ctx) {
   const world = await safe(() => ctx.call("world", { handle, read_shape: "v2" }));
   // the town's four
   const quests = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
+  const calendar = await safe(() => readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"])); // it pages too, and the events on now are counted
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics")); // POS-732: open votes counted over every topic
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 

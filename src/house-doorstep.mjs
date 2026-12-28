@@ -22,9 +22,9 @@
 // `state: "not_ashore"`, never a silent omission.
 
 import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
-import { youPart, herePart, townPart, firstLive, offeredQuests } from "./doorstep-apex.mjs";
+import { youPart, herePart, townPart, firstLive, liveOnes, offeredQuests } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
 import { townDay } from "./invite-pay.mjs";
 
 /** The most open quests (and open votes) the town part lists whole; `open` always counts them all. */
@@ -39,7 +39,7 @@ const place = (e) => (e?.place?.name || e?.place?.mark ? { name: e.place.name ??
 export async function townFacts(ctx) {
   const safe = async (fn) => { try { return await fn(); } catch { return null; } };
   const posts = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
+  const calendar = await safe(() => readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"])); // it pages too, and the events on now are counted
   // POS-732: the votes read pages (20 a page), and `open` below is every open ballot, so it is read over every page, as the
   // doorstep's own town part reads it (doorstep-apex.mjs § readAllPages); a page that does not answer is the read's refusal, never a zero
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics"));
@@ -54,7 +54,7 @@ export async function townFacts(ctx) {
 
   const open = failed(posts) ? null : offeredQuests(posts, today);
   const topics = failed(votes) ? null : openTopics(votes);
-  const now = failed(calendar) ? null : firstLive(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
+  const [now = null, ...others] = failed(calendar) ? [] : liveOnes(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
   const head = failed(bulletin) ? null : bulletin.entries?.[0];
   return {
     quests: open
@@ -62,7 +62,7 @@ export async function townFacts(ctx) {
           ...(open.length > TOWN_ROWS ? { more: open.length - TOWN_ROWS } : {}) }
       : { unavailable: why(posts, "quests") },
     event: failed(calendar) ? { unavailable: why(calendar, "calendar") }
-      : { now: now ? eventRow(now) : null, next: next ? eventRow(next) : null },
+      : { now: now ? eventRow(now) : null, ...(others.length ? { more_on_now: others.length } : {}), next: next ? eventRow(next) : null },
     votes: topics
       ? { open: topics.length, rows: topics.slice(0, TOWN_ROWS).map((t) => ({ topic: t.topic, post: t.post ?? null, title: t.title ?? null, status: t.status, from: "town.votes", read: `town { read: "votes", args: { topic: "${t.topic}" } }` })),
           ...(topics.length > TOWN_ROWS ? { more: topics.length - TOWN_ROWS } : {}) }

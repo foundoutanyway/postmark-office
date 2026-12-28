@@ -195,6 +195,8 @@ const shutFile = (t, pot) => { const p = join(t.dir, "WHITE_PAGES", `pot-${pot}.
 test("THE HOUSEHOLD'S OWN FUND READ SHOWS IT TOO, in the list and by name; and once the founder closes the file, every read says the pot takes no more dollars", async (t0) => {
   const { householdApex } = await import("../src/household-apex.mjs");
   const t = await town();
+  assert.equal(RETIRED_CLOSED_SAYS, "This pot has retired and its stakes have gone home. It takes no more dollars. If you've just sent some, write to the Postmaster.");
+  assert.ok(!RETIRED_GIFT_SAYS.includes("Postmaster"), "a gift the pot still records needs no letter");
   for (const [file, says] of [["open", RETIRED_GIFT_SAYS], ["closed", RETIRED_CLOSED_SAYS]]) {
     if (file === "closed") shutFile(t, "gone");
     const IX = await indexStoreFromTown(t.dir, { db: `pot_retired_apex_${file}` });

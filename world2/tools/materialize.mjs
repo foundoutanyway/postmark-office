@@ -23,6 +23,7 @@
 import { computeStanding, admissionNotes, gistContainment, classLayerVia } from "./standing.mjs";
 import { houseKeyOfVia, houseRowsVia, liveHouseOfVia as liveHouseOfStore, sessionKeysVia } from "../../src/household-deriver.mjs";
 import { REFUSALS, refuse } from "../../src/ceremony.mjs";
+import { escrowPresenceAt } from "./escrow-presence.mjs";
 
 /**
  * The identity a claim will materialize under.
@@ -646,6 +647,88 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
     else absent.push({ slug });
   }
   return { retired, already_retired: alreadyRetired, absent, window: windowId, cause };
+}
+
+/**
+ * A LATE STAMP BRINGS A STANDING MARK BACK AT THE NEXT SETTLEMENT (POS-1776).
+ *
+ * RULED (Darko, 2026-12-22, POS-1776/a): "yes, at the next settlement". "If the
+ * stamp is still behind the mark by then, the mark goes back where it stood, with
+ * nothing more asked."
+ *
+ * THE RACE. A clearing pins the town's ledger in its first step and decides what
+ * leaves about a minute later. A stamp signed in between is on the ledger and in no
+ * pin that clearing can read, so the mark leaves with a stamp behind it. A new
+ * claim in that gap is carried (escrow-presence.mjs § carriedPastTheClose,
+ * postmark#5406); this is the standing mark's half. The clearing that took the mark
+ * is never reopened: its outcome stays reproducible from its own pin, and the next
+ * clearing counts the stamps at its own.
+ *
+ * WHICH REMOVAL IT UNDOES, AND NO OTHER. The row left by the commons rule
+ * (`retired_cause`), at the window cleared just before this one (`retired_window`),
+ * and that window's own receipt lists it as unpublished. The commons rule takes a
+ * mark only at zero stamps on that window's pin, so any stamp counted here landed
+ * after it was read. A withdrawal, a town's return and an older take are not read.
+ *
+ * THE DOCKET DECIDES FIRST. Called after the window's claims have filed, so a mark its
+ * author put forward again and that locked is standing already, as its author left it.
+ *
+ * THE SAME ROW STANDS UP: its id, words, place, house and `locked_window` are as they
+ * were. No claim, act or stamp is written. The two file numbers a seeded row carries
+ * (`_fileAt`, `_origin`) are dropped, as the carry and the hold printout drop them:
+ * its file left the tree, so it is filed anew from its world numbers, and an offset
+ * from the old folder's centre would print it somewhere it never stood.
+ *
+ * A mark that IS its parent continued (a predicate, a name) has nowhere to stand
+ * while that parent is gone, so it is not restored, by name; a parent brought back
+ * in this same step counts.
+ *
+ * NOTHING TWICE: the UPDATE carries the whole condition, so a row already standing,
+ * or retired by anything else, is not touched.
+ *
+ * @returns `{ town_sha, restored, not_restored, unchecked }`: `restored` `{ slug, id,
+ *   left_window, left_town_sha, stamps }`, `not_restored` `{ slug, stamps, why }`,
+ *   `unchecked` `{ slug, why }` (the stamps could not be read here: the mark stays out).
+ */
+export async function restoreLateBacked(q, { windowId, townSha, cause = "settlement-unpublish" }) {
+  const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] };
+  const { rows: left } = await q(
+    `SELECT m.id::text, m.slug, m.kind, m.parent::text AS parent, m.data, w.id AS left_window, w.town_sha AS left_town_sha
+       FROM marks m JOIN windows w ON w.id = m.retired_window
+      WHERE m.status = 'retired' AND m.retired_cause = $2
+        AND w.id = (SELECT max(id) FROM windows WHERE id < $1)
+        AND w.receipts->'settlement'->'unpublished' ? m.slug
+      ORDER BY m.slug`, [windowId, cause]);
+  if (!left.length) return out;
+  const escrow = townSha ? await escrowPresenceAt(q, { townSha }) : null;
+  if (escrow === null) {
+    out.unchecked = left.map((m) => ({ slug: m.slug, why: `the stamps at town ${String(townSha ?? "?").slice(0, 8)} could not be read` }));
+    return out;
+  }
+  const parentGone = async (m) => {
+    if (!["predicated", "predicate", "naming"].includes(m.kind)) return null;
+    const { rows: [p] } = await q(
+      "SELECT slug, status FROM marks WHERE id = $1::uuid OR ($1::uuid IS NULL AND slug = $2) LIMIT 1",
+      [m.parent, m.data?.parent_id ?? m.data?._parentMarkId ?? null]);
+    return p && p.status !== "standing" ? p.slug : null;
+  };
+  let waiting = left.map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
+  for (let went = true; went && waiting.length;) {   // a parent restored in this step frees the marks that continue it
+    went = false;
+    const still = [];
+    for (const m of waiting) {
+      const gone = await parentGone(m);
+      if (gone) { still.push({ ...m, gone }); continue; }
+      went = true;
+      const { rowCount } = await q(
+        `UPDATE marks SET status = 'standing', retired_window = NULL, data = data - '_fileAt' - '_origin'
+          WHERE id = $1 AND status = 'retired' AND retired_cause = $2 AND retired_window = $3`, [m.id, cause, m.left_window]);
+      if (rowCount) out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps });
+    }
+    waiting = still;
+  }
+  for (const m of waiting) out.not_restored.push({ slug: m.slug, stamps: m.stamps, why: `it continues ${m.gone}, which isn't in the World` });
+  return out;
 }
 
 /**

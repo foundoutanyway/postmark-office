@@ -49,7 +49,7 @@ export const SEVERITIES = Object.freeze(["urgent", "act", "info"]);
 export const ALERT_KINDS = Object.freeze({
   "mark-taken": Object.freeze({
     severity: "act",
-    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. Shown for 14 settlements (7 days), or until it is put forward again.",
+    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. A stamp that landed after that settlement had read the ledger counts at the next one: if it's still there then, the mark goes back by itself. Shown for 14 settlements (7 days), or until it is put forward again.",
     ruled: "Darko, WLD-51 G1 and G3, 2026-10-15 12:59 and 13:00; an alert since 19:29",
   }),
   "escrow-on-missing-mark": Object.freeze({
@@ -112,9 +112,17 @@ export function townWhen(iso, tz = process.env.TOWN_TZ ?? "America/New_York") {
 export const markTakenMessage = (mark, by, when) =>
   `${mark} had no stamps behind it, so it left the world at the ${when} settlement. It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
 
+/**
+ * Said beside it until the next settlement has decided (POS-1776; Darko, 2026-12-22: "the mark goes back where it stood, with
+ * nothing more asked"), and not after: by then a mark with a late stamp is back, and its alert is gone.
+ */
+export const LATE_STAMP_WORDS = " If a stamp landed after that settlement had read the ledger, it counts at the next one: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything.";
+
 // A day of margin past the 14 settlements; `until` decides, in markTakenAlerts.
+// `next_decides`: the window that took it is the newest one cleared, so the next settlement is still to come.
 export const MARK_TAKEN_SQL = `
-  SELECT m.slug, m.owner, m.body, w.opens_at
+  SELECT m.slug, m.owner, m.body, w.opens_at,
+         m.retired_window = (SELECT max(id) FROM windows WHERE status = 'closed') AS next_decides
     FROM marks m JOIN windows w ON w.id = m.retired_window
    WHERE m.status = 'retired' AND m.retired_cause = 'settlement-unpublish'
      AND m.owner = ANY($1)
@@ -134,7 +142,7 @@ export function markTakenAlerts(found = [], now = new Date()) {
     const by = r.owner ?? String(r.slug).split("/")[0];
     out.push(alert("mark-taken", {
       about: { mark: r.slug, body: r.body ?? null },
-      message: markTakenMessage(r.slug, by, townWhen(at)),
+      message: markTakenMessage(r.slug, by, townWhen(at)) + (r.next_decides === true ? LATE_STAMP_WORDS : ""),
       // the AUTHOR acts: only the author's stake promotes the draft (world2-claims.mjs § promoteDraftOnStake)
       act: { verb: "world.stake", args: { mark: r.slug, stamps: 1, handle: by } },
       since: at, until,

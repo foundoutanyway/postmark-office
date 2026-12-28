@@ -234,10 +234,13 @@ export async function takeawaysBeforeSeal(q, t, { unread = null } = {}) {
  * `takeAway`: the clearing's question of what the settlement's words and limits take away (port 5, § takeawaysBeforeSeal), asked
  * after the retirements and before the registry, over the World about to be sealed; its held marks are never admitted.
  *
+ * `restored`: the marks a late stamp brought back this window (POS-1776, clearing-job.mjs § 6.15). Their registry row closed when they
+ * left, so each is a publication again and is admitted like a locked one. They are not on the docket, so they defer no withdrawal.
+ *
  * @returns the window receipt's `settlement` account: `{ withdrawn, unpublished, drafts, deferred,
  *   unchecked, rules, registry: { admitted, reclassed, closed, unchanged }, restanding, taken_away?, town_returns? }`
  */
-export async function settlementDecides(q, { windowId, townSha, lawSha, worldRepo, recompute = recomputeStanding, takeAway = null }) {
+export async function settlementDecides(q, { windowId, townSha, lawSha, worldRepo, recompute = recomputeStanding, takeAway = null, restored = [] }) {
   const { rules, reason } = await worldRulesAt(worldRepo, lawSha);
   const { rows: lockedRows } = await q(
     "SELECT DISTINCT slug FROM claims WHERE window_id = $1 AND status = 'locked' AND slug IS NOT NULL", [windowId]);
@@ -309,8 +312,9 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
     return rowCount > 0;
   };
   for (const slug of [...gone].sort()) if (await closeRow(slug)) registry.closed.push(slug);
-  if (rules && locked.size) {
-    const slugs = [...locked].filter((s) => !gone.has(s) && !taken.held.has(s)).sort();
+  const published = new Set([...locked, ...restored]);
+  if (rules && published.size) {
+    const slugs = [...published].filter((s) => !gone.has(s) && !taken.held.has(s)).sort();
     const { rows: nowRows } = await q(
       "SELECT slug, kind, owner, household, body, geometry, data FROM marks WHERE status = 'standing' AND slug = ANY($1::text[])", [slugs]);
     const prev = await previousVersions(q, windowId, slugs);

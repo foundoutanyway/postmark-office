@@ -554,6 +554,8 @@ case "$FAULT:$*" in
   "the ferry's move not taken:show -p ExecStart "*) echo "/usr/bin/flock" ;;
   *":show -p ExecStart "*) if old; then echo /usr/bin/flock; else echo "/bin/sh $BOX/srv/postmark-office/deploy/ferry-crossing.sh"; fi ;;
   "an enable that fails:enable "*) exit 1 ;;
+  "killed by "*" at the enable:enable "*) s="\${FAULT#killed by }"; kill -"\${s%% *}" "$PPID" ;;
+  "killed by HUP at the last reload:daemon-reload") old || kill -HUP "$PPID" ;;
   "a last reload that fails:daemon-reload") old || exit 1 ;;
   "a socket that does not listen:start $S.socket") ;;
   "a socket uat can't reach:start $S.socket") : > "$BOX/active" ;;
@@ -611,6 +613,23 @@ bashTest("units.sh leaves the ferry on the older chain, says so in one line and 
     assert.equal(ferryLines(r).length, 1, `${fault}: ${r.said}`);
     assert.match(ferryLines(r)[0], /^\[uat\] THE FERRY DID NOT MOVE: it still runs the older chain\./, fault);
   }
+});
+
+bashTest("units.sh stopped by a signal still says, in one line, where the ferry is", () => {
+  for (const [signal, code] of [["TERM", 143], ["INT", 130], ["HUP", 129]]) {
+    const r = runUnits({ fault: `killed by ${signal} at the enable` });
+    assert.equal(r.status, code, `${signal}: ${r.said}`);
+    assert.match(r.log.filter(Boolean).at(-1), /^enable --quiet /, `${signal}: it stopped there`);
+    assert.equal(r.at(OLD_AT), OLD_CHAIN, `${signal}: the ferry's old drop-in stands`);
+    assert.equal(ferryLines(r).length, 1, `${signal}: ${r.said}`);
+    assert.match(ferryLines(r)[0], /^\[uat\] THE FERRY DID NOT MOVE: it still runs the older chain\./, signal);
+  }
+  // between the old drop-in's removal and systemd's reading of it: every check has passed, and the next run reloads
+  const late = runUnits({ fault: "killed by HUP at the last reload" });
+  assert.equal(late.status, 129, late.said);
+  assert.equal(late.at(OLD_AT), null);
+  assert.equal(ferryLines(late).length, 1, late.said);
+  assert.match(ferryLines(late)[0], /^\[uat\] THE FERRY RUNS deploy\/ferry-crossing\.sh, .* run it again before the next crossing/);
 });
 
 bashTest("units.sh over a box whose ferry already moved: it says the ferry is where it was, and a fault there says the next crossing is at stake", () => {

@@ -39,12 +39,13 @@ TRUST=/etc/postmark-uat/stamp-trust.json   # src/stamp-trust.mjs § UAT_TRUST_PA
 ferry_on_exit() {
   [ "$?" != 0 ] || return 0
   if [ -f "$OLD_FERRY" ]; then
-    echo "[uat] THE FERRY DID NOT MOVE: it still runs the older chain. This script stopped before its end: fix what it says above, then run it again." >&2
+    echo "[uat] THE FERRY DID NOT MOVE: it still runs the older chain. This script stopped before its end: fix what it says above, if anything, then run it again." >&2
   elif [ -f /etc/systemd/system/postmark-ferry.service ]; then
-    echo "[uat] THE FERRY RUNS deploy/ferry-crossing.sh, and this script stopped before its end: fix what it says above before the next crossing (00:00 or 12:00 UTC)." >&2
+    echo "[uat] THE FERRY RUNS deploy/ferry-crossing.sh, and this script stopped before its end: fix what it says above, if anything, and run it again before the next crossing (00:00 or 12:00 UTC)." >&2
   fi
 }
-trap ferry_on_exit EXIT
+# a signal (a dropped connection is HUP) becomes an exit, as in deploy/ferry-crossing.sh, so the line above is said then too
+trap ferry_on_exit EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
 
 # Which units run, which are masked, which wait for a person, which are installed and left: units.lists.sh. The check
 # below refuses a unit in the carried release that no list names, BEFORE the glob installs it (CORE-165, review note 4).

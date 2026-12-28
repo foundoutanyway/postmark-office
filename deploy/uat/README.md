@@ -132,7 +132,9 @@ systemctl show postmark-ferry.service -p ExecStart -p DropInPaths        # ferry
 systemctl is-enabled postmark-town-verify-snapshot.socket                # enabled
 ```
 
-**5. A letter, waiting for the next crossing. This step is required.** UAT's crossings have carried no letter since 24 December 2026, and an empty one mints nothing, so it proves nothing about a stamp signed with UAT's key. Send one between two UAT households, and see it waiting in the sender's outbox, before the crossing. Choose a letter that earns a stamp: the crossing must sign a new line.
+**5. A letter that earns a stamp, waiting for the next crossing. This step is required.** A crossing that mints nothing proves nothing about a stamp signed with UAT's key.
+- **It earns one** (the town's `STAMPS.md` § From letters) when the sender isn't a meep, it goes to another resident, it's the sender's first to them that day, and the sender's household has earned fewer than 5 stamps from sending that day.
+- **Check that it's waiting,** before the crossing: the sender's own `household { read: "mail", view: "pending" }` lists it. A letter put in the town clone as a file shows in `ls /srv/postmark-office/town-clone/WHITE_PAGES/<sender>/outbox/`.
 
 **6. That crossing is the proof.** Afterwards:
 - `systemctl show postmark-ferry.service -p Result` says `success`;

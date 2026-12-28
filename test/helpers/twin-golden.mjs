@@ -113,6 +113,22 @@ export function withoutStakerCount(label, text) {
   return { out: JSON.stringify(walk(JSON.parse(text))), found };
 }
 
+// A POT'S PERIOD (POS-1946). The board's pots (queries.mjs § potBoardOf), and one pot's whole entry on the fund read, now carry
+// `period` (how far the pot is from its goal in the goal's own period, funding.mjs § potPeriodOf), and the fund entry its
+// `lifetime_received_usd`, beside everything the record carried. This takes exactly those two keys out of every pot on the LIVE
+// side (an object with `period` and a receipt or gift list); every other key stays to be compared. A strip that finds no pot is stale.
+export function withoutPeriod(label, text) {
+  let found = 0;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const pot = Object.hasOwn(v, "period") && (Object.hasOwn(v, "receipts") || Object.hasOwn(v, "gifts"));
+    if (pot) found++;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !(pot && ["period", "lifetime_received_usd"].includes(k))).map(([k, x]) => [k, walk(x)]));
+  };
+  return { out: JSON.stringify(walk(JSON.parse(text))), found };
+}
+
 // THE BULLETIN TEASER'S TWO NEW KEYS (POS-732, 2026-12-10). The teaser (queries.mjs § bulletinTeaserOf), and so the doorstep's
 // bulletin segment, which IS that read at limit 3, now carries `limit` always and `offset` always; the record carried no `limit`, and
 // `offset` only past the first page. This takes exactly those out of every teaser on the LIVE side (an object with `entries` and

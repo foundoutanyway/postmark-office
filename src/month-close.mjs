@@ -62,6 +62,7 @@ import { penTransaction } from "./write.mjs";
 import { withTownLockHeld, LOCK_HELD_TOO_LONG } from "./town-lock.mjs";
 import { cloneDirt, freshenClone } from "./clone-fresh.mjs";
 import { isPinStop, readPins, townToolArgv } from "./town-tool.mjs";
+import { RETIRED_GIFT_SAYS, foldRetiredPots } from "./funding.mjs"; // CORE-307: a pot already retired, named in the plan
 
 /** The reviewed order (Darko, 2026-11-13: "accept" the packet). An addition to it is a ruling. */
 export const MONTH_CLOSE_ORDER = Object.freeze(["darko-fund", "keeping-ec2", "meeps-fund"]);
@@ -205,16 +206,16 @@ const tailDateOf = (entries) => entries.reduce((mx, e) => { const d = /^- (\d{4}
 /** The town engine's own words for a pot with nothing to close: no stakes and no unsettled receipts, an elastic roll under its floor, or an empty derived block. */
 const EMPTY_CLOSE = /has nothing to close|rolled \$\d+ of the \$\d+ its close needs|derives an empty close/;
 
-// ── THE RETIRE SEAM (POS-1305; CORE-307/b, Darko 2026-12-18) ───────────────
+// ── A RETIREMENT IS NOT THIS COMMAND'S (POS-1305; CORE-307/b, Darko 2026-12-18) ──
 // "I think "retire" should be its own thing that causes this, rather than flaky logic on sendings stamps on the last close.
 // so stamps by default return on close, stamps that stay return on retire". And CORE-307/c (Darko, 18 December 2026):
-// "retire happens at a close". Rivet's reading: retire stays its own act, effective in a real close; that close's
-// eligibility and counting stand, with no separate retirement calculation; a stake switched to come back gets its promised
-// close and full count, and the staying lots go home by retirement in the same printout. The retire act is NOT built here:
-// the pinned town (0b1ff596) has close semantics and no retire row, and the act is CORE-306's, in the Town. So this
-// command never approximates a retire with a close: a pot that is not open is still skipped, and it returns and counts
-// nothing. What it adds is the one honest line an operator needs: how many staked stamps chose to stay in such a pot and so
-// wait for the retire act. Read from the town's own lot fold; 0 or no fold says nothing.
+// "retire happens at a close". The act is the town's (CORE-306): the founder's own close of that pot, tools/epoch-close.mjs
+// --close … --retire, which counts as any close does, sends every stake home and opens its block with a pot-retire row. A pot
+// closes once a month, so for the month a pot retires in, that close is run instead of this command's, and this command then
+// reads the pot as already closed. This command never retires a pot and never approximates it: a pot whose file is not open
+// is skipped, and it returns and counts nothing. What it adds is one honest line for the operator: how many staked stamps
+// chose to stay in such a pot. They go home only by a retirement, and the town retires a monthly pot only while its file
+// says open. Read from the town's own lot fold; 0 or no fold says nothing.
 export function stayingIn(engine, entries, pot) {
   if (typeof engine?.foldPotLots !== "function") return 0;
   let n = 0;
@@ -222,7 +223,7 @@ export function stayingIn(engine, entries, pot) {
   return n;
 }
 const retireNote = (n) => (n > 0
-  ? `; ${n} staked stamp(s) in it chose to stay and wait for the retire act (CORE-307/b), which is not built: nothing here returns or counts them (the act is the Town's to build, CORE-306)`
+  ? `; ${n} staked stamp(s) in it chose to stay, and they go home only when the pot is retired at one of its closes (the town's tools/epoch-close.mjs --close --retire, by the founder, while the pot's file says open): nothing here returns or counts them`
   : "");
 const holoFor = (derived, ref) => derived.rows.find((r) => r.kind === "holo" && r.ref === ref);
 
@@ -302,6 +303,9 @@ export function derivePlan({ engine, town, month, date, attested, order = MONTH_
     const { receipts: allReceipts, settled } = engine.foldPotReceipts(prefix);
     const late = allReceipts.filter((r) => r.pot === pot && !settled.has(r.ref) && r.date >= firstOfNext(month)).map(({ date: d, usd, from, ref }) => ({ date: d, usd, from, ref }));
     if (late.length) result.late_receipts = late;
+    // CORE-307: a pot already retired still closes over the payments that reached it afterwards. No stake is left to size a reward.
+    const retiredAt = foldRetiredPots(prefix).get(pot);
+    if (retiredAt) result.retired_at = retiredAt;
 
     if (att) {
       if (!provData) { pots.push({ ...row, status: "blocked", code: "no-provisional-record", reason: "Starforge dollars are attested but WHITE_PAGES/starforge-provisional.json does not exist: this command never creates the public record" }); continue; }
@@ -434,6 +438,7 @@ export function renderPlan({ ok, refusals, plan, fingerprint }) {
         L.push(`  rows (${p.lines.length}), real ledger only:`, ...p.lines.map((l) => `    ${l}`));
       }
       if (p.late_receipts) L.push(`  NOTE: ${p.late_receipts.length} unsettled receipt(s) dated on or after ${firstOfNext(plan.month)} (${p.late_receipts.map((r) => `${r.date} $${r.usd} ${r.ref}`).join("; ")}): the town's close takes the whole unsettled roll and windows nothing by date, so they are swept into this close`);
+      if (p.retired_at) L.push(`  NOTE: retired at its ${p.retired_at} close. ${RETIRED_GIFT_SAYS}`);
       if (p.provisional) L.push(`  Starforge PROVISIONAL (never minted, never a receipt): $${p.provisional.entry.usd} attested → ${p.provisional.entry.holo_would_mint} stamps the law would credit ${p.provisional.credited_to}`, `    ${p.provisional.entry.why}`);
       else if (p.status === "selected") L.push("  Starforge: nothing attested for this pot");
     }

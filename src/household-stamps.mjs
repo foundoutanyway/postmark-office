@@ -375,8 +375,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
     const { potStakeInputs, clipPotStake } = await import("./pot-stake-exec.mjs");
     let clipped;
     try {
-      const { state, pots, dial, takesOnce } = await potStakeInputs(clone);
-      clipped = clipPotStake({ state, pots, dial, takesOnce, handle: from, pot, n: stamps, date: townDay(), keep });
+      clipped = clipPotStake({ handle: from, pot, n: stamps, date: townDay(), keep, ...(await potStakeInputs(clone)) });
     } catch (e) {
       return bounce(503, "not-yet-open",
         `the office could not read the ballot state or the pot board, so this stake could not be previewed; ${faultLogged("the stake preview could not read the ballot state or the pot board", e)}`);
@@ -589,12 +588,16 @@ export function publishedClose(p) {
 // an open pot only, the money moment. The address therefore still rides only
 // beside a named open pot (the publication law below), never in the list.
 
+/** A retired pot's two facts, in the board's own words (queries.mjs § potBoardOf); nothing on a pot that has not retired. */
+const retiredOf = (p) => (p.retired_at ? { retired_at: p.retired_at, retired_note: p.retired_note } : {});
+
 /** POS-1946: one pot's row on the bare fund read, from the board's pot (queries.mjs § potBoardOf). */
 export function potSummaryOf(p) {
   return {
     pot: p.id,
     title: p.title,
     status: p.status,
+    ...retiredOf(p),
     period: p.period ?? null,
     lifetime_received_usd: p.receipts?.sum_usd ?? null,
     escrow: p.escrow?.staked ?? 0,
@@ -633,11 +636,13 @@ export function fundReadOf(list, { stripeUrl = process.env.FUND_STRIPE_URL ?? nu
 
 /** One pot's whole entry on `household { read: "fund", args: { pot } }`: what every pot of the list carried before POS-1946, and its period. */
 function fundEntryOf(p, { potMap, stripeUrl }) {
-    const open = p.status === "open";
+    // a retired pot reads `retired` (CORE-307), so it is never open here; a pot whose retirement could not be read publishes no address either
+    const open = p.status === "open" && !p.retirement_unread;
     return {
       pot: p.id,
       title: p.title,
       status: p.status,
+      ...retiredOf(p),
       beneficiary: p.beneficiary,
       close: p.close,
       min_close_usd: p.min_close_usd,
@@ -695,6 +700,7 @@ function fundEntryOf(p, { potMap, stripeUrl }) {
               verify: `household { do: "fund-verify", args: { txhash: "0x…", pot: "${p.id}", handle: "…" } }`,
             },
           }
-        : { money_moment: null, why: "a pot the town has not opened, or has closed, cannot take a dollar — so no address rides here" }),
+        : { money_moment: null, why: p.retired_at ? `this pot was retired at its ${p.retired_at} close, so no address rides here and it takes no new stake`
+          : p.retirement_unread ?? "a pot the town has not opened, or has closed, cannot take a dollar — so no address rides here" }),
     };
 }

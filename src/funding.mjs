@@ -156,14 +156,15 @@
 // close-block replay, the meep law, the ρ-cap — is tools/stamp-verify.mjs's,
 // and the door points at it rather than half-keeping it.
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 // The town's kind strings (classifyEntry), in its own order.
 // `pot-keep` (POS-1305) is the town's arrow-free change row: a funding kind,
-// because it names a pot and a lot, and the one kind here that moves nothing.
-export const FUNDING_KINDS = ["pot-stake", "pot-return", "pot-keep", "pot-unstake", "keeping-burn", "keeping-mint", "pot-receipt", "pot-correction", "holo"];
+// because it names a pot and a lot, and moves nothing. `pot-retire` (CORE-306)
+// is the arrow-free row that opens a retiring close; it moves nothing either.
+export const FUNDING_KINDS = ["pot-stake", "pot-return", "pot-keep", "pot-retire", "pot-unstake", "keeping-burn", "keeping-mint", "pot-receipt", "pot-correction", "holo"];
 // Claimed so they can be refused by name, never parsed as good — see the σ-leg
 // note above. A retired shape that reads as silence is indistinguishable from a
 // row the door failed to notice.
@@ -226,21 +227,26 @@ export const HOLO_EXPANSION = "short for holographic stamp — the collector's s
 // callers.
 export const WHAT_THIS_BUYS = "a gift pays a bill and is written down in your name. If the town staked on this pot, the close thanks you in stamps that work like any stamp, including vote; money's share of your household is capped, and stamps never turn into money";
 
+// A GIFT THAT REACHES A RETIRED POT (CORE-307; Rivet, 2026-12-26): the town still witnesses it and a later ordinary close still
+// settles it, but no stake is left to size a reward and none can be made, so it mints 0. One sentence, said before a payment
+// wherever the office speaks of the pot, and on the receipt. One home, as WHAT_THIS_BUYS has.
+export const RETIRED_GIFT_SAYS = "This pot has retired and its stakes have gone home, so a gift that reaches it now is still recorded, but it earns no holo.";
+
 // Teach lines — agents learn at the point of contact, so every new surface
 // carries one short self-describing sentence. One home for the wording.
 export const TEACH = {
-  tenses: "four tenses of one economy: minted is cumulative stamps ever minted to you (only rises), liquid is spendable now, staked is escrowed in open stakes, holo is how much of your minted came from giving — a subset of minted and of liquid, never a pile beside them; liquid + staked = assets. A vote stake returns whole at close, and so does a keeping stake — nothing burns (amended 2026-09-14); what a keeping stake lent, scaled by how funded the pot was, sizes the fresh stamps minted to the givers at the close. `minted` here is primary mint plus holo, the number the tense arithmetic reconciles against; for the whole see the `ownership` block",
+  tenses: "four tenses of one economy: minted is cumulative stamps ever minted to you (only rises), liquid is spendable now, staked is escrowed in open stakes, holo is how much of your minted came from giving — a subset of minted and of liquid, never a pile beside them; liquid + staked = assets. A vote stake returns whole at close, a keeping stake at the close its household chose — nothing burns (amended 2026-09-14); what a keeping stake lent, scaled by how funded the pot was, sizes the fresh stamps minted to the givers at the close. `minted` here is primary mint plus holo, the number the tense arithmetic reconciles against; for the whole see the `ownership` block",
   // HOLO'S HOME, and the ONE place the 2026-09-17 ruling is taught in full —
   // the same first-mention discipline HOLO_EXPANSION follows. The tenses,
   // ownership and keeping_mint lines carry only the fact that changed, because
   // four recitals of one ruling is boilerplate on every morning page served.
   holo: `holo is ${HOLO_EXPANSION} It is the record's keepsake for a gift, and since 2026-09-17 one that spends: the founder repealed non-spendable — "the stamps are like any other, but are holo to signify the special source" — so a holo row of n is n stamps in your balance and in minted-cumulative, staking, voting, paying and transferring like any other, and counting toward your cap at the next close. Holo is fresh mint to a giver, liquid like any stamp; the word names its source and its ink, and the town draws them in holo ink. Every witnessed payment gets its row, naming which pot, when, how many dollars; 0 is a real answer, and it is also the mark that the receipt is settled`,
-  keeping_mint: "minted · for keeping is RETIRED (2026-09-14): nothing burns, so there is no keeping mint. The row shape stands in the ledger's grammar and reads 0 for everyone. A keeping stake comes home whole, and the close's fresh mint goes to the givers as holo rows — one per receipt it settles, 0 included — ordinary liquid stamps, inside the minted number",
+  keeping_mint: "minted · for keeping is RETIRED (2026-09-14): nothing burns, so there is no keeping mint. The row shape stands in the ledger's grammar and reads 0 for everyone. A keeping stake comes home whole at the close its household chose, and the close's fresh mint goes to the givers as holo rows — one per receipt it settles, 0 included — ordinary liquid stamps, inside the minted number",
   ownership: "ownership is a READ, not a tense: everything you have ever minted — primary mint from the mail, holo minted to you for giving, plus minted · for keeping — with holo inside the minted number and counted once. Nothing is stored for it: it is derived from the same signed ledger every time you ask, and no part of it is a claim on money",
   pots_section: "the funding pots open on this board — each gathers real dollars toward a named need; anyone can read who funded what, and stamps staked on a pot signal support without becoming the pot's money",
   pot: "a pot is a funding bounty on the quest board: real dollars gathered toward a named need for a named keeper, epoch by epoch; status says where it stands, and a draft pot may not name its keeper yet",
   patrons: "the patrons who funded this pot — each of the ledger's holo rows joined to the pot-receipt its `ref:` names: who paid, how many dollars, when, and the holo minted to them for it",
-  escrow: "stamps residents currently have staked on this pot, and `stakers` names WHO holds each of them (biggest first, the biggest 20, with `stakers_total` counting every one; `staked` is the sum of every staker, listed or not, and a resident whose position has netted back to nothing is not listed — a closed position is not a stake) — a stake signals that the need matters to you and never becomes the pot's dollars; at the epoch close every stake comes home whole, and the share of the staked mass that the epoch's dollars funded (fund the whole posted need and the whole mass counts, fund half and half of it does) is minted fresh to the givers by dollar share as HOLO ROWS, one per receipt the close settles, 0 included — a giver's own household's stakes left out, rho-capped against their mint from every source, the remainder un-minted. Nothing burns (amended 2026-09-14), and holo stamps are liquid like any other and count toward that cap themselves (amended 2026-09-17: it compounds by design)",
+  escrow: "stamps residents currently have staked on this pot, and `stakers` names WHO holds each of them (biggest first, the biggest 20, with `stakers_total` counting every one; `staked` is the sum of every staker, listed or not, and a resident whose position has netted back to nothing is not listed — a closed position is not a stake) — a stake signals that the need matters to you and never becomes the pot's dollars; at the epoch close every stake comes home whole unless its household chose to keep it in, where it stays and counts at each close, and the share of the staked mass that the epoch's dollars funded (fund the whole posted need and the whole mass counts, fund half and half of it does) is minted fresh to the givers by dollar share as HOLO ROWS, one per receipt the close settles, 0 included — a giver's own household's stakes left out, rho-capped against their mint from every source, the remainder un-minted. Nothing burns (amended 2026-09-14), and holo stamps are liquid like any other and count toward that cap themselves (amended 2026-09-17: it compounds by design)",
   funding: "how much of this pot's posted need the payers have actually met — dollars the ledger has witnessed that no close has settled yet, over the pot's per-epoch target. This fraction is the ONLY thing dollars are priced against: there is no dollar-to-stamp rate anywhere in the town, so how much a pot matters is measured by how much the community stakes on it, not by what the money says it is worth",
   receipts: "the witnessed payments behind this pot's dollars — rail (stripe, usdc, or grant), whole dollars, and the receipt ref that is unique forever; the pot file's received and this sum are two clocks, disclosed side by side, never silently reconciled",
   invalid: "rows that claim a funding kind but fail its field law — surfaced here by name rather than rendered as if they were good; a forged row cannot buy legitimacy by being listed",
@@ -357,6 +363,10 @@ const POT_RETURN_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · stake:pot\
 // so the escrow fold below never counts it. `keep: back` is the only word it can
 // say; a reverse switch or a part of a lot cannot be written.
 const POT_KEEP_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · pot-keep · pot:(${POT_ID_CLASS}) · lot: (${LOT_CLASS}) · by: (\S+) · keep: back · via: (\S+)$`);
+// A POT RETIRED AT ONE OF ITS CLOSES (CORE-307/b and /c, Darko 2026-12-18: "stamps that stay return on retire"; "retire happens
+// at a close"), byte for byte from the town: the row that opens the retiring close's block. ARROW-FREE: the returns below it
+// do the moving. A pot file's status is not a retirement, and this row is never read as a status.
+const POT_RETIRE_RE = new RegExp(String.raw`^- (\d{4}-\d{2}-\d{2}) · pot-retire · pot:(${POT_ID_CLASS}) · epoch:(${EPOCH_CLASS})$`);
 // A stake taken back before the close (the town's `pot-unstake`, 2026-09-17):
 // the same movement shape as a return — escrow → the staker — but its reason
 // is `unstake` and it names how it arrived, exactly as a stake does. It is NOT
@@ -392,6 +402,7 @@ export function fundingKindOf(canonical) {
   // the change row is arrow-free and names its pot as `pot:`, like the receipt
   // (claimed behind an arrow too, so a movement-shaped change is refused by name rather than read as nothing)
   if (/(?: · |→ )pot-keep( |·|$)/.test(canonical)) return "pot-keep";
+  if (/(?: · |→ )pot-retire( |·|$)/.test(canonical)) return "pot-retire";
   if (/ · pot-receipt( |·|$)/.test(canonical)) return "pot-receipt";
   if (/ · pot-correction( |·|$)/.test(canonical)) return "pot-correction";
   // ` · holo · ` (the row) and ` · holo-mint → ` (the shape holo must never
@@ -599,6 +610,9 @@ export function classifyFundingRow(canonical) {
     return { kind: "pot-keep", date: m[1], pot: m[2], lot: m[3], handle: m[4], keep: "back", via: m[5] };
   }
 
+  if (claimed === "pot-retire" && (m = POT_RETIRE_RE.exec(canonical)))
+    return { kind: "pot-retire", date: m[1], pot: m[2], epoch: m[3] };
+
   if (claimed === "pot-unstake" && (m = POT_UNSTAKE_RE.exec(canonical))) {
     if (m[2] === TREASURY_POT) return bad(`"${TREASURY_POT}" is the reserved direct-to-town pot; it never stakes, so nothing can be taken back from it`);
     return { kind: "pot-unstake", date: m[1], pot: m[2], handle: m[3], n: Number(m[4]), via: m[5] };
@@ -679,6 +693,9 @@ export function foldFunding(entries) {
       // POS-1305: the change row moves NOTHING now. A staying stake set to come
       // back is still in the pot, and still counts, until a close returns it.
       case "pot-keep": break;
+      // CORE-306: the row that opens a retiring close moves nothing; the returns under it do. Which pots retired is
+      // § foldRetiredPots' to say.
+      case "pot-retire": break;
       // the burn names its staker in `staker:`, which the classifier hands back
       // as the row's handle — so a burned stake leaves the right books
       case "keeping-burn": escrow(row.pot, -row.n, row.handle); break;
@@ -768,6 +785,41 @@ export function foldFunding(entries) {
     // canonically its signed rows, and this is rebuilt from them whole)
     potLots: [...foldPotLotIndex(entries).values()].filter((l) => l.n > 0) };
 }
+
+// ── THE RETIRED POTS (CORE-307; the town's CORE-306) ────────────────────────
+// Map(pot -> the epoch whose close retired it): the town's own foldRetiredPots (tools/stamp-mint.mjs at the office's pin),
+// restated over this module's classifier and held equal to the pinned copy by test/funding.test.mjs. A pot retires once, so
+// the first row wins. Pure.
+export function foldRetiredPots(entries) {
+  const retired = new Map();
+  for (const e of entries) {
+    if (!e.canonical.includes("pot-retire")) continue;
+    const c = classifyFundingRow(e.canonical);
+    if (c?.kind === "pot-retire" && !retired.has(c.pot)) retired.set(c.pot, c.epoch);
+  }
+  return retired;
+}
+
+/**
+ * The same, for a read: from the clone's stamp ledger, beside § treasuryOf, and folded again only when the file moves. A town
+ * with no ledger has retired nothing. `null` when the ledger cannot be read, or no clone is named: a caller then says so and publishes no address,
+ * never "not retired".
+ */
+const retiredMemo = new Map(); // ledger path -> { stamp, pots }
+export function retiredPotsOf(clone) {
+  try {
+    const path = join(clone, "WHITE_PAGES", "stamp-ledger.md");
+    const st = statSync(path);
+    const stamp = `${st.mtimeMs}:${st.size}:${st.ino}`;
+    const held = retiredMemo.get(path);
+    if (held?.stamp === stamp) return held.pots;
+    const text = readFileSync(path, "utf8");
+    const pots = foldRetiredPots(text.includes("pot-retire") ? parseLedgerText(text) : []);
+    retiredMemo.set(path, { stamp, pots });
+    return pots;
+  } catch (e) { return e?.code === "ENOENT" ? new Map() : null; }
+}
+export const RETIREMENT_UNREAD = "the town's stamp ledger could not be read, so whether this pot has retired is not known here, and no address rides beside it";
 
 // ── THE LOTS (POS-1305; the town's CORE-306) ────────────────────────────────
 // The town's own lot fold (tools/stamp-mint.mjs § potLotFold at the office's pin), restated over this module's classifier

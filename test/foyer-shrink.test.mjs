@@ -1470,6 +1470,13 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   //   full  30763 -> 31302 (+539) · slim  28324 (unchanged) · the file 59249 -> 59788 B,
   //   sha256 fd1dad55f4f07999f0d6b1453457459a02368719487963e5d2aa51100323de63
   //
+  // ⚠ AND TWO TEACHING LEAVES CHANGED THEIR WORDS, 2026-12-28 (CORE-307; POS-1305/a, Darko 2026-12-17: "at stake, let a household decide
+  // whether they want to keep the stamp in that pot month to month versus take it back at the month's close"), NOT RE-CAPTURED: both
+  // said a keeping stake comes home at every close, which is no longer so for one its household keeps in the pot. Exactly
+  // `full.stamps.tenses.teach` and `full.stamps.keeping_mint.teach` moved, each to "at the close its household chose"; the slim skin
+  // drops both and is byte-identical. Applied by replacing those words in the file, and read back leaf by leaf: 1390 leaves before
+  // and after, 2 moved. The full page grows by 54 bytes.
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,

@@ -1,0 +1,255 @@
+// pot-retired.test.mjs — a RETIRED pot at every Office door (POS-1305; CORE-307's owed build).
+//
+// THE LAW THIS ASSERTS. Darko, 18 December 2026: CORE-307/b, "stamps by default return on close, stamps that stay return on
+// retire"; CORE-307/c, "retire happens at a close". And the town's own law built on them (CORE-306; town STAMPS.md § Pots):
+// "a pot is never retired by its page or its file changing status. From its retirement on, in ledger order, the pot takes no
+// new stake … Dollars that still arrive are counted at a later ordinary close, as any close counts them."
+//
+// So: no door signs a stake on a retired pot, with a choice or without; every door still takes a payment, and says it earns no
+// holo; every read shows the pot retired, never with an address.
+//
+// HOW: a scratch town on the Office's own pinned copies of the town's tools. The pot is retired by the town's own command
+// (tools/epoch-close.mjs --close --retire), its FILE STILL SAYS OPEN in every test here, and the books are judged by the town's
+// own verifier. Every handle, pot and dollar is invented, and every month is derived from today.
+
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { makeTown, git } from "./helpers/month-close-town.mjs";
+import { startStore } from "./helpers/embedded-store.mjs";
+import { openOauthDb } from "../src/oauth.mjs";
+import { PIN_ROOT, importTownTool } from "../src/town-tool.mjs";
+import { fundReadOf, potStakeViaOffice, questsPage } from "../src/household-stamps.mjs";
+import { RETIRED_GIFT_SAYS, RETIREMENT_UNREAD, classifyFundingRow, foldFunding, foldRetiredPots, retiredPotsOf } from "../src/funding.mjs";
+import { fundGuards, fundVerify, intakeDisclosure } from "../src/fund.mjs";
+import { potBoardOf } from "../src/queries.mjs";
+import { derivePlan, readTown, renderPlan } from "../src/month-close.mjs";
+import { resolveSession } from "../tools/stripe-watch.mjs";
+import { resolveTransaction } from "../tools/paypal-watch.mjs";
+import { resolveArrivals } from "../tools/usdc-watch.mjs";
+import { townDay } from "../src/votes.mjs";
+
+const tmp = mkdtempSync(join(tmpdir(), "pot-retired-"));
+after(() => { try { rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* litter */ } });
+Object.assign(process.env, { BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid", TOWN_LOCK: join(tmp, "town.lock") });
+delete process.env.TOWN_PUSH;
+delete process.env.STAMP_LINES;
+
+const existingOauthDb = (path) => { openOauthDb(path).close(); return path; };
+
+const TODAY = townDay();
+const next = (m) => { const [y, mo] = m.split("-").map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`; };
+const E1 = TODAY.slice(0, 7), E2 = next(E1), E3 = next(E2);
+const CLOSE1 = `${E2}-01`, CLOSE2 = `${E3}-01`;
+const ident = ["-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid"];
+const ADDRESS = /0x[0-9a-fA-F]{40}/;
+const bill = (id) => ({ pot: id, title: `The ${id}`, subtype: "bounty", status: "open", beneficiary: "keeper", epoch_cadence: "monthly", received_usd: 0, close: "epoch", target_usd_per_epoch: 10, uncapped: false });
+
+const entriesOf = (t) => t.M.parseStampLedger(t.ledgerText());
+const KEY = (h) => ({ household: `h-${h}`, handles: new Set([h]) });
+const stake = (t, args) => potStakeViaOffice(t.dir, args, KEY(args.from), { channel: null });
+const commit = (t, m) => { git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "-m", m); };
+const receipt = (t, pot, from, usd, ref, date) => { t.M.appendSigned(t.dir, [t.M.potReceiptLine({ date, pot, rail: "stripe", usd, from, ref })], t.pem); commit(t, "a receipt"); };
+/** The town's own command, as the founder runs it. */
+const closeCli = (t, pot, epoch, date, ...more) => {
+  const out = execFileSync(process.execPath, [join(t.dir, "tools", "epoch-close.mjs"), "--close", "--pot", pot, "--epoch", epoch, "--date", date, "--key", t.keyFile, "--repo", t.dir, ...more], { encoding: "utf8" });
+  commit(t, `close ${pot} ${epoch}`);
+  return out;
+};
+async function verify(t) {
+  const { verifyStampLedger } = await importTownTool(t.dir, "stamp-verify.mjs");
+  return verifyStampLedger(t.dir, { pubkeyPem: readFileSync(join(t.dir, "tools", "stamp-pubkey.pem"), "utf8") });
+}
+
+/** Two open monthly pots, each with a staying stake and a gift. `retire`: "gone" is retired at E1's close; "here" never is. */
+async function town({ retire = true } = {}) {
+  const t = await makeTown({ tmp, townSource: PIN_ROOT, provisional: null, pots: { gone: bill("gone"), here: bill("here") },
+    ledger: (M, { gift }) => [M.rulesLine("2026-06-12"), gift("ana", 20), gift("bo", 20), gift("dee", 20)] });
+  writeFileSync(join(t.dir, "ECONOMY-DIALS.json"), JSON.stringify({ law_side: {
+    town_issuance: { treasury_handle: "the-town", once_purposes: [] },
+    keeping: { sigma: 0.5, rho: 0.5, rho_constitutional_ceiling: 0.5, stake_choices: { from_epoch: E1 } } } }));
+  git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "--allow-empty", "-m", "the dial");
+  process.env.STAMP_KEY = t.keyFile;
+  for (const pot of ["gone", "here"]) {
+    const s = await stake(t, { from: "ana", pot, stamps: 4, keep: "stay" });
+    assert.equal(s.error, undefined, `control: before any retirement both pots take a stake (${JSON.stringify(s)})`);
+    receipt(t, pot, "dee", 5, `cs_${pot}_1`, TODAY);
+  }
+  if (retire) t.retired = closeCli(t, "gone", E1, CLOSE1, "--retire");
+  assert.equal(JSON.parse(readFileSync(join(t.dir, "WHITE_PAGES", "pot-gone.json"), "utf8")).status, "open", "the pot's file still says open: only the ledger says it retired");
+  return t;
+}
+
+// ── 1 · the stake door ───────────────────────────────────────────────────────
+
+test("A RETIRED POT TAKES NO NEW STAKE: refused by name before anything is signed, at the preview and the act, with either choice and with none", async () => {
+  const t = await town();
+  assert.match(t.retired, /RETIRED:/, "control: the town's own close retired it");
+  assert.equal(t.M.foldPotPositions(entriesOf(t)).get("gone|ana") ?? 0, 0, "control: and sent the staying stake home");
+  const before = t.ledgerText();
+  for (const preview of [true, undefined]) for (const keep of [undefined, "stay", "back"]) {
+    const r = await stake(t, { from: "ana", pot: "gone", stamps: 2, ...(keep ? { keep } : {}), ...(preview ? { preview } : {}) });
+    const what = `${preview ? "preview" : "act"}, keep ${keep ?? "none"}`;
+    assert.equal(r.code, 409, `${what}: ${JSON.stringify(r)}`);
+    assert.equal(r.defect, `pot "gone" was retired at its ${E1} close, so it takes no new stake`, what);
+  }
+  assert.equal(t.ledgerText(), before, "not one line was signed");
+  assert.equal((await verify(t)).ok, true, "and the town's verifier still passes the ledger");
+  // control: the pot beside it, not retired, takes the same stake with a choice and without, and those rows are lawful
+  for (const keep of [undefined, "stay"]) assert.equal((await stake(t, { from: "ana", pot: "here", stamps: 1, ...(keep ? { keep } : {}) })).applied, 1);
+  assert.notEqual(t.ledgerText(), before);
+  // the law the refusal keeps: the row this door would have signed fails the whole ledger
+  t.M.appendSigned(t.dir, [t.M.potStakeLine({ date: CLOSE1, handle: "ana", pot: "gone", n: 1, via: "api" })], t.pem);
+  const red = await verify(t);
+  assert.equal(red.ok, false);
+  assert.ok(red.problems.some((p) => /a retired pot takes no new stake/.test(p)), red.problems.join(" | "));
+});
+
+// ── 2 · the reader and the reads ─────────────────────────────────────────────
+
+test("THE RETIRE ROW IS READ AS THE TOWN READS IT: the same object, the same pots retired after every row, nothing moved by it, and a bent one named", async () => {
+  const t = await town();
+  const entries = entriesOf(t);
+  const row = entries.find((e) => e.canonical.includes("pot-retire"));
+  assert.deepEqual(classifyFundingRow(row.canonical), t.M.classifyEntry(row.canonical));
+  for (let i = 0; i <= entries.length; i++) assert.deepEqual([...foldRetiredPots(entries.slice(0, i))], [...t.M.foldRetiredPots(entries.slice(0, i))], `after ${i} rows`);
+  assert.deepEqual([...foldRetiredPots(entries)], [["gone", E1]], "control: exactly one pot retired");
+  const without = foldFunding(entries.filter((e) => e !== row)), withIt = foldFunding(entries);
+  assert.deepEqual([withIt.potEscrow, withIt.potEscrowByHandle, withIt.invalid], [without.potEscrow, without.potEscrowByHandle, without.invalid]);
+  const bent = classifyFundingRow(`${row.canonical} · by: ana`);
+  assert.deepEqual([bent.kind, bent.row_kind], ["invalid", "pot-retire"], "a row that claims to retire a pot and is not the town's shape is surfaced");
+});
+
+test("WHEN THE LEDGER CANNOT BE READ no pot's address is published, and the answer says why; a town with no ledger has retired nothing", () => {
+  const broken = join(tmp, "broken"), empty = join(tmp, "empty");
+  mkdirSync(join(broken, "WHITE_PAGES", "stamp-ledger.md"), { recursive: true }); // a folder where the file should be: there, and unreadable
+  mkdirSync(join(empty, "WHITE_PAGES"), { recursive: true });
+  assert.equal(retiredPotsOf(broken), null, "unreadable is null, never an empty answer that reads as not retired");
+  assert.deepEqual([...retiredPotsOf(empty)], []);
+  const file = { id: "here", json: JSON.stringify(bill("here")), roll: [], receipts: [], closed: [], staked: 0, stakers: [] };
+  const read = (retired) => fundReadOf(potBoardOf({ pots: [file], invalid: [] }, [], { retired }).list, { pot: "here" }).pot;
+  assert.deepEqual([read(null).money_moment, read(null).why, read(null).status], [null, RETIREMENT_UNREAD, "open"]);
+  assert.deepEqual([intakeDisclosure("here", { retired: null }).address, intakeDisclosure("here", { retired: null }).why], [null, RETIREMENT_UNREAD]);
+  assert.match(read(new Map()).money_moment.address, ADDRESS, "control: the same pot, read, publishes its address");
+  assert.match(intakeDisclosure("here", { retired: new Map() }).address, ADDRESS);
+  assert.match(intakeDisclosure(null, { retired: null }).address, ADDRESS, "the bare answer names no pot, and stands");
+});
+
+test("EVERY READ SHOWS A RETIRED POT RETIRED, with the one sentence and never an address: the list, the pot by name, the board, and the intake route, over a real store and server", async (t0) => {
+  const t = await town();
+  const s = await startStore({ db: "pot_retired" });
+  if (s.skip) return t0.skip(s.skip);
+  let child = null;
+  try {
+    const { ingest } = await import("../world2/tools/town-index-ingest.mjs");
+    const w = await s.connect("law_ingester");
+    try { await ingest(w, { townRepo: t.dir, sha: git(t.dir, "rev-parse", "HEAD").trim(), seed: true }); } finally { await w.end(); }
+    child = spawn(process.execPath, [join(import.meta.dirname, "..", "src", "server.mjs"), "--port", "0", "--oauth-db", existingOauthDb(join(tmp, "oauth.db")), "--roles-db", join(tmp, "roles.db")], {
+      env: { ...process.env, WORLD_GRAPH_NONE: "1", TOWN_CLONE: t.dir, WORLD_CLONE: join(tmp, "no-world"), VOICES_LOG: join(tmp, "voices.jsonl"), TOWN_PUSH: "", STAMP_KEY: "",
+        WORLD_STORE_DB: join(tmp, "no-world.db"), OFFICE_READ_WORKERS: "0", WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const base = await new Promise((ok, no) => {
+      const late = setTimeout(() => no(new Error("the office never listened")), 30_000);
+      child.stdout.on("data", (d) => { const m = /listening on :(\d+)/.exec(String(d)); if (m) { clearTimeout(late); ok(`http://127.0.0.1:${m[1]}`); } });
+      child.on("exit", (c) => { clearTimeout(late); no(new Error(`the office exited early (${c})`)); });
+    });
+    const get = async (p) => (await fetch(base + p)).json();
+    // the board, whole, as GET /quests/{h} serves it (the store's rows, the clone's ledger)
+    const board = (await get("/quests/ana")).pots;
+    const of = (id) => board.list.find((p) => p.id === id);
+    assert.deepEqual([of("gone").status, of("gone").retired_at, of("gone").retired_note], ["retired", E1, RETIRED_GIFT_SAYS]);
+    assert.deepEqual([of("here").status, "retired_at" in of("here"), "retired_note" in of("here")], ["open", false, false], "control: the pot beside it reads as it did");
+    // the household's fund read over that same board, and the paged quest board
+    const page = fundReadOf(board.list, { page: {} });
+    assert.deepEqual(page.pots.map((p) => [p.pot, p.status, p.retired_at ?? null, p.retired_note ?? null]), [["gone", "retired", E1, RETIRED_GIFT_SAYS], ["here", "open", null, null]]);
+    const gone = fundReadOf(board.list, { pot: "gone" }).pot, here = fundReadOf(board.list, { pot: "here" }).pot;
+    assert.deepEqual([gone.status, gone.retired_note, gone.money_moment], ["retired", RETIRED_GIFT_SAYS, null]);
+    assert.match(gone.why, new RegExp(`retired at its ${E1} close`));
+    assert.equal(ADDRESS.test(JSON.stringify(gone)), false, "no address anywhere in it");
+    assert.match(here.money_moment.address, ADDRESS, "control: the open pot still publishes its own");
+    assert.deepEqual(questsPage({ quests: [], pots: board }, {}).pots.list.map((p) => [p.id, p.status]), [["gone", "retired"], ["here", "open"]]);
+    // the intake route the site reads
+    const no = await get("/fund/intake?pot=gone"), yes = await get("/fund/intake?pot=here");
+    assert.deepEqual([no.address, no.retired_at, no.retired_note], [null, E1, RETIRED_GIFT_SAYS]);
+    assert.equal(ADDRESS.test(JSON.stringify(no)), false);
+    assert.match(yes.address, ADDRESS);
+    assert.equal("retired_note" in yes, false);
+    assert.match((await get("/fund/intake")).address, ADDRESS, "the bare answer is as it was");
+  } finally {
+    if (child && child.exitCode === null) { const over = new Promise((ok) => child.on("exit", ok)); child.kill(); await over; }
+    await s.stop?.();
+  }
+});
+
+// ── 3 · the money doors ──────────────────────────────────────────────────────
+
+const PAYERS = { houses: {}, pins: {}, residents: new Set(["ana", "bo", "dee"]) };
+const chain = (usd) => async ({ txhash }) => ({ verified: true, txhash, usd, from_address: "0xaa", to: "0xbb", to_pot: null, block: 1, confirmations: 99, receipt_ref: `usdc:base:${txhash}` });
+const pay = (t, pot, tx, date) => fundVerify(t.dir, { txhash: tx, pot, handle: "dee" }, { engine: t.M, payers: PAYERS, potMap: new Map(), verify: chain(5),
+  record: async ({ pot: p, usd, from, ref }) => { const line = t.M.potReceiptLine({ date, pot: p, rail: "usdc", usd, from, ref }); t.M.appendSigned(t.dir, [line], t.pem); commit(t, "paid"); return { line, commit: null }; } });
+
+test("A LATE PAYMENT IS STILL TAKEN, AND TOLD WHAT IT EARNS: the receipt carries the one sentence, a later close settles it at 0 holo, and the ledger verifies", async () => {
+  const t = await town();
+  const late = await pay(t, "gone", `0x${"a1".repeat(32)}`, CLOSE1);
+  assert.deepEqual([late.recorded, late.pot, late.usd_recorded, late.retired_at, late.retired_note], [true, "gone", 5, E1, RETIRED_GIFT_SAYS]);
+  const live = await pay(t, "here", `0x${"b2".repeat(32)}`, CLOSE1);
+  assert.deepEqual([live.recorded, "retired_note" in live], [true, false], "control: a payment to the pot beside it is told nothing of the kind");
+  // the sentence is true: the town's own close, one month on, for both pots
+  closeCli(t, "gone", E2, CLOSE2);
+  closeCli(t, "here", E2, CLOSE2);
+  const holo = (pot) => entriesOf(t).map((e) => t.M.classifyEntry(e.canonical)).filter((c) => c.kind === "holo" && c.pot === pot && c.epoch === E2).map((c) => c.n);
+  assert.deepEqual(holo("gone"), [0], "the late gift was settled, and earned nothing");
+  assert.ok(holo("here").some((n) => n > 0), "control: the same dollars on the pot that still holds its staying stake earned holo");
+  assert.equal((await verify(t)).ok, true);
+});
+
+test("THE THREE WATCHERS WITNESS IT AS EVER, and each one's plan carries the same sentence", async () => {
+  const t = await town();
+  const now = Date.now(), old = now - 14 * 3_600_000;
+  const base = { engine: t.M, entries: entriesOf(t), clone: t.dir, households: PAYERS.residents, registry: PAYERS, now };
+  const card = (pot) => resolveSession({ session: `cs_w_${pot}`, receipt_ref: `stripe:cs_w_${pot}`, created: Math.floor(old / 1000), amount_total: 500, currency: "usd", client_reference_id: pot, payment_status: "paid", livemode: true, handle_typed: "dee" }, base);
+  const paypal = (pot) => resolveTransaction({ txn: `PP${pot}`, receipt_ref: `paypal:PP${pot}`, event_code: "T0006", created: old, status: "S", live: true, currency: "usd", amount_cents: 500, pot_named: pot, account: null, handle_typed: "dee" }, base);
+  const usdc = (pot) => { const r = resolveArrivals({ ...base, arrivals: [{ txhash: `0x${pot}`, receipt_ref: `usdc:base:0x${pot}`, from_address: "0xdee", to_address: `0x${pot}`, usd: 5, ts: old }], potFor: (a) => a.slice(2), handleFor: () => "dee" }); return r.witness[0] ? { disposition: "witness", ...r.witness[0] } : r; };
+  for (const [name, decide] of [["the card", card], ["PayPal", paypal], ["USDC", usdc]]) {
+    const gone = decide("gone"), here = decide("here");
+    assert.deepEqual([gone.disposition, gone.pot, gone.usd, gone.retired_at, gone.retired_note], ["witness", "gone", 5, E1, RETIRED_GIFT_SAYS], `${name}: ${JSON.stringify(gone)}`);
+    assert.deepEqual([here.disposition, "retired_note" in here], ["witness", false], `${name}, control`);
+  }
+  // past the posted need the town's intake refuses, as on any pot; the hint does not promise a retired pot a fresh month
+  const over = (pot) => fundGuards({ ...base, pot, handle: "dee", usd: 5, receiptRef: "x" });
+  receipt(t, "gone", "dee", 10, "cs_fill_gone", CLOSE1); receipt(t, "here", "dee", 5, "cs_fill_here", CLOSE1);
+  base.entries = entriesOf(t);
+  assert.deepEqual([over("gone").ok, over("gone").hint], [false, "this pot has retired; the board has others"]);
+  assert.match(over("here").hint, /the next epoch opens fresh/, "control");
+});
+
+// ── 4 · the month close ──────────────────────────────────────────────────────
+
+test("THE MONTH CLOSE CLOSES A RETIRED POT OVER ITS LATE PAYMENTS, SAYS IT RETIRED, and never retires one itself", async () => {
+  const t = await town();
+  const plan = (month, date) => derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month, date, attested: [], order: ["gone", "here"] });
+  assert.equal(plan(E1, CLOSE1).pots.find((p) => p.pot === "gone").status, "already-complete", "the month it retired in is closed: this command does not close it twice");
+  assert.equal(plan(E2, CLOSE2).pots.find((p) => p.pot === "gone").code, "empty", "with nothing owed there is no close to make");
+  receipt(t, "gone", "dee", 5, "cs_late", CLOSE1);
+  receipt(t, "here", "dee", 5, "cs_live", CLOSE1);
+  const p = plan(E2, CLOSE2);
+  const [gone, here] = ["gone", "here"].map((id) => p.pots.find((x) => x.pot === id));
+  assert.deepEqual([gone.status, gone.retired_at, gone.report.fundingMint], ["selected", E1, 0]);
+  assert.equal(gone.lines.length, 1);
+  assert.match(gone.lines[0], / · holo · dee · 0 · pot:gone /);
+  assert.deepEqual([here.status, "retired_at" in here], ["selected", false]);
+  assert.equal([...gone.lines, ...here.lines].some((l) => l.includes("pot-retire")), false, "no plan of this command's carries a retirement");
+  const said = renderPlan({ ok: true, refusals: [], fingerprint: "f", plan: { ...p, month: E2, date: CLOSE2, tz: "tz", order: ["gone", "here"], town_commit: "0".repeat(40) } });
+  assert.equal(said.split(RETIRED_GIFT_SAYS).length - 1, 1, "the printout says it once, for the retired pot alone");
+  assert.match(said, new RegExp(`retired at its ${E1} close`));
+});
+
+test("ONE SENTENCE, ONE HOME: no source file types the words again", () => {
+  const files = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "grep", "-l", "so a gift that reaches it now", "--", "src", "tools", "world2"], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(files, ["src/funding.mjs"]);
+});

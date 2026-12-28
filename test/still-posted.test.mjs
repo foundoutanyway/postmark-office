@@ -19,13 +19,17 @@ after(async () => { await store.stop(); setTimeout(() => process.exit(), 200).un
 
 test("posted at home, moved to the commons with no stamp: the answer, the preview and the withdraw each say the posted one is still there", { skip }, async () => {
   const c = await store.connect("world2_owner");
-  await c.query("TRUNCATE claims, windows, households, household_pins CASCADE");
-  await c.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (900,now()-interval '1 hour',now()+interval '5 hours','open')");
+  await c.query("TRUNCATE claims, marks, windows, households, household_pins CASCADE");
+  await c.query("INSERT INTO windows (id,opens_at,closes_at,status) VALUES (899,now()-interval '13 hours',now()-interval '1 hour','closed'), (900,now()-interval '1 hour',now()+interval '5 hours','open')");
   await c.query("INSERT INTO households (slug,ord,name,residents,since,declared_by) VALUES ('ana-house',0,'Ana House',ARRAY['ana'],'2026-08-01','ana')");
   await c.query("INSERT INTO household_pins (handle,login,gh_id,pinned) VALUES ('ana','ana-account',931,'2026-08-01')");
   const { canonForGuards, journalLeaveMark, journalWithdraw } = await import("../src/world.mjs");
   const home = canonForGuards().marks.find((m) => m.kind === "parcel" && m.at);
   Object.assign(home, { by: "ana", household: "ana" });
+  const [{ x, y }, half] = [home.at, 12.5]; // the parcel in the store too, where the settlement's walk reads whose ground it is
+  await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+    VALUES (gen_random_uuid(), $1, 'parcel', 'ana', 'hh:ana-house', 'Home.', $2, box(point($3,$4), point($5,$6)), 'standing', 899, '{"by":"ana","kind":"parcel","date":"2026-08-01"}')`,
+  [home.id, JSON.stringify({ slug: home.id, at: home.at, extent: { w: 25, h: 25 } }), x - half, y - half, x + half, y + half]);
   const bench = (over) => ({ slug: "a-bench", kind: "sited", extent: { w: 1, h: 1 }, body: "A bench.", by: "ana", household: "ana", date: new Date().toISOString(), ...over });
   const away = { x: home.at.x + 400, y: home.at.y + 400 };
   const posted = await journalLeaveMark(bench({ at: { ...home.at }, stamps: 0 }));

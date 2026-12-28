@@ -164,6 +164,11 @@ const checkOut = (dir, sha) => { git(dir, "sparse-checkout", "set", "--no-cone",
  * ONE COMMIT OF A SHALLOW CLONE, and only the files the reads open: the commit and its folders are fetched without any file
  * (`--filter=blob:none`), and the checkout then asks for the ones it writes. The clone need not serve either by its own
  * settings: this copy names the upload-pack that does, so nothing is written in the clone. A commit the clone does not hold is refused.
+ *
+ * THEN IT IS CUT OFF FROM THE CLONE, before anyone is handed it. Git lets a copy taken this way fetch whatever it lacks, whenever it is asked
+ * about it, and the pins' commit is one it lacks (§ ancestorOfPin): if the clone ever stood at that commit, each fetch starts
+ * another inside itself without end, and if one of them fails the answer is "reviewed" where it was "can't tell". With no source named, git
+ * says at once that it can't tell.
  */
 function oneCommitOf(townClone, sha, dir) {
   mkdirSync(dir);
@@ -172,6 +177,8 @@ function oneCommitOf(townClone, sha, dir) {
     ["remote.origin.uploadpack", "git -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true upload-pack"]]) git(dir, "config", k, v);
   git(dir, "fetch", "-q", "--no-tags", "--depth", "1", "--filter=blob:none", "origin", sha);
   checkOut(dir, sha);
+  git(dir, "config", "--remove-section", "remote.origin");
+  try { git(dir, "config", "--unset-all", "extensions.partialClone"); } catch (e) { if (e.status !== 5) throw e; }   // 5: this git wrote none
 }
 
 // THE CACHE PRUNES ITSELF (POS-989). One clone per settlement sha grew by about 0.35 G a settlement and nothing removed one

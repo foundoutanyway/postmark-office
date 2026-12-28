@@ -16,7 +16,9 @@
 //   · server.mjs § POST /household: drop the web-address refusal           → the stake, the event, "the web address"
 //   · one-contract.mjs § DOOR_FIELDS: drop household_begin                 → "an arrival"
 //   · one-contract.mjs § FIELD_ALIASES: drop CARD from household_begin     → "an arrival"
-//   · one-contract.mjs § withNearWords: return the bounce as it came       → the stake, "a call that names no act"
+//   · one-contract.mjs § withNearWords: return the bounce as it came       → the stake, "a call that names no act", "the word offered"
+//   · one-contract.mjs § judgeActFields: `k in declared` again              → "a name every object has"
+//   · household-apex.mjs § OPERATOR_ACTS: take one act's `fields` away      → "every operator act"
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/household-door-names-the-unknown-word.test.mjs
 
 import test, { after, before } from "node:test";
@@ -40,7 +42,7 @@ import { pinTown } from "./helpers/pinned-town.mjs";
 process.env.WORLD_APEX = "1"; // read at import, as the spawned office reads it
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SKIP = NO_TOWN || NO_WORLD || false;
-const { HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED, HOUSEHOLD_TOOL } = await import("../src/household-apex.mjs");
+const { HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED, HOUSEHOLD_TOOL, OPERATOR_ACT_NAMES, householdApex } = await import("../src/household-apex.mjs");
 const ACTS = [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED];
 
 let O = null;
@@ -223,6 +225,59 @@ test("a stake asked with a misspelt preview moves no stamp and is told the word;
   const real = await house(p, { do: "stake", args });
   assert.equal(real.status, 200, short(real));
   assert.notEqual((await settled()).ledger, at.ledger, "the control staked nothing, so this test can't tell a write");
+});
+
+test("the word offered is one that would pass there, for that act, and it is in the list that follows; with none near, none is offered", { skip: SKIP }, async () => {
+  const [p] = O.people;
+  const stake = { do: "stake", args: { from: p.handle, pot: "keep", stamps: 2, preview: true } };
+  const tell = { do: "announce", args: { event: "x/y", text: "hello" } };
+  const beside = (call, word) => house(p, { ...call, [word]: "x" }), inside = (call, word) => house(p, { ...call, args: { ...call.args, [word]: "x" } });
+  for (const [ask, call, word, meant] of [
+    [beside, stake, "real", null], [beside, stake, "Do", null], [beside, stake, "Read", null], [beside, stake, "veiw", null], // none of these would be accepted, or mean anything, beside an act
+    [beside, stake, "Handle", "handle"], [inside, stake, "Handle", "handle"], [beside, stake, "Args", "args"], [inside, stake, "Args", null],
+    [beside, stake, "stamp", "stamps"], [beside, stake, "test", "preview"], [beside, tell, "test", null], [inside, tell, "test", null], [beside, tell, "tset", null], [beside, tell, "txet", "text"],
+    [beside, { do: "home", args: {} }, "Nonce", "nonce"], [beside, stake, "Nonce", null]]) {
+    const r = await ask(call, word), where = `${word} ${ask === beside ? "beside" : "inside"} ${call.do}`;
+    assert.deepEqual([r.status, r.body.unknown_fields], [422, [word]], `${where}: ${short(r)}`);
+    assert.deepEqual(r.body.did_you_mean, meant ? { [word]: [meant] } : undefined, `${where}: ${r.body.hint}`);
+    assert.equal(r.body.hint.split("the fields it takes: ")[1], r.body.allowed.join(", "), where);
+    if (!meant) continue;
+    assert.ok(r.body.allowed.includes(meant), `${where}: the list names what was offered: ${r.body.hint}`);
+    const taken = await ask(call, meant); // and following the advice is never a second refusal of the word
+    assert.ok(!taken.body.unknown_fields, `${where}: ${meant} was offered and refused: ${short(taken)}`);
+  }
+});
+
+test("a name every object has is no field: constructor, toString and the rest are refused beside a stake and inside it", { skip: SKIP }, async () => {
+  const [, p] = O.people;
+  const args = { from: p.handle, pot: "keep", stamps: 1 };
+  const names = Object.getOwnPropertyNames(Object.prototype);
+  assert.ok(names.includes("constructor") && names.includes("__proto__"), names.join(", "));
+  const at = await settled();
+  for (const name of names) {
+    const own = (o) => { const out = { ...o }; Object.defineProperty(out, name, { value: 1, enumerable: true, configurable: true }); return out; };
+    for (const r of [await house(p, own({ do: "stake", args })), await house(p, { do: "stake", args: own(args) })])
+      assert.deepEqual(said(r), [422, "bounce", 422, `stake does not take: ${name}`, [name]], short(r));
+  }
+  assert.deepEqual(await settled(), at, "a stake was made");
+});
+
+// The unlisted acts (household-apex.mjs § OPERATOR_ACTS) are on no roster above, so they are held here as a group: one added
+// without its fields would be checked against nothing. In process, by a key every one of their gates admits.
+test("every operator act says what it takes, and refuses a word it doesn't know, beside do and inside args", async () => {
+  const { openPaper } = await import("../src/paperwork.mjs");
+  const { rolesSchema, grantRole } = await import("../src/roles.mjs");
+  const rdb = await openPaper(join(tempDir("household-unknown-word-roles-"), "roles.db"), { schema: rolesSchema });
+  const key = { household: "invented", handles: new Set(["registrar", "wright"]), ghId: 2_150_009_999, ghLogin: "invented" };
+  await grantRole(rdb, { subject: key.ghId, role: "principal", actor: "test" });
+  try {
+    assert.ok(OPERATOR_ACT_NAMES.length >= 4, OPERATOR_ACT_NAMES.join(", "));
+    for (const act of OPERATOR_ACT_NAMES) for (const call of [{ do: act, zz_probe: 1 }, { do: act, args: { zz_probe: 1 } }]) {
+      const r = await householdApex(call, key, { rdb, strictFields: true });
+      assert.deepEqual([r.code, r.defect, r.unknown_fields], [422, `${act} does not take: zz_probe`, ["zz_probe"]], `${act}: ${JSON.stringify(r).slice(0, 240)}`);
+      assert.ok(r.allowed.length > 0, `${act} names its fields`);
+    }
+  } finally { rdb.close?.(); }
 });
 
 test("an event cancelled with a misspelt preview still stands, its stake still held; without the word it is cancelled", { skip: SKIP }, async () => {

@@ -176,7 +176,7 @@ export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   const { fields: out, renamed } = aliased;
   if (declared) {
     const skip = new Set([...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
-    const unknown = Object.keys(out).filter((k) => !(k in declared) && !skip.has(k));
+    const unknown = Object.keys(out).filter((k) => !Object.hasOwn(declared, k) && !skip.has(k));
     if (unknown.length) {
       return { bounce: { code: 422, defect: `${tool} does not take: ${unknown.join(", ")}`,
         hint: `the fields it takes: ${Object.keys(declared).join(", ")}`,
@@ -196,24 +196,27 @@ function oneSlip(a, b) {
 }
 /**
  * THE WORD THE CALLER MEANT (POS-1533): an unknown-field refusal, with "Preview: did you mean preview?" at the front of
- * its hint wherever `known` holds a near word, and the world door's own `did_you_mean` beside it. Near is the same word
- * in another case or with other dashes, a dry run asked by its common name where the act takes `preview`, or one slip in
- * a word of four letters or more. With nothing near, the refusal comes back as it was.
+ * its hint wherever `accepted` holds a near word, and the world door's own `did_you_mean` beside it. `accepted` is the
+ * caller's: only words that would pass where this one stood, for this act. Near is the same word in another case or with
+ * other dashes, a dry run asked by a common name where the act takes `preview` (and nothing where it doesn't: `test` is one
+ * slip from `text`), or one slip in a word of four letters or more. The word offered is always in the list that follows it.
+ * With nothing near, the refusal comes back as it was.
  */
-export function withNearWords(bounce, known) {
+const DRY_RUN_WORDS = new Set(["dryrun", "simulate", "test", "testrun", "trial"]);
+export function withNearWords(bounce, accepted) {
   const bare = (w) => String(w).toLowerCase().replace(/[^a-z0-9]/g, "");
   const near = {};
   for (const word of bounce.unknown_fields ?? []) {
     const w = bare(word);
-    if (!w || known.includes(word)) continue;
-    const meant = known.find((k) => bare(k) === w)
-      ?? (/^(dryrun|simulate)$/.test(w) && known.includes("preview") ? "preview" : undefined)
-      ?? (w.length > 3 ? known.find((k) => oneSlip(w, bare(k))) : undefined);
+    if (!w) continue;
+    const meant = accepted.find((k) => bare(k) === w)
+      ?? (DRY_RUN_WORDS.has(w) ? accepted.find((k) => k === "preview") : w.length > 3 ? accepted.find((k) => oneSlip(w, bare(k))) : undefined);
     if (meant) near[word] = [meant];
   }
   if (!Object.keys(near).length) return bounce;
   const says = Object.entries(near).map(([word, [meant]]) => `${word}: did you mean ${meant}?`).join(" ");
-  return { ...bounce, hint: `${says} Nothing was done; ${bounce.hint}`, did_you_mean: near };
+  const more = [...new Set(Object.values(near).flat())].filter((k) => !bounce.allowed.includes(k));
+  return { ...bounce, hint: `${says} Nothing was done; ${[bounce.hint, ...more].join(", ")}`, allowed: [...bounce.allowed, ...more], did_you_mean: near };
 }
 
 /** Attach the rename pointer to an answer — additive, and absent when empty,

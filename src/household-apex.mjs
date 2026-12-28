@@ -45,7 +45,7 @@ import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs"
 import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial; POS-1808: the hosting card and its switch
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
-import { judgeActFields, withNearWords, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
+import { DOOR_FIELDS, judgeActFields, withNearWords, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
 import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
@@ -329,6 +329,9 @@ const OPERATOR_ACTS = {
     },
   },
 };
+
+/** Their names, for the suite that holds each to its declared fields; no door reads or prints this. */
+export const OPERATOR_ACT_NAMES = Object.freeze(Object.keys(OPERATOR_ACTS));
 
 async function operatorAct(act, key, ctx = {}) {
   const op = Object.prototype.hasOwnProperty.call(OPERATOR_ACTS, act) ? OPERATOR_ACTS[act] : null;
@@ -1820,9 +1823,9 @@ export async function householdMarks(f, key, ctx) {
   }), limit);
 }
 
-/** An unknown-field refusal in this door's shape, naming the near word among `known` (one-contract.mjs § withNearWords). */
-const unknownWords = (judgedBounce, known) => {
-  const { code, defect, hint, ...extra } = withNearWords(judgedBounce, known);
+/** An unknown-field refusal in this door's shape, naming the near word among those `accepted` there (one-contract.mjs § withNearWords). */
+const unknownWords = (judgedBounce, accepted) => {
+  const { code, defect, hint, ...extra } = withNearWords(judgedBounce, accepted);
   return bounce(code, defect, hint, extra);
 };
 
@@ -2590,9 +2593,10 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // spellings and the act's nonce pass, and so do this tool's own top-level fields, which the MCP door takes beside an act
   // too. An act that declares `preview` keeps its dry run. The bare-Origin preview above keeps its own refusal.
   const doorWords = Object.keys(HOUSEHOLD_TOOL.inputSchema.properties);
+  const actTakes = [...Object.keys(declared ?? {}), ...(DOOR_FIELDS[spec.tool ?? act] ?? []), "handle"]; // what may be offered for a slip: `args` too, beside do
   const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords,
     fields: Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !["do", "read", "args"].includes(k))) });
-  if (beside.bounce) return unknownWords(beside.bounce, [...Object.keys(declared ?? {}), ...doorWords]);
+  if (beside.bounce) return unknownWords(beside.bounce, [...actTakes, "args"]);
   args = { ...beside.fields, do: args.do, args: args.args };
   // THE JUDGEMENT IS THE CONTRACT'S NOW (POS-70, src/one-contract.mjs) — the
   // same function POST /letters and every other plain-API route call, so the
@@ -2609,7 +2613,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // `stake` and `fund-verify` dispatch to no flat tool, so their refusal
     // used to read "null does not take: …" — the act's own name stands in.
     const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"] });
-    if (judged.bounce) return unknownWords(judged.bounce, Object.keys(declared));
+    if (judged.bounce) return unknownWords(judged.bounce, actTakes);
     judgedEnvelope = judged.fields;
     renamed = [...renamed, ...judged.renamed];
   }

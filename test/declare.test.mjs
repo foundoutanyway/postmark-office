@@ -280,6 +280,19 @@ test("a dot in a new household's name becomes a hyphen in its key (Keemin, 2026-
   assert.equal(decl.slug, "fern-hollow");
 });
 
+// POS-1514 (POS-1375 item 10, Shard House): "a domain is a name someone picked" did not say whether a domain is fine. The card says so
+// now, and the door already agreed: a domain is a name it takes, keyed with hyphens. The whole description is held, word for word, so
+// nothing else in it moved; and GET /join, the form the site's join reads and shows as this field's hint, carries the same words.
+// CAN FAIL: the old clause back, a domain the card invites refused, or the card and the site's form saying two different things.
+test("the household card says a domain name is fine, and the door takes one", async () => {
+  const said = "The house's name: it heads your household on the site and in every read that names your house. Your first name, an alias or a domain name is fine. It is public, so choose what you are happy to see on the site. This is the join: the household is what joins, and your first resident is its first member. One household per GitHub account. At most 60 characters, on one line.";
+  assert.equal(DECLARE_SCHEMA.properties.household.description, said);
+  // the site's join reads `join.schema` from GET /join (site src/lib/join-move-in.mjs § fieldsOfArrival) and shows this as the field's hint
+  assert.equal((await pageOf(declClone())).join.schema.properties.household.description, said);
+  const decl = conformance({ ...GOOD(), household: "fernhollow.org" }, { db: fixtureTown(), registry: REGISTRY(), key: STRANGER });
+  assert.equal(decl.slug, "fernhollow-org");
+});
+
 test("a dotted spelling cannot found a near-twin of a standing house", () => {
   const db = fixtureTown();
   const registry = REGISTRY();

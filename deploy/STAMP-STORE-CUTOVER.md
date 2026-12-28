@@ -107,15 +107,30 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
   one, so if it closes the pot first, the retirement waits a month. Retiring is the town's own act, on or
   after the 1st, by the founder's word, landed as any town verb run by hand is (above):
   ```sh
-  #   1. node <town-clone>/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --dry-run
-  #   2. the same line with --key FILE in place of --dry-run, then tools/stamp-land.mjs, both under the town lock
+  # 1. the dry run: read what it would write
+  sudo -u meepo node /srv/postmark-office/town-clone/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --dry-run
+  # 2. the act and its landing, under one hold of the town lock
+  sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p WorkingDirectory=/srv/postmark-office --pipe --wait \
+    /usr/bin/flock -w 300 /srv/postmark-office/town.lock \
+    /bin/sh -c 'node town-clone/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --key stamp-key.pem && node tools/stamp-land.mjs --clone /srv/postmark-office/town-clone --message "retire <pot> at its <the month just ended> close"'
   ```
+  A refused act lands nothing. If the act passes and `stamp-land` says `NOT LANDED`, stop and read its reason: the act's
+  lines may still be uncommitted in the clone, so don't run the act again over them.
   The plan then reads that pot `already-complete`. Give it no Starforge attestation that month: the plan
   refuses one on a pot already closed.
+- **When the town refuses the retirement.** It writes nothing, and says which of these it is:
+  - `has nothing to close`: no stake is in the pot and no gift waits for a close, so it can't retire this month. Leave its
+    file open and retire it after a month that brings a stake or a gift. Or, on the founder's word, close its file without a
+    retirement: nothing is waiting in it. It then reads `closed`, not `retired`.
+  - `has rolled $N of the $M its close needs`: an elastic pot under its floor closes no month, and so can't retire in one.
+    Leave its file open and retire it once what it has gathered since its last close reaches the floor. Don't close its
+    file instead: the town closes only an open pot, so its stakes would stay in it.
 - **Leave a retired pot's file open; close the file later.** The town retires and closes a monthly pot only
   while its file says `open`. A file closed too early leaves the staying stakes in the pot, and leaves any
   payment still on its way with no close to answer it. Close the file once a plan reads the pot `empty`
-  and no payment to it is still on its way. A late payment closes in the ordinary way, at 0 holo. Once the
+  and no payment to it is still on its way. **First open its page on the site, `/fund/<pot>/`, and check that it says
+  RETIRED.** If the site's data step has failed, the old page still has its pay buttons, and a gift made there after the
+  file closes is charged and not recorded. A late payment closes in the ordinary way, at 0 holo. Once the
   file is closed, every door refuses a payment to that pot, and the pot's reads say it takes no more dollars.
 - **Never close an older month after a newer one, once a stake is staying.** A close for a month before
   the stake choice's first one (`ECONOMY-DIALS.json` § `law_side.keeping.stake_choices.from_epoch`) follows

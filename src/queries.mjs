@@ -2111,6 +2111,9 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
     // CORE-307: the epoch whose close retired this pot (the ledger's own row, funding.mjs § retiredPotsOf), or null. `retired`
     // itself is null when the ledger could not be read, and the pot then says that instead of reading as not retired.
     const retiredAt = retired?.get(r.id) ?? null;
+    // What the pot ASKS FOR: its file's need and first close, or neither once it has retired. Every figure below that is priced
+    // against a need, or names a close to come, reads this one, so none of them can still ask.
+    const asks = retiredAt ? { ...d, target_usd_per_epoch: null, first_close: null } : d;
     // WHO holds that escrow. The store's potBoardRows hands them over by size and
     // then by handle (bytewise), so the order is total (two stakers at the same
     // size would otherwise come back in whatever order Postgres happened to scan
@@ -2126,7 +2129,7 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       id: r.id,
       title: d.title ?? r.id,
       beneficiary: d.beneficiary,
-      target_usd_per_epoch: d.target_usd_per_epoch,
+      target_usd_per_epoch: asks.target_usd_per_epoch,
       received_usd: d.received_usd,
       epoch_cadence: d.epoch_cadence,
       // A retired pot reads `retired` whatever its file says: a reader that offers money or a stake on `open` then offers neither
@@ -2145,7 +2148,7 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       // reason the two above are: the file states it and a door that drops it
       // makes every consumer either guess the date or go without one. § _first_close:
       // "Surfaces render the epoch from this field, not from the posting date."
-      first_close: d.first_close ?? null,
+      first_close: asks.first_close ?? null,
       teach: TEACH.pot,
       // BOUND THE SUBLISTS, NOT THE POTS. There are two pots and there will not
       // suddenly be two hundred; what grows without limit is INSIDE each one —
@@ -2181,9 +2184,8 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows and the roll's settled refs
       // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are. `closed` is the epochs a close settled
       // receipts in (potBoardRows); a board built from rows that carry none reads as a pot no close has settled
-      // CORE-307: a retired pot lacks nothing. Its last close settled its month, so priced as open it would read short of its whole goal for good
-      period: { ...potPeriodOf(d, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
-        ...(retiredAt ? { short_usd: null, note: "this pot has retired: it asks for nothing more" } : {}) },
+      period: { ...potPeriodOf(asks, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
+        ...(retiredAt ? { note: "this pot has retired: it asks for nothing more" } : {}) },
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every
@@ -2198,7 +2200,7 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       funding: (() => {
         const settled = new Set(roll.map((x) => x.receipt));
         const open = receipts.filter((x) => !settled.has(x.receipt)).reduce((n, x) => n + x.usd, 0);
-        const target = d.target_usd_per_epoch;
+        const target = asks.target_usd_per_epoch;
         return {
           teach: TEACH.funding,
           target_usd_per_epoch: target,

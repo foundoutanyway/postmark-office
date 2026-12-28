@@ -306,7 +306,7 @@ export async function marksRead(handle, {
     // PUT FORWARD, NOT YET JUDGED. Public: a docket entry is a claim standing
     // in the open, which is what a docket is for.
     ...(docket.readable
-      ? { docket: docket.rows }
+      ? { docket: withWords(docket.rows, drafts?.pending) }
       : { docket: null, docket_unreadable: docket.reason ?? DOCKET_UNREADABLE }),
     ...(own
       ? (drafts.readable
@@ -357,7 +357,23 @@ export function holdMarks(answer) {
  */
 export async function liveDocketFor(handle, { docket: read = null } = {}) {
   const docket = read ?? await liveDocket();
-  return docket.readable ? { readable: true, rows: docket.rows.filter((c) => c?.claimant === handle) } : docket;
+  // a row's `id` is the docket's own number, so `mark` names the mark
+  return docket.readable ? { readable: true, rows: docket.rows.filter((c) => c?.claimant === handle).map((c) => ({ ...c, mark: c.geometry?.slug ?? null })) } : docket;
+}
+
+/** Docket rows with their words, which the docket doesn't carry and the maker's own live layer does. */
+export function withWords(rows, pending = []) {
+  const words = new Map(pending.map((m) => [m.id, m.body]));
+  return rows.map((r) => (words.has(r.mark) ? { ...r, body: words.get(r.mark) } : r));
+}
+
+/** One resident's live marks, split as the World's own list splits them (world.mjs § worldMyMarks): a draft is on no docket. */
+export function splitLive(marks, handle) {
+  const theirs = (marks ?? []).filter((m) => m?.by === handle);
+  return {
+    rows: theirs.filter((m) => m.claim_status === "draft" || m.claim_status == null).map(publicRow),
+    pending: theirs.filter((m) => m.claim_status === "pending").map(publicRow),
+  };
 }
 
 /**
@@ -386,7 +402,7 @@ export async function liveDraftsFor(handle, { repo = WORLD_CLONE, key = null } =
     const { guardedDraftsForKey } = await import("./world2-guards.mjs");
     const delta = await guardedDraftsForKey(repo, key);
     if (delta?.error) return { readable: false, reason: delta.defect ?? "the draft overlay refused this read" };
-    return { readable: true, rows: (delta.marks ?? []).filter((m) => m?.by === handle).map(publicRow) };
+    return { readable: true, ...splitLive(delta.marks, handle) };
   } catch (e) {
     return { readable: false, reason: `your sketchbook could not be read (${plainReason(e, "files", "a household's sketchbook")})` };
   }

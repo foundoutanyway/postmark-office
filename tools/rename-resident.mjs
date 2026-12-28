@@ -306,6 +306,8 @@ const pinOf = (row) => row && ({
 });
 const empty = (fp) => !Object.keys(fp.kept).length && !Object.keys(fp.refused).length;
 const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(", ");
+/** A refusal's counts are the operator's: some of what they count is private to a household, and a rename is answered by public letter. */
+const forYou = (text) => `for you alone, not for a letter: ${text}`;
 
 /**
  * What stands in the way: the counts for the operator alone, then words for the resident. A rename is asked for by letter, and a
@@ -315,13 +317,14 @@ const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).
  */
 export function inTheWay(refused) {
   const drafts = "claims.draft" in refused, waiting = "claims.waiting" in refused;
-  if (!drafts && !waiting) return listed(refused);
-  const told = drafts && Object.keys(refused).length === 1
+  if (!drafts && !waiting) return forYou(listed(refused));
+  const told = draftsAlone(refused)
     ? "the rename would leave your unfinished drafts under the old name, where nobody could put them forward. To go ahead, keep their words, let each one go, and leave it again after the rename: "
       + "household { read: \"marks\" } lists them, and world { do: \"withdraw\", args: { mark: \"<its id>\" } } lets one go. That puts its id on the public record, not its words"
     : `this rename can't be done yet: ${waiting ? "you have a mark waiting for the settlement, and we can't rename a resident who has put a mark forward" : "your name holds other things that a rename can't move"}${drafts ? ". Keep your unfinished drafts: letting them go would not change this" : ""}`;
-  return `for you alone, not for a letter: ${listed(refused)}. To tell the resident: "${told}."`;
+  return `${forYou(listed(refused))}. To tell the resident: "${told}."`;
 }
+const draftsAlone = (refused) => "claims.draft" in refused && Object.keys(refused).length === 1;
 
 /**
  * The plan, decided from the store's rows, the two footprints and the clone as
@@ -347,9 +350,9 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   if (!storeDone) {
     if (pins.has(to)) throw refuse(RENAME_REFUSALS.TAKEN, `a pin stands at ${to}`);
     if (holding(to).length) throw refuse(RENAME_REFUSALS.TAKEN, `${to} is listed in ${holding(to).map((r) => r.slug).join(", ")}`);
-    if (!empty(footprintTo)) throw refuse(RENAME_REFUSALS.TAKEN, `${to} already holds ${listed({ ...footprintTo.kept, ...footprintTo.refused })}`);
+    if (!empty(footprintTo)) throw refuse(RENAME_REFUSALS.TAKEN, forYou(`${to} already holds ${listed({ ...footprintTo.kept, ...footprintTo.refused })}`));
   } else if (Object.keys(footprintTo.refused).length) {
-    throw refuse(RENAME_REFUSALS.UNSUPPORTED, `${to} now holds ${listed(footprintTo.refused)}`);
+    throw refuse(RENAME_REFUSALS.UNSUPPORTED, forYou(`${to} now holds ${listed(footprintTo.refused)}`));
   }
   for (const rel of [`HARBOR/berths/${to}.md`]) if (existsSync(join(clone, rel))) throw refuse(RENAME_REFUSALS.TAKEN, `the town has ${rel}`);
 
@@ -357,8 +360,9 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   if (house.length !== 1) throw refuse(RENAME_REFUSALS.NOT_HOUSED, `${from} is in ${house.map((r) => r.slug).join(", ") || "no household"}`);
   const [hh] = house;
 
-  // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses.
-  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
+  // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses. DRAFTS ALONE are said last, after every other check
+  // below: their words tell the resident to go ahead and let the drafts go, which is true only when nothing else is in the way.
+  if (Object.keys(footprint.refused).length && !draftsAlone(footprint.refused)) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
   const pending = pendingMail(clone, from);
   if (pending.length) throw refuse(RENAME_REFUSALS.PENDING_MAIL, pending.slice(0, 5).join(", ") + (pending.length > 5 ? `, +${pending.length - 5} more` : ""));
 
@@ -402,6 +406,8 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
     if (k !== from && k !== to && JSON.stringify(printedPins[k]) !== JSON.stringify(printedPinsAfter[k])) moved.push(behind);
   }
   if (moved.length) throw refuse(RENAME_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
+
+  if (draftsAlone(footprint.refused)) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
 
   const pinAfter = pinOf(after.pins.find((p) => p.handle === from));
   const plan = {
@@ -459,10 +465,10 @@ export async function renameResident({ from, to, clone, env = process.env, date 
         // THE RECOUNT, in the same transaction and under that lock: the footprint exactly as planned, and --to still holding nothing.
         recheck: async (c) => {
           const now = await readFootprint(c, from);
-          if (Object.keys(now.refused).length) return `${from} now holds ${listed(now.refused)}`;
-          if (canonicalJson(now.kept) !== canonicalJson(plan.holds.kept)) return `${from} held ${listed(plan.holds.kept)} at the plan and holds ${listed(now.kept)} now`;
+          if (Object.keys(now.refused).length) return forYou(`${from} now holds ${listed(now.refused)}`);
+          if (canonicalJson(now.kept) !== canonicalJson(plan.holds.kept)) return forYou(`${from} held ${listed(plan.holds.kept)} at the plan and holds ${listed(now.kept)} now`);
           const toNow = await readFootprint(c, to);
-          return empty(toNow) ? null : `${to} now holds ${listed({ ...toNow.kept, ...toNow.refused })}`;
+          return empty(toNow) ? null : forYou(`${to} now holds ${listed({ ...toNow.kept, ...toNow.refused })}`);
         },
       });
     } finally { try { await client.end(); } catch { /* a client that will not close still committed or rolled back */ } }

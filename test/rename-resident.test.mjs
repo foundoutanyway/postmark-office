@@ -372,9 +372,47 @@ test("R2c · a draft filed after the plan was read again refuses inside the stor
   const t = await town();
   const { plan } = await dryRun(t);
   const write = async (client, args) => { await withPen((mark) => mark(OLD, "leave-mark", "a-private-note")); return renameResidentInStore(client, args); };
-  await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && /claims\.draft: 1/.test(e.detail));
+  await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && e.detail === `for you alone, not for a letter: ${OLD} now holds claims.draft: 1`);
   assert.equal((await snapshotOf()).pins.find((p) => p.handle === OLD).renamed_to, null);
   assert.ok(FOOTPRINT_RELATIONS.includes("claims"), "and claims is among the tables the recount holds");
+});
+
+test("R2c · the draft words come last: with mail waiting, a line paid today or a page under the new name, that is what is said, and nobody is told to let a draft go", { skip: SKIP }, async () => {
+  const p = `WHITE_PAGES/${OLD}/outbox/the-quill-2026-12-27-to-zed-pending.md`;
+  for (const [what, made, refusal] of [
+    ["a letter waiting in an outbox", { extraFiles: { [p]: letterText(OLD, "zed", "pending") } }, RENAME_REFUSALS.PENDING_MAIL],
+    ["a stamp line paid today", { ledger: [...LEDGER, `- ${D} · MINT → ${OLD} · 5 · for: first-idea:the-quill/kite · by: the-town · sig: invented`] }, RENAME_REFUSALS.DATED_PAY],
+    ["a page under the new name", { extraFiles: { [`WHITE_PAGES/${NEW}/ADDRESS.md`]: "---\nhandle: wanderer\n---\n" } }, RENAME_REFUSALS.TOWN_SHAPE],
+  ]) {
+    const t = await town(made);
+    await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
+    await assert.rejects(() => dryRun(t), (e) => { refusedBy(refusal)(e); assert.doesNotMatch(String(e.detail), /To go ahead|let each one go/, what); return true; });
+    // CONTROL: what can't be cleared still speaks first, so nobody waits out a passing thing for a rename that can't happen
+    await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')");
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && /can't be done yet/.test(toTell(e.detail)));
+  }
+});
+
+test("every refusal that carries counts says they are for the operator alone, drafts or none", { skip: SKIP }, async () => {
+  const LABEL = /^for you alone, not for a letter: /;
+  {
+    const t = await town();
+    await owned("INSERT INTO mail_blocks (household, blocked, placed_at, placed_by) VALUES ('hh:inkwell', 'hh:zeds', now(), 'the-quill')");
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && LABEL.test(e.detail) && e.detail.includes("mail_blocks: 1") && toTell(e.detail) === null);
+    await owned("TRUNCATE mail_blocks");
+  }
+  {
+    const t = await town();
+    await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [NEW]);
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TAKEN)(e) && LABEL.test(e.detail) && /acts\.say: 1/.test(e.detail));
+  }
+  // inside the transaction: more of what is kept, and something under the new name
+  for (const [who, says] of [[OLD, /the-quill held .*acts\.say: 5.* at the plan and holds .*acts\.say: 6/], [NEW, /wanderer now holds acts\.say: 1/]]) {
+    const t = await town();
+    const { plan } = await dryRun(t);
+    const write = async (client, args) => { await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [who]); return renameResidentInStore(client, args); };
+    await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && LABEL.test(e.detail) && says.test(e.detail));
+  }
 });
 
 test("R2c · the words are true: the draft let go, the rename goes through; left again under the new name, it can be put forward", { skip: SKIP }, async () => {
@@ -407,7 +445,7 @@ test("R2d · what others put under the name: a thing in their hands and a pictur
   ]) {
     const t = await town();
     await owned(sql);
-    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && e.detail === `${kind}: 1`);
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && e.detail === `for you alone, not for a letter: ${kind}: 1`);
     await owned("TRUNCATE depictions");
   }
   const t = await town();

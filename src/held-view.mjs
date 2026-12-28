@@ -139,7 +139,7 @@ export async function goneInHands(ids = [], holder = null, key = null) {
     const [{ goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
     const byId = new Map(last.rows.map((r) => [String(r.slug), r]));
     const theirs = await readsForHolder(key, String(holder));
-    return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName); 
+    return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName);
       return [id, !theirs ? goneToOthers(r) : last.sameHouse(id.split("/")[0], String(holder)) ? { ...r, yours_to_bring_back: true } : r]; }));
   } catch { return new Map(); }
 }

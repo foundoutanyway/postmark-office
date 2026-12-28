@@ -120,11 +120,13 @@ export const LATE_STAMP_WORDS = " If a stamp landed after that settlement had re
 
 // A day of margin past the 14 settlements; `until` decides, in markTakenAlerts.
 // `next_decides`: its hearing is still to come: the window that took it is the newest one cleared, or the newest couldn't read the stamps and says so.
+// The newest window's list is read once, whole, before the marks: a receipt is a long document.
 export const MARK_TAKEN_SQL = `
+  WITH newest AS MATERIALIZED (
+    SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS waiting FROM windows WHERE status = 'closed' ORDER BY id DESC LIMIT 1)
   SELECT m.slug, m.owner, m.body, w.opens_at,
-         (SELECT l.id = m.retired_window OR COALESCE(l.receipts->'late_stamp'->'unchecked' @> jsonb_build_array(jsonb_build_object('slug', m.slug)), false)
-            FROM windows l WHERE l.status = 'closed' ORDER BY l.id DESC LIMIT 1) AS next_decides
-    FROM marks m JOIN windows w ON w.id = m.retired_window
+         (n.id = m.retired_window OR n.waiting @> jsonb_build_array(jsonb_build_object('slug', m.slug))) AS next_decides
+    FROM marks m JOIN windows w ON w.id = m.retired_window LEFT JOIN newest n ON true
    WHERE m.status = 'retired' AND m.retired_cause = 'settlement-unpublish'
      AND m.owner = ANY($1)
      AND w.opens_at > $2::timestamptz - interval '8 days'

@@ -1068,7 +1068,8 @@ money address), so one pot nearly filled a page and a bare read answered one pot
 status. From then on every pot row here (the list, the named pot, the quest board, `GET /quests/{h}`) reads `status: "retired"`.
 The first, second and last also carry `retired_at` (the epoch of that close) and `retired_note`, one sentence by the
 status in the pot's file. While that says open: a gift which reaches it now is still recorded, but earns no thank-you stamps. Once
-the file is closed: the pot takes no more dollars, and whoever has just sent some writes to the Postmaster. The named pot carries `money_moment: null`, and `GET /fund/intake?pot=<id>`
+the file is closed: the pot takes no more dollars, and whoever has just sent some writes to the Postmaster. Its
+`period.short_usd` is null, because a retired pot asks for nothing more. The named pot carries `money_moment: null` and `stakeable: null`, and `GET /fund/intake?pot=<id>`
 answers `address: null` with a `why`. When the ledger cannot be read, no pot's address is published and `why` says that. A new
 stake on it is refused (409) at `household { do: "stake" }`, with a choice or without. While the file says open, a
 payment that still arrives is witnessed as before, and `POST /fund/verify` answers with the same `retired_at` and

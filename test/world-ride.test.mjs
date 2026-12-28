@@ -44,6 +44,11 @@
 // ruling, the world's own tools/vessel.test.mjs:76 records it: the story starts
 // on the jetty); the mooring was the stop from 09-19. These thirteen tests kept
 // the mooring and were the known reds since w41c (test/known-failures.json).
+//
+// ⚑ AND THERE ARE FIVE SINCE POS-1600 (World 130c8fcc, 2026-12-14). The wheelhouse's timetable
+// calls at glyph's Delta jetty (`glyph/the-jetty`, departs 04:40Z and 16:40Z), between the wharf
+// and the Snug. Until 2026-12-23 these tests counted four, at World S214 (9ae5cf39); the suite's
+// pin moved to World #527's merge (9c7be1ce, CORE-311), which holds the fifth.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -77,7 +82,8 @@ const SHIP = "the-town/the-post-office";
 const WHEELHOUSE = "the-town/the-wheelhouse";
 const PANDO = "the-town/the-pando-landing";
 const WHARF = "sol-of-garrison/grove-wharf";
-const SNUG = "current-the-reader/the-snug-jetty"; // the timetable's fourth stop since 2026-09-24
+const SNUG = "current-the-reader/the-snug-jetty"; // the timetable's fourth stop since 2026-09-24, its fifth since POS-1600
+const DELTA = "glyph/the-jetty"; // POS-1600 (World 130c8fcc, 2026-12-14): the wheelhouse's line {"mark": "glyph/the-jetty", "departs": ["04:40Z", "16:40Z"]}, between the wharf and the Snug
 
 const key = (...handles) => ({ handles: new Set(handles) });
 
@@ -280,7 +286,7 @@ test("the Snug leg is the arithmetic over a PINNED pair of anchors, not whatever
 test("the stop set is the timetable's, and it names the vessel's own berth", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   const w = vehicleWorld();
   const service = await serviceOf(w);
-  assert.deepEqual(stopsOfService(service).map((s) => s.markId), [SHIP, PANDO, WHARF, SNUG]);
+  assert.deepEqual(stopsOfService(service).map((s) => s.markId), [SHIP, PANDO, WHARF, DELTA, SNUG]);
   assert.equal(vesselIdOf(service), SHIP);
   assert.ok(isVehicleStop(WHARF, service));
   assert.ok(isVehicleStop(SHIP, service), "her own berth IS on the published word; what it is not is a destination");
@@ -1000,7 +1006,7 @@ test("the doorstep's standing line names her, her stops, and the nearest one to 
   const service = await serviceOf(w);
   const d = doorstepTransport(service, { x: -1380, y: -2500 }, w);
   assert.equal(d.vehicle, SHIP);
-  assert.equal(d.stops, 4, "all four, her own berth included: it is a door you can stand at AND a place you can ride to, so counting three would be the doorstep disagreeing with the door");
+  assert.equal(d.stops, 5, "all five, her own berth included: it is a door you can stand at AND a place you can ride to, so counting four would be the doorstep disagreeing with the door");
   assert.equal(d.nearest.mark, WHARF);
   // POS-483: an enter from off the stop is refused (R15), so the line names
   // the composed walk to the nearest stop, never "Enter a stop to board".
@@ -1044,7 +1050,7 @@ test("with NO origin the block measures from the stop being knocked at, and name
   assert.equal(g.your_origin, null, "an origin is a RIDE's concept, and nobody has entered");
   assert.equal(g.measured_from, WHARF, "an instrument must say which thing it measured");
   const stopAt = Object.fromEntries(stopsOfService(service).map((s) => [s.markId, s.at]));
-  for (const to of [SHIP, PANDO, SNUG]) {
+  for (const to of [SHIP, PANDO, DELTA, SNUG]) {
     const row = g.stops.find((s) => s.mark === to);
     const d = Math.round(Math.hypot(stopAt[to].x - stopAt[WHARF].x, stopAt[to].y - stopAt[WHARF].y));
     assert.ok(d > 0, `the fixture's premise: ${to} and the wharf are two different places`);
@@ -1053,7 +1059,7 @@ test("with NO origin the block measures from the stop being knocked at, and name
       `${to} is offered with ${row.ride_minutes} min, not a null a rider cannot decide on`);
   }
   assert.equal(g.stops.some((s) => s.mark === WHARF), false, "you cannot ride to the stop you are knocking at");
-  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, SNUG].slice().sort(),
+  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, DELTA, SNUG].slice().sort(),
     "and every OTHER stop is still offered");
 });
 
@@ -1067,7 +1073,7 @@ test("a mark that is not a stop measures nothing — the nulls stay, and measure
   const g = vehicleGroundExtras({ service, entryStop: null, standingRide: null, knockedAt: WHEELHOUSE });
   assert.equal(g.measured_from, null, "nothing was measured, so the field names nothing");
   assert.equal(g.your_origin, null);
-  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, WHARF, SNUG].slice().sort(),
+  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, WHARF, DELTA, SNUG].slice().sort(),
     "every stop is still listed — a mark that measures nothing filters nothing out");
   for (const s of g.stops) assert.equal(s.distance_m, null, `${s.mark} has no distance to give`);
   for (const s of g.stops) assert.equal(s.ride_minutes, null, `${s.mark} has no minutes to give`);
@@ -1081,11 +1087,11 @@ test("a mark that is not a stop measures nothing — the nulls stay, and measure
 
 test("can_ride_to lists the quay from every stop but the quay itself", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   // Wright's review, verbatim: the ground block's `can_ride_to` must list the
-  // quay "from every stop but the quay itself". Driven over all four stops
+  // quay "from every stop but the quay itself". Driven over every stop (five since POS-1600)
   // rather than one, because a filter that happened to be right at the wharf and
   // wrong at the Snug would pass a single-origin check.
   const service = await serviceOf(vehicleWorld());
-  const all = [SHIP, PANDO, WHARF, SNUG];
+  const all = [SHIP, PANDO, WHARF, DELTA, SNUG];
   for (const origin of all) {
     const listed = vehicleGroundExtras({ service, entryStop: origin }).stops.map((x) => x.mark);
     assert.deepEqual(listed.slice().sort(), all.filter((x) => x !== origin).sort(),

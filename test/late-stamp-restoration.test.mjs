@@ -385,6 +385,7 @@ test("A DRAFT ITS AUTHOR EDITED STAYS, WHICHEVER PART THEY EDITED: composed agai
   const EDITS = {
     geometry: `geometry = jsonb_set(geometry, '{at,x}', '9001')`, data: `data = data || '{"colour":"blue"}'`, body: "body = 'The lamp, relit.'",
     bbox: "bbox = '((0,0),(1,1))'::box", class: "class = 'thing'", stake: "stake = 1", parent: `parent = '${other}'`, supersedes: `supersedes = '${other}'`,
+    window: `data = jsonb_set(data, '{_returned,window}', '${A - 1}')`,   // not an edit any door makes: a marker that names another window than its row's
   };
   const names = Object.keys(EDITS), slugs = names.map((k) => `sable/lamp-${k}`), plain = "sable/lamp-as-written";
   for (const [i, s] of [...slugs, plain].entries()) await mark(s, { x: 8000 + 20 * i });
@@ -452,7 +453,7 @@ test("THE CLEARING'S OWN PEN IS NARROW: set aside only once the mark stands, wit
   await assert.rejects(asPen("office_api", "hh:rabbit", (c) => c.query("UPDATE claims SET status = 'draft' WHERE id = $1", [copy])), /nothing changes it after/);
 });
 
-test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all the same, its draft stays, and the receipt says kept; 108's probe reads false, then true, and running it again changes nothing", { skip }, async () => {
+test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all the same, its draft stays, and the receipt says kept; 108's probe reads false, then true, running it again changes nothing, and the copy goes the next time the mark comes back", { skip }, async () => {
   const sql = (f) => readFileSync(join(ROOT, "world2", "schema", f), "utf8");
   const fn = (f, name) => new RegExp(`CREATE OR REPLACE FUNCTION ${name}\\(\\)[\\s\\S]*?\\nEND \\$\\$;`).exec(sql(f))[0];
   const probe = async () => (await read(`SELECT (${LANDED["108_returned_draft_set_aside.sql"].probe}) AS landed`))[0].landed;
@@ -481,4 +482,11 @@ test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all
   }
   assert.equal(await probe(), true);
   assert.equal((await read("SELECT count(*)::int AS n FROM regexp_matches((SELECT ruling FROM registry WHERE object = 'claims'), '108:', 'g')"))[0].n, 1);
+  await pin(C);
+  clear(C);
+  assert.deepEqual((await copiesOf(LAMP)).map((r) => [r.window_id, r.status]), [[A, "draft"]], "taken again, the house already holds a draft of it: A's copy");
+  await pin(D, { [LAMP]: 1 });
+  clear(D);
+  assert.equal((await lateOf(D)).restored[0].draft, "set_aside");
+  assert.deepEqual((await copiesOf(LAMP)).map((r) => [r.window_id, r.status]), [[A, "set_aside"]]);
 });

@@ -651,7 +651,7 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
 
 export const SET_ASIDE_CAUSE = "set-aside: the mark this copy was returned for stands again";
 
-/** The settlement's own copy of `m`, returned at `m.left_window`, set aside (108): "set_aside", "kept" (a draft of it is still there), or null (there is none). */
+/** A settlement's own copy of `m`, set aside (108's trigger judges which that is): "set_aside", "kept" (a draft of it is still there), or null (there is none). */
 async function setReturnedDraftAside(q, m) {
   const keys = await sessionKeysVia(queryableFor(q), m.household);
   if (!keys.includes(m.household)) keys.unshift(m.household);
@@ -660,10 +660,9 @@ async function setReturnedDraftAside(q, m) {
     await q("SAVEPOINT set_one_draft_aside");
     try {
       const { rowCount } = await q(
-        `UPDATE claims SET status = 'set_aside', refusal_check = $5, decided_at = now()
-          WHERE status = 'draft' AND slug = $1 AND claimant = $2
-            AND data->'_returned'->>'mark' = $3 AND data->'_returned'->>'window' = $4`,
-        [m.slug, m.owner, m.id, String(m.left_window), SET_ASIDE_CAUSE]);
+        `UPDATE claims SET status = 'set_aside', refusal_check = $4, decided_at = now()
+          WHERE status = 'draft' AND slug = $1 AND claimant = $2 AND data->'_returned'->>'mark' = $3`,
+        [m.slug, m.owner, m.id, SET_ASIDE_CAUSE]);
       await q("RELEASE SAVEPOINT set_one_draft_aside");
       if (rowCount) return "set_aside";
     } catch (err) {

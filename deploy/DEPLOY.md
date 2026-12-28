@@ -4263,7 +4263,7 @@ A stamp that lands just after a settlement has read the ledger counts at the nex
 Box steps (Jetto's hand, never a lane's):
 
 1. **Apply and prove 108 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship, the Testing site's (`world2_uat`) before a carry to it, and the dev office's store before the open train carries the code to dev. Not in the minutes around a clearing (05:45:40 / 17:45:40Z) or its settlement (06:00 / 18:00Z).
-   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts and the window's receipt says `kept` for good, since only the clearing that brings a mark back looks at its draft.
+   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts and the window's receipt says `kept`. Only a clearing that brings a mark back looks at its draft, so that copy stays until the same mark leaves and comes back again.
    - **It waits at most 5 s for its locks,** in its own transaction. A blocked apply fails whole and is run again.
    - The pipe is 105's above, with `108_returned_draft_set_aside.sql` and the reviewed commit as `REF`.
 

@@ -114,9 +114,15 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
     /usr/bin/flock -w 300 /srv/postmark-office/town.lock \
     /bin/sh -c 'node town-clone/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --key stamp-key.pem && node tools/stamp-land.mjs --clone /srv/postmark-office/town-clone --message "retire <pot> at its <the month just ended> close"'
   ```
-  A refused act lands nothing. If the act passes and `stamp-land` says `NOT LANDED`, stop and read its reason: the act's
-  lines may still be uncommitted in the clone, so don't run the act again over them.
-  The plan then reads that pot `already-complete`. Give it no Starforge attestation that month: the plan
+  A refused act lands nothing. **If the act passes and `stamp-land` says `NOT LANDED`, or `FATAL` (the store can't be reached), finish it before the next
+  crossing** (00:00 and 12:00 UTC): a crossing starts by putting the clone back to its last commit, so the retirement would be
+  gone without a word. Until then every stake is refused. Read the reason, then look at the ledger in the clone:
+  `sudo -u meepo git -C /srv/postmark-office/town-clone status --short`.
+  - **The ledger is changed:** the act's lines are still there. Clear the reason, then run `stamp-land` alone, by the locked
+    command at the top of this page. Don't run the act again over them: the town refuses it, as already closed.
+  - **Nothing is changed:** the lines were put back. Clear the reason, then run the whole command again.
+
+  Once it has landed, the plan reads that pot `already-complete`. Give it no Starforge attestation that month: the plan
   refuses one on a pot already closed.
 - **When the town refuses the retirement.** It writes nothing, and says which of these it is:
   - `has nothing to close`: no stake is in the pot and no gift waits for a close, so it can't retire this month. Leave its

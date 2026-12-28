@@ -154,10 +154,11 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
     treasury: dial?.treasury ?? null,
   });
   if (!intake.ok) {
-    // A retired pot asks for nothing, so it never names the room it has left: the law's own words for a gift past the need do, and nothing given here converts
+    // A retired pot asks for nothing and nothing given here converts, so it never asks for a smaller gift: Wright's words, the last sentence as the hint
     if (retiredAt) return {
-      ok: false, code: 409, hint: "this pot has retired; the board has others",
-      defect: `pot "${pot}" has retired, and $${usd} is more than it can still record ($${intake.received} of $${intake.target} posted is already witnessed)`,
+      ok: false, code: 409,
+      defect: `This pot has retired. It can still record $${intake.headroom}, and your gift is $${usd}.`,
+      hint: "Please write to the Postmaster about it.",
     };
     // A once pot (POS-653: it closes at fill) has no next epoch to promise.
     const once = potMeta?.closes_at_fill === true || potMeta?.epoch_cadence === "once";

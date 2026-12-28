@@ -9,7 +9,7 @@ name: Stamp sandbox (on demand, advisory)
 #
 # ── WHEN IT RUNS ─────────────────────────────────────────────────────────────
 #
-# Never by default: it is ~40 minutes and most PRs do not touch stamps.
+# Never by default: it is ~55 minutes and most PRs do not touch stamps.
 #   · a `stamp-sandbox` label on a PR into main or a train runs it on the PR's
 #     merge ref, and every later push to that PR runs it again;
 #   · workflow_dispatch runs it on any branch (`town_ref` swaps the town
@@ -72,7 +72,7 @@ jobs:
       || (github.event.action == 'labeled' && github.event.label.name == 'stamp-sandbox')
       || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'stamp-sandbox'))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 

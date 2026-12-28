@@ -398,6 +398,9 @@ test("POS-1947/7 · RECEIPT · pending: the candle's own close, read by id, and 
   assert.equal(body.receipt.status, "pending");
   assert.ok(pool.asked.some((q) => /FROM windows WHERE id = \$1/.test(q.sql) && q.params[0] === 212), "the candle was read by its own id");
   assert.match(body.receipt.says, /candle 212 closes at 2026-09-25T18:00:00Z; then the candle's clearing rules on it: it locks, or it is refused by name/);
+  // the store hands submitted_at as a Date: it is said as an instant, never as Date's own toString (the live receipt of 2026-12-28)
+  assert.match(body.receipt.says, /on the public docket since 2026-09-24T01:00:00Z;/);
+  assert.doesNotMatch(body.receipt.says, /GMT|Coordinated Universal Time/);
   assert.match(body.receipt.says, /only a locked mark reaches the world, at the settlement that carries that candle$/);
   const { receiptFrom } = await import("../src/mark-receipt.mjs");
   assert.equal(body.receipt.says, receiptFrom({ id, claims, candle: { id: 212, closes_at: new Date("2026-09-25T18:00:00Z"), status: "open" } }).says, "the sentence is receiptFrom's own");

@@ -354,7 +354,9 @@ export function refusalCheckOf(causeRow) {
 export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle";
 export function pendingSays(row = {}, candle = null) {
   const n = row?.window_id;
-  const head = `pending at candle ${n} — staked and on the public docket since ${row?.submitted_at ?? "its stake"}`;
+  // an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)")
+  const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
+  const head = `pending at candle ${n} — staked and on the public docket since ${iso(row?.submitted_at) ?? "its stake"}`;
   const at = candle?.closes_at ? new Date(candle.closes_at) : null;
   const closes = at && Number.isFinite(at.getTime()) ? at.toISOString().replace(/\.000Z$/, "Z") : null;
   const when = !closes

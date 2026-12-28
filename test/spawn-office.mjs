@@ -103,6 +103,23 @@ export function freePort() {
 }
 
 /**
+ * A probe for `bootOnFreePort` that never answers `taken` (POS-1872). A test
+ * that asks the OS for a box-door port and lets it go, then boots the office
+ * on a port asked next, can be handed the same number twice, and then the
+ * office rightly opens no box door (src/server.mjs § boxSame). Passed as
+ * `{ probe: portOtherThan(box) }`, the office's port is asked again while the
+ * answer is the box door's, on a retry after EADDRINUSE too. A probe that only
+ * ever clashes fails by name after `tries`.
+ */
+export const portOtherThan = (taken, probe = freePort, tries = 5) => async () => {
+  for (let i = 0; i < tries; i++) {
+    const port = await probe();
+    if (port !== taken) return port;
+  }
+  throw new Error(`the OS handed back the box door's port ${taken} ${tries} times running; no other port for the office`);
+};
+
+/**
  * Boot a spawned office on a port asked of the OS, and wait for it to listen.
  * `start(port)` spawns the child with that port and returns it (each suite keeps
  * its own argv and env). If the child dies with EADDRINUSE — the window between

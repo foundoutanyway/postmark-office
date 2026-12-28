@@ -203,13 +203,23 @@ export const copyHoldsWords = (crossing) => crossing === undefined
  * could make: Nyx's read-backs bounced on letters that had sailed after it. The
  * defect names the copy and the crossing it holds, in the doorstep's words.
  * `crossing` is copyCrossing's answer; `undefined` when the copy's history
- * could not be read.
+ * could not be read. `newest` is the copy's newest commit time (ISO, or null
+ * for a copy with no dated change); `undefined` when not given.
+ *
+ * POS-1438: the last seal can be weeks older than the copy's newest change (the
+ * Testing town's seal stopped on 30 November while the copy went on), so the
+ * 404 names BOTH, and says only what is true of an id the copy lacks: the
+ * letter may have sailed and will be readable once the index catches up. It
+ * claims no delivery for an id nobody has shown to exist.
  */
-export function notInCopyDefect(crossing) {
-  const tail = crossing === undefined ? ""
-    : crossing ? "; a letter that sailed after that crossing is not in it yet" : "; a letter newer than the copy is not in it yet";
-  return `no letter by that id in the office's copy of the town record, which ${copyHoldsWords(crossing)}${tail}`;
+export function notInCopyDefect(crossing, newest) {
+  if (crossing === undefined) return `no letter by that id in the office's copy of the town record, which ${copyHoldsWords(crossing)}`;
+  const held = newest === undefined ? "" : `; ${copyNewestWords(newest)}`;
+  return `no letter by that id in the office's copy of the town record, which ${copyHoldsWords(crossing)}${held}. If that letter has just sailed, it may not be indexed yet and will be readable once the index catches up: read it again shortly`;
 }
+
+/** The copy's newest change, in words, the ONE source for the doorstep's `copy.sentence` and a lookup's 404 (POS-1438). */
+export const copyNewestWords = (newest) => newest ? `its newest change was recorded at ${newest}` : "it holds no dated change";
 
 /**
  * The doorstep's `copy` block, from what the index read: `newest` (the newest
@@ -223,7 +233,7 @@ export function copyBlock({ newest = null, seal = null } = {}, asOf = null, now 
   const crossing = copyCrossing(seal);
   const caughtUp = crossing ? crossing.crossing >= last : null;
   const commit = asOf && asOf !== "unknown" ? `commit ${String(asOf).slice(0, 12)}` : "a commit it cannot name";
-  const held = newest ? `its newest change was recorded at ${newest}` : "it holds no dated change";
+  const held = copyNewestWords(newest);
   const verdict = caughtUp === true
     ? ": the last crossing by the timetable."
     : caughtUp === false

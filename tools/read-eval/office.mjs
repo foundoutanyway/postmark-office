@@ -35,6 +35,19 @@ const g = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "u
 // import, the server) is loaded from the served checkout.
 const from = (office, rel) => import(pathToFileURL(join(office, rel)).href);
 
+/**
+ * The World a round reads: the tree's clone at its pin, with only the settlement
+ * tags its pin holds. A pool tree's clone gathers newer tags from the lanes that
+ * use it, and the office reads the newest one, whose tools the pin's aren't.
+ * No files are checked out: the stand-in clones this and checks out its own.
+ */
+export function worldAtPin(source, dir) {
+  execFileSync("git", ["clone", "-q", "--shared", "--no-checkout", "--no-tags", source, dir], { stdio: "ignore" });
+  const tags = g(source, "for-each-ref", "--merged", "HEAD", "--format=create %(refname) %(objectname)", "refs/tags");
+  if (tags) execFileSync("git", ["-C", dir, "update-ref", "--stdin"], { input: `${tags}\n` });
+  return dir;
+}
+
 // THE READ SHAPE PROD SERVES (POS-790): the box sets WORLD_READ_SHAPE=v2 and
 // HOUSEHOLD_READ_SHAPE=v2 and leaves the town's unset (deploy/DEPLOY.md § the
 // read shapes, "World and household v2 are the MCP door's default from the w48
@@ -64,8 +77,14 @@ const envOf = (file) => Object.fromEntries(readFileSync(file, "utf8").trim().spl
  */
 export async function prepareRound({ handle, dir, seed = null, office = OFFICE, ingest = false, log = () => {} }) {
   const { localDevTarget, withTownPins } = await from(office, "test/helpers/dev-target.mjs");
+  // The round's World is this tree's pinned clone, older than the World the office's
+  // own pins were read from, so the office would refuse its tools. The suite's helper
+  // pins the clone at its own commit (WORLD_PINS_DIR), which officeEnv lets through.
+  await import("../../test/helpers/world-pins-env.mjs");
+  const { tempDir } = await import("../../test/helpers/temp-dir.mjs"); // removed when this process ends
+  const world = worldAtPin(join(OFFICE, "world-clone"), join(tempDir("read-eval-world-"), "world-clone"));
   // the sources are this tree's clones, whichever office is served (run.mjs § officeAt)
-  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: join(OFFICE, "world-clone"), log });
+  const dev = await localDevTarget({ boot: false, db: "read_eval_seed", townSource: join(OFFICE, "town-clone"), worldSource: world, log });
   try {
     // the world graph snapshot, written the way the box's hydration writes it
     const rows = join(dev.dir, "world-rows.json");
@@ -203,7 +222,7 @@ async function superuser(store) {
  */
 export const OFFICE_ENV_KEEP = Object.freeze(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "TEMP", "TMP", "TMPDIR",
   "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES",
-  "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "XDG_RUNTIME_DIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"]);
+  "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "XDG_RUNTIME_DIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "WORLD_PINS_DIR"]);
 export function officeEnv(extra = {}, base = process.env) {
   const keep = new Set(OFFICE_ENV_KEEP);
   const e = {};

@@ -67,7 +67,7 @@ export const TAKEN_IN_CAN = Object.freeze({ value: "show", ruled: "WLD-7/b, 2026
  *   consume  a consumable kind in your hands
  *   refill   a holder whose class affords it, its maker you, within reach, with room
  */
-export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null }) {
+export function usablePairs({ actor, here, marks = [], residents = [], fold, attachments = [], view, householdOf = null, pointWithinMark = null, places = null, takenInCan = TAKEN_IN_CAN.value, made = null, owners = null, leftTheWorld = null }) {
   const me = String(actor);
   // THE HOLD ROWS, READ ONCE: the last row per thing decides who holds it
   // (world-hold.mjs § liveHolder)
@@ -85,7 +85,8 @@ export function usablePairs({ actor, here, marks = [], residents = [], fold, att
   const isHolder = (id) => { const x = byId.get(String(id)); return x ? isHolderMark(x, classProperty) : false; };
   const handsFull = carriedThings.filter(isHolder).length >= (holdersCarriedOf(classProperty) ?? RULED_HOLDERS);
   const takeable = (id) => !(handsFull && isHolder(id));
-  const load = (who) => totalOf(fold, who) + (inside.get(String(who))?.length ?? 0);
+  // the door's own count (world-hold.mjs § slotsOf): a thing that has left the World fills no slot (town #5753)
+  const load = (who) => totalOf(fold, who) + (inside.get(String(who)) ?? []).filter((t) => leftTheWorld?.(t, String(who)) !== true).length;
   const cap = holderLawOf({ holder: "resident", view }).capacity;
   const slots = (who) => (Number.isInteger(cap) ? cap - load(who) : Infinity);
   // a class taken by the town's own act hides what is of it (TAKEN_IN_CAN); on every other day nothing is

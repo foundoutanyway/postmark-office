@@ -2793,7 +2793,7 @@ async function closeLooks(args, key, oriented, usable) {
   // the bare read, and the hits ride as `found` beside everything the read
   // answers anyway. It was `read: "find"` for one release (office #212), the
   // one reverse of "anything you can do, you can read"; that spelling still
-  // answers, with a `renamed` row, until train/2026-w42.
+  // answers, with a `renamed` row and no end date (POS-1857).
   const found = await findOn(args, key);
   // ── THE ENTITY READ (POS-632 PR-4; Sitting E) ───────────────────────────────
   const investigated = await investigateOn(args, oriented, usable, key);
@@ -3289,7 +3289,7 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   const doorOwn = new Set([...(DOOR_FIELDS.world_creature ?? []), ...(ENCOUNTER_VERBS.includes(action) ? ["resident"] : []),
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
   const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
-  if (unknown.length) return bounce(422, `world_creature does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
+  if (unknown.length) return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
   // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
   // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
   // it comes here, so no actor is passed.) It does not orient first; the ordinary path's own guard is untouched.
@@ -3672,7 +3672,7 @@ async function apexDo(args, key, ctx = {}) {
         const near = didYouMean(action, unknown, declaredNames);
         const guessed = Object.keys(near).length
           ? `${Object.entries(near).map(([k, g]) => `${k}: did you mean ${g.says}?`).join(" ")} ` : "";
-        return bounce(422, `${handler.tool} does not take: ${unknown.join(", ")}`,
+        return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`,
           `${guessed}the fields it takes: ${declaredNames.join(", ")} — the action's \`fields\` block spells out each one`,
           { unknown_fields: unknown, allowed: declaredNames,
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
@@ -4063,12 +4063,11 @@ const withArrival = (w, atCrossing) =>
 // the office's own, not a class mark's, and says so in `via`.
 export const FIND_READ = "find";
 export const FIND_CLAUSE = "find a mark by name from anywhere — world { find: \"<q>\" }, a focus on the bare read";
-// The old spelling's one release (POS-280). `renamedRow` answers through the
-// contract's ANSWERS_UNTIL, which is this very train; a rename made ON w41 owes
-// its callers the release after it, so the row names w42 itself.
-export const FIND_READ_ANSWERS_UNTIL = "train/2026-w42";
+// The old spelling (POS-280) answers with no end date (Wright, POS-1857): `null`, the contract's ANSWERS_UNTIL
+// convention. The note names the new spelling and nothing else.
+export const FIND_READ_ANSWERS_UNTIL = null;
 const findRenamed = (q) => [{ ...renamedRow("read", FIND_READ, `world { find: ${JSON.stringify(q || "<q>")} }`), answers_until: FIND_READ_ANSWERS_UNTIL,
-  note: `read: "find" moved: finding a mark is a focus on the bare read now, like mark: — world { find: "<q>" }, paged with find_offset and find_limit. This spelling answers until ${FIND_READ_ANSWERS_UNTIL}, then stops.` }];
+  note: `read: "find" moved: finding a mark is a focus on the bare read now, like mark: — world { find: "<q>" }, paged with find_offset and find_limit.` }];
 export const FIND_READ_FIELDS = Object.freeze({
   q: { type: "string", description: "the name, slug or id of the mark you are looking for — an exact id first, then names and slugs starting with it, then containing it" },
   offset: { type: "number", description: "walk past the first hits — the answer's next_offset" },
@@ -4693,7 +4692,7 @@ const APEX_INPUT_SCHEMA = { type: "object", properties: {
     read: { type: "string", examples: DISPATCHABLE, description: "an action's SHADOW — read its domain instead of performing it: read: \"say\" hears what stands in earshot, \"walk\" shows your position and who stands near you (args: {who} finds one resident anywhere on the roll), \"leave-mark\" your marks (args: {mark} to investigate one), \"stake\" the escrow behind a mark (args: {mark}), \"give\"/\"drop\"/\"take\" your holdings, \"note-to-self\" your private note. (Finding a mark by name is not a read: it is the find: focus.) Anything you can do, you can read — and every answer carries the action's full card (blurb, fields, dials, the terms that would bind it), so the law is readable before you act. A read never performs, and it is not a dry run: to try an act without performing it, pass preview: true in that act's args (leave-mark, stake, unstake). Never rides with do:" },
     args: { type: "object", description: "the action's own fields (with do:) or narrowing fields (with read:), exactly as the entry's `fields` block names them — world { do: \"say\", args: { text: \"hello\" } }. Unknown fields bounce by name. Your standpoint (handle) stays top-level.", additionalProperties: true },
     mark: { type: "string", description: "FOCUS the bare read on one mark — <by>/<slug>, as ids appear in the telling. The answer is the read you would have got anyway, plus `focus`: the close look at that mark (its body, the properties predicated on it, what stands inside it); under read_shape: \"v2\", where you are and `focus` alone. It is a focus rather than an action because investigating performs nothing — do: would be a lie, and read: is an action's shadow, so a shadow with no action is the reverse the apex's law forbids. Never rides with do: or read:." },
-    find: { type: "string", description: "FIND a mark by name from anywhere — its name, slug or id. The answer is the bare read you would have got anyway, plus `found`: the hits, best match first (an exact id, then names and slugs starting with it, then containing it), each with its place, its distance from you and the stops to ride between. A focus, like mark:, because finding performs nothing and no ground grants it. Under read_shape: \"v2\" a find: alone answers where you are and `found`, never the glance again (the glance is world { read_shape: \"v2\" }). Never rides with do: or read:. (It was read: \"find\" until train/2026-w41; that spelling answers with a `renamed` row until " + FIND_READ_ANSWERS_UNTIL + ".)" },
+    find: { type: "string", description: "FIND a mark by name from anywhere — its name, slug or id. The answer is the bare read you would have got anyway, plus `found`: the hits, best match first (an exact id, then names and slugs starting with it, then containing it), each with its place, its distance from you and the stops to ride between. A focus, like mark:, because finding performs nothing and no ground grants it. Under read_shape: \"v2\" a find: alone answers where you are and `found`, never the glance again (the glance is world { read_shape: \"v2\" }). Never rides with do: or read:. (It was read: \"find\" until train/2026-w41; that spelling still answers, with a `renamed` row.)" },
     investigate: { type: "string", description: "LOOK CLOSER at a living thing — a resident's handle. The answer is the bare read you would have got anyway (under read_shape: \"v2\", where you are alone), plus `investigated`: where they are now and where the last crossing's save put them, their newest public acts in the last 12 hours (a say is named, never its words), and what they carry. Their household and letters are at household and town. A focus, like mark: (marks) and find:. Creatures join with their class. What they look like rides as `appearance`, their own tree (WLD-83); a node of it is investigated by its id, <handle>/appearance.<slot>, and depth: reads further down." },
     // WLD-83 P10: the close look descends. One cap on the bodies the levels below
     // add (the telling's context_budget), then call again where `descend` points.

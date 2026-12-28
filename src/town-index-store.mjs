@@ -44,6 +44,7 @@ import {
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
+import { treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress
 import { lastActiveFor } from "./last-active.mjs"; // a resident's newest act, from acts and town_letters (POS-481)
 import { CROSSING_SEAL_SUBJECT, copyCrossing, notInCopyDefect } from "./crossings.mjs"; // the crossing's closing commit, and its words (POS-332)
 import { holdStoreProbe, UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
@@ -53,6 +54,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
+import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -108,7 +110,7 @@ export async function letterNotInCopy({ env = process.env } = {}) {
     const r = await storeAnswer((c) => indexCopy(c), { env });
     copy = r.refused ? undefined : r.out;
   } catch { copy = undefined; }
-  return notInCopyDefect(copy === undefined ? undefined : copyCrossing(copy.seal));
+  return notInCopyDefect(copy === undefined ? undefined : copyCrossing(copy.seal), copy === undefined ? undefined : copy.newest); // POS-1438: the newest change too, not only the last seal
 }
 
 /** The repo log, newest commit first: filtered by path prefix, author, since and until, paged, with the total (the commit and page shapes are queries.mjs § repoLogCommit and repoLogPage). */
@@ -238,6 +240,10 @@ export async function potBoardRows(q) {
       receipts: (await q.query(`SELECT rail, usd, date, receipt, payer FROM town_pot_receipts WHERE pot = $1 ORDER BY date COLLATE "C", seq`, [r.id])).rows,
       staked: (await q.query("SELECT staked FROM town_pot_escrow WHERE pot = $1", [r.id])).rows[0]?.staked ?? 0,
       stakers: (await q.query(`SELECT handle, staked FROM town_pot_stakers WHERE pot = $1 ORDER BY staked DESC, handle COLLATE "C"`, [r.id])).rows,
+      // POS-1946: the epochs a close settled receipts in, as the index holds them (a close's holo rows, and the retired keeping rows):
+      // the label of the pot's period (funding.mjs § potPeriodOf)
+      closed: (await q.query(`SELECT DISTINCT epoch FROM town_funding_holo WHERE pot = $1 AND epoch IS NOT NULL
+        UNION SELECT DISTINCT epoch FROM town_funding_keeping_mint WHERE pot = $1 AND epoch IS NOT NULL ORDER BY 1`, [r.id])).rows.map((x) => x.epoch),
     });
   }
   return { pots: out, invalid: (await q.query("SELECT row_kind, line, reason FROM town_funding_invalid ORDER BY seq")).rows };
@@ -260,9 +266,9 @@ export async function potStakes(q, handles = []) {
   return out;
 }
 
-/** The pot board (queries.mjs § potBoardOf) over potBoardRows. */
-export async function potBoard(q, extraInvalid = []) {
-  return potBoardOf(await potBoardRows(q), extraInvalid);
+/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts.treasury` (POS-1946): the town's treasury handle, from the clone. */
+export async function potBoard(q, extraInvalid = [], opts = {}) {
+  return potBoardOf(await potBoardRows(q), extraInvalid, opts);
 }
 
 /** A handle's standing row, or null. */
@@ -328,7 +334,7 @@ export async function questIndexRows(q, handle) {
 }
 
 /** questBoardWith's reads, answered from rows already read. A handle the rows were not read for is a programming error, named. */
-function heldQuestSource(rows) {
+function heldQuestSource(rows, clone) {
   const take = (r) => { if (r.e) throw r.e; return r.v; };
   const ours = (h, what) => {
     if (h !== rows.handle) throw new Error(`the quest board's ${what} was read for ${JSON.stringify(rows.handle)}, not ${JSON.stringify(h)}`);
@@ -336,7 +342,7 @@ function heldQuestSource(rows) {
   return {
     progressRow: async (h) => { ours(h, "progress"); return take(rows.progress); },
     standing: async (h) => { ours(h, "standing"); return standingOfJson(take(rows.standing)); },
-    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid),
+    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, { treasury: treasuryOf(clone) }),
     potIds: async () => take(rows.potIds),
   };
 }
@@ -349,7 +355,7 @@ function heldQuestSource(rows) {
  * transaction has ended.
  */
 export async function questBoardOfRows(rows, clone, opts = {}) {
-  return questBoardWith(heldQuestSource(rows), rows.meta, rows.handle, clone, opts);
+  return questBoardWith(heldQuestSource(rows, clone), rows.meta, rows.handle, clone, opts);
 }
 
 /**
@@ -367,7 +373,7 @@ export const storeIndex = (q, clone) => ({
   // the index's board only: the gifts' households (POS-550) are a second read,
   // and a caller holding `q` must not ask the pool for one. The door's
   // storeIndexPooled adds them once its connection is back.
-  potBoard: (extraInvalid) => potBoard(q, extraInvalid),
+  potBoard: (extraInvalid) => potBoard(q, extraInvalid, { treasury: treasuryOf(clone) }),
 });
 
 /** Thrown by a pooled index method when the store cannot be reached; a door turns it into its 503. */
@@ -402,7 +408,7 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     potStakes: via((c, handles) => potStakes(c, handles)),
     questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts)),
     // the givers' households after the connection is back (queries.mjs § withGivers)
-    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid), (board) => withGivers(board)),
+    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, { treasury: treasuryOf(clone) }), (board) => withGivers(board)),
     // the doorstep's and the house's reads (group 3)
     asOf: via((c) => townIndexAsOf(c)),
     copy: via((c) => indexCopy(c)),
@@ -478,10 +484,15 @@ export async function mailPage(q, handle, box, opts = {}) {
 }
 
 /** The SQL half of mailPage: the box's total and its page of rows, unexcerpted. */
+//
+// BOTH NAMES, ONE MAILBOX (POS-1908). A letter keeps the `from:` and `to:` it was sent under, for life, so after a rename the resident's
+// old mail still names the old handle. The box is asked under EVERY NAME THIS RESIDENT HAS HELD, the rename relationship read from the
+// same store (resident-rename.mjs § THE LENS): never the household's or the account's other residents, whose mail stays theirs. With no
+// rename it is the one handle, as before.
 async function mailPageRows(q, handle, box, { since, until, limit, offset } = {}) {
-  const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
+  const where = [`${box === "outbox" ? "from_h" : "to_h"} = ANY($1::text[])`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
-  const params = [handle];
+  const params = [(await residentLensVia(q)).spellingsOf(handle)];
   // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
   const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
   if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }

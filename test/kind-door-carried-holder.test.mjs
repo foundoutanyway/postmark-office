@@ -45,7 +45,7 @@ const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE
 // so a drop's stake terms (POS-688 D4 step 3) answer the same way locally and on Actions
 const NO_TOWN = tempDir("o2-no-town-");
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
-let pool;
+let pool, walk;
 
 const SHA = "f".repeat(40);
 const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "class", key, data: { class: key, ...data } });
@@ -125,6 +125,10 @@ export function sourceLabel() { return "home"; }
   const snap = await import("../src/law-snapshot.mjs");
   resetLawSnapshot = snap.resetLawSnapshot;
   await snap.reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === snap.LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
+  // POS-625: the drop's ground is the settlement's standing walk over the store, so the canon's ground stands in a store of its own
+  // for it (test/helpers/walk-store.mjs), the roll naming each maker's house; this suite's record is untouched by it
+  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "kind_door_carried_holder_walk",
+    houses: { "sbx-cy": ["sbx-cy"], "sbx-dee": ["sbx-dee"], "sbx-ana": ["sbx-ana"] }, marks: [root, ...ms.map((m) => m.rec), published] });
   ({ callHoldTool } = await import("../src/world-hold.mjs"));
   ({ leaveMarkViaOffice } = await import("../src/world.mjs"));
   ({ writeThingHolding } = await import("../src/world-units.mjs"));
@@ -136,6 +140,7 @@ after(async () => {
   resetLawSnapshot?.();
   if (!skip) (await import("../src/world2-pen.mjs")).__setPoolForTest(null);
   if (pool) await pool.end(); await store.stop();
+  await walk?.stop();
   rmSync(NO_TOWN, { recursive: true, force: true });
 });
 const KEY = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };

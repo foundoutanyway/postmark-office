@@ -22,7 +22,8 @@ import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readVersions } from "../src/town-stance.mjs"; // POS-1615: the production version reader
 import { groundWelcomes } from "../src/ground-welcome.mjs"; // POS-1615: the production welcome
-import { carryAmendment, earlierVersion } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry
+import { carryAmendment, earlierVersion, keepLeftOut, placeFromOf, standsForAmend } from "../src/amend-carry.mjs"; // postmark#5732: the door's own Carry; POS-1798: what it keeps of place
+import { heldViewFrom } from "../src/held-view.mjs";
 import { pgAmendmentBefore } from "../world2/tools/guard-reads.mjs"; // postmark#5732: the door's own read of the earlier version
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -99,6 +100,14 @@ async function read(sql, args = []) {
   const c = await store.connect("world2_owner");
   try { return (await c.query(sql, args)).rows; } finally { await c.end(); }
 }
+/** The settlement after this one: the job opened its window when it closed WIN. Running WIN again is refused before it reads a thing, so it proves nothing. */
+async function clearNext() {
+  const r = clear(WIN + 1);
+  assert.equal(r.code, 0, r.out);
+  const [win] = await read("SELECT status, receipts FROM windows WHERE id = $1", [WIN + 1]);
+  assert.equal(win.status, "closed", "the next settlement really ran");
+  return { ...r, receipts: win.receipts };
+}
 const coneRow = async () => (await read("SELECT geometry, data, locked_window FROM marks WHERE slug = $1", [CONE]))[0];
 
 test("1. a thing taken is printed unplaced at the clearing: held_by, no geometry, and where it last stood kept unprinted", { skip }, async () => {
@@ -117,8 +126,10 @@ test("1. a thing taken is printed unplaced at the clearing: held_by, no geometry
   const [claim] = await read("SELECT status, claimant, supersedes::text, data FROM claims WHERE slug = $1 AND window_id = $2", [CONE, WIN]);
   assert.deepEqual([claim.status, claim.claimant, claim.supersedes], ["locked", "berthillon", CONE_ID], "the maker's mark, superseded in the maker's name: whose it is never moves");
   // and the next clearing prints nothing again
-  const again = clear();
+  const again = await clearNext();
   assert.doesNotMatch(again.out, /⚑ hold: berthillon\/a-cone/);
+  assert.equal(again.receipts.hold_printed, undefined);
+  assert.deepEqual(await coneRow(), row, "the row is the one the first settlement printed");
 });
 
 test("2. a drop since the first printout prints a fresh at where the dropper stood, its extent back", { skip }, async () => {
@@ -233,8 +244,10 @@ test("5. HANDS: berthillon asks for the cone back from sb-ash: the settlement gi
   assert.equal(win.receipts.hold_returned[0].slug, CONE);
   assert.deepEqual(win.receipts.hold_returned[0].to, { held_by: "berthillon" });
   // the outing is over: the next clearing returns nothing again
-  clear();
-  assert.equal((await townActs()).length, 1, "and a second clearing writes no second return");
+  const again = await clearNext();
+  assert.equal((await townActs()).length, 1, "and the next clearing writes no second return");
+  assert.equal(again.receipts.hold_returned, undefined);
+  assert.doesNotMatch(again.out, /asked for it back/, "nor tries one the store has to refuse");
 });
 
 test("5b. PARCEL: berthillon's hands are full (capacity 1, a spoon in them): the settlement sets the cone on berthillon's parcel, free, and prints it there", { skip }, async () => {
@@ -248,6 +261,21 @@ test("5b. PARCEL: berthillon's hands are full (capacity 1, a spoon in them): the
   const row = await coneRow();
   assert.deepEqual(row.geometry, { at: { x: 400, y: 400 }, extent: { w: 1, h: 1 } }, "printed on the parcel");
   assert.equal(row.data.held_by, undefined);
+});
+
+test("5b2. A THING THAT HAS LEFT THE WORLD FILLS NO SLOT (town #5753): the one slot holds a lamp of sb-ash's that no longer stands, so the cone comes back to berthillon's hands", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
+  await withLaw({ capacity: 1, parcel: true });
+  const c = await store.connect("world2_owner");
+  try {
+    await c.query(`INSERT INTO acts (id, at, crossing, actor, action, object, class, payload) OVERRIDING SYSTEM VALUE
+                   VALUES (90, '2026-10-18T20:00:00Z', $1, 'berthillon', 'take', 'sb-ash/a-gone-lamp', 'holding', $2)`,
+      [WIN - 0.5, JSON.stringify({ thing: "sb-ash/a-gone-lamp", holder: "berthillon", policy: "cascade", made_by: "sb-ash" })]);
+  } finally { await c.end(); }
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
+  assert.equal((await coneRow()).data.held_by, "berthillon");
 });
 
 test("5c. WAITS: hands full and no parcel: nothing is written, the receipt says why, and the next clearing tries again", { skip }, async () => {
@@ -390,7 +418,7 @@ test("WLD-138 · a FULL holder set down, its draft published: the cone prints he
   const [win] = await read("SELECT receipts FROM windows WHERE id = $1", [WIN]);
   assert.deepEqual(win.receipts.hold_printed.map((p) => p.slug), [CONE], "ONE printout: the contents; the holder is not printed from a drop");
   assert.doesNotMatch(r.out, /could not be placed/);
-  assert.doesNotMatch(clear().out, /⚑ hold:/, "the next clearing prints nothing again");
+  assert.doesNotMatch((await clearNext()).out, /⚑ hold:/, "the next clearing prints nothing again");
 });
 
 test("WLD-138 · a FULL holder set down, its draft NOT yet published: the contents still print held by the bag, and no bag row is invented", { skip }, async () => {
@@ -485,7 +513,7 @@ async function printedFirst(acts) {
 }
 
 /** The maker's change, composed by Carry from the version the store holds, filed as the docket pen files it. */
-async function carried({ body, at, act }) {
+async function carried({ body, at, act, from = null }) {
   const c = await store.connect("world2_owner");
   try {
     const earlier = earlierVersion(await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] }), { hadSettled: true });
@@ -502,7 +530,7 @@ async function carried({ body, at, act }) {
     await c.query(
       `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
        VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', $2, $3, $4::box, 0, $5, $6, $7)`,
-      [NEXT, words, JSON.stringify({ slug: CONE, at: place, extent }), box(place, extent), JSON.stringify({ ...rest, _act_id: String(act) }), CONE, id]);
+      [NEXT, words, JSON.stringify({ slug: CONE, at: place, extent }), box(place, extent), JSON.stringify({ ...rest, _act_id: String(act), ...(from ? { _place_from: from } : {}) }), CONE, id]);
     return { earlier, kept, filed: rest };
   } finally { await c.end(); }
 }
@@ -574,4 +602,38 @@ test("#5732 · the maker's new words on a held, given thing: the clearing prints
   assert.equal(row.data.held_by, "sb-ash", "nobody sent the holder, and the settlement wrote it");
   assert.equal(row.data.owned_by, "sb-ash", "nor the owner");
   assert.deepEqual([row.data._placed.at, row.data._placed.extent], [{ x: 221, y: 95.5 }, { w: 1, h: 1 }], "where it last stood is kept, so a drop has its extent");
+});
+
+// ── POS-1798 · NEW WORDS KEEP A SET-DOWN WHERE IT IS ─────────────────────────
+//
+// A words-only change files a copy of the mark's place, and says which act gave it. An amend filed after a set-down stands over it only when it
+// sent a place ("the author's word stands"), so the copy says nothing and the set-down prints.
+//
+// THE FLIP: make held.mjs § placeActOf answer the row's own act always, and this reds: the cone is printed back at its old ground.
+test("POS-1798 · the maker's new words, sent with no place after sb-ash moved the cone, leave it where sb-ash set it down", { skip }, async () => {
+  const placed = await printedFirst([take(101, "2026-10-19T01:00:00Z"), drop(102, "2026-10-19T02:00:00Z", 223, 96)]);
+  assert.deepEqual(placed.geometry?.at, { x: 223, y: 96 }, "the first clearing printed it on the ground");
+  const c = await store.connect("world2_owner");
+  let fill, from;
+  try {
+    for (const [id, action, holder, at] of [[1100, "take", "sb-ash", null], [1101, "drop", null, { x: 196, y: -352 }]])
+      await c.query(
+        `INSERT INTO acts (id, at, crossing, actor, action, object, at_dx, at_dy, class, payload) OVERRIDING SYSTEM VALUE
+         VALUES ($1, $2, $3, 'sb-ash', $4, $5, $6, $7, 'holding', $8)`,
+        [id, `2026-10-19T13:0${id - 1100}:00Z`, NEXT + 0.1, action, CONE, at?.x ?? null, at?.y ?? null, JSON.stringify({ thing: CONE, holder, policy: holder ? "cascade" : "detach", made_by: "berthillon" })]);
+    // the door's own reads and its own rule, over the store as it stands
+    const read = await pgAmendmentBefore(c, CONE, { keys: ["hh:berthillon"] });
+    const earlier = earlierVersion(read, { hadSettled: true });
+    const stands = standsForAmend(CONE, await heldViewFrom(c), earlier);
+    from = placeFromOf(earlier);
+    ({ fill } = keepLeftOut({ sent: { slug: "a-cone", amend: true, body: "a cone, chipped." }, earlier, stands }));
+    assert.deepEqual(earlier.at, { x: 223, y: 96 }, "control: the standing row still says the old ground");
+  } finally { await c.end(); }
+  assert.deepEqual(fill, { kind: "thing", at: { x: 223, y: 96 }, extent: { w: 1, h: 1 } }, "the row's own place, as a copy");
+  await carried({ body: "a cone, chipped.", at: fill.at, act: 1102, from });
+  const r = clear(NEXT);
+  assert.equal(r.code, 0, r.out);
+  const row = await standing();
+  assert.equal(row.body, "a cone, chipped.");
+  assert.deepEqual([row.geometry?.at, row.geometry?.extent], [{ x: 196, y: -352 }, { w: 1, h: 1 }], "where sb-ash set it down, with the maker's new words");
 });

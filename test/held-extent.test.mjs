@@ -113,7 +113,7 @@ const repo = tempDir("pos1155-held-extent-");
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
 const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE", "WORLD2_CANDLE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
-let pool;
+let pool, walk;
 
 const SHA = "e".repeat(40);
 const cls = (key, data = {}) => ({ number: 300, tag_sha: SHA, newest: 300, kind: "class", key, data: { class: key, ...data } });
@@ -148,6 +148,9 @@ if (!skip) {
   Object.assign(process.env, { TOWN_CLONE: join(repo, "no-town-clone"), WORLD_CLONE: repo, WORLD_SINGLE_LOG: "1", WORLD_POOL: "0", WORLD2_PG: "1",
     WORLD2_PG_URL: store.url("office_api"), W2_PEN: "hold,mark", W2_GUARDS: "1", WORLD2_CANDLE: "1" });
   (await import("../src/world2-pen.mjs")).__setPoolForTest(pool);
+  // POS-625: the drop's ground is the settlement's standing walk over the store, so the yard stands in a store of its own for it, the
+  // roll naming sbx-ext's house (test/helpers/walk-store.mjs); this suite's record is untouched by it
+  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "held_extent_walk", houses: { "sbx-ext": ["sbx-ext"] }, marks: [root, yard] });
   const snap = await import("../src/law-snapshot.mjs");
   resetLawSnapshot = snap.resetLawSnapshot;
   await snap.reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === snap.LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
@@ -159,6 +162,7 @@ after(async () => {
   resetLawSnapshot?.();
   if (!skip) (await import("../src/world2-pen.mjs")).__setPoolForTest(null);
   if (pool) await pool.end(); await store.stop();
+  await walk?.stop();
 });
 
 const WHO = "sbx-ext";

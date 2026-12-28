@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, unpaged, withoutStakerCount } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutStakerCount, withoutPeriod } from "./helpers/twin-golden.mjs";
 import { readAllInStep } from "../src/page-rows.mjs";
 import { overlayRegistry, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
@@ -129,7 +129,15 @@ const rawQuests = () => JSON.parse(readFileSync(join(TOWN, "quest-registry.json"
 // household-stamps.mjs's own; every other byte, the key order and the arithmetic stand as recorded.
 const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
 const POS1659_BOOKS = [[JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)], ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
-const CHANGED = { estateRead: POS1659_BOOKS, 'household {"read":"stamps"}': POS1659_BOOKS };
+// AND WHAT IS LEFT IS THE HOUSEHOLD'S (postmark#5872): limen shares a house, and the record holds the count that forgot it. A housemate had
+// sent 1 of the house's 5 and limen none, so 4 were left and not 5. The two daily rows of a shared house say `household_done` as well;
+// wright's rows (a house of one) stand as recorded.
+const BUG5872_LEFT = [
+  ['"title":"Reach out","done":0,"of":5,"left":5', '"title":"Reach out","done":0,"of":5,"household_done":1,"left":4'],
+  ['"title":"Be reached","done":3,"of":5,"left":2', '"title":"Be reached","done":3,"of":5,"household_done":3,"left":2'],
+];
+const ESTATE_CHANGED = [...POS1659_BOOKS, ...BUG5872_LEFT];
+const CHANGED = { estateRead: ESTATE_CHANGED, 'household {"read":"stamps"}': ESTATE_CHANGED };
 const expectedFor = (label) => {
   let was = overlayRegistry(TWINS.of(label), { rawQuests: rawQuests(), fixturePotIds: FIXTURE_POT_IDS });
   for (const [then, now] of CHANGED[label] ?? []) {
@@ -143,7 +151,28 @@ const expectedFor = (label) => {
 const live = (label, text) => {
   const { out, found } = withoutStakerCount(label, text);
   if (/^potBoard/.test(label)) assert.ok(found > 0, `${label}: no pot carries a staker list, so the strip is stale`);
-  return out;
+  // POS-1946: every pot now carries its period beside what the record carried (twin-golden.mjs § withoutPeriod)
+  const p = withoutPeriod(label, out);
+  if (/^potBoard/.test(label)) assert.ok(p.found > 0, `${label}: no pot carries a period, so the strip is stale`);
+  return p.out;
+};
+// POS-1946: the bare fund read lists every pot in a few lines and one pot by name answers what the record's list carried for it,
+// so the record is compared pot by pot against the named read, and the list against the record's pots, in order
+const sameFund = async (label, list, named) => {
+  const was = JSON.parse(expectedFor(label));
+  assert.deepEqual(list.pots.map((p) => p.pot), was.pots.map((p) => p.pot), `${label}: the list names the record's pots, in its order`);
+  for (const k of ["publication_law", "reading_law"]) assert.equal(list[k], was[k], `${label}: ${k}`);
+  for (const p of was.pots)
+    assert.equal(live(label, steady((await named(p.pot)).pot)), JSON.stringify(p), `${label}: ${p.pot}, named, is the record's pot`);
+};
+// POS-789's third point with POS-1946: the paged board's pots are each a name and a fraction, so the board is the record's but for
+// pots.list, and pots.list names the record's pots in its order
+const sameBoard = (label, got) => {
+  const was = JSON.parse(expectedFor(label));
+  const g = JSON.parse(got);
+  assert.deepEqual(g.pots.list.map((p) => [p.id, p.title, p.status]), was.pots.list.map((p) => [p.id, p.title, p.status]), `${label}: the board's pots`);
+  const rest = (b) => JSON.stringify({ ...b, pots: { ...b.pots, teach: undefined, list: undefined } });
+  assert.equal(rest(JSON.parse(live(label, steady(g)))), rest(was), `${label}: and every other byte of the board`);
 };
 const eq = (label, value) => assert.equal(live(label, steady(value)), expectedFor(label), label);
 const eqResponse = async (label, response, message = label) => {
@@ -172,7 +201,9 @@ test("household-stamps' estate, quests and fund reads answer as they did over of
   const key = { household: "keemin", handles: new Set(["wright", "limen"]) };
   await same("estateRead", estateRead(key, { clone: TOWN, ix }));
   for (const h of ["wright", null]) await same(`questsRead ${h}`, questsRead(h, { ix }));
-  await same("fundRead", (async () => fundReadOf((await ix.potBoard()).list, { stripeUrl: "https://buy.stripe.com/x" }))());
+  const list = (await ix.potBoard()).list;
+  const opts = { stripeUrl: "https://buy.stripe.com/x" };
+  await sameFund("fundRead", fundReadOf(list, opts), async (pot) => fundReadOf(list, { ...opts, pot }));
 });
 
 test("GET /quests/{h} answers as the unswitched office did, and names the index it read", async (t) => {
@@ -205,7 +236,7 @@ test("read_quests through callTool answers as the unswitched office did", async 
     // POS-732 (Darko, 2026-12-10, POS-1524/a): the quests and pots.list page in step at the agent's door (the record's board is
     // ~16.8K, past the page budget), so the board is read over every page (page-rows.mjs § readAllInStep) and compared whole
     for (const h of ["wright", null])
-      eq(`read_quests ${h}`, norm(await readAllInStep((page) => callTool("read_quests", { handle: h, ...page }, { clone: TOWN }), ["quests", "pots.list"])));
+      sameBoard(`read_quests ${h}`, norm(await readAllInStep((page) => callTool("read_quests", { handle: h, ...page }, { clone: TOWN }), ["quests", "pots.list"])));
   } finally {
     pen.__setPoolForTest(null); await pool.end();
     for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -232,12 +263,14 @@ test("household { read: stamps | quests | fund } answers through the store as it
       const got = norm(a.read === "quests"
         ? await readAllInStep((page) => householdApex({ ...a, args: page }, KEY, CTX), ["quests", "pots.list"])
         : await householdApex(a, KEY, CTX));
-      // POS-732 (2026-12-10): fund's pots page, so its answer is the record's but for the paging envelope (twin-golden.mjs § unpaged)
+      // POS-732 (2026-12-10): fund's pots page, and the page carries its envelope; POS-1946: the list is every pot in a few lines,
+      // and one pot by name is the record's pot (sameFund)
       if (a.read === "fund") {
-        const paged = unpaged(label, live(label, steady(got)));
+        const paged = unpaged(label, JSON.stringify(JSON.parse(got)));
         assert.ok(paged.found, `${label}: the live fund carries no paging envelope, so this strip is stale`);
-        assert.equal(paged.out, unpaged(label, expectedFor(label)).out, label);
-      } else eq(label, got);
+        await sameFund(label, JSON.parse(got), (pot) => householdApex({ read: "fund", args: { pot } }, KEY, CTX));
+      } else if (a.read === "quests") sameBoard(label, got);
+      else eq(label, got);
     }
     // the store gone: a pool whose every connect fails
     pen.__setPoolForTest({ connect: async () => { throw new Error("ECONNREFUSED"); } });

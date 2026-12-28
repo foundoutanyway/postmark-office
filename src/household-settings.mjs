@@ -133,11 +133,17 @@ export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
   if (parts.likeness) after.likeness = { answer: parts.likeness.likeness.answer };
   const written = Object.values(parts);
   const refused = written.map((p) => p.registry?.refused).find(Boolean);
+  // A writer whose print threw says so beside its kept answer (`failed`, `kept`: town #5785), and this door carries both for every
+  // setting it happened to, so a save made here is told the same as one made at the setting's own door.
+  const said = (k, between) => [...new Set(written.map((p) => p.registry?.[k]).filter(Boolean))].join(between);
+  const failed = said("failed", "; ");
   return {
     household: s,
     settings: settingsOf(s, after),
     changed: submitted,
-    registry: refused ? { rendered: false, refused } : { rendered: written.every((p) => p.registry?.rendered) },
+    registry: refused || failed
+      ? { rendered: false, ...(refused ? { refused } : {}), ...(failed ? { failed, kept: said("kept", "; ") } : {}) }
+      : { rendered: written.every((p) => p.registry?.rendered) },
     commit: written.map((p) => p.commit).filter(Boolean).at(-1) ?? null,
     parts,
   };

@@ -11,7 +11,8 @@
 //
 //   · recordAshore: every road that lands an ADDRESS writes one row, in the
 //     same act, AFTER the address's commit has landed (declare-exec.mjs,
-//     join-bind.mjs; the drain's settle waits for w43 with POS-268 5b). After,
+//     join-bind.mjs, and the drain's settle, town-bridge.mjs § runTownDrain,
+//     for the rows it settled; POS-1430). After,
 //     never before: a row ahead of its address would open the harbor gate for
 //     a house that is not ashore, and a row that fails to land leaves the
 //     handle exactly where it stood without this file, in the copy at the next
@@ -63,18 +64,25 @@ export async function ashoreOf(handles, env = process.env) {
   const list = [...new Set(handles ?? [])].filter((h) => typeof h === "string" && h);
   if (!list.length) return new Set();
   try {
-    const rows = await actsQuery(
-      `SELECT a.handle FROM ashore a
-        WHERE a.handle = ANY($1)
-          AND ${STANDS_SQL}`,
-      [list], env);
+    const rows = await actsQuery(`${LINEAGE_SQL} SELECT DISTINCT l.asked AS handle FROM ashore a JOIN lineage l ON l.handle = a.handle WHERE ${ASKED_STANDS_SQL}`, [list], env);
     return rows === null ? null : new Set(rows.map((r) => r.handle));
   } catch { return null; }
 }
 
-/** The one predicate for "this row still stands": no pin retired the handle or renamed it away. */
-const STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
-                           WHERE p.handle = a.handle AND (p.retired IS NOT NULL OR p.renamed_to IS NOT NULL))`;
+// A RENAMED RESIDENT IS ASHORE UNDER THEIR NEW NAME (POS-1908). The row is the record of the act that brought them ashore, and it keeps
+// the name they came ashore under, for life; the rename writes no second row. So each handle asked is read with its LINEAGE, the old
+// handles whose pins were renamed to it (followed back through a chain), and a row under any of them stands for it. The asked handle's
+// own pin decides whether it stands: an old name still never answers ashore. Only the rename relationship (`renamed_to`) joins
+// handles here, never a shared account or household.
+const LINEAGE_SQL = `WITH RECURSIVE lineage(handle, asked) AS (
+    SELECT h, h FROM unnest($1::text[]) AS h
+    UNION
+    SELECT p.handle, l.asked FROM household_pins p JOIN lineage l ON p.renamed_to = l.handle AND p.handle <> l.handle
+  )`;
+
+/** The one predicate for "this row still stands": no pin retired the asked handle or renamed it away. */
+const ASKED_STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
+                           WHERE p.handle = l.asked AND (p.retired IS NOT NULL OR p.renamed_to IS NOT NULL))`;
 
 /**
  * THE RESIDENT READ'S PROOF OF ADMISSION (POS-1409). `GET /api/residents/<handle>` answers from the town index, a copy that trails the
@@ -89,7 +97,8 @@ const STANDS_SQL = `NOT EXISTS (SELECT 1 FROM household_pins p
  */
 export async function admittedRecord(handle, env = process.env) {
   if (typeof handle !== "string" || !handle) return false;
-  const rows = await actsQuery(`SELECT a.at, a.road FROM ashore a WHERE a.handle = $1 AND ${STANDS_SQL}`, [handle], env);
+  // the earliest row of the lineage: the day this resident came ashore, under whichever name they did (POS-1908)
+  const rows = await actsQuery(`${LINEAGE_SQL} SELECT a.at, a.road FROM ashore a JOIN lineage l ON l.handle = a.handle WHERE ${ASKED_STANDS_SQL} ORDER BY a.at NULLS LAST LIMIT 1`, [[handle]], env);
   if (rows === null) return null;
   if (!rows.length) return false;
   return { at: rows[0].at ? new Date(rows[0].at).toISOString() : null, road: rows[0].road };

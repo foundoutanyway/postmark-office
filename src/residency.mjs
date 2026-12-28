@@ -79,6 +79,7 @@ import { loadRegistry } from "./registry-store.mjs";
 import { nameRefusal } from "./resident-name.mjs";   // POS-1005: how long a name may be, asked before anything is parked or written
 import { judgeJoinFields, fullAddressOf } from "./join-fields.mjs"; // POS-1237: the join's limits, and the full address under either name
 import { resolveHouse, accountMatches, slugFromName, VIA } from "./household-deriver.mjs";
+import { ADMITTED_KEY_HELP } from "./key-help.mjs"; // POS-1849
 
 const bounce = (code, defect, hint) => {
   const e = new Error(defect);
@@ -960,8 +961,10 @@ async function requestResidencyOnce(args, key, db, pen, {
         ...(landed.registry?.rendered === false ? { registry: landed.registry } : {}),
         ...(logged == null ? {} : { logged: { seq: logged, settles_at: "already admitted — this row is the act's record, and the next crossing skips it (the card already stands)" } }),
         ...keyed,
-        note: `Admitted to ${landed.household.name}. Your account already speaks for this house, so the office bound ${handle} to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so ${handle}'s page comes up within minutes.`
-          + householdNote(plan),
+        // POS-1849: the binding said in fewer words, to make room for how the resident just added gets in, which ends the note,
+        // after whatever the household's own plan says (a house founded or named in this act)
+        note: `Admitted to ${landed.household.name}. Your account speaks for this house, so the office bound ${handle} to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. ${handle}'s page comes up within minutes.`
+          + householdNote(plan) + ` ${ADMITTED_KEY_HELP}`,
       };
     });
     track?.(finalAnswer);

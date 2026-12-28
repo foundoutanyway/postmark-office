@@ -64,7 +64,7 @@
 import { loadRegistryRows, registryRowsVia } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { isResidentHandle } from "./residency.mjs"; // one definition of what a handle is
-import { resolveHouse, keyOfSlug } from "./household-deriver.mjs";
+import { resolveHouse, keyOfSlug, houseRows } from "./household-deriver.mjs";
 
 /**
  * The synchronous `(handle) => block` over one registry read. PURE.
@@ -128,6 +128,36 @@ export async function giverLookup(env = process.env) {
   let rows;
   try { rows = await loadRegistryRows(env); } catch (e) { warnOnce(e); return null; }
   return rows === null ? null : giversOf(rows);
+}
+
+// ── WHOSE PLACE IT IS, BY ITS PUBLIC NAME (POS-1839) ────────────────────────
+//
+// Erin Donovan, 23 December 2026: "Say whose hall it is, for example "The Hall, Castle Solange"." A place mark's household is the
+// town's one rule for it (household-activity.mjs § houseKeyOf): its own `declared_household` (the fold's key, `hh:<slug>`) where the
+// registry holds that house, else its author's (`by`) house in the registry. Its name is the registry row's own `name`, else its
+// slug (the one office rule for a household's name, § giversOf). Never a parsed id prefix, a speaker, or a private human name; a
+// house the registry does not hold has no name here, and is never guessed.
+
+/** The synchronous `(mark) => household name | null` over one registry read. PURE. */
+export function placeHouseholdNameOf(registry, pins = {}) {
+  const houses = registry?.households ?? {};
+  const lookup = householdLookupOf(registry, pins);
+  const nameOf = (slug) => (slug && Object.hasOwn(houses, slug) ? String(houses[slug]?.name ?? slug) : null);
+  return (mark) => {
+    if (!mark) return null;
+    const declared = mark.declared_household == null ? null : String(mark.declared_household);
+    const declaredSlug = declared && declared.startsWith("hh:") ? declared.slice(3) : null;
+    if (declaredSlug && keyOfSlug(declaredSlug) === declared && Object.hasOwn(houses, declaredSlug)) return nameOf(declaredSlug);
+    const owner = mark.by ?? mark.household ?? null;
+    return owner == null || owner === "" ? null : nameOf(lookup(String(owner))?.slug ?? null);
+  };
+}
+
+/** The registry the office already holds (household-deriver.mjs § houseRows, read once per time-to-live) → `placeHouseholdNameOf`, or null when it cannot be read. */
+export async function placeHouseholdNames(env = process.env) {
+  let rows;
+  try { rows = await houseRows(env); } catch (e) { warnOnce(e); return null; }
+  return rows ? placeHouseholdNameOf(rows.registry, rows.pins) : null;
 }
 
 /** One registry read -> the synchronous lookup, or null when the store could not be asked. */

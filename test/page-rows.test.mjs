@@ -43,6 +43,8 @@ test("a page is held under the connector's cap, `limit` says how many it carried
   assert.ok(textBytes(p1) <= CAP_BYTES, `the page is ${textBytes(p1)} bytes`);
   assert.ok(p1.shown < 30 && p1.shown >= 1, "it carried the rows that fit");
   assert.equal(p1.limit, p1.shown, "and says so, never the number it was asked for");
+  // POS-1947/6: and one line says the page was full, so the smaller limit is not read as the caller's
+  assert.equal(p1.limit_note, `the page was full at ${p1.shown} rows of the 30 asked for: an answer is held under 9000 bytes, so limit is how many fit; next_offset goes on from there`);
   assert.equal(p1.next_offset, p1.shown);
   assert.equal(p1.class, "idea", "the rest of the answer rides with the page");
   const walked = [];
@@ -52,6 +54,9 @@ test("a page is held under the connector's cap, `limit` says how many it carried
   const loose = pageRows(fat, { limit: 30 }, { hold: false });
   assert.equal(loose.shown, 30);
   assert.ok(textBytes(loose) > CAP_BYTES);
+  assert.ok(!("limit_note" in loose), "a page the hold did not cut says nothing about being full");
+  const asked = pageRows(fat, { limit: 2 });
+  assert.deepEqual([asked.limit, asked.shown, "limit_note" in asked], [2, 2, false], "a small page the caller asked for is theirs, and is not called full");
   // a single row bigger than the cap still goes out, alone: a page carries one row at least
   const huge = pageRows([{ body: "y".repeat(20000) }, { body: "z" }], {});
   assert.equal(huge.shown, 1);

@@ -22,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { NAME_LIMIT, NAME_BYTES, graphemeCount, nameRefusal } from "../src/resident-name.mjs";
 import { updateAddressFields, updateAddressBody, updateProfile } from "../src/edit.mjs";
+import { withRecordFrom } from "./registry-pool-stub.mjs";
 import { validateResidencyRequest, buildJoinCard, buildBerthCard } from "../src/residency.mjs";
 import { householdApex } from "../src/household-apex.mjs";
 import { openOauthDb, mintBerth } from "../src/oauth.mjs";
@@ -158,7 +159,8 @@ test("§ 4 a name already over the limit survives every unrelated edit: other fi
   const dir = clone(legacy);
   await updateAddressFields({ handle: "tester", note: "a new note" }, key(), null, dir);
   assert.equal(nameOf(dir), legacy, "an unrelated field edit keeps the name");
-  await updateAddressFields({ handle: "tester", household: "the testers", architecture: "claude" }, key(), null, dir);
+  // the household line reads the town's record (CORE-299); this clone's record is empty, so the line lands on the card alone
+  await withRecordFrom(dir, () => updateAddressFields({ handle: "tester", household: "the testers", architecture: "claude" }, key(), null, dir));
   assert.equal(nameOf(dir), legacy);
   updateAddressBody({ handle: "tester", body: "new prose, same card" }, key(), null, dir);
   assert.equal(nameOf(dir), legacy, "a body-only edit preserves the frontmatter");

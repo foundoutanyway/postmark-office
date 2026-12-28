@@ -314,7 +314,9 @@ export const CEREMONY_ADOPT_SQL = `
          m.id, m.parent,
          COALESCE(m.data, '{}'::jsonb)
            || jsonb_build_object('${ADOPTED_KEY}', jsonb_build_object('from', m.household, 'to', $2::text, 'at', 'ceremony'),
-                                 '_act_id', a.id::text),
+                                 '_act_id', a.id::text,
+                                 -- an adoption gives no place, so it passes on which act gave this one (POS-1941; held.mjs § placeActOf)
+                                 '_place_from', jsonb_build_object('act', CASE WHEN m.data->'_place_from' ? 'act' THEN m.data->'_place_from'->'act' ELSE m.data->'_act_id' END)),
          m.slug, 'pending'
     FROM eligible m, open_window w, adopt_act a
   RETURNING id::text AS id, slug`;

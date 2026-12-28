@@ -251,6 +251,8 @@ const ROSTER = {
   // STAR-237: the keep tick's Hearth joins and queued entry pay — no arguments, so it answers its usage and touches nothing
   "deploy/hearth-joins.mjs": { args: [], code: 2, needle: "usage: node deploy/hearth-joins.mjs" },
   "deploy/settlement-escalate.mjs": { args: ["--dry-run", "--credentials", NOWHERE], code: 0, needle: "" },
+  // POS-1732: the candle's Actions reader; with no --repo/--sha it answers its usage before any request
+  "deploy/settlement-candle-remote.mjs": { args: [], code: 2, needle: "usage: settlement-candle-remote.mjs --repo" },
   // POS-1412: the live line; with no --repo/--to it refuses before reading a credential or the network
   "deploy/live-line.mjs": { args: [], code: 2, needle: "usage: node deploy/live-line.mjs" },
   // --recurring answers with an exit code and no words, by design (settlement-auto.sh reads it
@@ -270,6 +272,8 @@ const ROSTER = {
   "tools/rekey-household.mjs": { args: [], code: 1, needle: "--from <slug> --to <slug> --name" },
   // POS-788: no --handle or --to, so it refuses on usage before it reads the store, a key or a clone.
   "tools/move-resident.mjs": { args: [], code: 2, needle: "--handle <handle> --to <household> are required" },
+  // POS-1908: no --from or --to, so it refuses on usage before it reads the store, a key or a clone.
+  "tools/rename-resident.mjs": { args: [], code: 2, needle: "--from <old> --to <new> are required" },
   "tools/move-housemate.mjs": { args: [], code: 2, needle: "--handle <handle> --from <household> --to <household> are required" },
   // POS-1259: bare, it asks for --dry-run or --apply before it reads the store, the clone or GitHub
   "tools/bind-household-account.mjs": { args: [], code: 2, needle: "pass exactly one of --dry-run or --apply" },

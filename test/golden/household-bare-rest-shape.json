@@ -391,6 +391,10 @@
      "description": "string",
      "type": "string"
     },
+    "keep_all_sparks": {
+     "description": "string",
+     "type": "string"
+    },
     "place": {
      "description": "string",
      "required": "boolean",

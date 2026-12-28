@@ -457,6 +457,14 @@ export async function openWindowFor(client, dark) {
 }
 
 /**
+ * ONE ORDER FOR A MARK'S CLAIMS (POS-1798): every write that files, replaces, puts forward or takes back a claim on `id` holds this to its
+ * COMMIT, so a change that asks "is this still what I read?" under it (world.mjs § journalLeaveMark) hears the truth until it has written.
+ * Taken LAST: after the candle, a drop's lock and the stake's lock on the mark (mark-stake-lock.mjs § LOCK ORDER), whose key it is not,
+ * because that one is held across a stake's landing in git.
+ */
+export const orderOnMark = (client, id) => client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`mark-claims:${String(id)}`]);
+
+/**
  * THE CANDLE HALF OF ONE ACT, ON ONE CLIENT — R1 of the pen-flip design
  * (2026-08-29): this used to be the body of a second queue on a second pool,
  * which is the two-pens disease reproduced inside Postgres (DESIGN §2 R1).
@@ -497,6 +505,7 @@ export async function claimTxFromJournal(client, row, seq, { household, actId = 
       const payload = row.payload == null ? {} : JSON.parse(row.payload);
       const win = await openWindowFor(client,
         "no open candle — the candle is dark; the next candle must be lit (its windows row bootstrapped) before the docket can take claims");
+      await orderOnMark(client, row.object ?? `${payload.by ?? row.actor}/${payload.slug}`);
 
       // -- withdraw ---------------------------------------------------------
       //
@@ -885,6 +894,7 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
     // transaction — a dropped unit that has left is never put forward
     // (mark-stake-lock.mjs § stakeGuard). Its refusal rolls the promotion back.
     if (guard) await guard(c);
+    await orderOnMark(c, slug);
     // The spelling set, for `readDraftClaims`' reason: a stake on a draft the
     // house composed under its old key must find that draft, or the stake is
     // read as a stake on an already-public mark and the draft never goes
@@ -952,19 +962,22 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
     await c.query(
       `UPDATE claims SET status = 'pending', window_id = $1, submitted_at = now(),
               stake = GREATEST(stake, $2),
-              data = (data - '_deferred_act')
+              data = (jsonb_build_object('_place_from', jsonb_build_object('draft', data->'date')) || (data - '_deferred_act'))
                      || CASE WHEN $4::text IS NULL THEN '{}'::jsonb
                              ELSE jsonb_build_object('_act_id', $4::text) END
         WHERE id = $3`,
       [win.id, Number(stamps) || 0, draft.id, releasedActId == null ? null : String(releasedActId)]);
-    return { ...draft, lateFrom };
+    return { ...draft, lateFrom, actId: releasedActId };
   }, { also });
   if (!out) return { promoted: false, claim: null, window: windowId, late_from: null };
   state.submitted += 1;
   // `late_from` — the crossing the draft was composed in, present ONLY when the
   // pen restamped the released deed into this window. The door says it in
   // words; a null here means the ordinary same-window promotion.
-  return { promoted: true, claim: out.id, window: windowId, late_from: out.lateFrom ?? null };
+  // `released` — the draft's own act as it was let go (its id, its action and the declaration it carries), for the one caller that may have
+  // to file that declaration again as the draft it was (world-stake.mjs § AN EVENT OFFER'S DRAFT); null for a draft that held none.
+  const released = out.held ? { act: out.actId, action: out.held.action ?? null, declaration: typeof out.held.payload === "string" ? JSON.parse(out.held.payload) : out.held.payload ?? null } : null;
+  return { promoted: true, claim: out.id, window: windowId, late_from: out.lateFrom ?? null, released };
 }
 
 /**

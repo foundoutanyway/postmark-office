@@ -94,6 +94,8 @@ function readersOf({ marks, total = marks.length, cursor = null, extras = {} }) 
     likenessNeed: async () => extras.likeness ?? { rows: [] },
     // POS-1035: the host's recounting invitation, explicitly empty here (intended known none; production reads the record)
     recountingsAwaiting: async () => extras.recountings ?? [],
+    // POS-1808: the sparks a host may choose from — read and none, unless a test hands some
+    sparksToChoose: async () => extras.sparksToChoose ?? { rows: [], not_shown: 0 },
   };
 }
 // `connector: true` is mcp.mjs's mark on the connector's own top-level call: only that call is folded (CORE-88)

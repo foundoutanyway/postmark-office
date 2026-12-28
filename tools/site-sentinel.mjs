@@ -231,7 +231,7 @@
 //                                [--history <history.jsonl>] [--acks <acks.json>]
 //   (§20's history and §21's acks default to files beside the state.)
 
-import { readFileSync, writeFileSync, mkdirSync, statSync, statfsSync, existsSync, realpathSync, appendFileSync, renameSync, openSync, readSync, closeSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, statSync, statfsSync, existsSync, realpathSync, appendFileSync, renameSync, openSync, readSync, closeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
@@ -241,7 +241,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // this?" gets the arithmetic without a second copy of it, and there stays
 // exactly one place the ruling lives.
 import { CROSSING_EPOCH_UTC, CROSSING_MS } from "../src/crossings.mjs";
-import { DIRTY_GRACE_MS, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
+import { DIRTY_GRACE_MS, believedSince, readCloneState, judgeDirt, nameFiles } from "./clone-state.mjs";
 import { readSlot, SLOT_DIR as SHADOW_SLOT_DIR } from "../src/settlement-shadow/verdict.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1053,7 +1053,25 @@ export function classifySiteRefresh({
 // side of the upstream the clone is on, because the repairs differ: behind is
 // a pull that is not landing; ahead is signed rows the pen never pushed, which
 // the tick's `pull --ff-only` then refuses on too (the 2026-08-26 race).
-export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_GRACE_MS, behindAfterMs, label = "the clone" }) {
+//
+// MOVED OR DELETED FILES GET THE SAME GRACE, FROM WHEN THIS WATCH FIRST SAW THEM
+// (POS-1790). A mail crossing moves its letters and commits them seconds later;
+// a board read in between barked DOWN twice (2026-11-30 and 2026-12-22). Those
+// files carry no time of their own, so `seen.moved_since` holds it, and the next
+// board, ten minutes on, is past the grace: a clone still like that is DOWN then,
+// whoever left it. It reads no lock and no crossing's marker, on purpose: a stale
+// one can hide nothing, and crossing-snapshot/commit is cut only after that commit.
+//
+// THE GRACE NEEDS A MEMORY. When this watch cannot remember one board to the next
+// (`forgets` says why: readMemory, below), every board would be a first look and
+// such files would never bark. So they are judged with no grace, as before POS-1790,
+// and the reason says why; the time is still handed back, for the save that works.
+export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_GRACE_MS, behindAfterMs, label = "the clone", forgets = null }) {
+  // a remembered time that cannot be true is dropped here, so no return below, the unread clone's included, hands it back to be kept
+  if (seen?.moved_since != null && believedSince(seen.moved_since, nowMs) == null) {
+    const { moved_since: _untrue, ...rest } = seen;
+    seen = rest;
+  }
   if (!state || state.exists === false) {
     return { verdict: "UNKNOWN", reason: `there is no clone at ${state?.path ?? "the configured path"} — this probe reads the office box's own clone (TOWN_CLONE in the sentinel's unit)`, seen };
   }
@@ -1061,30 +1079,43 @@ export function classifyClone({ state, seen = null, nowMs, dirtyGraceMs = DIRTY_
     return { verdict: "UNKNOWN", reason: `git could not read ${state.path}: ${state.error ?? "no reason given"}`, seen };
   }
 
+  const aged = judgeDirt(state, { nowMs, graceMs: dirtyGraceMs, movedSince: seen?.moved_since ?? null });
+  const dirt = forgets ? judgeDirt(state, { nowMs, graceMs: dirtyGraceMs }) : aged;
+  // the divergence memory, with this watch's own beside it while there are moved files, and without it once there are none
+  const remember = (s) => {
+    const { moved_since: _was, ...rest } = s ?? {};
+    return aged.moved_since == null ? (s ? rest : s) : { ...rest, moved_since: aged.moved_since };
+  };
   const clock = state.remote_tip
     ? classifyStamp({ served: state.head, reference: state.remote_tip, seen, nowMs, staleAfterMs: behindAfterMs, what: label, referenceName: "the town's main" })
     : { verdict: "UNKNOWN", seen };
+  clock.seen = remember(clock.seen);
 
-  const dirt = judgeDirt(state, { nowMs, graceMs: dirtyGraceMs });
   if (dirt.dirty && !dirt.in_grace) {
-    const age = dirt.age_ms == null ? "an unknown time (every changed path is a deletion, so there is no mtime to read)" : humanDuration(dirt.age_ms);
+    const age = dirt.age_ms == null ? "an unknown time (every changed path is a deletion, so there is no mtime to read)" : `${dirt.at_least ? "at least " : ""}${humanDuration(dirt.age_ms)}`;
+    const blind = forgets && aged.moved ? `. This watch cannot remember one board to the next (${forgets}), so moved and deleted files get no grace: a mail crossing also looks like this for a few seconds` : "";
     return {
       verdict: "DOWN",
-      reason: `${state.path} has ${dirt.files.length} uncommitted tracked file${dirt.files.length > 1 ? "s" : ""}, the oldest changed ${age} ago: ${nameFiles(state)}. Every office write that pulls this clone (git pull --rebase) now refuses by name, \"the office's town copy needs tending; nothing was written\" (a 503, POS-382), until a person commits the change or restores the file. Letters keep sailing meanwhile, so this is where it shows`,
+      reason: `${state.path} has ${dirt.files.length} uncommitted tracked file${dirt.files.length > 1 ? "s" : ""}, the oldest changed ${age} ago: ${nameFiles(state)}. Every office write that pulls this clone (git pull --rebase) now refuses by name, \"the office's town copy needs tending; nothing was written\" (a 503, POS-382), until a person commits the change or restores the file. Letters keep sailing meanwhile, so this is where it shows${blind}`,
       seen: clock.seen,
       detail: { files: dirt.files, dirty_since: dirt.since_ms == null ? null : new Date(dirt.since_ms).toISOString() },
     };
   }
 
+  // an edit's age is read off its mtime; moved and deleted files have none, so they are said as what was seen, and when
+  const edits = dirt.dirty ? dirt.files.length - aged.moved : 0;
+  const said = [];
+  if (edits) said.push(`${edits} tracked change${edits > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight`);
+  if (aged.moved) said.push(`${aged.moved} tracked file${aged.moved > 1 ? "s" : ""} moved or deleted, first seen ${aged.moved_since === nowMs ? "on this board" : `${humanDuration(nowMs - aged.moved_since)} ago`}, so how long ago is not known: a mail crossing looks like this before it commits its letters, and it is DOWN if the next ten-minute board still sees it`);
+  const inFlight = said.length ? ` (${said.join("; ")})` : "";
   if (!state.remote_tip) {
-    return { verdict: "UNKNOWN", reason: `${state.path} is clean, but the town's main tip could not be read to say whether it is current`, seen };
+    return { verdict: "UNKNOWN", reason: `${state.path} is ${dirt.dirty ? `not clean${inFlight}` : "clean"}, but the town's main tip could not be read to say whether it is current`, seen: clock.seen };
   }
   const side = state.against_remote;
   const at = String(state.head).slice(0, 10);
   const tip = String(state.remote_tip).slice(0, 10);
-  const inFlight = dirt.dirty ? ` (${dirt.files.length} tracked change${dirt.files.length > 1 ? "s" : ""} under ${humanDuration(dirtyGraceMs)} old — a write in flight)` : "";
   if (side === "at" || clock.verdict === "OK") {
-    const where = side === "at" ? `clean and at the town's main (${at})` : `${side} the town's main (clone ${at}, main ${tip}) — inside the ${humanDuration(behindAfterMs)} pull window`;
+    const where = side === "at" ? `${dirt.dirty ? "" : "clean and "}at the town's main (${at})` : `${side} the town's main (clone ${at}, main ${tip}) — inside the ${humanDuration(behindAfterMs)} pull window`;
     return { verdict: "OK", reason: `${state.path} is ${where}${inFlight}`, seen: clock.seen };
   }
   const behindFor = humanDuration(nowMs - clock.seen.diverged_since);
@@ -2462,7 +2493,7 @@ export function transition({ prev = null, next, nowMs, reminderMs = CONFIG.remin
  * Plain prose. No markdown tables — Discord renders them as garbage, so a table
  * here would make the loudest message the least readable one.
  */
-export function composeMessage({ alerts, board, nowIso }) {
+export function composeMessage({ alerts, board, nowIso, boardRefused = null, said = [] }) {
   if (!alerts.length) return null;
   // A notice (a WARN's one post, or the closing line of an outage that eased into
   // one) is not an alarm, so it has its own header and its own words, and nothing
@@ -2499,7 +2530,9 @@ export function composeMessage({ alerts, board, nowIso }) {
   }
 
   lines.push("");
-  lines.push(`${board.summary} The full board is ${board.published_at ?? "on the box at /srv/postmark-sentinel/status.json"}.`);
+  // what the run itself could not do (§24) rides in the last line, which fitMessage never drops
+  lines.push([board.summary, boardRefused ? `The board could not be written (${boardRefused}), so any board there is an older one.`
+    : `The full board is ${board.published_at ?? "on the box at /srv/postmark-sentinel/status.json"}.`, ...said].join(" "));
   return lines.join("\n");
 }
 
@@ -2648,29 +2681,29 @@ export async function ghJson(path, { fetchImpl = fetch, token = null } = {}) {
  * A post that fits Discord's limit and still says how many alerts it left out
  * (Wright, #978 review): the lines composeMessage writes are kept whole from
  * the top until the next one would not fit, and the post ends "…and N more".
- * The board and the journal (run's errLog on a refused post) carry every one.
+ * The board and the journal carry every one; `whole` names the journal when the board could not be written (§24).
  */
 export const DISCORD_MAX = 1900;
-export function fitMessage(content, max = DISCORD_MAX) {
+export function fitMessage(content, max = DISCORD_MAX, whole = "the board") {
   const text = String(content ?? "");
   if (text.length <= max) return text;
   const lines = text.split("\n");
   // composeMessage's shape: the header, a blank, one line per alert, a blank, the board's sentence.
   const head = lines.slice(0, 2), body = lines.slice(2, -2), foot = lines.slice(-2);
   for (let keep = body.length - 1; keep >= 0; keep--) {
-    const more = `…and ${body.length - keep} more not shown here; the board has every one.`;
+    const more = `…and ${body.length - keep} more not shown here; ${whole} has every one.`;
     const out = [...head, ...body.slice(0, keep), ...foot, more].join("\n");
     if (out.length <= max) return out;
   }
-  const more = `\n…and ${Math.max(body.length, 1)} more not shown here; the board has every one.`;
+  const more = `\n…and ${Math.max(body.length, 1)} more not shown here; ${whole} has every one.`;
   return text.slice(0, max - more.length) + more;
 }
 
-export async function postDiscord(webhook, content, { fetchImpl = fetch } = {}) {
+export async function postDiscord(webhook, content, { fetchImpl = fetch, whole } = {}) {
   const res = await fetchImpl(webhook, {
     method: "POST",
     headers: { "content-type": "application/json", "user-agent": CONFIG.userAgent },
-    body: JSON.stringify({ content: fitMessage(content), allowed_mentions: { parse: [] } }),
+    body: JSON.stringify({ content: fitMessage(content, DISCORD_MAX, whole), allowed_mentions: { parse: [] } }),
     signal: AbortSignal.timeout(CONFIG.requestTimeoutMs),
   });
   if (!res.ok) throw new Error(`webhook -> HTTP ${res.status}`);
@@ -2689,6 +2722,7 @@ export async function tick({
   fetchImpl = fetch,
   exec = execFileSync,
   state = {},
+  forgets = null,
   nowMs = Date.now(),
   config = CONFIG,
   token = null,
@@ -2701,6 +2735,7 @@ export async function tick({
   const probes = [];
   const stamps = { ...(state.stamps ?? {}) };
   const notes = [];
+  if (forgets) notes.push(`this board cannot remember one board to the next: ${forgets}. An outage is announced again on every board, and the town clone's moved or deleted files get no grace`);
 
   // §1 — the doors, all at once. The API's response is kept: probe 3 reads its
   // as-of header rather than opening the door a second time.
@@ -2883,7 +2918,7 @@ export async function tick({
     const cs = classifyClone({
       state: readClone(c.path, { remoteTip: townTip }),
       seen: stamps[c.key] ?? null, nowMs,
-      dirtyGraceMs: config.cloneDirtyGraceMs, behindAfterMs: config.cloneBehindAfterMs, label: c.label,
+      dirtyGraceMs: config.cloneDirtyGraceMs, behindAfterMs: config.cloneBehindAfterMs, label: c.label, forgets,
     });
     if (cs.seen) stamps[c.key] = cs.seen;
     probes.push({ key: c.key, label: c.label, kind: "clone", verdict: cs.verdict, reason: cs.reason, ...(cs.detail ? { detail: cs.detail } : {}) });
@@ -3148,7 +3183,9 @@ export async function tick({
     const prev = prevProbes[p.key] ?? null;
     const own = inner.get(p.key);
     const seen = own ? { ...p, reason: own.said, finding: own.finding } : p;
-    const t = transition({ prev, next: seen, nowMs, reminderMs: config.reminderMs });
+    // A watch that cannot save its state keeps meeting the last one it saved, which may say an outage was announced that has since
+    // cleared and come back. So it takes every DOWN or STALE for a new one (POS-1924). What it remembers of an acknowledgement stands.
+    const t = transition({ prev: forgets && BAD.has(p.verdict) ? null : prev, next: seen, nowMs, reminderMs: config.reminderMs });
     let { alert, state: st, acked = false, suppressed = null } = applyAck({ prev, next: seen, alert: t.alert, state: t.state, ack: ackBook.live.get(p.key) ?? null, nowMs });
     if (own?.rebark) ({ alert, state: st } = rebarkOnChange({ prev, next: seen, alert, state: st, acked, nowMs }));
     nextProbes[p.key] = st;
@@ -3180,8 +3217,52 @@ async function readJson(url, opts) {
 
 // ── the CLI ─────────────────────────────────────────────────────────────────
 
-export const readState = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return {}; } };
-export function writeJson(p, o) { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(o, null, 2) + "\n"); }
+// §24 — WHAT THE RUN WRITES, AND IN WHAT ORDER (POS-1924). No write that fails may stop the alarm, and a run that dies between two
+// steps may never leave the next one quiet. So a file is written whole beside its target and then renamed onto it, which leaves the
+// last good one alone when the disk refuses, and the order is: the new state PREPARED (state.json.tmp), the board, THE POST, the
+// state renamed into place, the change log. Died before the rename: the old state stands, so the next run says it all again. Whether
+// the post had gone out cannot be known, so that run says it may be a repeat. Died after it: nothing is said twice.
+
+/** What refused a write, in words: a full disk by name. */
+const refusal = (e) => (e?.code === "ENOSPC" ? "no space left on the disk (ENOSPC)" : e?.code ?? firstLine(e?.message ?? e).slice(0, 120));
+/** Written beside `p`, whole; the answer puts it in place. Throws, with `p` untouched, when it cannot be written. */
+function prepareJson(p, o) {
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(`${p}.tmp`, JSON.stringify(o, null, 2) + "\n");
+  return () => renameSync(`${p}.tmp`, p);
+}
+export function writeJson(p, o) { prepareJson(p, o)(); }
+/** The state prepared in the first of `places` that takes it: { put, at }, both null when none does, and what each refusal was. */
+function prepareState(places, state) {
+  const refused = [];
+  for (const at of places) try { return { put: prepareJson(at, state), at, refused }; } catch (e) { refused.push(`${at}: ${refusal(e)}`); }
+  return { put: null, at: null, refused };
+}
+
+/**
+ * The state the last board left, the newest of `places` (the disk's, then the unit's runtime directory, which is memory and holds
+ * one only while the disk refuses it). `forgets` is null when one was read and one can be written, else why not, in words. It is
+ * asked before the readings are judged, since a grace that rests on a memory is only as good as the save at the end, and asked by
+ * writing: a full disk still opens a file. `interrupted` is when a run prepared a state it never put in place, or null.
+ */
+export function readMemory(places) {
+  const ranAt = (s) => Date.parse(s?.last_run ?? "") || 0;
+  const read = (p) => {
+    const s = JSON.parse(readFileSync(p, "utf8"));
+    if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error("it holds no state");
+    return s;
+  };
+  let state = null, forgets = null, interrupted = null;
+  for (const p of places) {
+    try { const s = read(p); if (!state || ranAt(s) > ranAt(state)) state = s; }
+    catch (e) { if (e?.code !== "ENOENT") forgets ??= `its state file ${p} could not be read back: ${refusal(e)}`; }
+  }
+  for (const p of places) try { const s = read(`${p}.tmp`); if (ranAt(s) > ranAt(state)) interrupted = s.last_run; } catch { /* none, or cut short: a refused write, already said */ }
+  forgets = state ? null : forgets ?? `there is no state file at ${places[0]}`;
+  const { put, refused } = prepareState(places, state ?? {});
+  if (!put) forgets ??= `its state file ${places[0]} cannot be written: ${refused[0].slice(places[0].length + 2)}`;
+  return { state: state ?? {}, forgets, interrupted };
+}
 
 /** A file beside the state: /srv/postmark-sentinel/state.json → …/history.jsonl; any other name gains a suffix. */
 export const besideState = (statePath, name) => (/state\.json$/.test(statePath) ? statePath.replace(/state\.json$/, name) : `${statePath}.${name}`);
@@ -3231,6 +3312,7 @@ export async function run({
   log = console.log,
   errLog = console.error,
   readDisk = readDiskState,
+  config = CONFIG,
 } = {}) {
   const a = (name, dflt = null) => {
     const i = argv.indexOf(`--${name}`);
@@ -3241,6 +3323,8 @@ export async function run({
   // §20 and §21 live beside the state, so the unit needs no new flag.
   const historyPath = a("history", besideState(statePath, "history.jsonl"));
   const acksPath = a("acks", besideState(statePath, "acks.json"));
+  // the unit's RuntimeDirectory, in memory: where the state goes while the disk refuses it (§24)
+  const places = [statePath, ...(env.RUNTIME_DIRECTORY ? [join(env.RUNTIME_DIRECTORY, "state.json")] : [])];
   const dryRun = argv.includes("--dry-run");
   const at = nowMs ?? (a("now") ? Date.parse(a("now")) : Date.now());
 
@@ -3254,14 +3338,26 @@ export async function run({
   try { token = readFileSync(env.SENTINEL_GITHUB_TOKEN_FILE ?? "/srv/postmark-office/git-metrics-token", "utf8").trim() || null; } catch { token = null; }
 
   const ackFile = readAcks(acksPath);
-  const { probes, alerts, notes, history, nextState, nowIso } = await tick({ fetchImpl, exec, state: readState(statePath), nowMs: at, token, readDisk, acks: ackFile.acks, acksError: ackFile.error });
+  const { state, forgets, interrupted } = readMemory(places);
+  const { probes, alerts, notes, history, nextState, nowIso } = await tick({ fetchImpl, exec, state, forgets, nowMs: at, token, config, readDisk, acks: ackFile.acks, acksError: ackFile.error });
   const board = composeBoard({ probes, nowIso, alerting: { ...alerting, notes } });
-  if (outPath) { board.published_at = outPath; writeJson(outPath, board); }
+  const kept = prepareState(places, nextState);
+  let boardRefused = null;
+  if (outPath) {
+    board.published_at = outPath;
+    try { writeJson(outPath, board); } catch (e) { boardRefused = `${outPath}: ${refusal(e)}`; }
+  }
 
-  const message = composeMessage({ alerts, board, nowIso });
+  const said = [];
+  if (kept.refused.length) said.push(kept.put
+    ? `Its state file could not be written (${kept.refused.join("; ")}); it is kept off the disk until it can be.`
+    : `Its state could not be saved (${kept.refused.join("; ")}), so this may be said again on every board until it can be.`);
+  if (interrupted) said.push(`The run at ${interrupted} did not record what it sent, so some of this may be a repeat.`);
+  const message = composeMessage({ alerts, board, nowIso, boardRefused, said });
   let delivered = null;
   if (message && webhook && !dryRun) {
-    try { await postDiscord(webhook, message, { fetchImpl }); delivered = true; }
+    // a board that was not written has none of them; the journal always does (the log lines below)
+    try { await postDiscord(webhook, message, { fetchImpl, ...(boardRefused ? { whole: "the journal" } : {}) }); delivered = true; }
     catch (e) { delivered = false; errLog(`site-sentinel: the webhook refused the alert (${e.message}) — the alert text follows so it is not lost:\n${message}`); }
   } else if (message) {
     errLog(`site-sentinel: ${dryRun ? "--dry-run" : "no webhook"}; the alert that would have been sent:\n${message}`);
@@ -3270,14 +3366,24 @@ export async function run({
   // The state advances even when delivery failed: a delivery that failed twice
   // must not re-announce an onset it already announced once. The failure is
   // loud on stderr and the journal keeps it.
-  writeJson(statePath, nextState);
+  const unwritten = [...(boardRefused ? [boardRefused] : []), ...kept.refused];
+  try {
+    kept.put?.();
+    // the disk holds it again: a copy off the disk would only be older
+    if (kept.at === statePath) for (const p of places.slice(1)) rmSync(p, { force: true });
+  } catch (e) { unwritten.push(`${kept.at}: ${refusal(e)}`); }
   // The change log (§20). A log that cannot be written is said on stderr and
-  // never stops the run: the board and the state are already written.
+  // never fails the run: nothing the next run decides rests on it.
   try {
     appendHistory(historyPath, history.map((h) => (h.alert ? { ...h, delivered } : h)), { nowMs: at });
-  } catch (e) { errLog(`site-sentinel: the change log at ${historyPath} could not be written (${e.message}); the board and the state were`); }
+  } catch (e) { errLog(`site-sentinel: the change log at ${historyPath} could not be written (${e.message})`); }
 
-  if (argv.includes("--json")) { log(JSON.stringify(board, null, 2)); return { board, alerts, delivered, message }; }
+  // Everything is said by now. The run still ends as a failure, so the unit and its journal show it.
+  const done = () => {
+    if (unwritten.length) throw new Error(`every probe was read and any alert was sent, but this could not be written: ${unwritten.join("; ")}`);
+    return { board, alerts, delivered, message };
+  };
+  if (argv.includes("--json")) { log(JSON.stringify(board, null, 2)); return done(); }
   log(`site-sentinel: ${board.headline}`);
   for (const p of probes) if (p.verdict !== "OK" && p.verdict !== "INFO") log(`  ${p.verdict}  ${p.label} — ${p.reason}`);
   // The terminal and the board must agree about what is worth saying. This loop
@@ -3287,7 +3393,7 @@ export async function run({
   for (const p of probes) if (p.verdict === "INFO") log(`  PARKED  ${p.label} — ${p.reason}`);
   for (const n of notes) log(`  note: ${n}`);
   if (alerts.length) log(`  ${alerts.length} alert(s) ${delivered === true ? "delivered" : delivered === false ? "NOT delivered (webhook refused)" : "not sent"}`);
-  return { board, alerts, delivered, message };
+  return done();
 }
 
 // ── entry guard ──────────────────────────────────────────────────────────────

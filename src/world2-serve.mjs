@@ -43,7 +43,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { readDraftClaims, keyHouseholdOf, withHousehold, claimRowsForSlug, lastAmendedRow } from "./world2-claims.mjs";
-import { receiptFrom } from "./mark-receipt.mjs";
+import { receiptFrom, candleOf } from "./mark-receipt.mjs";
 import { sessionKeysVia, resolveHouse, houseRowsVia } from "./household-deriver.mjs";
 
 /**
@@ -631,6 +631,8 @@ export async function twinReceipt(p, id, { terrain = false, standing = false } =
   const notYetCarried = lockedNewest && windowKnown && Number(newest.window_id) > settled.settledWindow;
   const carriedUndecidable = standing && lockedNewest && !windowKnown;
   const facts = lockedNewest ? await lockedReceiptFacts(p, settled) : {};
+  // POS-1947/7: a pending claim's candle, from its own windows row, the same read 1.0's receipt makes
+  if (newest?.status === "pending") facts.candle = await candleOf(async (text, params) => (await p.query(text, params)).rows, newest.window_id);
   const held = heldFiling(facts, id, newest?.window_id);
   const published = standing && !held && !notYetCarried && !carriedUndecidable;
   // RULED AND CARRIED, AND NO LONGER STANDING (Wright, on office #539): the
@@ -1737,7 +1739,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // sentence's natural home.
     //
     // THE EAR'S WINDOW, NOT THE ROW'S TTL (POS-693). Every say within earshot
-    // stays hearable until the next settlement (POS-226), and this read asks the
+    // stays hearable until its room closes (POS-226, CORE-97), and this read asks the
     // live ear's own reader where that window opened (world.mjs §
     // hearingWindowAt, hearing-window.mjs § hearable). Each row's
     // `ttl_expires_at` is the sound class's `hearing_ttl_min`, five minutes; a

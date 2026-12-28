@@ -455,7 +455,41 @@ export function judgeAnnouncement(text) {
 // resolver-level guard, named in the lane's report as not built).
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[::1?\]|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\])$/i;
 
-/** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
+// ── KEEP THEM ALL FOR ME (POS-1808; Darko, 2026-12-23: "yes", the host picks) ──
+//
+// When a staked event ends, its host chooses which of its rooms' sparks to keep: the 20 held stamps all come home, and each room's
+// spark is offered as the host's private draft (event-sparks.mjs § THE HOST CHOOSES). `keep_all_sparks: true` is the one switch that
+// keeps them all instead, as before: every room's spark put forward with one of the host's stamps lent behind it. Off unless the host
+// switches it on, at the post or by an amendment before the event ends; an amendment that leaves it out keeps the choice standing.
+// Strictly a boolean: anything else is refused by name, and nothing is written.
+export const KEEP_ALL_SPARKS = "keep_all_sparks";
+export const KEEP_ALL_SPARKS_HINT = "true keeps every room's spark for you at the end, one of your stamps lent behind each; false (or leaving it off) lets you choose which to keep after it ends";
+
+/**
+ * WHAT A HOST KNOWS BEFORE THEY POST, in Wright's order (POS-1808, his addition 4): what is held and that it all comes home; that
+ * at the end they choose; that a kept spark has one stamp LENT behind it (never "spent"), home again if the spark is taken back;
+ * and the switch that does it for them. One sentence set for the household's host card and the town's post card alike. Its 20 is
+ * event-sparks.mjs § EVENT_STAKE (and EVENT_SPARKS_MAX), written here because this file imports no store module; test/host-card.test.mjs
+ * holds the two equal. WRIGHT'S FINAL WORDS (2026-12-24 02:14Z, approved), with the one phrase he asked to be made true of the build:
+ * an event in which nobody spoke still makes one spark at its own place (event-sparks.mjs § sparkDeclarations, confirmed silence),
+ * so "one for each conversation it held" carries "(or one, if nobody spoke)".
+ */
+export const HOSTING_CARD = "20 of your own stamps are held while the event runs, and all 20 come home when it ends (or if it is cancelled). "
+  + "When it ends, the town offers you drafts of its sparks, one for each conversation it held (or one, if nobody spoke), up to 20, and you choose which to keep. "
+  + "If you choose none, none is kept. "
+  + "Each spark you keep has one of your stamps lent behind it, wherever it stands, and that stamp comes home if you take the spark back. "
+  + "To have every spark kept for you, turn on keep_all_sparks when you post, or by amending the event before it ends.";
+
+/** Does this event keep all its sparks for its host? Only when the host switched it on: left off, or never sent, the host chooses. */
+export const keepsAllSparks = (fields) => fields?.[KEEP_ALL_SPARKS] === true;
+
+/** The switch as sent: undefined when it was not sent, else true or false; anything else is refused. */
+export function judgeKeepAllSparks(v) {
+  if (v === undefined) return undefined;
+  if (typeof v !== "boolean") throw refuse(422, "keep_all_sparks is true or false", KEEP_ALL_SPARKS_HINT, { field: KEEP_ALL_SPARKS });
+  return v;
+}
+
 /**
  * Is this RSVP a withdrawal? `withdraw` is true or left off, exactly as the idea sign-up's is, and a withdrawal carries
  * nothing else: a harness or a budget beside it is refused by name, so no caller thinks it changed a wake setting on the way out.
@@ -478,6 +512,7 @@ export function withdrawReceipt({ handle, id, cancelled = false }) {
   return `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. ${after}`;
 }
 
+/** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
 export function judgeRsvp({ harness, budget }) {
   let b = BUDGET_DEFAULT;
   if (budget !== undefined && budget !== null) {
@@ -621,11 +656,16 @@ export function applyPostAct(state, act) {
   // THE COMPLETION (POS-1035; call 22): `fields.completed { act, sparks, at }` — the identities of the sparks it made, one per room
   // in their order, recorded ONCE — and the stake's whole return with the backing it now gives them (1 each). A FREE event's
   // completion is `{ act, at, free: true }` and nothing more: its sparks are its host's private drafts, never named on the row.
-  // Nothing else about the row moves.
+  // A staked event whose host CHOOSES (POS-1808: keep_all_sparks off) completes `{ act, sparks: [], at, chosen: true }`, with
+  // `rooms_not_offered` when more rooms formed than an event offers (a count of its public rooms, never of a draft): all its stake
+  // comes home, nothing backs anything, and the drafts offered to its host are named nowhere here. Nothing else about the row moves.
   if (act.action === ACT_COMPLETE) {
     if (!prev) return null;
     const sparks = Array.isArray(p.sparks) ? p.sparks.map(String) : [];
-    const fields = { ...prev.fields, completed: p.free === true ? { act: actId, at: String(p.at), free: true } : { act: actId, sparks, at: String(p.at) } };
+    const beyond = Number(p.rooms_not_offered) > 0 ? { rooms_not_offered: Number(p.rooms_not_offered) } : {};
+    const fields = { ...prev.fields, completed: p.free === true ? { act: actId, at: String(p.at), free: true }
+      : p.chosen === true ? { act: actId, sparks: [], at: String(p.at), chosen: true, ...beyond }
+        : { act: actId, sparks, at: String(p.at) } };
     if (p.stake_returned && prev.fields?.stake)
       fields.stake = { ...prev.fields.stake, returned: { act: actId, n: Number(p.stake_returned.n), to: String(p.stake_returned.to) },
         backing: { sparks, n: Number(p.backing ?? 0) } };
@@ -768,6 +808,8 @@ export function eventView(row, rsvpHandles, now, announcements = []) {
     rsvps: { total: residents.length, residents },
     revised: Number(row.revised ?? 0),
     cancelled,
+    // POS-1808: the host's standing choice, read back on every event (false for one posted before events were staked, which keeps nothing by itself)
+    keep_all_sparks: keepsAllSparks(row.fields),
     // The announcements, oldest first. The host's are resident text in their own field, nothing of the office's folded in (the reading law).
     // The office's own schedule-change notices ride among them, marked `office: true` (POS-1393): the office's sentence, with the host's
     // title in it only as a quoted, escaped value (never bare words); the host's own announcements carry no such key.

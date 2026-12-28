@@ -436,7 +436,14 @@ test("POS-493: a mark 0.5 m outside the parcel's edge warns, names the parcel's 
     assert.equal(off.preview.do, "leave-mark");
     assert.deepEqual(off.preview.args, { slug: preview ? "the-bench-preview" : "the-bench", kind: "sited", by: "reader", body: "a bench by the flat",
       extent: { w: 1, h: 1 }, at: { x: 300, y: 312 }, preview: true }, "the caller's own call, at the corrected point, as a preview");
-    assert.match(off.note, /writes nothing/);
+    // POS-1947/2 (was /writes nothing/ for both):the act's note says its own mark was written where it was put; only the offered call at the other spot writes nothing
+    if (preview) {
+      assert.match(off.note, /the call below previews that spot; this preview wrote nothing either way/);
+      assert.doesNotMatch(off.note, /your mark is written/);
+    } else {
+      assert.match(off.note, /your mark is written where you put it; at \{ x: 300, y: 312 \} it would sit wholly inside, and the call below only previews that spot: it writes nothing/);
+      assert.doesNotMatch(off.note, /this preview wrote nothing/);
+    }
     assert.equal(out._ground_own, undefined, "the internal field never leaves the door");
     assert.equal(out._ground_unread, undefined, "nor POS-625's");
   }

@@ -156,21 +156,48 @@ function firstLine(e) {
  * has been sitting longest is the one that says how long writes have been
  * bouncing. A deleted file has no mtime; if every changed path is a deletion the
  * age is unknown, and unknown is never excused by the grace.
+ *
+ * A MOVED FILE'S MTIME IS NOT WHEN IT MOVED (POS-1790). A mail crossing renames
+ * its letters and then commits them. Read in between, each letter is a deletion
+ * (no mtime) or, once added, a rename whose mtime is from the day it was
+ * written: "changed 11h25m ago", 2026-11-30, on a healthy crossing. A caller
+ * that remembers from one read to the next passes `movedSince`, the moment it
+ * first saw moved or deleted files (null: this is the first time), and that is
+ * their age. It passes only a time `believedSince` accepts. `moved_since` comes back for it to keep, absent or null once there are none.
+ * A caller with no memory (the roll-call) passes nothing and is judged as before.
  */
-export function judgeDirt(state, { nowMs, graceMs = DIRTY_GRACE_MS } = {}) {
+export function judgeDirt(state, { nowMs, graceMs = DIRTY_GRACE_MS, movedSince } = {}) {
   const dirty = state?.dirty ?? [];
   if (!dirty.length) return { dirty: false };
-  const mtimes = dirty.map((d) => d.mtime_ms).filter(Number.isFinite);
-  const since = mtimes.length ? Math.min(...mtimes) : null;
+  const byMemory = (d) => movedSince !== undefined && isMove(d);
+  const moved = dirty.filter(byMemory).length;
+  const seenMoved = moved ? movedSince ?? nowMs : null;
+  const times = dirty.filter((d) => !byMemory(d)).map((d) => d.mtime_ms).filter(Number.isFinite);
+  const oldest = times.length ? Math.min(...times) : null;
+  // the moved files' time is a floor (they moved before they were seen), so it is said as one when it is the oldest
+  const floor = seenMoved != null && (oldest == null || seenMoved < oldest);
+  const since = floor ? seenMoved : oldest;
   const age = since == null ? null : nowMs - since;
   return {
     dirty: true,
     files: dirty.map((d) => d.path),
     since_ms: since,
     age_ms: age,
+    at_least: floor,
     in_grace: age != null && age < graceMs,
+    moved,
+    moved_since: seenMoved,
   };
 }
+
+/**
+ * A remembered time, believed only when it can be one: a number from 1970 to now. A clock that stepped back, or a damaged
+ * state file, leaves one that cannot; it counts as never seen (null), since a time still to come would hold the grace open until then.
+ */
+export const believedSince = (at, nowMs) => (Number.isFinite(at) && at >= 0 && at <= nowMs ? at : null);
+
+/** A path whose mtime cannot say when it changed: deleted (there is none), or renamed and staged with nothing edited since. */
+const isMove = (d) => !Number.isFinite(d.mtime_ms) || d.xy === "R ";
 
 /** "WHITE_PAGES/stamp-ledger.md (M)" · up to three, then a count. */
 export function nameFiles(state, max = 3) {

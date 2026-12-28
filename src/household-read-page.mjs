@@ -258,7 +258,13 @@ export const NEEDS_PARTS = Object.freeze({
   likeness_question: (a) => a.likeness_question?.rows, stakes_at_risk: (a) => a.stakes_at_risk?.rows, alerts: (a) => a.alerts,
   // POS-1035's ask to a host (event-sparks.mjs § THE HOST'S INVITATION): a busy house's skeleton must still count and open it
   recountings_awaiting: (a) => a.recountings_awaiting?.rows,
+  // POS-1808: the sparks a host may choose from (event-sparks.mjs § THE OFFER) — optional, never counted as work, but never dropped either
+  sparks_to_choose: (a) => a.sparks_to_choose?.rows,
 });
+/** The parts whose rows carry `as_it_stands` copies, handed over whole or not at all (§ copiesThatFit). */
+const COPY_PARTS = new Set(["recountings_awaiting", "sparks_to_choose"]);
+/** What a part holds beyond its rows on this answer (POS-1808: the events past the offer list's own line), so a total is the true one. */
+const beyondRows = (a, part) => (part === "sparks_to_choose" ? Number(a.sparks_to_choose?.not_shown) || 0 : 0);
 
 // ── a recounting row's copies are handed over whole or not at all ────────────
 //
@@ -269,11 +275,11 @@ export const NEEDS_PARTS = Object.freeze({
 export const COPIES_BUDGET_BYTES = PAGE_BYTES - 1000;
 
 /** One recounting row, its copies kept only while the row fits the budget; the rest counted and pointed to, never cut. */
-export function copiesThatFit(row, index, slug, { budget = COPIES_BUDGET_BYTES } = {}) {
+export function copiesThatFit(row, index, slug, { budget = COPIES_BUDGET_BYTES, part = "recountings_awaiting" } = {}) {
   const copies = Array.isArray(row?.as_it_stands) ? row.as_it_stands : null;
   if (!copies || textBytes(row) <= budget) return row;
   const { as_it_stands: _all, ...bare } = row;
-  const whole = restOpening({ read: "needs-you", ...(slug ? { household: slug } : {}) }, `recountings_awaiting.rows[${index}].as_it_stands`);
+  const whole = restOpening({ read: "needs-you", ...(slug ? { household: slug } : {}) }, `${part}.rows[${index}].as_it_stands`);
   const rest = (n) => ({ as_it_stands_rest: { count: n, whole } });
   let kept = 0;
   while (kept < copies.length && textBytes({ ...bare, as_it_stands: copies.slice(0, kept + 1), ...rest(copies.length - kept - 1) }) <= budget) kept += 1;
@@ -300,11 +306,14 @@ export function pageNeeds(answer, args = {}) {
     ...(was && !Array.isArray(was) && was.unavailable ? { unavailable: was.unavailable } : {}),
     ...(part === "stakes_at_risk" ? { next_settlement: was?.next_settlement ?? null } : {}),
     ...(part === "alerts" && answer.alerts_unread?.length ? { alerts_unread: answer.alerts_unread } : {}),
+    // POS-1808: the offer list's own note, and the events past its line (counted, never dropped)
+    ...(part === "sparks_to_choose" && was?.note ? { note: was.note } : {}),
+    ...(beyondRows(answer, part) ? { not_shown: beyondRows(answer, part) } : {}),
   };
-  const list = part === "recountings_awaiting" ? (rows ?? []).map((r, i) => copiesThatFit(r, i, answer.household)) : (rows ?? []);
+  const list = COPY_PARTS.has(part) ? (rows ?? []).map((r, i) => copiesThatFit(r, i, answer.household, { part })) : (rows ?? []);
   const start = startOf(args.cursor);
   const { answer: out } = fitRows(list, start, (page, next) => ({
-    read: "needs-you", household: answer.household, part, total: list.length, shown: page.length, offset: start,
+    read: "needs-you", household: answer.household, part, total: list.length + beyondRows(answer, part), shown: page.length, offset: start,
     ...extras, rows: page, cursor: next, complete: next == null,
   }), { sourceOf: needsSource(part, answer.household) });
   return out;
@@ -329,7 +338,8 @@ function needsSkeleton(a) {
   const part = (k) => {
     const was = a[k];
     const rows = NEEDS_PARTS[k]?.(a) ?? [];
-    return { total: rows.length, ...(was && !Array.isArray(was) && was.unavailable ? { unavailable: was.unavailable } : {}),
+    return { total: rows.length + beyondRows(a, k), ...(beyondRows(a, k) ? { not_shown: beyondRows(a, k) } : {}),
+      ...(was && !Array.isArray(was) && was.unavailable ? { unavailable: was.unavailable } : {}),
       ...(rows.length ? { read: call("needs-you", `part: "${k}"`) } : {}) };
   };
   return {
@@ -338,7 +348,8 @@ function needsSkeleton(a) {
     stances_awaiting: { total: a.stances_awaiting?.total ?? 0, shown: a.stances_awaiting?.shown ?? 0,
       ...(a.stances_awaiting?.unavailable ? { unavailable: a.stances_awaiting.unavailable } : {}),
       ...((a.stances_awaiting?.total ?? 0) ? { read: call("stances", "limit: 100") } : {}) },
-    ...Object.fromEntries(Object.keys(NEEDS_PARTS).filter((k) => k !== "takes_awaiting" || a.takes_awaiting).map((k) => [k, part(k)])),
+    // takes_awaiting and sparks_to_choose are said only when the answer says them (POS-688; POS-1808): every other house keeps its shape
+    ...Object.fromEntries(Object.keys(NEEDS_PARTS).filter((k) => (k !== "takes_awaiting" || a.takes_awaiting) && (k !== "sparks_to_choose" || a.sparks_to_choose)).map((k) => [k, part(k)])),
     ...(a.alerts_unread ? { alerts_unread: a.alerts_unread } : {}),
     ...(a.note ? { note: a.note } : {}),
   };

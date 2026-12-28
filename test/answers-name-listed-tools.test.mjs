@@ -109,7 +109,6 @@ const EXCLUDED = [
   { file: "arrival.mjs", needle: "use request_residency, not this verb", why: "plain web: GET /join's arrival page (arrival.mjs § arrivalPage)" },
   { file: "server.mjs", needle: "(or the whoami tool)", why: "plain web: the GET / index" },
   { file: "server.mjs", needle: "(or world_say)", why: "plain web: POST /berth's receipt (standing)" },
-  { file: "server.mjs", needle: "world_say {} (empty-handed) listens", why: "plain web: POST /berth's receipt (watching), and office #1659's" },
   { file: "server.mjs", needle: "visitor pass (reads + request_residency)", why: "plain web: POST /keys, the note the Site prints verbatim" },
   { file: "world.mjs", needle: "world_walkers answers the same question", why: "plain web and operator: GET /world/present, off behind WORLD_PRESENCE=1" },
   { file: "mcp.mjs", needle: "read_doorstep (the flat tool) is delisted", why: "explanatory: names the delisted flat to give the listed call for it" },

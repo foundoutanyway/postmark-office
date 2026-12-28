@@ -58,7 +58,8 @@ const POT_ROWS = rowsOf(RECEIPTS, ROLL);
 // The board a door reads: the index's board, the givers' households added once the index has answered.
 const doorBoard = (rows = POT_ROWS) => withGivers(potBoardOf(rows));
 // The money moment's read from that board (household-apex.mjs § the fund read).
-const fundRead = async (rows = POT_ROWS) => { const board = await doorBoard(rows); return fundReadOf(board?.list ?? []); };
+// POS-1946: the gifts are one pot's own read, `pot: "<id>"`; the bare read lists every pot in a few lines
+const fundRead = async (rows = POT_ROWS) => { const board = await doorBoard(rows); return fundReadOf(board?.list ?? [], { pot: POT.pot }); };
 
 // The same rows in a store, for the door itself: the town index this process reads.
 const town = emptyTown();
@@ -98,9 +99,10 @@ test("the pot board a door reads names every giver's household, on the roll and 
 });
 
 test("household { read: \"fund\" } names the household behind each gift", async () => {
-  const answer = await householdApex({ read: "fund" }, { household: "hh:shard-house", handles: new Set(["keith", "quill"]) }, {});
+  const answer = await householdApex({ read: "fund", args: { pot: "meeps-fund" } }, { household: "hh:shard-house", handles: new Set(["keith", "quill"]) }, {});
   assert.equal(answer.read, "fund");
-  const pot = answer.pots.find((p) => p.pot === "meeps-fund");
+  const pot = answer.pot;
+  assert.equal(pot.pot, "meeps-fund");
   assert.deepEqual(pot.gifts.list.map((g) => [g.usd, g.giver.outside ? g.giver.says : g.giver.household]),
     [[15, "shard-house"], [10, OUTSIDE_GIFT], [20, "Deva's Commons"], [5, null]]);
   assert.deepEqual(pot.gifts.list[0], { date: "2026-10-05", usd: 15, giver: SHARD });
@@ -115,7 +117,7 @@ test("a store that cannot be asked leaves the board as the index answered it, an
     const board = await doorBoard();
     assert.equal(board.list[0].receipts.list[0].giver, undefined);
     const answer = await fundRead();
-    assert.equal(answer.pots[0].gifts.list[0].giver, null, "null is could-not-look, never a guessed house");
+    assert.equal(answer.pot.gifts.list[0].giver, null, "null is could-not-look, never a guessed house");
   } finally {
     process.env.WORLD2_PG = RECORD_ON.WORLD2_PG; process.env.WORLD2_PG_URL = RECORD_ON.WORLD2_PG_URL;
     installActsPen({ households: STORE.households, pins: STORE.pins, meta: [] });
@@ -124,7 +126,7 @@ test("a store that cannot be asked leaves the board as the index answered it, an
 
 test("the fund read's gifts are bounded: at most 20 per pot, the newest, with the total counting them all", async () => {
   const many = Array.from({ length: 25 }, (_, i) => ({ rail: "stripe", usd: 1, date: `2026-10-${String(i + 1).padStart(2, "0")}`, receipt: `cs_${i}`, payer: i % 2 ? "keith" : "outside:stripe" }));
-  const pot = (await fundRead(rowsOf(many))).pots[0];
+  const pot = (await fundRead(rowsOf(many))).pot;
   assert.equal(pot.gifts.total, 25, "the total counts every receipt");
   assert.equal(pot.gifts.shown, 20);
   assert.equal(pot.gifts.list.length, 20, "the list never grows past the board's 20");

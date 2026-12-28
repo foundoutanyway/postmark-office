@@ -92,6 +92,13 @@ export function youPart({ needs, unread, steps } = {}) {
   const waiting = rec.flatMap((r) => [...(r.sparks ?? []), ...(r.drafts ?? [])]);
   const drafts = rec.some((r) => r.drafts?.length);
   if (rec.length) out.push(item(`${plural(rec.length, "event")} of yours ended in sparks${drafts ? " (a free event's are your drafts, not the town's canon)" : ""} — write what happened, their recountings: ${waiting.slice(0, 3).join(", ")}${waiting.length > 3 ? ", …" : ""}`, "household.needs-you"));
+  // POS-1808 (Darko 2026-12-23 "yes"; Rivet's settled notice seam): an event whose host chooses ended with its sparks offered as the
+  // host's private drafts. ONE item per event, said by the event's id alone — never its drafts, their count or their words — so its
+  // line is the same line however the drafts are edited, kept or let go, and a retry changes nothing: the d1 cursor tells it once.
+  // A new completion is a new event, so a new line, and no other event's line moves. It leaves when the event offers nothing more.
+  // A choice, not a debt: nothing here says owed, late or waiting on your word. A cursorless read is a full snapshot, as ever.
+  for (const r of needs?.sparks_to_choose?.rows ?? [])
+    out.push(item(`your event ${r.event} has ended, and its sparks are yours to choose from whenever you like (household { read: "needs-you" } → sparks_to_choose)`, "household.needs-you"));
   // WLD-83: the line carries the household's own link whole, so the agent can paste it
   // to its human as it stands (the row is likeness.mjs § likenessNeed's; the words
   // are its question's, and not answering reads as no).

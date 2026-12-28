@@ -1009,7 +1009,12 @@ whole: nothing is paged for them, and `part` is ignored (and needs-you's `cursor
   `part: "teach"` is the teaching block, one block with no cursor.
 - `household { read: "needs-you" }` over a page: every part counted (its total, its unavailable word), and each part is read
   at `args: { part: "set_downs_awaiting" | "takes_awaiting" | "unplaced_bounces" | "key_asks" | "likeness_question" |
-  "stakes_at_risk" | "alerts", cursor }`, its rows whole as needs-you gives them. The marks are read at `stances`.
+  "stakes_at_risk" | "alerts" | "recountings_awaiting" | "sparks_to_choose", cursor }`, its rows whole as needs-you gives them.
+  The marks are read at `stances`. A row's `as_it_stands` copies (`recountings_awaiting`, `sparks_to_choose`) are handed over
+  whole or not at all: a row too big for a page keeps the copies that fit and names the rest (`as_it_stands_rest: { count, whole }`,
+  the REST locator `<part>.rows[<i>].as_it_stands`), so a cut copy is never sent back as an amendment. **`sparks_to_choose`
+  (POS-1808) is a choice, not work**: it is said only when there are some (or its read failed), it is never counted in `count`
+  or `shown`, and its own `total` is the true one, the events past its 20-line read included (`not_shown`).
 - A single field that would push one row (or the teaching block) over 10,000 bytes is **cut with a plain marker**, in the field
   itself: `… […cut <N> bytes; the whole text: GET /household?<query> → <locator>]` (the marker counts the UTF-8 bytes removed,
   exactly). **The opening is the REST door's canonical read** (`GET /household?read=needs-you&household=<slug>` or
@@ -1031,6 +1036,37 @@ whole: nothing is paged for them, and `part` is ignored (and needs-you's `cursor
 Named changes to defaults, only where the answer alone broke the cap: a bare `stances` or `needs-you` on a large house
 answers its first page / its parts counted, as above, where it used to answer everything in one text. Eligibility, the
 derivation, the acts and the co-sign link (never returned) are unchanged.
+
+### The pots: every pot in one read, one pot by name (POS-1946)
+
+Each pot used to ride the fund list and the quest board whole (its gifts and givers, every staker, the staking terms, the
+money address), so one pot nearly filled a page and a bare read answered one pot of four. Both doors, the connector's
+`household { read: "fund" }` and `GET /household?read=fund`, now answer:
+
+- **Bare, every pot in a few lines:** `pots: [{ pot, title, status, period, lifetime_received_usd, escrow, stakers_total,
+  close, min_close_usd, first_close, read }]`, still paged by `limit`/`offset` (20 a page). **`period`** is how far the pot is
+  from its goal in the goal's own period, counted from the pot's complete receipt rows the way the town's intake counts "this
+  epoch" (town `tools/stamp-mint.mjs § intakeCheck`): `{ cadence, basis, settled_through?, first_epoch_closes?, goal_usd,
+  received_usd, receipts, treasury_usd, short_usd, funded_fraction }`. A `monthly` pot's basis is `open-epoch`: every receipt
+  no close has settled yet, whatever its date, since a first epoch rounds forward to the pot file's `first_close` and can span
+  months, and a month whose close has not run is still open. `settled_through` is the latest epoch a close settled receipts in,
+  as the index holds them (null before any), and `first_epoch_closes` the file's `first_close` while no close has settled
+  anything. A `once` pot's basis is `whole-need`: every receipt it has taken. Receipts the town's treasury paid (ECONOMY-DIALS
+  `town_issuance.treasury_handle`) fund nothing toward a goal, so they are left out of `received_usd` and shown as
+  `treasury_usd`; when the handle cannot be read, `treasury_note` says nothing was set apart. `short_usd` and
+  `funded_fraction` (capped at 1) are null on a pot that posts no goal; a cadence the office does not count by leaves the
+  figures null and says so in `note`. `lifetime_received_usd` is every witnessed dollar the pot has taken, the treasury's
+  included. `funding.dollars_open` (every unsettled witnessed dollar, treasury's included) and its fraction are unchanged, so
+  on a pot with no treasury receipt the two agree.
+- **`pot: "<id>"` (args, or the query's `pot=`), that one pot whole:** `{ read: "fund", pot: { … } }`, the entry the list
+  carried for each pot until now (gifts with their givers, the biggest 20 stakers with `stakers_total`, the staking terms
+  and `published_close`, the pot file's own `received_usd` and `target_usd_per_epoch`), plus `period` and
+  `lifetime_received_usd`, and for an open pot only the money moment with its address. An unknown pot is a **404** naming the
+  town's pots. The address still publishes only beside one named open pot, never in the list.
+
+The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
+point, Darko, 2026-10-25), are each `{ id, title, status, funded_fraction, read }`: the pot by name and how funded it
+is in its period (`period.funded_fraction` above), with its detail behind the fund read. `GET /quests/{h}` still reads the board whole, each pot gaining `period`.
 
 Auth note: header-bearer works for Claude Code / SDK / most MCP clients;
 claude.ai *chat* custom connectors sign in through the GitHub OAuth door (§ Auth,

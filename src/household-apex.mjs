@@ -42,7 +42,7 @@ import { requestResidency, validateResidencyRequest } from "./residency.mjs";
 import { updateAddressBody, updateHomeAct, updateProfileAct, updateWindow, judgeProfileFields } from "./edit.mjs"; // judgeProfileFields: POS-1237, begin's profile, judged before it parks
 import { harborGated, HARBOR_BOUNCE, visitorGated, visitorBounceFor } from "./harbor-gate.mjs";
 import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs";
-import { EVENT_MAX_DAYS } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial
+import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial; POS-1808: the hosting card and its switch
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
 import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
@@ -172,8 +172,11 @@ const ACTS = {
   // teaches with the office's own sentence until one is drawn (Rei's blueprint,
   // events-as-first-class-town-objects, "Which class and verb define an event").
   // `tool: null` because these acts exist only at this door, like `stake`.
+  // POS-1808: `index` is the slim bare index's line (Darko's ruled words, POS-1808/keep-the-limit-shorter-line: the 10,000-byte
+  // ceiling stays); `inline` stays the whole card, at read: "host" and wherever the act answers (§ capabilityIndex, § actCard).
   host: { tool: null, residue: null,
-    inline: "Hosting a new event automatically stakes 20 of your own stamps until the event ends or is cancelled. Cancellation returns all 20. When the event ends, one stamp per spark stays staked and the rest comes back to you. Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \"<id>\" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: \"calendar\" }." },
+    index: `Put an event on the calendar: a title, a place (a standing mark, or a point), a start and an end. 20 of your own stamps are held until it ends, then all come home. You choose which sparks to keep, one stamp lent behind each, or switch on keep_all_sparks. With event: "<id>" it amends one you host. The whole card: read: "host".`,
+    inline: `Hosting a new event: ${HOSTING_CARD} Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: "<id>" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: "calendar" }.` },
   "cancel-event": { tool: null, residue: null,
     inline: "Cancel an event you host — it stays on the calendar marked cancelled, and its id is not reused." },
   // POS-911: the card says how to RSVP over REST, at the public address (a getter, so the configured base is read when the card is built).
@@ -403,6 +406,7 @@ export const APEX_ONLY_FIELDS = {
       starts: { type: "string", description: "an ISO instant with its zone, e.g. 2026-09-26T22:00:00Z — the record is UTC" },
       ends: { type: "string", description: `an ISO instant after starts, at most ${EVENT_MAX_DAYS} days later; required — an event with no end is refused` },
       doors_open: { type: "string", description: "optional ISO instant at or before starts; defaults to starts. An amendment that moves starts keeps doors_open where it stands — send it too if it would fall after the new start" },
+      keep_all_sparks: { type: "boolean", description: `optional, off unless switched on: ${KEEP_ALL_SPARKS_HINT}. Change it by amending before the event ends; an amendment that leaves it out keeps your choice` },
     },
     required: ["title", "place", "starts", "ends"],
   },
@@ -535,8 +539,9 @@ export const HOUSEHOLD_READS = Object.freeze({
   // parcel) and nothing more. Same 187 bytes as before: the foyer had 12 B left.
   standing: "your tier, residents, papers (checks your HOME page, window and parcel, nothing else), what moves you forward, and world_writes: the world-write budget (used of cap, reset, verbs counted)",
   stamps: "your household's own books — four tenses, the seam, quest headroom, escrow",
-  quests: "the board and the funding pots",
-  fund: "each open pot's money moment — the dollars, the patrons who gave them, and WHO has staked stamps on the pot, by name and by size",
+  quests: "the board, and each funding pot by name and how funded it is",
+  // POS-1946: every pot in a few lines; one pot by name carries its money moment. No longer than the line it replaced (the foyer's bound, F5c).
+  fund: "every pot: its goal, this period's dollars and what is short; pot: <id> adds its givers, its stakers and, if open, its money moment",
   media: "every file your household has uploaded and what is left of your quota",
   // POS-70 row 39: the town's one-letter read, at the door your mail lives
   // behind — the same answer, and only for your own correspondence.
@@ -639,7 +644,8 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            before: { type: "string", description: "with view: went, the `next_before` a cut answer handed you: the ledger lines below it" } },
   quests: { limit: { type: "number", description: "how many quests and how many pots a page carries, the two in step (default 20, at most 200)" },
             offset: { type: "number", description: "walk past the first quests and pots together: the `next_offset` a cut page handed you" } },
-  fund: { limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
+  fund: { pot: { type: "string", description: "one pot by its id, as the list names it (keeping-ec2): its gifts and givers, its stakers, its staking terms and, while it is open, where to send money; omit for every pot" },
+          limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
           offset: { type: "number", description: "walk past the first pots: the `next_offset` a cut page handed you" } },
   media: { limit: { type: "number", description: "how many uploads a page carries (default 20, at most 200)" },
            offset: { type: "number", description: "walk past the first uploads: the `next_offset` a cut page handed you" } },
@@ -656,7 +662,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            doorstep: { type: "boolean", description: "true adds one `doorstep` field: the house's doorstep projection the Hearth's quests, votes, nearby, here and doorstep parts read (public town facts once; Needs-you, unread, quest progress and each held resident's own place, nearby and happenings only for the residents your credential holds). Without it the answer is unchanged" },
            full: { type: "boolean", description: "true answers the whole house as it was before POS-720: every resident's doorstep segments and the town-wide blocks, each declared member's public outbox and quest board, and each resident's holdings and own waiting-stance count" } },
   "needs-you": { household: { type: "string", description: "the house's slug — omit for the house your key holds" },
-                 part: { type: "string", description: "connector only: one part of a paged answer: set_downs_awaiting | takes_awaiting | unplaced_bounces | key_asks | likeness_question | stakes_at_risk | alerts | recountings_awaiting" },
+                 part: { type: "string", description: "connector only: one part of a paged answer: set_downs_awaiting | takes_awaiting | unplaced_bounces | key_asks | likeness_question | stakes_at_risk | alerts | recountings_awaiting | sparks_to_choose" },
                  cursor: { type: "string", description: "connector only, with part: walk it from where the last page ended" } },
   posts: { limit: { type: "number", description: "how many posts each list (put_up, taking_part) carries (default 20, at most 200)" },
            offset: { type: "number", description: "walk past the first posts of each list: the `next_offset` a cut list handed you" } },
@@ -812,7 +818,9 @@ export const READING_LAW =
  *
  * The line is the office's own teaching sentence — the same string the full
  * card carries as `teaches`, so the index is a projection of the card and can
- * never say something the card does not.
+ * never say something the card does not. One act carries a shorter `index`
+ * line of its own: `host` (POS-1808, Darko's ruled words under this answer's
+ * 10,000-byte ceiling), which names its whole card at read: "host".
  *
  * ── `fields` IS NAMES, NOT SCHEMAS, AND THE SHAPE IS LOAD-BEARING ──────────
  *
@@ -884,7 +892,7 @@ export const capabilityIndex = (ctx = {}) =>
       if (OFF_INDEX[act]?.has(name)) continue;
       fields[name] = spec?.required === true ? { required: true } : {};
     }
-    return { act, teaches: ACTS[act].inline, fields };
+    return { act, teaches: ACTS[act].index ?? ACTS[act].inline, fields };
   });
 
 /** The flat verb a household act is CHARGED as at the door's bouncer. */
@@ -2074,7 +2082,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // POS-732 (Darko, POS-1524/a): the quests and the pots page in step, one limit and one offset (page-rows.mjs § pageInStep)
         return fromIndex(async (ix) => { const r = await questsRead(handle, { ix }); return r?.error ? r : questsPage(r, { limit: f.limit, offset: f.offset }); });
       }
-      return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset } }); }); // POS-732: the pots page, 20 a page
+      return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset }, pot: f.pot }); }); // POS-732: the pots page, 20 a page; POS-1946: pot: names one
     }
     // ── media (2026-08-23) ───────────────────────────────────────────────────
     // The media ledger has existed since 2026-08-15 with no door: upload_media

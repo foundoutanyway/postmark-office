@@ -967,14 +967,17 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
                              ELSE jsonb_build_object('_act_id', $4::text) END
         WHERE id = $3`,
       [win.id, Number(stamps) || 0, draft.id, releasedActId == null ? null : String(releasedActId)]);
-    return { ...draft, lateFrom };
+    return { ...draft, lateFrom, actId: releasedActId };
   }, { also });
   if (!out) return { promoted: false, claim: null, window: windowId, late_from: null };
   state.submitted += 1;
   // `late_from` — the crossing the draft was composed in, present ONLY when the
   // pen restamped the released deed into this window. The door says it in
   // words; a null here means the ordinary same-window promotion.
-  return { promoted: true, claim: out.id, window: windowId, late_from: out.lateFrom ?? null };
+  // `released` — the draft's own act as it was let go (its id, its action and the declaration it carries), for the one caller that may have
+  // to file that declaration again as the draft it was (world-stake.mjs § AN EVENT OFFER'S DRAFT); null for a draft that held none.
+  const released = out.held ? { act: out.actId, action: out.held.action ?? null, declaration: typeof out.held.payload === "string" ? JSON.parse(out.held.payload) : out.held.payload ?? null } : null;
+  return { promoted: true, claim: out.id, window: windowId, late_from: out.lateFrom ?? null, released };
 }
 
 /**

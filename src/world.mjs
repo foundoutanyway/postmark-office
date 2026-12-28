@@ -3061,11 +3061,16 @@ export async function markRows(ids = [], w = null) {
   if (!byId) _byIds.set(w, byId = new Map((w?.marks ?? []).map((m) => [m.id, m])));
   const out = [];
   let made = null; // a thing made in hand is not in canon; the overlay names it (POS-766/d), asked only on a miss
+  let posted = null; // nor is a mark on the docket for the first time: the docket has its words, asked only on a miss
   for (const id of ids) {
     let m = byId.get(id);
     if (!m) {
       made ??= await heldPlaced(w).then((p) => new Map((p?.marks ?? []).filter((x) => !byId.has(x.id)).map((x) => [x.id, x])), () => new Map());
       m = made.get(id);
+    }
+    if (!m) {
+      posted ??= await import("./world2-claims.mjs").then((c) => c.postedMarks(ids.filter((x) => !byId.has(x) && !made.has(x)))).catch(() => new Map());
+      m = posted.get(id);
     }
     if (m) out.push({ id, name: markName(m, w.marks ?? [], determinedOf(w)), body: m.body ?? "" });
   }

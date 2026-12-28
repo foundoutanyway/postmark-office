@@ -29,17 +29,28 @@ import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
 import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
+import { keepsAllSparks } from "./events.mjs"; // POS-1808: the host's one switch, read in one place (events.mjs is pure)
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
 // Posting an event stakes EVENT_STAKE of the POSTING RESIDENT'S OWN liquid stamps: firm — below it the act refuses in plain words
 // and writes nothing; no clipping, no pooling, no housemate's stamps. The position is the town ledger's own post stake
 // (`<host> → stake:post/<event> · 20 · side: for`), reserved until the event is cancelled (all of it comes home, whole, in the
-// cancellation's act) or completes (the whole position comes home and the spark's own 1-stamp stake backs it: 19 home, 1 kept).
+// cancellation's act) or completes (the whole position comes home). At completion the HOST CHOOSES (POS-1808, Darko 2026-12-23:
+// "yes"): its rooms' sparks are offered as the host's private drafts and none is backed; with `keep_all_sparks` switched on they
+// are all kept instead, each spark's own 1-stamp stake LENT behind it (one room: 19 home, 1 lent).
 // Every event posted from here on stakes (no switch: Rivet's final money scope). Events already scheduled when this ships carry no
 // stake in their stored row and stay free; a staked event's cancellation and completion always settle its stake.
 export const EVENT_STAKE = 20;
 export const EVENT_SPARK_BACKING = 1;
+
+/** The hosting receipt's note: the card's order (events.mjs § HOSTING_CARD), for the choice this event stands on. */
+export function hostingStakeNote(n, by, keepAll = false) {
+  const held = `${n} of ${by}'s stamps are held while this event runs, and all ${n} come home when it ends (or if it is cancelled). `;
+  return held + (keepAll
+    ? `keep_all_sparks is on: when it ends, each room's spark (up to ${EVENT_SPARKS_MAX}) is kept for you, one of your stamps lent behind each, home again if you take that spark back. Amend keep_all_sparks: false before it ends to choose them yourself.`
+    : `When it ends, you choose which of its rooms' sparks to keep (up to ${EVENT_SPARKS_MAX}, offered as your drafts, not the town's canon): each one you keep has one of your stamps lent behind it — keeping one always lends a stamp, on any ground — home again if you take that spark back. Or amend keep_all_sparks: true before it ends to have them all kept for you.`);
+}
 
 /**
  * WILL THIS EVENT'S WORDS SURVIVE AS ITS SPARK? (Rivet 18:39Z: representability is checked before a paid host or amend commits,
@@ -604,7 +615,7 @@ export async function stakedPost({ handle, input, door, now = Date.now(), date, 
     const liquid = mint.foldBalances(entries).get(handle) ?? 0;
     if (liquid < EVENT_STAKE)
       return refusal(422, `hosting an event stakes ${EVENT_STAKE} of your own stamps, and ${handle} holds ${liquid}`,
-        `a household without ${EVENT_STAKE} stamps can't host yet — the stake is ${handle}'s own (no housemate's, never part of it); nothing was written. At the event's end ${EVENT_STAKE - EVENT_SPARK_BACKING} come home and ${EVENT_SPARK_BACKING} backs its spark; cancelled, all ${EVENT_STAKE} come home`);
+        `a household without ${EVENT_STAKE} stamps can't host yet — the stake is ${handle}'s own (no housemate's, never part of it); nothing was written. They are held while the event runs, and all ${EVENT_STAKE} come home when it ends or is cancelled`);
     const id = await store.nextEventId(handle, input?.title, { now, env });
     mint.appendSigned(clone, [mint.postStakeLine({ date, handle, post: id, n: EVENT_STAKE, side: "for", via })], keyPem);
     const plan = await planStampedCommit(clone, { env });
@@ -654,6 +665,17 @@ export async function stakedCancel({ handle, id, door, now = Date.now(), date },
 //       mark lock (mark-stake-lock § stakeGuard), the event's receipt naming the whole collection (events-store §
 //       recordCompletionVia, FOR UPDATE: never twice), and LAST the ledger's landing (stamp-lines § landPlannedVia). A ledger that
 //       moved, an id taken meanwhile or an event that moved answers `moved`, and penTransaction puts the signed lines back.
+//
+// THE HOST CHOOSES (POS-1808; Darko, 2026-12-23: "yes"). The road above is now the one a host SWITCHES ON (`keep_all_sparks: true`,
+// at the post or by an amendment before the end). Left off, a staked event ends the same way up to step 3, and then:
+//   · the ids are found under the household the host's own acts file drafts in (as a free event's are), and every room's spark is
+//     judged by the mark road UNSTAKED: each must stay a private draft, or the whole completion is held;
+//   · signed: the whole post-return of 20 and nothing else — no stamp backs anything, and nothing stays reserved for an offer;
+//   · ONE officeWrite: every draft, the event's receipt (`chosen: true`, no spark, no draft id, count or word — events-store §
+//     recordCompletionVia), and LAST the ledger's landing. A retry whose return already landed finds it (a return with no backing
+//     after it) and writes only the store's half; the FOR UPDATE receipt makes a second tick write nothing.
+// The drafts wait on the host's shelf with no deadline (§ THE OFFER BELOW): keeping one is the ordinary leave with one CURRENT stamp,
+// letting one go the ordinary withdraw. Already-completed events are untouched, and the keep tick's choice is the row's as it stands.
 //
 // A FREE EVENT (one posted before events were staked; Darko 23:15/23:17 EST via Wright 04:17Z, "old events only") ends the same way
 // but as its host's PRIVATE DRAFTS: one unstaked leave per room through the same mark road — the household's existing private draft
@@ -904,6 +926,80 @@ export async function recountingsAwaitingAtOffice(handles, { env = process.env }
     .slice(0, RECOUNTINGS_AWAITING_MAX);
 }
 
+// ── THE OFFER: SPARKS TO CHOOSE FROM (POS-1808; Darko 2026-12-23 "yes"; Wright's additions 1–3) ───────────────────────────────
+//
+// An event whose host chooses ended in its host's PRIVATE DRAFTS, one per room (§ THE HOST CHOOSES). They wait on the host's own
+// draft shelf with NO deadline and no stamp reserved, and this list is how the host finds them again, whenever they look:
+//   · WHICH: the host's spark drafts that name the event (`data.event`), still drafts — by status and association alone, never by
+//     their words. Editing one keeps it here (the recounting reminder above filters on unchanged words; this list does not); keeping
+//     one (the ordinary leave with one CURRENT stamp) moves it off the shelf and off this list; letting one go (the ordinary
+//     withdraw) deletes the draft, and it leaves the list. No new act: the world door's `leave-mark` and `withdraw` are both named.
+//   · NOT A DEBT: nothing here is owed, late or overdue, and choosing none is a fine answer. The words say so.
+//   · NOTHING SILENT: rooms an event formed past the cap are counted (`rooms_not_offered`, from its public rooms), and events past
+//     the list's own line are counted too (`not_shown`).
+// Read under the host's own claim household's keys (007's row policy), so it reaches only that house's own reads: never a public
+// read, an event's receipt or another household.
+export const SPARKS_TO_CHOOSE_MAX = 20;
+/** The completed events these residents hosted whose host chooses (public facts only: no draft is read here), newest first. */
+export const CHOSEN_COMPLETED_SQL = `SELECT p.id, p.title, p.fields->'stake'->>'by' AS host, ${COMPLETED_AT} AS completed_at,
+       COALESCE((p.fields->'completed'->>'rooms_not_offered')::int, 0) AS rooms_not_offered
+  FROM posts p
+  WHERE p.class = 'event' AND p.fields->'completed'->>'chosen' = 'true' AND p.fields->'stake'->>'by' = ANY($1)
+  ORDER BY ${COMPLETED_AT} DESC, p.id`;
+
+/** One event's offer, in the needs-you list's own shape: what waits, both roads, and the drafts as they stand. */
+export function sparksOffer(r) {
+  const drafts = (r.drafts ?? []).map(String);
+  const stands = Array.isArray(r.as_it_stands) ? r.as_it_stands.filter(Boolean) : [];
+  const over = Number(r.rooms_not_offered) || 0;
+  return {
+    event: r.id, title: r.title ?? null, host: r.host, completed_at: r.completed_at, drafts,
+    cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your drafts, one per room — not the town's canon: they live only in your own reading of the world. Keep the ones you want, let go of any you don't; leaving them as they are, or editing them, is fine too`
+      + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : "")
+      + `. Until you write what happened, each one carries your invitation's words (or its title). Send yours as properties: { recounting: "…" }`
+      + emptyRoomLine(drafts, stands, "draft"), // § AN EMPTY ROOM: the recounting ask's own line, under its own conditions
+    keep: `world { do: "leave-mark", args: { slug: "${leaf(drafts[0])}", amend: true, …, stamps: 1 } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment keeps every field it does not send except the body, which it always needs, so any other field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]). One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
+    let_go: `world { do: "withdraw", args: { mark: "${drafts[0]}" } } — lets that draft go: it leaves your drafts and this list`,
+    ...(over ? { rooms_not_offered: over } : {}),
+    ...(stands.length ? { as_it_stands: stands } : {}),
+  };
+}
+
+/**
+ * The offers waiting for these hosts: `events` their chosen completions (CHOSEN_COMPLETED_SQL rows), `draftsOf(host, ids)` the host's
+ * drafts read under the household its own acts file drafts in (EVENT_DRAFTS_SQL rows). An event none of whose drafts is still there
+ * offers nothing and is left out. `{ rows, not_shown }`: at most SPARKS_TO_CHOOSE_MAX events, newest first, and how many more wait.
+ */
+export async function sparksToChooseVia(events, draftsOf, { own = null } = {}) {
+  const byHost = new Map();
+  for (const e of events ?? []) byHost.set(String(e.host), [...(byHost.get(String(e.host)) ?? []), e]);
+  const out = [];
+  for (const [host, evs] of byHost) {
+    const drafts = await draftsOf(host, evs.map((e) => String(e.id)));
+    for (const e of evs) {
+      const rows = drafts.filter((d) => d.event === String(e.id) && d.claimant === String(e.host));
+      if (!rows.length) continue;
+      const stands = rows.map((d) => draftAsItStands(d, { own })).filter(Boolean);
+      out.push(sparksOffer({ ...e, drafts: rows.map((d) => String(d.slug)), ...(stands.length ? { as_it_stands: stands } : {}) }));
+    }
+  }
+  out.sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || String(a.event).localeCompare(String(b.event)));
+  return { rows: out.slice(0, SPARKS_TO_CHOOSE_MAX), not_shown: Math.max(0, out.length - SPARKS_TO_CHOOSE_MAX) };
+}
+
+/** The same, through the office's own pens (house-bundle § needsYou's default reader). Every failure is thrown: unknown, never empty. */
+export async function sparksToChooseAtOffice(handles, { env = process.env } = {}) {
+  const pen = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.eventSparks);
+  const list = [...(handles ?? [])].map(String);
+  if (!list.length) return { rows: [], not_shown: 0 };
+  let own = null;
+  try { own = Object.keys((await import("./world-classes.mjs")).classOwnProperties(SPARK_CLASS) ?? {}); } catch { own = null; }
+  const events = (await pen.officeRead((q) => q.query(CHOSEN_COMPLETED_SQL, [list]), { env })).rows;
+  const { claimHouseholdFor } = await import("./world2-claims.mjs");
+  return sparksToChooseVia(events, async (host, ids) =>
+    pen.officeWrite(async (q) => (await q.query(EVENT_DRAFTS_SQL, [[host], ids])).rows, { household: await claimHouseholdFor({ actor: host }, env), env }), { own });
+}
+
 /** The most sparks one event's completion makes (Darko 23:10 EST: "whatever 20 make the cut … is the way it'll be for now"). */
 export const EVENT_SPARKS_MAX = 20;
 
@@ -920,15 +1016,25 @@ export function sparkNoteOf(row, evidence, { now = Date.now() } = {}) {
   if (!row?.fields?.stake)
     return "this event was posted before events were staked, so it stays free and keeps no public sparks of its own here: a spark of it starts as its host's draft, not the town's canon, and once published it is an ordinary spark — look for it in the gallery, by its room or circle";
   if (row.fields.stake.returned && !row.fields.completed) return "its stake came home with its cancellation: no spark is made";
+  // POS-1808: its host chooses — the rule only, never whether a draft exists, how many, or what it says; the rooms count is public
+  if (row.fields.completed?.chosen === true) {
+    const over = Number(row.fields.completed.rooms_not_offered) || 0;
+    return `its host chooses which of its rooms' sparks to keep, and all its stake came home: a spark they keep is an ordinary spark, shown in this event's gallery${over ? ` (${evidence.rooms.length} rooms formed; an event offers at most ${EVENT_SPARKS_MAX}, so the last ${over} have none of their own)` : ""}`;
+  }
   if (evidence.sparks.length) {
     const over = evidence.rooms.length - EVENT_SPARKS_MAX;
     return over > 0
       ? `${evidence.rooms.length} rooms formed, and an event makes at most ${EVENT_SPARKS_MAX} sparks, one per room in the order the rooms began — the last ${over} have none of their own (every room is still listed, and its gallery covered)`
       : undefined;
   }
-  if (!evidence.complete || Date.parse(row.ends) > now) return "its sparks are made after it ends, one per room";
+  // POS-1808: until it is completed, the note follows the choice as it stands now (the host may still change it before the end)
+  const keepsAll = keepsAllSparks(row.fields);
+  if (!evidence.complete || Date.parse(row.ends) > now)
+    return keepsAll ? "its sparks are made after it ends, one per room"
+      : "its host chooses which of its rooms' sparks to keep after it ends: a spark they keep is an ordinary spark, shown in this event's gallery";
   if (evidence.room_history !== "complete") return "its rooms cannot be told yet, so its sparks wait — unknown, not silence";
-  return "its sparks are made at the office's next keeping tick";
+  return keepsAll ? "its sparks are made at the office's next keeping tick"
+    : "its rooms' sparks are offered to its host at the office's next keeping tick, and its host chooses which to keep: a spark they keep is an ordinary spark, shown in this event's gallery";
 }
 
 /**
@@ -1128,6 +1234,8 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     const decl = got.decl ?? sparkDeclarations(row, evidence, { roomsPlace: await worldRoomsPlace(roomsPlace) });
     if (decl.held) return held(decl.held);
     const k = decl.sparks.length;
+    // POS-1808: the host's choice, as the row stands (the receipt checks it again, FOR UPDATE): off unless switched on
+    const chosen = !keepsAllSparks(row.fields);
 
     // 3 · the ledger first: a fresh completion, or the retry of one whose lines landed and whose store transaction did not
     const by = String(row.fields.stake.by);
@@ -1140,7 +1248,17 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     const entries = mint.parseStampLedger(readFileSync(path, "utf8"));
     const position = postPositionOf(entries, row.id, by);
     let recovering = null;
-    if (position.returned) {
+    if (position.returned && chosen) {
+      // POS-1808: the host chooses, so this completion's batch is the return ALONE; one with backing after it was not this road's
+      // (a mark that could be one of its sparks: its own slug, or that slug numbered, § freeSparkSlugs; the host's stake on any other mark
+      // may simply be the ledger's next line, and says nothing of this event)
+      const base = String(row.id).split("/").slice(1).join("/");
+      const its = (id) => id === `${by}/${base}` || (id.startsWith(`${by}/${base}-`) && /^[0-9]+$/.test(id.slice(`${by}/${base}-`.length)));
+      if (landedCompletionOf(entries, row.id, by, n)?.sparks.slice(0, 1).some(its))
+        return refusal(503, `the ledger has returned "${row.id}"'s stake to ${by} with spark backing after it, and its host chooses which sparks to keep`,
+          "the office's record and the town's ledger disagree; nothing was written — the operator reconciles it");
+      recovering = { sparks: [] };
+    } else if (position.returned) {
       // the retry FOLLOWS THE RECEIPT the ledger already holds: this completion's exact batch, or nothing — never re-signed
       recovering = landedCompletionOf(entries, row.id, by, n);
       if (!recovering)
@@ -1152,8 +1270,9 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     } else if (position.n !== n)
       return refusal(503, `the ledger holds ${position.n} on "${row.id}" for ${by}, and the event's record says ${n}`,
         "the office's record and the town's ledger disagree; nothing was written — the operator reconciles it");
-    if (n < k * EVENT_SPARK_BACKING)
+    if (!chosen && n < k * EVENT_SPARK_BACKING)
       return refusal(503, `"${row.id}"'s stake of ${n} cannot back its ${k} sparks`, "nothing was written — the operator reconciles it");
+    if (chosen) return await completeChosen(row, { clone, keyPem, env, now, date, via, planLeave, evidence, decl, by, n, recovering, mint, path, pen, store, journal });
 
     // 3b · the ids, under the host household's own keys (its drafts count as used): the ledger's, on a retry — each still unheld
     const base = String(row.id).split("/").slice(1).join("/");
@@ -1219,6 +1338,57 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
 }
 
 /**
+ * THE HOST CHOOSES (POS-1808): the staked completion's own steps from the ids on, for an event whose host left keep_all_sparks off.
+ * Every room's spark is made as the host's PRIVATE DRAFT (the free event's road: the household the host's acts file drafts in, the
+ * mark road unstaked, each must stay a draft or none is made), the whole stake comes home, and nothing is backed — in ONE store
+ * transaction with the ledger's landing, or not at all. `recovering` is set when the return already landed (the store's half only).
+ */
+async function completeChosen(row, { clone, keyPem, env, now, date, via, planLeave, evidence, decl, by, n, recovering, mint, path, pen, store, journal }) {
+  const held = (why, extra = {}) => ({ event: row.id, held: why, ...extra });
+  const { planStampedCommit, landPlannedVia, syncStampLinesVia } = await import("./stamp-lines.mjs");
+  const k = decl.sparks.length;
+  const house = await (await import("./world2-claims.mjs")).claimHouseholdFor({ actor: by }, env);
+  const slugs = await pen.officeWrite((q) => freeSparkSlugs(q, by, String(row.id).split("/").slice(1).join("/"), k), { household: house, env });
+  if (!slugs) return held("no free spark ids under its slug");
+  const ids = slugs.map((s) => `${by}/${s}`);
+  const planner = planLeave ?? (await import("./world.mjs")).planSparkLeave;
+  const prepared = [];
+  for (let i = 0; i < k; i++) {
+    const { room, ...d } = decl.sparks[i];
+    const which = room ? `its offer for room ${room}` : "its offer";
+    // stamps OMITTED, never 0: the leave door's new-draft contract. An explicit 0 is a stake, and on ground whose minimum is 0 (the
+    // host's own parcel) it puts the spark forward, which held the whole completion with its 20 stamps (POS-1808 FIX 1)
+    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d });
+    if (leave?.refused) return held(`${which} would not be made: ${leave.refused.defect}`, { hint: leave.refused.hint });
+    if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay the host's draft`);
+    const p = await journal.prepareActFlipped(leave.entry);
+    if (!p.draft) return held(`${which} would be written as a public act, not a draft — nothing was made`);
+    prepared.push(p);
+  }
+  // signed (a fresh completion only): the whole return, and nothing after it
+  if (!recovering) mint.appendSigned(clone, [mint.postReturnLine({ date, post: row.id, handle: by, n })], keyPem);
+  const plan = await planStampedCommit(clone, { env });
+  const notOffered = decl.beyond?.length ?? 0;
+  return await pen.officeWrite(async (client) => {
+    for (let i = 0; i < k; i++) {
+      if (!(await sparkIdFree(client, by, slugs[i]))) throw Object.assign(new Error("moved"), { code: 409, defect: `${ids[i]} was taken meanwhile`, hint: "nothing was written; the next tick tries again" });
+      await journal.writePreparedVia(client, prepared[i]);
+    }
+    const receipt = await store.recordCompletionVia(client, row.id, { sparks: [], n, to: by, backing: 0, now, chosen: true, roomsNotOffered: notOffered });
+    const landed = recovering
+      ? (plan ? (await syncStampLinesVia(client, clone, { engine: plan.engine }), { recovered: true }) : { recovered: true })
+      : await landPlannedVia(client, clone, plan, [path], `event complete: ${row.id} -> ${n} home; its host chooses which sparks to keep (via ${via})`, { env });
+    if (landed?.moved) throw Object.assign(new Error("moved"), { code: 409, defect: "the stamp ledger moved while the completion was landing", hint: "nothing was written; the next tick tries again" });
+    if (landed?.error) throw Object.assign(new Error("not landed"), landed.error);
+    // no draft's id, count or word: the keep tick prints this answer to its log (deploy/event-sparks-pass.mjs), and the drafts are the host's alone
+    return { event: row.id, completed: true, chosen: true, act_id: receipt.act_id,
+      stake: { returned: n, to: by, backing: 0, home: n },
+      ...(landed?.commit ? { commit: landed.commit } : {}), ...(recovering ? { recovered: "its return was already in the ledger; only the store's half was written" } : {}),
+      rooms: evidence.rooms.map((r) => r.id), ...(notOffered ? { rooms_not_offered: notOffered } : {}), present: evidence.present };
+  }, { household: prepared[0].household ?? house, env });
+}
+
+/**
  * A FREE EVENT'S COMPLETION (Darko 23:15/23:17 EST via Wright 04:17Z): the same sparks, made as its host's PRIVATE DRAFTS through
  * the same mark road, unstaked — the household's own draft road (007), so they are visible under its keys and nowhere else. No
  * ledger line, no charge, no backing, no publication. ONE officeWrite: every draft (each must stay a private draft, or none is
@@ -1264,7 +1434,8 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   for (let i = 0; i < k; i++) {
     const { room, ...d } = decl.sparks[i];
     const which = room ? `its draft for room ${room}` : "its draft";
-    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d, stamps: 0 });
+    // stamps omitted, never 0 (the new-draft contract; an explicit 0 puts a spark on its host's own parcel forward: POS-1808 FIX 1)
+    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d });
     if (leave?.refused) return held(`${which} would not be made: ${leave.refused.defect}`, { hint: leave.refused.hint });
     if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay a draft`);
     const p = await journal.prepareActFlipped(leave.entry);

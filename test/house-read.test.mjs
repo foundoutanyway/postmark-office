@@ -112,6 +112,8 @@ function worldReaders() {
         return { next_settlement: { at: "2026-09-28T00:00:00.000Z" }, count: 2, at_risk: 1,
           rows: [{ mark: "r001/shed", class: "commons", escrow: 0, at_risk: true, act: 'world { do: "stake" }' },
                  { mark: "r000/garden", class: "commons", escrow: 3, at_risk: false }] }; },
+      // POS-1808: the sparks a host may choose from, read and none (a test that has some hands its own)
+      sparksToChoose: async () => ({ rows: [], not_shown: 0 }),
       // the store's acts and town_letters, newest per handle (last-active.mjs § lastActiveFor's Map)
       lastActiveFor: async (handles) => { calls.lastActive.push([...handles]);
         return new Map([["r000", { at: "2026-09-26T08:00:00.000Z", crossing: 213 }]]); },
@@ -438,6 +440,60 @@ test("NEEDS-YOU (POS-1035): the host is asked to write what happened — a waiti
     assert.equal(blind.count, 0);
     assert.equal("note" in blind, false, `${e.name}: never "nothing waits" over a list that could not be read`);
   }
+});
+
+// POS-1808 (Darko 2026-12-23 "yes"; Rivet's settled notice seam, option A): an event whose host chooses ended with its sparks
+// offered as the host's private drafts. needs-you carries them as an OPTIONAL part with its own true totals: never counted as work,
+// never the recountings' "write what happened", never dropped; a house with only these to choose from is quiet without claiming
+// every list is empty; unreadable is unknown.
+test("NEEDS-YOU (POS-1808): sparks to choose from are their own optional part — own true totals, not in count or shown, a quiet note that does not call the lists empty, unreadable unknown; one doorstep line per event", async () => {
+  const { readers } = worldReaders();
+  const key = { household: "fixture", handles: new Set(["r000", "r001"]) };
+  const offer = (id) => ({ event: id, title: "Tea", host: "r000", completed_at: "2026-12-23T20:00:00.000Z", drafts: [id, `${id}-2`],
+    cause: `your event "Tea" has ended, and its sparks are yours to choose from: ${id}, ${id}-2 wait as your private drafts, one per room. Keep the ones you want, let go of any you don't; leaving them as they are is fine too`,
+    keep: "world_leave_mark { … , stamps: 1 }", let_go: `world_withdraw_mark { slug: "tea" }` });
+  const asked = [];
+  readers.recountingsAwaiting = async () => [];
+  readers.sparksToChoose = async (handles) => { asked.push([...handles]); return { rows: [offer("r000/tea"), offer("r001/fair")], not_shown: 2 }; };
+  const n = await needsYou({}, ctx({ readers, key }));
+  assert.deepEqual(asked, [["r000", "r001"]], "asked for the residents this key holds, and no one else");
+  assert.equal(n.sparks_to_choose.total, 4, "its own true total: the two shown and the two past the list's line");
+  assert.equal(n.sparks_to_choose.shown, 2);
+  assert.equal(n.sparks_to_choose.not_shown, 2);
+  assert.deepEqual(n.sparks_to_choose.rows.map((r) => r.event), ["r000/tea", "r001/fair"]);
+  assert.match(n.sparks_to_choose.note, /not counted as waiting on you, and there is no deadline/);
+  assert.equal(n.count, 3, "never counted as work: the stances, the bounces and the at-risk mark, as before");
+  assert.equal(n.shown, 3);
+  assert.equal("recountings_awaiting" in n, false, "never the recountings' ask");
+  assert.doesNotMatch(JSON.stringify(n.sparks_to_choose), /\bowed\b|\boverdue\b|write what happened/i);
+  const { youPart } = await import("../src/doorstep-apex.mjs");
+  const lines = youPart({ needs: n }).filter((i) => /sparks are yours to choose from/.test(i.what));
+  assert.deepEqual(lines.map((i) => i.what), [
+    "your event r000/tea has ended, and its sparks are yours to choose from whenever you like (household { read: \"needs-you\" } → sparks_to_choose)",
+    "your event r001/fair has ended, and its sparks are yours to choose from whenever you like (household { read: \"needs-you\" } → sparks_to_choose)",
+  ], "one line per event, by its id alone: no draft id, count or word");
+  assert.ok(lines.every((i) => i.from === "household.needs-you"));
+
+  // only choices, nothing else anywhere: nothing waits, and the note does not say every list is empty
+  const empty = { ...readers,
+    stances: async () => ({ stances_awaiting: 0, awaiting: [], standing: [], cursor: null, complete: true, set_downs_awaiting: [] }),
+    stakesFor: async () => ({ next_settlement: { at: "2026-09-28T00:00:00.000Z" }, count: 0, at_risk: 0, rows: [] }),
+    mailAwaiting: () => ({ unplaced_bounces: [] }), alertsFor: async () => ({ alerts: [], unread: [] }),
+    likenessNeed: async () => ({ rows: [] }), claimState: async () => null };
+  const choosing = await needsYou({}, ctx({ readers: empty, key }));
+  assert.equal(choosing.count, 0);
+  assert.match(choosing.note ?? "", /^nothing waits on you — every list below was read\. sparks_to_choose holds sparks from your ended events/);
+  assert.doesNotMatch(choosing.note, /is empty/, "never 'every list is empty' beside a list that holds something");
+  // none to choose from: the page keeps the shape it had, and the old quiet note
+  const none = await needsYou({}, ctx({ readers: { ...empty, sparksToChoose: async () => ({ rows: [], not_shown: 0 }) }, key }));
+  assert.equal("sparks_to_choose" in none, false);
+  assert.match(none.note ?? "", /every list below was read and is empty/);
+  // unreadable: said, uncounted, and no quiet note over it
+  const blind = await needsYou({}, ctx({ readers: { ...empty, sparksToChoose: async () => { throw new Error("the record did not answer"); } }, key }));
+  assert.match(blind.sparks_to_choose?.unavailable ?? "", /unknown, not none/);
+  assert.deepEqual(blind.sparks_to_choose.rows, []);
+  assert.equal(blind.count, 0);
+  assert.equal("note" in blind, false, "never 'nothing waits' over a list that could not be read");
 });
 
 // ── the door ────────────────────────────────────────────────────────────────

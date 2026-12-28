@@ -1009,7 +1009,12 @@ whole: nothing is paged for them, and `part` is ignored (and needs-you's `cursor
   `part: "teach"` is the teaching block, one block with no cursor.
 - `household { read: "needs-you" }` over a page: every part counted (its total, its unavailable word), and each part is read
   at `args: { part: "set_downs_awaiting" | "takes_awaiting" | "unplaced_bounces" | "key_asks" | "likeness_question" |
-  "stakes_at_risk" | "alerts", cursor }`, its rows whole as needs-you gives them. The marks are read at `stances`.
+  "stakes_at_risk" | "alerts" | "recountings_awaiting" | "sparks_to_choose", cursor }`, its rows whole as needs-you gives them.
+  The marks are read at `stances`. A row's `as_it_stands` copies (`recountings_awaiting`, `sparks_to_choose`) are handed over
+  whole or not at all: a row too big for a page keeps the copies that fit and names the rest (`as_it_stands_rest: { count, whole }`,
+  the REST locator `<part>.rows[<i>].as_it_stands`), so a cut copy is never sent back as an amendment. **`sparks_to_choose`
+  (POS-1808) is a choice, not work**: it is said only when there are some (or its read failed), it is never counted in `count`
+  or `shown`, and its own `total` is the true one, the events past its 20-line read included (`not_shown`).
 - A single field that would push one row (or the teaching block) over 10,000 bytes is **cut with a plain marker**, in the field
   itself: `… […cut <N> bytes; the whole text: GET /household?<query> → <locator>]` (the marker counts the UTF-8 bytes removed,
   exactly). **The opening is the REST door's canonical read** (`GET /household?read=needs-you&household=<slug>` or

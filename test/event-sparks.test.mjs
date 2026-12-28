@@ -84,7 +84,8 @@ test("CORE-97 × the event: a room that carries across a settlement inside the w
 test("spark_note (v1 read): an empty collection says why — free (the rule only, never a draft), cancelled, not ended, untellable rooms, or the next tick; a capped one says so; a whole one needs none", () => {
   const now = Date.parse("2026-11-14T23:00:00Z");
   const ended = "2026-11-14T22:00:00Z";
-  const staked = { ends: ended, fields: { stake: { n: 20, by: "wright" } } };
+  // the host keeps them all (as every staked event did until POS-1808); the host who chooses is below
+  const staked = { ends: ended, fields: { stake: { n: 20, by: "wright" }, keep_all_sparks: true } };
   const ev = (over = {}) => ({ complete: true, room_history: "complete", rooms: [{ id: "t1-a" }], sparks: [], ...over });
   const free = S.sparkNoteOf({ ends: ended, fields: { completed: { act: 9, at: ended, free: true } } }, ev(), { now });
   assert.match(free, /posted before events were staked, so it stays free and keeps no public sparks of its own here: .* its host's draft, not the town's canon, and once published it is an ordinary spark — look for it in the gallery/);
@@ -95,6 +96,12 @@ test("spark_note (v1 read): an empty collection says why — free (the rule only
   assert.match(S.sparkNoteOf(staked, ev({ room_history: "unavailable", rooms: [] }), { now }), /cannot be told yet, .* unknown, not silence/);
   assert.match(S.sparkNoteOf(staked, ev({ rooms: [{ id: "t1-a" }, { id: "t2-b" }] }), { now }), /next keeping tick/, "several rooms are no hold: each will get its own");
   assert.match(S.sparkNoteOf(staked, ev({ rooms: [] }), { now }), /next keeping tick/, "confirmed silence still makes its spark");
+  // POS-1808: a host who chooses (the default) is never told their sparks are made for them, before the end or at the tick
+  const chooses = { ends: ended, fields: { stake: { n: 20, by: "wright" } } };
+  for (const [when, note] of [["running", S.sparkNoteOf({ ...chooses, ends: "2026-11-15T01:00:00Z" }, ev({ complete: false }), { now })], ["just ended", S.sparkNoteOf(chooses, ev(), { now })]]) {
+    assert.match(note, /its host chooses which .*to keep.*: a spark they keep is an ordinary spark, shown in this event's gallery$/, `${when}: the host chooses`);
+    assert.doesNotMatch(note, /sparks are made/, `${when}: none is made for them`);
+  }
   assert.equal(S.sparkNoteOf(staked, ev({ sparks: [{ id: "wright/x", accepted: true }] }), { now }), undefined, "a whole collection needs no note");
   const rooms = Array.from({ length: 23 }, (_, i) => ({ id: `t${i}-a` }));
   assert.match(S.sparkNoteOf(staked, ev({ rooms, sparks: rooms.slice(0, 20).map((r) => ({ id: r.id })) }), { now }),
@@ -799,6 +806,7 @@ test("POS-1656 · a cancellation whose transaction fails at COMMIT records NO no
 // spark's act and claim on the candle, its mark lock, the event's receipt FOR UPDATE, and the ledger's landing in the bottle.
 
 const { completeEvent, landedCompletionOf } = await import("../src/event-sparks.mjs");
+const { putForwardVerdict } = await import("../src/world.mjs");
 const { eventRowAtOffice } = await import("../src/events-store.mjs");
 const { penTransaction } = await import("../src/write.mjs");
 const { townDay } = await import("../src/votes.mjs");
@@ -808,8 +816,11 @@ const plannerCalls = [];
 const planLeave = async ({ by, household, slug, body, at, extent, properties, stamps }) => {
   plannerCalls.push({ by, slug, body, at, extent, properties, stamps });
   const id = `${by}/${slug}`;
-  // as the mark road answers: staked goes forward, unstaked stays the household's private draft
-  const forward = stamps > 0;
+  // as the mark road answers, by its own verdict (world.mjs § putForwardVerdict) and its own `staking` (an explicit number, 0
+  // included, is a stake; omitted is the new-draft contract), on ground whose minimum is 0 — the host's own parcel, where an
+  // explicit 0 goes forward (POS-1808 FIX 1: a planner that answered `stamps > 0` here hid exactly that)
+  const staking = stamps !== undefined && stamps !== null;
+  const forward = putForwardVerdict({ staking, stamps: staking ? Number(stamps) : 0, groundMin: 0 }).put_forward;
   return { planned: true, id, put_forward: forward, ground_min: 0, entry: {
     actor: by, household, action: "leave-mark", object: id, cls: "mark",
     payload: { slug, kind: "spark", by, household, body, at, extent, ...properties, stamps, put_forward: forward } } };
@@ -827,12 +838,15 @@ async function lightTheCandle() {
 const keyPem = () => readFileSync(KEY_FILE, "utf8");
 const completionEnv = (dir) => ({ ...stakeEnv(dir), WORLD2_CANDLE: "1", STAMP_LINES: "store" });
 /** A staked event posted in the bottle, read back as the store holds it, and the instant after it ended. */
-async function endedEvent(dir, title, { at = null, fresh = true } = {}) {
+// POS-1808: the automatic road below is the one a host SWITCHES ON (`keep_all_sparks: true`), so these fixtures post with it on;
+// `keepAll: null` posts with the field left off — the host's choice, the default (§ THE HOST CHOOSES, further down)
+async function endedEvent(dir, title, { at = null, fresh = true, keepAll = true } = {}) {
   await lightTheCandle();
   // each bottle is its own town with its own ledger: the store's copy of the lines starts empty for it, as at a town's genesis
   // (a second event posted into the same bottle keeps the first's lines: fresh: false)
   if (fresh) await owner.query("TRUNCATE stamp_lines");
-  const posted = await postAtTown({ ...eventArgs(title), ...(at ? { place: { at } } : {}) }, keyOf("wright"), { env: completionEnv(dir) });
+  const posted = await postAtTown({ ...eventArgs(title), ...(at ? { place: { at } } : {}), ...(keepAll == null ? {} : { keep_all_sparks: keepAll }) },
+    keyOf("wright"), { env: completionEnv(dir) });
   // posting needs a window ahead; completing it must not need a FUTURE clock: the pen files a row by the real crossing
   // (world2-pen § lateCrossingGuard), so an act stamped at "now + 2h" fails whenever a crossing boundary falls in between.
   // So the posted event's window is moved 3 h into the past, and the completion runs at the real clock, as the tick does.
@@ -1028,7 +1042,7 @@ test("A FREE EVENT (Darko 23:15/23:17 EST): each room's spark is made as its hos
   assert.equal(out.completed, true, JSON.stringify(out));
   assert.equal(out.free, true);
   assert.deepEqual(out.drafts, ["wright/free-supper", "wright/free-supper-2"], "one per room");
-  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [0, 0], "unstaked: the mark road keeps them drafts");
+  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [undefined, undefined], "stamps omitted, never 0 (the new-draft contract): the mark road keeps them drafts on any ground");
   assert.equal(ledgerText(dir), lines, "no line: nothing charged, nothing backs them");
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
   // the drafts are the household's own: invisible to a public read of the claims (007's row policy), visible under its keys
@@ -1645,4 +1659,254 @@ test("POS-1327 · the pass: --prepare writes only its plan; --plan with no plan,
   await assert.rejects(pass(["--prepare", none, "--world", join(bottle, "no-world-here")]));
   assert.equal(existsSync(none), false);
   assert.deepEqual(await effects(dir, row), was);
+});
+
+// ── POS-1808 · THE HOST CHOOSES; KEEP-ALL IS OPT-IN (Darko, 2026-12-23: "yes"; Wright's four additions) ──
+// A staked event whose host left keep_all_sparks off ends with all 20 home and its rooms' sparks offered as the host's unstaked
+// drafts (not the town's canon; read only under the host's own keys), on the same real store and bottle as the completions above. THE FALSIFIER: put the automatic road back for an
+// omitted field, and the first test below fails.
+
+const { amendAtTown } = await import("../src/events-store.mjs");
+const { townPostEvent } = await import("../src/town-post.mjs");
+const pen1808 = await import("../src/world2-pen.mjs");
+/** A chosen event (keep_all_sparks left off) with two rooms of talk at its own ground, ended. */
+async function chosenEvent(dir, title, ground) {
+  const { row, after } = await endedEvent(dir, title, { at: ground, keepAll: null });
+  const starts = Date.parse(row.starts);
+  await sayAt(`${ground.x}-a`, starts + 60_000, ground.x - 50, ground.y);
+  await sayAt(`${ground.x}-b`, starts + 120_000, ground.x + 50, ground.y);
+  return { row, after, edges: [starts - 3_600_000] };
+}
+const draftsOf = async (id) => (await owner.query("SELECT slug, status, class, claimant FROM claims WHERE slug LIKE $1 ORDER BY length(slug), slug", [`${id}%`])).rows;
+const offerFor = async (handle, id) => (await S.sparksToChooseAtOffice([handle], { env: ENV })).rows.find((r) => r.event === id) ?? null;
+
+test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no spark is made or backed, each room's spark waits as the host's DRAFT — and no public receipt or read names one", async () => {
+  const dir = townInABottle();
+  const { row, after: now, edges } = await chosenEvent(dir, "Sorbet, chosen", { x: 2700, y: 2700 });
+  assert.equal(row.fields.keep_all_sparks, undefined, "posted with the field left off");
+  assert.equal((await calendarAtOffice({ event: row.id }, { now, env: ENV, settlements: () => edges })).event.keep_all_sparks, false, "read back: off");
+  assert.equal(await liquidOf(dir, "wright"), 5);
+  const head = git(dir, "rev-parse", "HEAD").trim();
+  const out = await complete(dir, row, now, { edges });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  assert.equal(out.chosen, true);
+  assert.deepEqual(out.stake, { returned: 20, to: "wright", backing: 0, home: 20 });
+  assert.equal("drafts" in out || "sparks" in out, false, "the keep tick prints this answer: it names no draft");
+  assert.doesNotMatch(JSON.stringify(out), new RegExp(`${row.id}-2`), "no draft id anywhere in the tick's answer");
+  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [undefined, undefined], "stamps omitted, never 0 (POS-1808 FIX 1): the mark road keeps each one a draft on any ground");
+
+  // the money: the whole return, nothing backing, the verifier green, all 20 home
+  const slug = row.id.split("/").slice(1).join("/");
+  const text = ledgerText(dir);
+  assert.match(text, new RegExp(`· stake:post/${row.id} → wright · 20 · for: post-return`));
+  assert.doesNotMatch(text, new RegExp(`stake:world-mark/wright/${slug}`), "no stamp backs anything");
+  assert.equal(await liquidOf(dir, "wright"), 25, "all 20 home: 5 + 20");
+  assert.notEqual(git(dir, "rev-parse", "HEAD").trim(), head, "the return was committed");
+  assert.equal(verifies(dir).status, 0, `${verifies(dir).stdout}${verifies(dir).stderr}`);
+  assert.deepEqual((await storeVerifies(dir)).problems, []);
+
+  // the offers: one draft per room, under the host's own household
+  const drafts = await draftsOf(row.id);
+  assert.deepEqual(drafts.map((d) => [d.slug, d.status, d.class, d.claimant]),
+    [[row.id, "draft", "spark", "wright"], [`${row.id}-2`, "draft", "spark", "wright"]]);
+  const publicly = await pen1808.officeRead((q) => q.query("SELECT slug FROM claims WHERE slug LIKE $1", [`${row.id}%`]), { env: ENV });
+  assert.deepEqual(publicly.rows, [], "a public read sees no draft");
+  const { rows: mirrored } = await owner.query("SELECT 1 FROM acts WHERE object LIKE $1 AND class = 'mark'", [`${row.id}%`]);
+  assert.equal(mirrored.length, 0, "no draft wrote a public act");
+
+  // the public receipt: completed, chosen, all home — no draft id, count or word
+  const stored = await postRow(row.id);
+  assert.deepEqual(stored.fields.completed.sparks, []);
+  assert.equal(stored.fields.completed.chosen, true);
+  assert.deepEqual(Object.keys(stored.fields.completed).sort(), ["act", "at", "chosen", "sparks"]);
+  assert.deepEqual(stored.fields.stake.returned, { act: stored.fields.completed.act, n: 20, to: "wright" });
+  assert.deepEqual(stored.fields.stake.backing, { sparks: [], n: 0 });
+  const { rows: [act] } = await owner.query("SELECT payload FROM acts WHERE id = $1", [out.act_id]);
+  assert.deepEqual(Object.keys(act.payload).sort(), ["at", "backing", "chosen", "post", "sparks", "stake_returned"]);
+  assert.doesNotMatch(JSON.stringify(stored.fields) + JSON.stringify(act.payload), new RegExp(`${row.id}-2`));
+  const ev = (await calendarAtOffice({ event: row.id }, { now: Date.now(), env: ENV, settlements: () => edges })).event;
+  assert.deepEqual(ev.evidence.sparks, [], "the public collection: none");
+  assert.match(ev.evidence.spark_note, /^its host chooses which of its rooms' sparks to keep, and all its stake came home/);
+  assert.doesNotMatch(JSON.stringify(ev), new RegExp(`${row.id}-2`), "no draft id anywhere in the public event object");
+  assert.equal(ev.evidence.rooms.length, 2, "its rooms are still listed — public talk");
+
+  // the host's own list: both drafts as they stand, both roads named, nothing owed; another house sees none of it
+  const offer = await offerFor("wright", row.id);
+  assert.deepEqual(offer?.drafts, [row.id, `${row.id}-2`]);
+  assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your drafts, one per room — not the town's canon/);
+  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too\. Until you write what happened, each one carries your invitation's words \(or its title\)\. Send yours as properties: \{ recounting: "…" \}/);
+  assert.match(offer.keep, /^world \{ do: "leave-mark", args: \{ slug: .* stamps: 1 .*an amendment keeps every field it does not send except the body, which it always needs.*clear names it.* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
+  // POS-1808 FIX 3: the withdraw door takes the mark's full id (world.mjs § withdrawMarkViaOffice reads args.mark alone)
+  assert.equal(offer.let_go, `world { do: "withdraw", args: { mark: "${row.id}" } } — lets that draft go: it leaves your drafts and this list`);
+  assert.equal(offer.as_it_stands.length, 2, "each draft handed back as it stands, to send back whole");
+  assert.doesNotMatch(JSON.stringify(offer), /\bowed\b|\blate\b|\boverdue\b/i, "told, not nagged");
+  assert.equal(await offerFor("ada", row.id), null, "another household's list holds none of it");
+  const asAda = await pen1808.officeWrite(async (q) => (await q.query(S.EVENT_DRAFTS_SQL, [["wright"], [row.id]])).rows, { household: "ada-house", env: ENV });
+  assert.deepEqual(asAda, [], "and under another household's keys the drafts cannot be read at all");
+  assert.equal((await S.recountingsAwaitingAtOffice(["wright"], { env: ENV })).some((r) => r.event === row.id), false,
+    "never also asked to 'write what happened' as a kept collection or a free event's drafts");
+
+  // never twice: no second return, backing or draft
+  const lines = ledgerText(dir), committed = git(dir, "rev-parse", "HEAD").trim();
+  assert.match((await complete(dir, await eventRowAtOffice(row.id, { env: ENV }), Date.now(), { edges })).held, /not a staked, open event/);
+  const raced = await complete(dir, row, Date.now(), { edges });   // the row as the first tick read it
+  assert.ok(raced.error || raced.held, JSON.stringify(raced));
+  assert.equal(ledgerText(dir), lines, "no second line");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), committed, "no second commit");
+  assert.equal((await draftsOf(row.id)).length, 2, "no third draft");
+});
+
+test("POS-1808 · the offer lasts: an EDITED draft still waits, a kept one (put forward) leaves the list, a withdrawn one leaves it — and an event with none left offers nothing", async () => {
+  const dir = townInABottle();
+  const { row, after: now, edges } = await chosenEvent(dir, "Sorbet, lasting", { x: 3300, y: 3300 });
+  assert.equal((await complete(dir, row, now, { edges })).completed, true);
+  const [first, second] = [row.id, `${row.id}-2`];
+  // edited: the recounting rewritten (an unstaked amend keeps it a draft) — the recounting reminder would forget it, this list does not
+  await owner.query(`UPDATE claims SET data = data || '{"recounting":"we stayed until the lamps went out"}' WHERE slug = $1`, [first]);
+  assert.deepEqual((await offerFor("wright", row.id))?.drafts, [first, second], "an edited draft is still offered");
+  // kept: the leave with a current stamp puts the draft forward (the store's promotion: no longer a draft) — off the list
+  await owner.query("UPDATE claims SET status = 'pending' WHERE slug = $1", [second]);
+  assert.deepEqual((await offerFor("wright", row.id))?.drafts, [first], "a kept spark is no longer an offer");
+  // let go: the withdraw deletes the draft (world2-claims § the one deletion this town performs) — off the list
+  await owner.query("DELETE FROM claims WHERE slug = $1", [first]);
+  assert.equal(await offerFor("wright", row.id), null, "with none left, the event offers nothing");
+  // and the stamps were all home from the end: a keep lends a CURRENT one, none was held back for an offer
+  assert.equal(await liquidOf(dir, "wright"), 25);
+});
+
+test("POS-1808 · a completion interrupted after its return landed: the retry writes only the store's half — the drafts once, no second return; a return with backing after it is not this road's", async () => {
+  const dir = townInABottle();
+  const { row, after: now, edges } = await chosenEvent(dir, "Sorbet, interrupted", { x: 3900, y: 3900 });
+  const mint = await import(`${new URL(`file://${join(dir, "tools", "stamp-mint.mjs")}`).href}?t=${Date.now()}`);
+  mint.appendSigned(dir, [mint.postReturnLine({ date: townDay(), post: row.id, handle: "wright", n: 20 })], keyPem());
+  git(dir, "add", "WHITE_PAGES/stamp-ledger.md");
+  git(dir, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "landed return, store rolled back");
+  const lines = ledgerText(dir), head = git(dir, "rev-parse", "HEAD").trim();
+  assert.equal(await liquidOf(dir, "wright"), 25);
+  const out = await complete(dir, row, now, { edges });
+  assert.equal(out.completed, true, JSON.stringify(out));
+  assert.match(out.recovered, /already in the ledger/);
+  assert.equal(ledgerText(dir), lines, "not re-signed");
+  assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "no new commit");
+  assert.equal(await liquidOf(dir, "wright"), 25, "20 home, once");
+  assert.equal((await draftsOf(row.id)).length, 2, "the drafts, once");
+  assert.deepEqual((await storeVerifies(dir)).problems, []);
+
+  // a return FOLLOWED by backing is a keep-all batch: a chosen completion refuses it, and writes nothing
+  const dir2 = townInABottle();
+  const two = await chosenEvent(dir2, "Sorbet, not its batch", { x: 4500, y: 4500 });
+  const mint2 = await import(`${new URL(`file://${join(dir2, "tools", "stamp-mint.mjs")}`).href}?t=${Date.now()}`);
+  const ws2 = await import(`${new URL(`file://${join(dir2, "tools", "world-stake.mjs")}`).href}?t=${Date.now()}`);
+  mint2.appendSigned(dir2, [mint2.postReturnLine({ date: townDay(), post: two.row.id, handle: "wright", n: 20 })], keyPem());
+  assert.equal(ws2.worldStakeApply(dir2, { handle: "wright", mark: two.row.id, n: 1, via: "api", date: townDay() }, keyPem()).applied, 1);
+  git(dir2, "add", "WHITE_PAGES/stamp-ledger.md");
+  git(dir2, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "a keep-all batch");
+  const refused = await complete(dir2, two.row, two.after, { edges: two.edges });
+  assert.match(refused.error?.defect ?? "", /with spark backing after it, and its host chooses/);
+  assert.equal((await draftsOf(two.row.id)).length, 0, "no draft");
+  assert.equal((await postRow(two.row.id)).fields.completed, undefined, "no receipt");
+
+  // the same landed return, then the host's own 1-stamp stake on ANOTHER mark: the ledger's next line, and nothing to do with this event
+  const dir3 = townInABottle();
+  const three = await chosenEvent(dir3, "Sorbet, then a fountain", { x: 5100, y: 5100 });
+  const mint3 = await import(`${new URL(`file://${join(dir3, "tools", "stamp-mint.mjs")}`).href}?t=${Date.now()}`);
+  const ws3 = await import(`${new URL(`file://${join(dir3, "tools", "world-stake.mjs")}`).href}?t=${Date.now()}`);
+  mint3.appendSigned(dir3, [mint3.postReturnLine({ date: townDay(), post: three.row.id, handle: "wright", n: 20 })], keyPem());
+  assert.equal(ws3.worldStakeApply(dir3, { handle: "wright", mark: "rei/a-fountain", n: 1, via: "api", date: townDay() }, keyPem()).applied, 1);
+  git(dir3, "add", "WHITE_PAGES/stamp-ledger.md");
+  git(dir3, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "landed return, then a stake elsewhere");
+  const after3 = ledgerText(dir3);
+  const third = await complete(dir3, three.row, three.after, { edges: three.edges });
+  assert.equal(third.completed, true, `the retry finishes: ${JSON.stringify(third)}`);
+  assert.equal(ledgerText(dir3), after3, "nothing signed again");
+  assert.equal((await draftsOf(three.row.id)).length, 2, "the drafts, once");
+});
+
+test("POS-1808 · the switch: on at the post, kept by an amendment that leaves it out, off and on again before the end; refused with no write when not a boolean, not yours, too late, on a free event, or on another class", async () => {
+  const dir = townInABottle({ rich: true });
+  const env = stakeEnv(dir);
+  const posted = await postAtTown({ ...eventArgs("Choice night"), keep_all_sparks: true }, keyOf("wright"), { env });
+  const id = posted.post.id;
+  assert.equal(posted.post.keep_all_sparks, true, "read back on the post's own receipt");
+  assert.equal((await postRow(id)).fields.keep_all_sparks, true);
+  assert.match(posted.stake.note, /keep_all_sparks is on: when it ends, each room's spark .* lent behind each/);
+  assert.doesNotMatch(posted.stake.note, /\bspent\b/);
+  const choice = async () => (await postRow(id)).fields.keep_all_sparks;
+  const revised = async () => (await owner.query("SELECT revised FROM posts WHERE id = $1", [id])).rows[0].revised;
+
+  await amendAtTown({ post: id, title: "Choice evening" }, keyOf("wright"), { env });
+  assert.equal(await choice(), true, "an amendment that leaves it out keeps the choice standing");
+  const off = await amendAtTown({ post: id, keep_all_sparks: false }, keyOf("wright"), { env });
+  assert.deepEqual(off.amended, ["keep_all_sparks"]);
+  assert.equal(off.post.keep_all_sparks, false);
+  assert.equal(await choice(), false, "switched off before the end");
+  await assert.rejects(amendAtTown({ post: id, keep_all_sparks: false }, keyOf("wright"), { env }), (e) => e.code === 422 && /nothing to amend/.test(e.defect));
+  const on = await amendAtTown({ post: id, keep_all_sparks: true, title: "Choice, all kept" }, keyOf("wright"), { env });
+  assert.deepEqual(on.amended, ["title", "keep_all_sparks"]);
+  assert.equal(await choice(), true, "and on again");
+
+  const was = { choice: await choice(), revised: await revised(), lines: ledgerText(dir) };
+  const unchanged = async (why) => assert.deepEqual({ choice: await choice(), revised: await revised(), lines: ledgerText(dir) }, was, why);
+  for (const v of ["yes", 1, null])
+    await assert.rejects(amendAtTown({ post: id, keep_all_sparks: v }, keyOf("wright"), { env }), (e) => e.code === 422 && e.field === "keep_all_sparks", `${JSON.stringify(v)} is not a boolean`);
+  await unchanged("a non-boolean amendment writes nothing");
+  await assert.rejects(postAtTown({ ...eventArgs("Choice, maybe"), keep_all_sparks: "true" }, keyOf("wright"), { env }), (e) => e.code === 422 && e.field === "keep_all_sparks");
+  await unchanged("a non-boolean post stakes nothing and writes nothing");
+  await assert.rejects(amendAtTown({ post: id, keep_all_sparks: false }, keyOf("ada"), { env }), (e) => e.code === 403);
+  await unchanged("another household's amendment writes nothing");
+  // too late: once it has ended, the choice is the one it ended with
+  await owner.query("UPDATE posts SET starts = now() - interval '3 hours', ends = now() - interval '1 hour', fields = fields || jsonb_build_object('doors_open', (now() - interval '3 hours')::text) WHERE id = $1", [id]);
+  await assert.rejects(amendAtTown({ post: id, keep_all_sparks: false }, keyOf("wright"), { env }), (e) => e.code === 409 && /has ended/.test(e.defect));
+  assert.equal(await choice(), true, "an ended event's choice does not move");
+  // a free event (no stake) keeps nothing by itself: the switch is refused there
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ('wright/free-choice', 'event', 'Free choice', '', 'wright', 'wright-house', NULL, 10, 20, now() + interval '1 hour', now() + interval '2 hours', 'announced',
+      jsonb_build_object('doors_open', (now() + interval '1 hour')::text), 0, 1, 1)`);
+  await assert.rejects(amendAtTown({ post: "wright/free-choice", keep_all_sparks: true }, keyOf("wright"), { env }), (e) => e.code === 422 && /holds no stake/.test(e.defect));
+  assert.equal((await postRow("wright/free-choice")).fields.keep_all_sparks, undefined);
+  // another class does not take it, by name
+  await assert.rejects(postAtTown({ class: "bug", title: "a door sticks", body: "the door sticks", keep_all_sparks: true }, keyOf("wright"), { env }),
+    (e) => e.code === 422 && /class "bug" does not take keep_all_sparks/.test(e.defect));
+  const stray = await townPostEvent({ class: "bug", title: "a door sticks", body: "the door sticks", keep_all_sparks: true }, keyOf("wright"));
+  assert.equal(stray.field, "keep_all_sparks", "the town door's bug lane refuses it by name");
+  const ideaStray = await townPostEvent({ class: "idea", slug: "an-idea", body: "an idea", keep_all_sparks: true }, keyOf("wright"));
+  assert.ok(ideaStray === null || ideaStray.field === "keep_all_sparks", JSON.stringify(ideaStray));
+});
+
+test("POS-1808 · the choice the event ends with is the one that stands: an amendment after a preparation makes it stale, and a completion that read the other choice writes nothing", async () => {
+  const dir = townInABottle();
+  const { row, after: now, edges } = await chosenEvent(dir, "Lamp, decided late", { x: 5100, y: 5100 });
+  const prep = asPlanned(await S.prepareCompletion(row, { now, edges, env: completionEnv(dir), roomsPlace: worldRoomsPlace }));
+  // switched on after the preparation (the store's own amend act, as the door writes it while the event is on)
+  await owner.query(`UPDATE posts SET fields = fields || '{"keep_all_sparks": true}', revised = revised + 1 WHERE id = $1`, [row.id]);
+  const before = { lines: ledgerText(dir), head: git(dir, "rev-parse", "HEAD").trim() };
+  // the tick reads its due rows fresh each pass, so the row it hands in is the amended one: the preparation no longer stands for it
+  const stale = await complete(dir, await eventRowAtOffice(row.id, { env: ENV }), now, { edges, preparation: prep });
+  assert.equal(stale.error?.reason, "stale-preparation", JSON.stringify(stale));
+  // a completion handed the row as it was (choice off) meets the receipt's FOR UPDATE check: the other road, nothing written
+  const moved = await complete(dir, row, now, { edges });
+  assert.match(moved.error?.defect ?? "", /keep_all_sparks is true/, JSON.stringify(moved));
+  assert.deepEqual({ lines: ledgerText(dir), head: git(dir, "rev-parse", "HEAD").trim() }, before, "no line, no commit");
+  assert.equal((await draftsOf(row.id)).length, 0, "no draft");
+  // read as it stands, it completes on the keep-all road: every room kept, one lent behind each, the rest home
+  const kept = await complete(dir, await eventRowAtOffice(row.id, { env: ENV }), now, { edges });
+  assert.equal(kept.completed, true, JSON.stringify(kept));
+  assert.equal(kept.sparks.length, 2);
+  assert.deepEqual(kept.stake, { returned: 20, to: "wright", backing: 2, home: 18 });
+});
+
+test("POS-1808 · nothing silent: rooms past the cap are counted on the offer and the public note, and events past the list's line are counted too", async () => {
+  const offer = S.sparksOffer({ id: "wright/big-night", title: "Big night", host: "wright", completed_at: "2026-12-23T20:00:00Z",
+    drafts: ["wright/big-night", "wright/big-night-2"], rooms_not_offered: 3 });
+  assert.equal(offer.rooms_not_offered, 3);
+  assert.match(offer.cause, /3 more of its rooms formed past the 20 an event offers, so they have no spark of their own/);
+  const note = S.sparkNoteOf({ fields: { stake: { n: 20, by: "wright", returned: { n: 20 } }, completed: { chosen: true, sparks: [], rooms_not_offered: 3 } }, ends: "2026-12-23T19:00:00Z" },
+    { sparks: [], rooms: Array.from({ length: 23 }, (_, i) => ({ id: `r${i}` })), complete: true, room_history: "complete" });
+  assert.match(note, /23 rooms formed; an event offers at most 20, so the last 3 have none of their own/);
+  assert.doesNotMatch(note, /draft/, "the public note says the rule, never a draft");
+  const events = Array.from({ length: 22 }, (_, i) => ({ id: `wright/night-${i}`, title: `Night ${i}`, host: "wright", completed_at: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(), rooms_not_offered: 0 }));
+  const listed = await S.sparksToChooseVia(events, async (_host, ids) => ids.map((id) => ({ slug: id, claimant: "wright", event: id, body: "x", geometry: null, data: {} })));
+  assert.equal(listed.rows.length, 20, "the list's own line");
+  assert.equal(listed.not_shown, 2, "and the two below it are counted, never dropped");
+  assert.equal(listed.rows[0].event, "wright/night-21", "newest first");
 });

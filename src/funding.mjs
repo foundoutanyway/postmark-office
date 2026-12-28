@@ -233,7 +233,7 @@ export const WHAT_THIS_BUYS = "a gift pays a bill and is written down in your na
 // town's own --receipt), so the second sentence is the true one. Said before a payment wherever the office speaks of the pot, and
 // on the receipt. One home, as WHAT_THIS_BUYS has.
 export const RETIRED_GIFT_SAYS = "This pot has retired and its stakes have gone home. A gift that reaches it now is still recorded, but it earns no thank-you stamps.";
-export const RETIRED_CLOSED_SAYS = "This pot has retired and its stakes have gone home. It takes no more dollars.";
+export const RETIRED_CLOSED_SAYS = "This pot has retired and its stakes have gone home. It takes no more dollars. If you've just sent some, write to the Postmaster.";
 /** The sentence for a retired pot, by the rule the money doors keep: a file that says anything but open takes no dollars. */
 export const retiredSays = (file) => (file && (!file.status || file.status === "open") ? RETIRED_GIFT_SAYS : RETIRED_CLOSED_SAYS);
 

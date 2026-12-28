@@ -16,7 +16,8 @@
 //   R2  refusals before any write: each record kind the act does not move, mail waiting in an outbox, a new handle
 //       anything holds, a reserved or malformed handle, a pin that is already renamed
 //   R2c A DRAFT (POS-1991): one on another household's mark or on the house's own ground, and a mark waiting for the settlement,
-//       refuse in the dry run and the real run, in words for the resident that never name the draft; one filed between the
+//       refuse in the dry run and the real run, in words for the resident that never name or number the drafts, and offer to
+//       let them go only when nothing else is in the way; one filed between the
 //       plan and the store transaction refuses there; let go, the rename goes through, and the draft left again under the new
 //       name can be put forward. Written by the office's own pen, never by hand
 //   R2d a thing another put in their hands, and a picture of them another made, refuse; a decided claim is history
@@ -317,12 +318,15 @@ async function withPen(fn) {
   } finally { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 }
 const stand = (slug, owner) => owned("INSERT INTO marks (id, slug, kind, owner, geometry, bbox, locked_window) VALUES (gen_random_uuid(), $1, 'mark', $2, '{}', box(point(90,90), point(110,110)), 1)", [slug, owner]);
+/** The words for the resident, without the operator's counts. */
+const toTell = (detail) => /To tell the resident: "(.*)"$/.exec(detail)?.[1] ?? null;
+const WAY_OUT = /^for you alone, not for a letter: claims\.draft: 1\. To tell the resident: "the rename would leave your unfinished drafts under the old name.*let each one go.*puts its id on the public record, not its words\."$/;
 const realRun = (t, planId, extra = {}) => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId, ...NO_WRITERS, ...extra }));
 
 for (const [what, holder, more, kind, says] of [
-  ["a draft on another household's mark", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden" }, "claims.draft", /^claims\.draft: 1\. To tell them: the-quill has 1 unfinished draft, /],
-  ["a draft on the household's own ground", ["ink-a/the-plot", "ink-a"], {}, "claims.draft", /^claims\.draft: 1\. To tell them: the-quill has 1 unfinished draft, /],
-  ["a mark waiting for the settlement", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden", put_forward: true, stamps: 1 }, "claims.waiting", /the-quill has 1 mark waiting for the settlement, and this act does not rename/],
+  ["a draft on another household's mark", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden" }, "claims.draft", WAY_OUT],
+  ["a draft on the household's own ground", ["ink-a/the-plot", "ink-a"], {}, "claims.draft", WAY_OUT],
+  ["a mark waiting for the settlement", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden", put_forward: true, stamps: 1 }, "claims.waiting", /To tell the resident: "this rename can't be done yet: you have a mark waiting for the settlement, and we can't rename a resident who has put a mark forward\."$/],
 ]) {
   test(`R2c · ${what} refuses, the dry run and the real run alike, with nothing written`, { skip: SKIP }, async () => {
     const t = await town();
@@ -337,10 +341,32 @@ for (const [what, holder, more, kind, says] of [
       await assert.rejects(run, (e) => { heard.push(e.detail); return refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && e.detail.includes(`${kind}: 1`) && says.test(e.detail); });
     assert.equal(heard[0], heard[1], "one refusal");
     assert.doesNotMatch(heard[0], /a-private-note/, "a draft is its household's: it is counted, never named");
+    assert.doesNotMatch(toTell(heard[0]), /\d|claims/, "and the count is the operator's: a letter is public");
     assert.deepEqual([await snapshotOf(), await claimsNow()], before);
     assert.ok(clean(t.dir));
   });
 }
+
+test("R2c · with anything else in the way too, nobody is told to let a draft go: they are told it can't be done yet, and to keep their drafts", { skip: SKIP }, async () => {
+  for (const [what, kind, plant, why] of [
+    ["an opened letter", "letter_opens: 1", "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')", /your name holds other things that a rename can't move/],
+    ["a key that names them", "oauth_tokens.handles: 1", "INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')", /your name holds other things that a rename can't move/],
+    ["a mark waiting for the settlement", "claims.waiting: 1", (mark) => mark(OLD, "leave-mark", "put-forward", { put_forward: true, stamps: 1 }), /you have a mark waiting for the settlement/],
+  ]) {
+    const t = await town();
+    await withPen(async (mark) => { await mark(OLD, "leave-mark", "a-private-note"); if (typeof plant === "function") await plant(mark); });
+    if (typeof plant === "string") await owned(plant);
+    await assert.rejects(() => dryRun(t), (e) => {
+      refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e);
+      assert.ok(e.detail.includes(kind) && e.detail.includes("claims.draft: 1"), `${what}: the operator sees both: ${e.detail}`);
+      const told = toTell(e.detail);
+      assert.match(told, /^this rename can't be done yet: /); assert.match(told, why);
+      assert.match(told, /Keep your unfinished drafts: letting them go would not change this\.$/);
+      assert.doesNotMatch(told, /withdraw|let each one go|letter|key|\d/, `${what}: no way out that leads nowhere, and nothing private named`);
+      return true;
+    });
+  }
+});
 
 test("R2c · a draft filed after the plan was read again refuses inside the store transaction, and nothing is renamed", { skip: SKIP }, async () => {
   const t = await town();
@@ -354,7 +380,7 @@ test("R2c · a draft filed after the plan was read again refuses inside the stor
 test("R2c · the words are true: the draft let go, the rename goes through; left again under the new name, it can be put forward", { skip: SKIP }, async () => {
   const t = await town();
   await withPen(async (mark) => { await mark(OLD, "leave-mark", "a-note"); await mark(OLD, "leave-mark", "another"); });
-  await assert.rejects(() => dryRun(t), (e) => /2 unfinished drafts.*let each one go/.test(e.detail));
+  await assert.rejects(() => dryRun(t), (e) => /claims\.draft: 2\./.test(e.detail) && /let each one go/.test(toTell(e.detail)) && !/2|two/.test(toTell(e.detail)));
   process.env.W2_PEN = "mark"; process.env.WORLD2_CANDLE = "1";
   const { appendActFlipped } = await import("../src/world-journal.mjs");
   const { promoteDraftOnStake } = await import("../src/world2-claims.mjs");

@@ -308,16 +308,19 @@ const empty = (fp) => !Object.keys(fp.kept).length && !Object.keys(fp.refused).l
 const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(", ");
 
 /**
- * What stands in the way, by kind and count, then in words the resident can be told. A draft is private to its household, so it is
- * counted and never named: the resident sees their own list.
+ * What stands in the way: the counts for the operator alone, then words for the resident. A rename is asked for by letter, and a
+ * letter is public, so the words name no draft and no number, and no other kind of record that is private to a household.
+ * THE WAY OUT IS OFFERED ONLY WHERE IT LEADS SOMEWHERE: with anything else in the way too, letting the drafts go would cost the
+ * resident their drafts and change nothing (the review of office #1747), so then they are told to keep them.
  */
-export function inTheWay(handle, refused) {
-  const says = [];
-  const drafts = refused["claims.draft"] ?? 0, waiting = refused["claims.waiting"] ?? 0;
-  if (drafts) says.push(`${handle} has ${drafts === 1 ? "1 unfinished draft" : `${drafts} unfinished drafts`}, and a rename would leave ${drafts === 1 ? "it" : "them"} under the old name, where nobody could put ${drafts === 1 ? "it" : "them"} forward. `
-    + `They can keep the words, let ${drafts === 1 ? "it" : "each one"} go, and leave ${drafts === 1 ? "it" : "them"} again after the rename: household { read: "marks" } lists ${drafts === 1 ? "it" : "them"}, and world { do: "withdraw", args: { mark: "<its id>" } } lets one go`);
-  if (waiting) says.push(`${handle} has ${waiting === 1 ? "1 mark" : `${waiting} marks`} waiting for the settlement, and this act does not rename a resident who has put a mark forward`);
-  return says.length ? `${listed(refused)}. To tell them: ${says.join(". ")}.` : listed(refused);
+export function inTheWay(refused) {
+  const drafts = "claims.draft" in refused, waiting = "claims.waiting" in refused;
+  if (!drafts && !waiting) return listed(refused);
+  const told = drafts && Object.keys(refused).length === 1
+    ? "the rename would leave your unfinished drafts under the old name, where nobody could put them forward. To go ahead, keep their words, let each one go, and leave it again after the rename: "
+      + "household { read: \"marks\" } lists them, and world { do: \"withdraw\", args: { mark: \"<its id>\" } } lets one go. That puts its id on the public record, not its words"
+    : `this rename can't be done yet: ${waiting ? "you have a mark waiting for the settlement, and we can't rename a resident who has put a mark forward" : "your name holds other things that a rename can't move"}${drafts ? ". Keep your unfinished drafts: letting them go would not change this" : ""}`;
+  return `for you alone, not for a letter: ${listed(refused)}. To tell the resident: "${told}."`;
 }
 
 /**
@@ -355,7 +358,7 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const [hh] = house;
 
   // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses.
-  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(from, footprint.refused));
+  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
   const pending = pendingMail(clone, from);
   if (pending.length) throw refuse(RENAME_REFUSALS.PENDING_MAIL, pending.slice(0, 5).join(", ") + (pending.length > 5 ? `, +${pending.length - 5} more` : ""));
 

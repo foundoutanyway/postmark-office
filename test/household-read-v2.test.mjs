@@ -256,8 +256,16 @@ test("stamps: residents_total is the residents' sum (each spends their own), ear
   // eval round 3: the reader's own balance, and the key reconciles the numbers in plain words
   assert.equal(s.yours, undefined, "no reader named, no yours");
   assert.equal(stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: { liquid: 7, staked: 0, minted: 3 } }], { you: "b" }).yours, 7);
-  assert.match(s.key, /yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever/,
+  // POS-1947 (3): with no reader named there is no yours, so the key does not explain one: it says how to have it
+  assert.match(s.key, /^residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever · name your resident with handle: to see yours$/,
     "after round 4: residents_total is the house's residents, never the town");
+  assert.doesNotMatch(s.key, /yours: you can spend/, "no yours on the page, none in its key");
+  const named = stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: { liquid: 7, staked: 0, minted: 3 } }], { you: "b" });
+  assert.match(named.key, /^yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever$/, "a named reader: yours, and its line in the key");
+  const unreadYou = stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: null }], { you: "b" });
+  assert.equal(unreadYou.yours, undefined, "the named reader's stamps could not be read: no yours");
+  assert.deepEqual(unreadYou.unread, ["b"]);
+  assert.doesNotMatch(unreadYou.key, /yours/, "and the key neither explains it nor asks for a handle that was given");
   assert.equal(s.staked, 3);
   assert.equal(s.earned_total, 25);
   assert.deepEqual(questLines({ quests: [{ cadence: "daily", title: "Reach out", household: { total: 2 }, target: 5 },

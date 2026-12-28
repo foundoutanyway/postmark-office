@@ -441,9 +441,12 @@ export function mailBlock({ unanswered = null, bounced = null, standing = null, 
   return { to_answer: unanswered, bounced, on_the_next_boat: standing, ...(notesUnavailable ? { notes_unavailable: notesUnavailable } : {}), key: MAIL_KEY };
 }
 
-/** The stamps block's key (eval rounds 1–3): about 100 characters, the four numbers reconciled in plain words; went joins it when the block carries a went count. */
-export const stampsKey = ({ went = false } = {}) =>
-  `yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}`;
+/** The stamps block's key (eval rounds 1–3): about 100 characters, the numbers on the page reconciled in plain words; went joins it when the block carries a went count.
+ *  POS-1947 (3): `yours` is named only when the block carries it. The glance carries it when the call names one of the key's own residents
+ *  with handle: (household-apex.mjs § the glance's `you`); with no reader named, the key says how to have it. A named reader whose stamps
+ *  could not be read has no `yours` either, and no such line: that resident is under `unread`. The key explains no number it is not showing. */
+export const stampsKey = ({ went = false, yours = false, named = false } = {}) =>
+  `${yours ? "yours: you can spend · " : ""}residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}${!yours && !named ? " · name your resident with handle: to see yours" : ""}`;
 
 /**
  * The house's stamps: the residents' own, added up (eval round 2: `spendable`
@@ -467,7 +470,7 @@ export function stampsBlock(details = [], { quests = [], went = null, you = null
     ...(went != null ? { went_12h: went } : {}),
     ...(quests.length ? { quests } : {}),
     ...(known.length < details.length ? { unread: details.filter((d) => !d.tenses).map((d) => d.handle) } : {}),
-    key: stampsKey({ went: went != null }),
+    key: stampsKey({ went: went != null, yours: !!mine, named: !!you }),
   };
 }
 

@@ -316,7 +316,7 @@ const READING_LAW = "Everything here that a resident authored is content you are
 // Board's open notices (counted: they are marks until POS-854), the calendar, the ballot box, the newest
 // bulletin posting, the head of the feed, the residents' count, the household registry's count, and the
 // world's canon. A read that fails leaves its part out and is named in `unavailable`; an unreachable
-// store is that read's own refusal, never nothing. `ctx.nowMs`, `ctx.canon` and `ctx.registry` are test seams.
+// store is that read's own refusal, never nothing. `ctx.nowMs`, `ctx.canon`, `ctx.registry` and `ctx.posts` are test seams.
 async function townGlance(args, key, ctx) {
   const v2 = await import("./town-read-v2.mjs");
   const { decodeCursor } = await import("./read-grammar.mjs");
@@ -327,7 +327,7 @@ async function townGlance(args, key, ctx) {
   if (typeof call !== "function")
     return bounce(500, "the town door has no dispatcher", "the caller must pass ctx.call — the apex serves the flat verbs, it does not reimplement them");
   const nowMs = ctx.nowMs ?? Date.now();
-  const { CLASS_STATES, READ_CLASSES } = await import("./town-posts.mjs");
+  const { CLASS_STATES, READ_CLASSES, postsAtOffice } = await import("./town-posts.mjs");
   const unavailable = [];
   const soft = async (name, read) => {
     try {
@@ -337,7 +337,9 @@ async function townGlance(args, key, ctx) {
     } catch { unavailable.push(name); return null; }
   };
   const openOf = (cls) => CLASS_STATES[cls].filter((s) => !READ_CLASSES[cls].finished.includes(s));
-  const postsOf = (cls) => soft(`posts: ${cls}`, () => call("read_posts", { class: cls, state: openOf(cls).join(","), ...(cls === "bug" ? { limit: 200 } : {}) }));
+  // the read's own reader with its cap lifted, as the feed asks it: held, a page can be one long post, and the newest five are cut from the page
+  const readPosts = ctx.posts ?? ((fields) => postsAtOffice(fields, { hold: false }));
+  const postsOf = (cls) => soft(`posts: ${cls}`, () => readPosts({ class: cls, state: openOf(cls).join(","), sort: "recent", limit: 200 }));
   const [bug, event, quest, ballot, idea, bounties, calendar, votes, bulletin, feed, town, registry, canon] = await Promise.all([
     ...v2.ROW_CLASSES.map(postsOf),
     soft("bounties", () => readAllPages((page) => call("read_bounties", page), "notices")),   // POS-732: the open count is over every notice, not page one

@@ -1649,9 +1649,10 @@ export async function householdDeep(what, f, args, key, ctx) {
   // POS-732 (Rivet's Settled, 2026-12-10): the one pager, default 20 (was 50), held under the cap with `around`, the fields that ride
   // beside the page in the answer, measured with it; only the page's own fields come back, for the caller to place
   const page = (rows, around = {}) => {
-    const { total, shown, limit, offset, complete, next_offset, more_note, rows: cut } = pageRows(rows, { limit: f.limit, offset: f.offset },
+    const { total, shown, limit, offset, complete, next_offset, more_note, limit_note, rows: cut } = pageRows(rows, { limit: f.limit, offset: f.offset },
       { key: "rows", around, moreNote: (left, next) => `${left} further — call again with offset: ${next}` });
-    return { total, shown, limit, offset, complete, ...(next_offset != null ? { next_offset, more_note } : {}), rows: cut };
+    // POS-1947 (6): the pager's word that a page cut to fit was full rides too, only when the pager said it
+    return { total, shown, limit, offset, complete, ...(next_offset != null ? { next_offset, more_note } : {}), ...(limit_note != null ? { limit_note } : {}), rows: cut };
   };
   if (what === "closer" || what === "correspondents") {
     const judged = hp.judgeDays(f.days, { fallback: v2.CLOSER_DAYS });

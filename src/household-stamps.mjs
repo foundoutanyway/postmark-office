@@ -681,7 +681,8 @@ function fundEntryOf(p, { potMap, stripeUrl }) {
       // menu this object publishes, in the planted mark's own words, beside the
       // close word and floor that say when the close actually happens — a caller
       // consents to a return, and cannot consent to one nobody stated.
-      stakeable: {
+      // A retired pot takes no stake (CORE-307), so it offers no terms for one.
+      stakeable: p.retired_at ? null : {
         slot: "stakeable",
         value: "pot-mode — returns whole at the next close, or later if its household set it to stay",
         mark: POT_STAKEABLE_SLOT,

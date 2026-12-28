@@ -213,6 +213,10 @@ test("THE HOUSEHOLD'S OWN FUND READ SHOWS IT TOO, in the list and by name; and o
       const list = await ask({}), gone = (await ask({ pot: "gone" })).pot, here = (await ask({ pot: "here" })).pot;
       assert.deepEqual(list.pots.map((p) => [p.pot, p.status, p.retired_note ?? null]), [["gone", "retired", says], ["here", "open", null]], `the file says ${file}: the list`);
       assert.deepEqual([gone.status, gone.retired_at, gone.retired_note, gone.money_moment], ["retired", E1, says, null], `the file says ${file}: by name`);
+      // the retiring close settled its month, so the open period is empty: a read that priced it would say the whole goal is still short, for good
+      for (const [where, p] of [["the list", list.pots[0].period], ["by name", gone.period]]) assert.deepEqual([p.goal_usd, p.received_usd, p.short_usd, p.note], [10, 0, null, "this pot has retired: it asks for nothing more"], where);
+      assert.equal(gone.stakeable, null, "and it offers no staking terms");
+      assert.ok(list.pots[1].period.short_usd > 0 && here.stakeable.says && !("note" in here.period), "control: the open pot says what it is short of and how to stake on it");
       assert.equal(ADDRESS.test(JSON.stringify([list, gone])), false, "and no address in either");
       assert.match(here.money_moment.address, ADDRESS, "control: the open pot publishes its own at this door");
     } finally {

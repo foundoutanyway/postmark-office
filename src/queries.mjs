@@ -2181,7 +2181,9 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows and the roll's settled refs
       // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are. `closed` is the epochs a close settled
       // receipts in (potBoardRows); a board built from rows that carry none reads as a pot no close has settled
-      period: potPeriodOf(d, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
+      // CORE-307: a retired pot lacks nothing. Its last close settled its month, so priced as open it would read short of its whole goal for good
+      period: { ...potPeriodOf(d, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
+        ...(retiredAt ? { short_usd: null, note: "this pot has retired: it asks for nothing more" } : {}) },
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every

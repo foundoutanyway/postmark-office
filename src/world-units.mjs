@@ -209,7 +209,7 @@ export async function liveUnitDeps() {
     // who owns a mark now, off the same record (POS-688). A record that cannot answer throws, and the door that asked says so
     ownerOf: async (id) => {
       const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-      const owners = (await holdRecordNow())?.owners;
+      const owners = (await holdRecordNow({ decides: true }))?.owners;
       if (!owners) throw new Error("the hold record carries no owners");
       return ownershipOf(owners, String(id)).owner;
     },

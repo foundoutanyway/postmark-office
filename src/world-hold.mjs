@@ -1478,13 +1478,12 @@ export function setDownNote(setDown) {
   return `${lead}; the next settlement prints it here.`;
 }
 
-/** Who owns a thing now (POS-688): the kept record's fold, or its maker when the record cannot say. */
-async function ownerNow(thing) {
-  try {
-    const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    return rec?.owners ? ownershipOf(rec.owners, thing).owner : String(thing).split("/")[0];
-  } catch { return String(thing).split("/")[0]; }
+/** Who owns a thing now (POS-688), for the set-down that is judged on their ground: the record's fold, its maker when it holds nothing on it. Unread, the set-down waits (POS-1977). */
+export async function ownerNow(thing) {
+  const [{ holdRecordNow, ownerUnread }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
+  const rec = await holdRecordNow({ decides: true }).catch(() => null);
+  if (!rec?.owners) throw ownerUnread(thing);
+  return ownershipOf(rec.owners, thing).owner;
 }
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
@@ -1792,6 +1791,10 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       const stood = await standpointOfActor(actor);
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
       const owner = face === "drop" ? await ownerNow(args.thing) : null;
+      // whose house that is, and its maker's, wherever the dropper is not the one named: unread, the set-down waits as it does for the owner
+      const madeBy = String(args.thing).split("/")[0];
+      const householdOf = face === "drop" ? await (await import("./world-kinds.mjs")).housesNow().catch(() => null) : null;
+      if (face === "drop" && !householdOf && (owner !== String(actor) || madeBy !== String(actor))) throw (await import("./world-kinds.mjs")).ownerUnread(args.thing);
       const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner }) : null;
       if (dropStake?.terms) return dropStake.terms;
       const out = await declareHoldingFlipped({ db: null, thing: args.thing, to: args.to ?? null, actor, dials, key, reached, stood, carry: carryForThings, classGuard });
@@ -1800,11 +1803,7 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       // NO AMEND (POS-688, E8): the settlement prints a set-down where it was made (D2),
       // so the printout is the one writer of a held thing's place. The POS-138 amend
       // at the door (`fileSetDownAmend`) was a second writer of the same place.
-      const householdOf = await (async () => {
-        try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; }
-      })();
       const house = sameHousehold(String(owner), String(actor), householdOf);
-      const madeBy = String(args.thing).split("/")[0];
       // THE PENDING CLAIM MOVES WITH IT (POS-990/a, Darko 2026-11-13: "Moves with it"). A thing its own household put
       // forward and has not seen published has no standing row for the printout to move, so the printout would leave
       // the claim to be judged, and locked, where it was put forward. The claim itself is re-filed here instead, with

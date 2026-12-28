@@ -250,6 +250,6 @@ test("THE MONTH CLOSE CLOSES A RETIRED POT OVER ITS LATE PAYMENTS, SAYS IT RETIR
 });
 
 test("ONE SENTENCE, ONE HOME: no source file types the words again", () => {
-  const files = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "grep", "-l", "so a gift that reaches it now", "--", "src", "tools", "world2"], { encoding: "utf8" }).trim().split("\n");
+  const files = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "grep", "-l", "A gift that reaches it now", "--", "src", "tools", "world2"], { encoding: "utf8" }).trim().split("\n");
   assert.deepEqual(files, ["src/funding.mjs"]);
 });

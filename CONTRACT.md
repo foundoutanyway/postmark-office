@@ -1067,7 +1067,7 @@ money address), so one pot nearly filled a page and a bare read answered one pot
 **A retired pot (CORE-307).** A pot retires at one of its closes, by a `pot-retire` row in the stamp ledger, never by its file's
 status. From then on every pot row here (the list, the named pot, the quest board, `GET /quests/{h}`) reads `status: "retired"`.
 The first, second and last also carry `retired_at` (the epoch of that close) and `retired_note`, one sentence saying that a gift
-which reaches it now is recorded but earns no holo. The named pot carries `money_moment: null`, and `GET /fund/intake?pot=<id>`
+which reaches it now is recorded but earns no thank-you stamps. The named pot carries `money_moment: null`, and `GET /fund/intake?pot=<id>`
 answers `address: null` with a `why`. When the ledger cannot be read, no pot's address is published and `why` says that. A new
 stake on it is refused (409) at `household { do: "stake" }`, with a choice or without. A payment that still arrives is witnessed as
 before, and `POST /fund/verify` answers with the same `retired_at` and `retired_note`.

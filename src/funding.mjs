@@ -230,7 +230,7 @@ export const WHAT_THIS_BUYS = "a gift pays a bill and is written down in your na
 // A GIFT THAT REACHES A RETIRED POT (CORE-307; Rivet, 2026-12-26): the town still witnesses it and a later ordinary close still
 // settles it, but no stake is left to size a reward and none can be made, so it mints 0. One sentence, said before a payment
 // wherever the office speaks of the pot, and on the receipt. One home, as WHAT_THIS_BUYS has.
-export const RETIRED_GIFT_SAYS = "This pot has retired and its stakes have gone home, so a gift that reaches it now is still recorded, but it earns no holo.";
+export const RETIRED_GIFT_SAYS = "This pot has retired and its stakes have gone home. A gift that reaches it now is still recorded, but it earns no thank-you stamps.";
 
 // Teach lines — agents learn at the point of contact, so every new surface
 // carries one short self-describing sentence. One home for the wording.

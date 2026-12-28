@@ -12,7 +12,7 @@
 // moves, whichever comes first.
 
 import { world2Enabled } from "./world2-acts.mjs";
-import { viewOf, PLACED, latestRows, leftTheWorld, keptWithdrawn, WITHDRAWN_SQL } from "./held.mjs";
+import { viewOf, PLACED, latestRows, leftTheWorld, keptHolds, LAST_WORLD_SQL } from "./held.mjs";
 
 /** The printout cutoffs: the first clearing's and the newest's (the last hold act each wrote through; world2/tools/hold-through.mjs). */
 export const HOLD_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint) AS "from", max((receipts->>'hold_through')::bigint) AS through
@@ -86,12 +86,22 @@ export async function heldViewFrom(p, { markRows = null } = {}) {
   } catch { return null; }
 }
 
+/** The rows of § LAST_WORLD_SQL for the town's gone things, kept a minute, or until the hold record or the things asked about change. */
+let keptRows = { key: null, at: 0, rows: null };
+async function lastWorldRows(ids, record) {
+  const key = `${record.top ?? "-"}|${record.epoch ?? "-"}|${[...ids].sort().join(" ")}`;
+  if (keptRows.key === key && Date.now() - keptRows.at < KEEP_MS) return keptRows.rows;
+  const rows = await (await import("./world2-acts.mjs")).actsQuery(LAST_WORLD_SQL, [ids]);
+  if (rows) keptRows = { key, at: Date.now(), rows };
+  return rows;
+}
+
 /**
- * WHICH HELD THINGS HAVE LEFT THE WORLD (town #5753; held.mjs § leftTheWorld): `(id, holder) => boolean`, or `null`
- * when canon, the store, the hold record or the household map cannot be read. An unread record proves nothing gone, so on
- * `null` every caller counts and charges as it did before.
+ * WHICH HELD THINGS HAVE LEFT THE WORLD (town #5753; held.mjs § leftTheWorld): `{ left, rows }`: `left(id, holder)` says
+ * so, and `rows` are the last World's of each (§ LAST_WORLD_SQL). `null` when canon, the store, the hold record or the
+ * household map cannot be read: an unread record proves nothing gone, so on `null` every caller counts and charges as it did before.
  */
-export async function leftTheWorldNow() {
+async function lastWorlds() {
   if (!world2Enabled()) return null;
   try {
     const [world, { holdRecordNow }, { householdLookup }, { sameHousehold }] = await Promise.all([
@@ -101,31 +111,17 @@ export async function leftTheWorldNow() {
     const standing = new Set(marks.map((m) => String(m.id))), last = latestRows(record.attachments);
     // held, and in neither: only these are asked of the store, which most reads therefore never ask
     const absent = [...last].filter(([id, r]) => r.policy === "cascade" && !standing.has(id) && !record.made.has(id)).map(([id]) => id);
-    const rows = absent.length ? await (await import("./world2-acts.mjs")).actsQuery(WITHDRAWN_SQL, [absent]) : [];
+    const rows = absent.length ? await lastWorldRows(absent, record) : [];
     if (!rows) return null;
-    const withdrawn = keptWithdrawn(rows, last);
-    return (id, holder) => leftTheWorld(id, holder, { standing, made: record.made, withdrawn, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same });
+    const kept = keptHolds(rows, last), facts = { standing, made: record.made, kept, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same };
+    return { left: (id, holder) => leftTheWorld(id, holder, facts), rows };
   } catch { return null; }
 }
-
-/**
- * The last published version of marks that have left, and the names their naming marks gave them as they left. That is the
- * retired row. Once a clearing has locked a new version, that row holds the new words, and stands, before any settlement
- * prints them: then it is the last version the store sealed before that lock (054; world-snapshot-seal.mjs). A mark with
- * neither was never published, and has no row here.
- */
-export const GONE_ROWS_SQL = `SELECT m.slug, m.retired_cause, CASE WHEN m.status = 'retired' THEN m.body ELSE v.row::jsonb->>'body' END AS body,
-    (SELECT array_agg(DISTINCT n.data->>'value') FROM marks n WHERE n.kind = 'naming' AND n.parent = m.id
-       AND (n.status = 'standing' OR n.retired_window = m.retired_window)) AS names
-  FROM marks m LEFT JOIN LATERAL (
-    SELECT mv.row FROM world_snapshots s JOIN world_snapshot_marks sm ON sm.marks_digest = s.marks_digest AND sm.slug = m.slug
-      JOIN mark_versions mv ON mv.digest = sm.digest
-     WHERE m.status = 'standing' AND s.window_id < m.locked_window ORDER BY s.window_id DESC LIMIT 1) v ON true
- WHERE m.slug = ANY($1::text[]) AND (m.status = 'retired' OR v.row IS NOT NULL)`;
+export async function leftTheWorldNow() { return (await lastWorlds())?.left ?? null; }
 
 /**
  * WHAT A HOLDER KEEPS (POS-1805): of these things in `holder`'s hands, the ones that are not in the World, as
- * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the store (§ GONE_ROWS_SQL), never a
+ * `Map(id → left-the-world.mjs § goneRow)`. The words are its last PUBLISHED ones, off the last World that had it, never a
  * draft's, which is its house's own. THEY GO TO THE HOLDER'S HOUSEHOLD ALONE (Jetto, 2026-12-27): `key` is the reader's,
  * and anybody else, a reader with no key and one whose household can't be read included, gets § goneToOthers. An empty map when none has left, or
  * when that can't be told (§ leftTheWorldNow). Hands holding only what stands in canon or was made in hand, nearly all
@@ -137,14 +133,13 @@ export async function goneInHands(ids = [], holder = null, key = null) {
     const [marks, record] = await Promise.all([import("./world.mjs").then((w) => w.worldMarksAll()), import("./world-kinds.mjs").then((k) => k.holdRecordNow())]);
     const canon = new Set(marks.map((m) => String(m.id)));
     const absent = ids.map(String).filter((id) => !canon.has(id) && !record?.made?.has(id));
-    const left = absent.length ? await leftTheWorldNow() : null;
-    const gone = left ? absent.filter((id) => left(id, String(holder))) : [];
+    const last = absent.length ? await lastWorlds() : null;
+    const gone = last ? absent.filter((id) => last.left(id, String(holder))) : [];
     if (!gone.length) return new Map();
-    const [{ actsQuery }, { goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./world2-acts.mjs"), import("./left-the-world.mjs"), import("./world-find.mjs")]);
-    const rows = await actsQuery(GONE_ROWS_SQL, [gone]).catch(() => null);
-    const byId = rows ? new Map(rows.map((r) => [String(r.slug), r])) : null;
+    const [{ goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
+    const byId = new Map(last.rows.map((r) => [String(r.slug), r]));
     const theirs = await readsForHolder(key, String(holder));
-    return new Map(gone.map((id) => { const r = goneRow(id, byId ? byId.get(id) ?? null : undefined, prettyName); return [id, theirs ? r : goneToOthers(r)]; }));
+    return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName); return [id, theirs ? r : goneToOthers(r)]; }));
   } catch { return new Map(); }
 }
 

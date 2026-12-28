@@ -6,9 +6,9 @@
 // and every refusal about one takes its words here, so no two doors can say different things about the same thing. It
 // imports nothing: the pure readers take it as it is.
 //
-// TWO MARKS, EACH TRUE OF WHAT CARRIES IT. `left_the_world`: the store holds its retired row, so it was there and it
-// left. `not_in_the_world`: it holds none (a draft handed over before a draft was kept to its house), or could not be
-// read; such a thing is never said to have left, or to have last words.
+// TWO MARKS, EACH TRUE OF WHAT CARRIES IT. `left_the_world`: a published World had it, so it was there and it
+// left. `not_in_the_world`: none ever did (a draft handed over before a draft was kept to its house); such a thing is
+// never said to have left, or to have last words.
 
 /** Why it left, by the door the store says it left by (`marks.retired_cause`, 076). */
 const WHY = Object.freeze({
@@ -17,16 +17,14 @@ const WHY = Object.freeze({
 });
 
 /**
- * One gone thing as its holder's household reads it: its name, its last published words, its mark, and why. `row` is its
- * retired row (held-view.mjs § GONE_ROWS_SQL); `null` when the store holds no published version of it; `undefined` when
- * the store could not be read. `nameOf` is the town's rule for a mark no one named (world-find.mjs § prettyName).
+ * One gone thing as its holder's household reads it: its name, its last published words, its mark, and why. `row` is what
+ * the last World that had it said (held.mjs § LAST_WORLD_SQL), or `null` when the World never had it. `nameOf` is the town's rule for a mark no one named (world-find.mjs § prettyName).
  */
 export function goneRow(id, row, nameOf = String) {
   const names = (row?.names ?? []).filter(Boolean);
   return { name: names.length === 1 ? names[0] : nameOf(id), body: row?.body ?? "", [row ? "left_the_world" : "not_in_the_world"]: true,
-    why: row === undefined ? "it is not in the World, and its last words could not be read just now"
-      : row === null ? `it is not in the World, and the town has no published words of it. ${String(id).split("/")[0]} made it, and can still publish it`
-        : WHY[row.retired_cause] ?? "it is no longer in the World" };
+    why: !row ? `it is not in the World, and the town has no published words of it. ${String(id).split("/")[0]} made it, and can still publish it`
+      : WHY[row.retired_cause] ?? "it is no longer in the World" };
 }
 
 /** The same thing as anybody else reads it (Jetto, 2026-12-27: the ruling gives the words to the holder): its name, and that it isn't in the World. */

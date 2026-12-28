@@ -113,7 +113,8 @@ export function placeOf(id, view, mark = null) {
   // printed: canon has it where it was set down. Unless canon still names a holder: then the
   // settlement could not print the drop (its notes say why), and the record's place stands
   if (!legacy && act <= view.through && !heldBy(mark)) return null;
-  const at = pointOf(view.places?.get?.(key));
+  // let go, not set down (POS-1805): the act names no place, and while canon still prints it held it stands where its maker's word last put it
+  const at = pointOf(view.places?.get?.(key)) ?? (heldBy(mark) ? pointOf(view.placed?.get?.(key)?.at) : null);
   if (!at) return null;
   const extent = mark?.extent ?? view.placed?.get?.(key)?.extent ?? null;
   return { at, ...(extent ? { extent } : {}), source: "set-down", ...(legacy ? { before_printout: true } : {}) };
@@ -195,33 +196,54 @@ export function heldMadeMarks(view, marks = []) {
 }
 
 /**
- * HAS A HELD THING LEFT THE WORLD (town #5753)? Its maker withdrew it, or a settlement let it go, while somebody
- * else had it in hand: neither writes a holding act, so the hold record still says "taken". PURE. True only when
- *   · canon has no mark by this id (`standing`). One its maker has put forward again is not there until a settlement prints
- *     it: until then its holder keeps what left, as it was (POS-1805, Rivet 2026-12-28), and
+ * HAS A HELD THING LEFT THE WORLD (town #5753, POS-1805)? ONE QUESTION, in every state and for every holder: WAS THIS HOLD
+ * ALREADY ON IT WHEN THE WORLD LAST HAD IT (`kept`, § keptHolds)? If it was, and the World doesn't have it now, its holder has
+ * the thing that left, a stranger, a housemate or its maker alike, until they let it go or the World has it again. Its
+ * maker's new version waiting on the docket, held for review, or locked by a clearing and not printed, changes nothing:
+ * the store's row moves at the clearing, and the World only at the settlement. PURE. True only when
+ *   · the World has no mark by this id (`standing`), and
  *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
- *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
- *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
- *     Unless its maker withdrew it once it was published, with this hold already on it (`withdrawn`, § keptWithdrawn):
- *     that is no draft, so it has left whoever holds it, a housemate or the maker too (POS-1805). One a settlement let go
- *     is its house's draft again (WLD-51 G1), and in that house's hands it stays one.
+ *   · this hold was on it when it left, or its holder is not of its maker's household (`sameHouse`), the one house that may
+ *     hold what the World never had, or has not had since: their own draft or claim (world-hold.mjs § refuseOutOfReach,
+ *     clause 4). For everybody else, only what was published ever changed hands.
  */
-export const leftTheWorld = (id, holder, { standing, made, withdrawn = null, sameHouse }) =>
+export const leftTheWorld = (id, holder, { standing, made, kept = null, sameHouse }) =>
   String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id))
-    && (withdrawn?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
+    && (kept?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
 
-/**
- * Of the marks their makers withdrew (`{ slug, left_at }`, WITHDRAWN_SQL's rows), the ones still in the hands they were in
- * when they left. A hold begun after that is on something new, its maker's next draft or claim by the same name, which
- * the maker's house may hold and set down as any of its own. PURE. `last` is § latestRows.
- */
-export const keptWithdrawn = (rows, last) => new Set(rows.filter((r) => {
+/** Of the things the World has had (§ LAST_WORLD_SQL's rows), the ones whose hold now was on them when it last did. PURE. `last` is § latestRows. */
+export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
   const since = Date.parse(last.get(String(r.slug))?.born_at);
   return r.left_at == null || !(since > new Date(r.left_at).getTime());
 }).map((r) => String(r.slug)));
-/** The marks their makers withdrew once they were published, and when each left: at the clearing that retired it. `$1` the ids, or null for all. */
-export const WITHDRAWN_SQL = `SELECT m.slug, w.cleared_at AS left_at FROM marks m LEFT JOIN windows w ON w.id = m.retired_window
-  WHERE m.status = 'retired' AND m.retired_cause = 'settlement-withdraw' AND ($1::text[] IS NULL OR m.slug = ANY($1::text[]))`;
+
+/**
+ * THE LAST WORLD THAT HAD EACH OF THESE (`$1`): `{ slug, body, names, retired_cause, left_at }`, one row for each the World ever
+ * had. The World is the published settlements: what one held is its seal's list (054), less what the seal says it held back
+ * (095, `held`). So the words and the names are the last that were printed, whatever has been locked since, and `left_at` is
+ * when the next settlement was published without it: null while none has been. The walk back starts at the window the store
+ * let it go in, or locked it again in: no later World can have had it. Before the seals began (POS-357), the
+ * retired row is what the store has.
+ */
+export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_at,
+    CASE WHEN had.number IS NULL THEN m.body ELSE had.row::jsonb->>'body' END AS body,
+    CASE WHEN had.number IS NULL
+      THEN (SELECT array_agg(DISTINCT n.data->>'value') FROM marks n WHERE n.kind = 'naming' AND n.parent = m.id AND n.retired_window = m.retired_window)
+      ELSE (SELECT array_agg(DISTINCT nv.row::jsonb->'data'->>'value') FROM marks n
+              JOIN world_snapshot_marks ns ON ns.marks_digest = had.marks_digest AND ns.slug = n.slug JOIN mark_versions nv ON nv.digest = ns.digest
+             WHERE n.kind = 'naming' AND n.parent = m.id) END AS names
+  FROM unnest($1::text[]) AS i(slug)
+  LEFT JOIN marks m ON m.slug = i.slug
+  LEFT JOIN LATERAL (
+    SELECT s.number, ws.marks_digest, v.row FROM settlements s JOIN world_snapshots ws ON ws.window_id = s.window_id
+      JOIN world_snapshot_marks sm ON sm.marks_digest = ws.marks_digest AND sm.slug = i.slug JOIN mark_versions v ON v.digest = sm.digest
+     WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
+     ORDER BY s.number DESC LIMIT 1) had ON true
+  LEFT JOIN LATERAL (
+    SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s
+     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= m.retired_window ELSE s.number > had.number END
+     ORDER BY s.number LIMIT 1) next ON true
+ WHERE had.number IS NOT NULL OR m.status = 'retired'`;
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

@@ -319,6 +319,6 @@ test("THE DESCRIBE CARD NAMES THE DEFAULT SLOTS (Darko 2026-10-20 08:46, re-shap
   }
   assert.match(card.description, /your own slot words are welcome too/);
   assert.match(card.description, /your household's to write/, "the scope is the household (P1)");
-  assert.match(card.description, /PRONOUNS are not a slot here: they live on your profile \(update_profile/);
+  assert.match(card.description, /PRONOUNS are not a slot here: they live on your profile \(household \{ do: "profile", args: \{ pronouns \} \}\)/);
   assert.equal(STARTER_SLOTS.some((s) => s.slot === "pronouns"), false);
 });

@@ -167,6 +167,14 @@ test("6b. F1: a drop after a lock at the clearing, before the crossing ends, pri
   const amended = holdPrintout({ attachments, drops, rows: [{ ...row, data: { ...row.data, _act_id: "21430" } }], from: 21000 });
   assert.equal(amended.prints.length, 0);
   assert.match(amended.notes.join("\n"), /amended by act 21430, after its set-down \(act 21420\)/);
+  // a later change that sent no place says which act gave the one it copied, and says nothing about the drop (POS-1798, Wright 2026-12-27)
+  const words = (from) => holdPrintout({ attachments, drops, rows: [{ ...row, data: { ...row.data, _act_id: "21430", _place_from: from } }], from: 21000 }).prints.length;
+  assert.deepEqual([{ act: "21400" }, { act: null }, { act: "21425" }, { draft: "2026-10-21T19:00:00Z" }].map(words), [1, 1, 0, 0], "by the act that gave the place; a draft's place is given by the act that put it forward");
+  // its outline goes where it goes, off the ground or out of hands (POS-322)
+  const points = [[195.5, -356.5], [196.5, -356.5], [196.5, -355.5]], there = points.map(([x, y]) => [x + 34, y + 6]);
+  const shaped = { ...row.geometry, points };
+  for (const placed of [{ geometry: shaped }, { geometry: null, data: { ...row.data, [HELD_BY]: "sb-ash", [PLACED]: shaped } }])
+    assert.deepEqual(holdPrintout({ attachments, drops, rows: [{ ...row, ...placed }], from: 21000 }).prints[0].geometry, { at: { x: 230, y: -350 }, extent: { w: 1, h: 1 }, points: there });
   // a row from before the act-id era has had no amend since (an amend writes one): the drop prints
   const legacy = holdPrintout({ attachments, drops, rows: [{ ...row, data: { date: "2026-08-01" } }], from: 21000 });
   assert.equal(legacy.prints.length, 1);

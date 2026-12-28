@@ -132,7 +132,21 @@ test("MARIGOLD · retired + pending on window 211 + stake 1 → the ledger runs 
   assert.equal(rows[0].stake, 1, "the claim row was rewritten; `stake` is the ask and stays the ask");
   assert.equal(out.window, W);
   assert.match(out.effect, /✦1 more stands behind it on candle 211's docket/);
+  // POS-1947 (FIX 2): the same claim, and the candle's three rulings and the carriage, not "locks or is refused by name when that candle is ruled"
+  assert.equal(out.effect, `✦1 more stands behind it on candle 211's docket — the same claim, not a second one: ${RULING}.`);
   assert.ok(!("put_forward" in out), "this act put nothing forward; it must not say it did");
+});
+
+const RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+test("POS-1947 · MARIGOLD, NOTHING MORE · a balance that carries none: the claim stands on the docket as it was, and is ruled as every claim is", async () => {
+  marigold();
+  const { deps } = door();
+  deps.ledger = async (p) => ({ applied: 0, requested: p.n, clipped: true, balance_before: 0 });
+  const out = await worldStakeViaOffice({ mark: MARK, stamps: 1 }, KEY, deps);
+  assert.ok(!out.error, `the stake bounced: ${JSON.stringify(out)}`);
+  assert.equal(out.window, W);
+  assert.equal(out.effect, `nothing more stands behind it — it is on candle 211's docket as it was: ${RULING}.`);
+  assert.doesNotMatch(out.effect, /locks or is refused by name|when that candle is ruled/);
 });
 
 test("MARIGOLD, PREVIEW · the preview agrees with the act and moves nothing", async () => {

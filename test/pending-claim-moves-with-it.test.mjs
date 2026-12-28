@@ -447,7 +447,7 @@ test("E5 · ON THE TOWN CENTRE'S GROUND A SET-DOWN DRAFT STAYS A DRAFT: the town
   assert.equal(made.error, undefined, JSON.stringify(made));
   const ground = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-kite", at: IN_CENTRE, extent: T, body: "A kite.", amend: true, preview: true }, key);
   assert.deepEqual([ground.parent, ground.ground_forecast?.standing], [CENTRE, "market"], "a resident's mark on the town's ground is the commons");
-  const out = await refileSetDownClaim({ thing: KITE, stood: IN_CENTRE, key, actor: "sbx-cy", actId: 9002, writtenAt: date });
+  const out = await refileSetDownClaim({ thing: KITE, stood: IN_CENTRE, key, actor: "sbx-cy", actId: 9002, writtenAt: new Date().toISOString() });
   assert.deepEqual([out?.filed, out?.draft, out?.put_forward], [true, true, false], JSON.stringify(out));
   assert.deepEqual((await claimsOf(KITE)).map((c) => [c.status, c.geometry.at]), [["draft", IN_CENTRE]], "moved onto the Centre, still a draft");
 });
@@ -487,7 +487,9 @@ test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), 
   await carry(CY_THING, "sbx-dee");
   const out = await callHoldTool("world_hold", { thing: CY_THING, accept: true }, { household: "sbx-dee", handles: new Set(["sbx-dee"]) }, { verb: "drop" });
   assert.equal(out.did, "drop", JSON.stringify(out));
-  assert.equal(out.set_down.claim, undefined, "a stranger's set-down moves no claim");
+  // until 2026-12-28 this was a set-down like any other; the thing is in the World only once a settlement prints it, so a stranger lets it go (POS-1805)
+  assert.equal(out.not_in_the_world, true);
+  assert.equal(out.set_down, undefined, "a stranger's letting-go moves no claim");
   assert.deepEqual((await claimsOf(CY_THING)).map((c) => [c.status, c.geometry.at]), [["pending", CY_FROM]], "cy's claim is untouched");
   // cy sets down her PUBLISHED stool: no claim is filed at the door, and the settlement's printout places it (POS-688), as before
   await carry(STOOL, "sbx-cy");

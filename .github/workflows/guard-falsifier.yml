@@ -73,11 +73,11 @@ defaults:
 jobs:
   guard-falsifier:
     runs-on: ubuntu-latest
-    timeout-minutes: 30   # POS-1774: good runs take 11–14 min (Prove-can-fail 5–7); at 15 an ordinary slow runner was cancelled mid-proof
+    timeout-minutes: 45   # POS-1774: ordinary runs take 16–30 min (27 December: the run 7, Prove-can-fail up to 17); at 30, three good runs in a day were cancelled mid-proof
 
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:16   # the official image, mirrored on ECR Public: Docker Hub refused anonymous pulls from runners at its limits (16 December)
+        image: mirror.gcr.io/library/postgres:16   # the official image, from Google's public mirror of Docker Hub: Docker Hub refused anonymous pulls at its limits (16 December), then ECR Public did ("Data limit exceeded", POS-1806)
         env:
           POSTGRES_PASSWORD: ci
         ports:

@@ -211,6 +211,20 @@ test("AN EMPTY ROOM: a free event's drafts get the same line, called what they a
   assert.match(S.recountingInvitation(full).cause, /like any mark$/, "five households were at Stone Soup: no line");
 });
 
+// POS-1808: a host who chooses is handed their sparks as an offer, never as the recounting ask, so the offer carries the same line under
+// the same conditions. FLIP: drop emptyRoomLine from event-sparks.mjs § sparksOffer → the first assertion reds.
+test("AN EMPTY ROOM: the offer to a host who chooses carries the same line, and only when every draft was read back and none names anyone", () => {
+  const stand = (slug, present) => ({ slug, properties: { recounting: "Tea at the pier", ...(present ? { present } : {}) } });
+  const offer = (drafts, as_it_stands) => S.sparksOffer({ id: "hosty/tea", title: "Tea", host: "hosty", completed_at: 1, drafts, as_it_stands }).cause;
+  const two = ["hosty/tea", "hosty/tea-2"], invitation = `. Until you write what happened, each one carries your invitation's words (or its title). Send yours as properties: { recounting: "…" }`, asItWas = /Send yours as properties: \{ recounting: "…" \}$/;
+  assert.ok(offer(two, [stand("tea"), stand("tea-2")]).endsWith("is fine too" + invitation + S.emptyRoomLine(two, [stand("tea"), stand("tea-2")], "draft")), "nobody named: the line, as the ask says it");
+  assert.match(offer(two, [stand("tea"), stand("tea-2")]), /The drafts, as they stand, name no one present, not even you: if nobody came, that is what happened, and a true recounting says so$/);
+  assert.match(offer(["hosty/tea"], [stand("tea")]), /The draft, as it stands, names no one present/);
+  assert.match(offer(two, [stand("tea"), stand("tea-2", ["hh:hartfield"])]), asItWas, "one draft names somebody: no line");
+  assert.match(offer(two, [stand("tea")]), asItWas, "one draft could not be read back, and it might name someone: no line");
+  assert.match(offer(two, undefined), asItWas, "none read back: no line");
+});
+
 test("AN EMPTY ROOM: an empty present list reads as nobody, the same as none", () => {
   const stand = (present) => ({ slug: "tea", properties: { recounting: "x", ...(present ? { present } : {}) } });
   assert.notEqual(S.emptyRoomLine(["hosty/tea"], [stand([])]), "");

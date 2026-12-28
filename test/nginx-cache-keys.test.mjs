@@ -46,6 +46,7 @@ const cacheKeyOf = (body) => /proxy_cache_key\s+"([^"]*)"/.exec(body)?.[1] ?? nu
 const ARGLESS = {
   "= /api/world/walkers": "the office computes walkers with no args and no key (server.mjs § /world/walkers)",
   "= /api/world/present": "keyed on the camera rounded to a 100 m grid ($pm_qx, $pm_qy), the only args the door reads",
+  "= /api/world/conversations/version": "one token for everyone, computed with no args and no key (server.mjs § /world/conversations/version)",
 };
 
 test("POS-620 · /api/world2/walks keys its cache on the args, so ?since= and ?last= reach the office", () => {

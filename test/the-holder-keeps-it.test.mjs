@@ -266,6 +266,8 @@ test("B3 · what it can't do any more is refused, saying why, and nothing is wri
 test("B4 · amended: the maker is told there is nothing standing to amend, who still has it, and the way to put it forward again", { skip }, async () => {
   await refused(() => world.leaveMarkViaOffice(repo, { slug: "a-lamp", kind: "thing", body: "New words.", at: { x: 1012, y: 10 }, extent: { w: 1, h: 1 }, amend: true, by: "sbx-dee" }, DEE),
     /can't be amended.*sbx-cy.*without amend/is, "sbx-cy", LAMP);
+  // the same with only the words sent, which a change may do (POS-1798): the door asks what the mark keeps before it judges anything else
+  await refused(() => world.leaveMarkViaOffice(repo, { slug: "a-lamp", body: "New words.", amend: true, by: "sbx-dee" }, DEE), /can't be amended.*sbx-cy.*without amend/is, "sbx-cy", LAMP);
   assert.equal((await rowOf(LAMP)).body, WORDS[LAMP], "its last words are what they were");
 });
 
@@ -318,6 +320,12 @@ test("B6 · in a housemate's hands: dot keeps dee's withdrawn cup, it fills none
   assert.equal(await slots("sbx-dot"), "0 of 24 slots · 1 thing in all", RULED);
   const h = await hold.callHoldTool("world_holdings", {}, DOT);
   assert.deepEqual([h.holding[0].thing, h.holding[0].body, h.holding[0].left_the_world], [CUP, WORDS[CUP], true]);
+  // and while dee's new version of it waits, dot still has the cup that left (POS-1805, Rivet's review)
+  const { rows: [{ id }] } = await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug)
+    VALUES (300, 'thing', 'sbx-dee', 'hh:sbx-dee', 'pending', 'A cup, mended.', '{"at":{"x":1011,"y":11},"extent":{"w":1,"h":1}}', 1, '{}', $1) RETURNING id::text`, [CUP]));
+  assert.equal(await slots("sbx-dot"), "0 of 24 slots · 1 thing in all", RULED);
+  assert.equal((await hold.callHoldTool("world_holdings", {}, DOT)).holding[0].body, WORDS[CUP]);
+  await owner((c) => c.query("UPDATE claims SET status = 'retracted' WHERE id = $1", [id]));
   const r = await act("drop", { thing: CUP }, DOT);
   assert.equal(r.left_the_world, true, "and it is let go free");
   assert.equal(r.terms, undefined);

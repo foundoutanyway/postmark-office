@@ -49,6 +49,9 @@ import { heldFiling, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 
 import { execFileSync } from "node:child_process";
 
+/** A published mark its house has withdrawn, until the settlement takes it: said here and on its row in the house's list. */
+export const WITHDRAWAL_STANDING = "you have declared this mark withdrawn; it stands in the world until a crossing carries the removal";
+
 // ── the clock, named every time (R4) ────────────────────────────────────────
 //
 // THREE CLOCKS WEAR THE WORD "CROSSING" and the walk found all three in one
@@ -343,11 +346,44 @@ export function refusalCheckOf(causeRow) {
  * docket, which is the `the-town/the-disclosure` law — "refuse or disclose
  * absent inputs; never quietly substitute".
  */
+/**
+ * WHEN A PENDING CLAIM IS DECIDED, AND WHAT COULD REFUSE IT (POS-1947/7). "pending at candle 355 … it rides when that candle
+ * closes" stood beside crossing 397 and S214, and promised a ride the close does not give: the candle's clearing RULES at the
+ * close (locked, refused by name, or held for a mind), and only a locked mark reaches the world, at the settlement that carries
+ * that candle. The close time is the candle's own recorded `windows.closes_at` (`candle`, read by the caller), never a time
+ * worked out from the crossing, settlement or candle numbers, which count different things (RECEIPT_CLOCK). Unread, it is said
+ * to be unread.
+ */
+export const PENDING_RULING = "then the candle's clearing rules on it: it locks, or it is refused by name (contested, unbacked, malformed …), or it is held for a mind's review; only a locked mark reaches the world, at the settlement that carries that candle";
+export function pendingSays(row = {}, candle = null) {
+  const n = row?.window_id;
+  // an instant as ISO, whichever way the store handed it (pg answers a Date, which printed as "Sun Dec 27 2026 18:10:54 GMT+0000 (…)")
+  const iso = (v) => { if (v == null || v === "") return null; if (typeof v === "string") return v; const d = new Date(v); return Number.isFinite(d.getTime()) ? d.toISOString().replace(/\.000Z$/, "Z") : String(v); };
+  const head = `pending at candle ${n} — staked and on the public docket since ${iso(row?.submitted_at) ?? "its stake"}`;
+  const at = candle?.closes_at ? new Date(candle.closes_at) : null;
+  const closes = at && Number.isFinite(at.getTime()) ? at.toISOString().replace(/\.000Z$/, "Z") : null;
+  const when = !closes
+    ? `it is decided when candle ${n} closes (the candle's close time was not read here)`
+    : candle.status === "open"
+      ? `candle ${n} closes at ${closes}`
+      : `candle ${n} closed at ${closes} and its clearing has not ruled on this claim yet`;
+  return `${head}; ${when}; ${PENDING_RULING}`;
+}
+
+/** The candle a pending claim waits on, from its own `windows` row (001): `{ id, closes_at, status }`, or null when none is read. `q(text, params)` answers rows. */
+export async function candleOf(q, windowId) {
+  if (windowId == null || typeof q !== "function") return null;
+  try {
+    const rows = await q("SELECT id, closes_at, status FROM windows WHERE id = $1", [windowId]);
+    return rows?.[0] ?? null;
+  } catch { return null; }
+}
+
 export function receiptFrom(records = {}) {
   const {
     id = null, canon = null, published_at = null, claims = null,
     sketchbook = null, withdrawn = false, settlement = null, site_pin = null,
-    terrain = false, last_amended = null, amends_unread = null, settled_window = null,
+    terrain = false, last_amended = null, amends_unread = null, settled_window = null, candle = null,
   } = records;
 
   // ── 0 · TERRAIN IS NOT A MARK (repaired 2026-09-07, reviewer-found) ───────
@@ -446,7 +482,7 @@ export function receiptFrom(records = {}) {
           : `published at S${published_at.s} (${String(published_at.sha).slice(0, 8)})${published_at.at ? ` on ${published_at.at}` : ""}`)
         : `published${amended ? `, last amended at S${amended.s}` : ""} — the record holds this mark, and which settlement carried it could not be read from the tags`,
       ...(withdrawn
-        ? { withdrawal_standing: "you have declared this mark withdrawn; it stands in the world until a crossing carries the removal" }
+        ? { withdrawal_standing: WITHDRAWAL_STANDING }
         : {}),
     };
   }
@@ -511,7 +547,7 @@ export function receiptFrom(records = {}) {
   if (row?.status === "pending") {
     return {
       ...base, status: "pending",
-      says: `pending at candle ${row.window_id} — staked and on the public docket since ${row.submitted_at ?? "its stake"}; it rides when that candle closes`,
+      says: pendingSays(row, candle),
     };
   }
 
@@ -740,6 +776,12 @@ export async function readMarkReceipt(id, { repo, key = null, canon = null, publ
     if (world2Enabled()) {
       const { claimRowsForSlug } = await import("./world2-claims.mjs");
       claims = await claimRowsForSlug(markId, { key });
+      // POS-1947/7: a pending claim's candle, read from its own row, so the receipt says when it is decided
+      const newest = claims?.find((c) => c?.slug === markId);
+      if (newest?.status === "pending") {
+        const { actsQuery } = await import("./world2-acts.mjs");
+        facts.candle = await candleOf((text, params) => actsQuery(text, params), newest.window_id);
+      }
       if (!canonRow && claims?.find((c) => c?.slug === markId)?.status === "locked") {
         facts = await lockedReceiptFacts(null, undefined, sha);
         if (settled_window != null) facts.settled_window = settled_window;

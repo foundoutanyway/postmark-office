@@ -535,8 +535,9 @@ export const HOUSEHOLD_READS = Object.freeze({
   // parcel) and nothing more. Same 187 bytes as before: the foyer had 12 B left.
   standing: "your tier, residents, papers (checks your HOME page, window and parcel, nothing else), what moves you forward, and world_writes: the world-write budget (used of cap, reset, verbs counted)",
   stamps: "your household's own books — four tenses, the seam, quest headroom, escrow",
-  quests: "the board and the funding pots",
-  fund: "each open pot's money moment — the dollars, the patrons who gave them, and WHO has staked stamps on the pot, by name and by size",
+  quests: "the board, and each funding pot by name and how funded it is",
+  // POS-1946: every pot in a few lines; one pot by name carries its money moment. No longer than the line it replaced (the foyer's bound, F5c).
+  fund: "every pot: its goal, this period's dollars and what is short; pot: <id> adds its givers, its stakers and, if open, its money moment",
   media: "every file your household has uploaded and what is left of your quota",
   // POS-70 row 39: the town's one-letter read, at the door your mail lives
   // behind — the same answer, and only for your own correspondence.
@@ -639,7 +640,8 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
            before: { type: "string", description: "with view: went, the `next_before` a cut answer handed you: the ledger lines below it" } },
   quests: { limit: { type: "number", description: "how many quests and how many pots a page carries, the two in step (default 20, at most 200)" },
             offset: { type: "number", description: "walk past the first quests and pots together: the `next_offset` a cut page handed you" } },
-  fund: { limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
+  fund: { pot: { type: "string", description: "one pot by its id, as the list names it (keeping-ec2): its gifts and givers, its stakers, its staking terms and, while it is open, where to send money; omit for every pot" },
+          limit: { type: "number", description: "how many pots a page carries (default 20, at most 200)" },
           offset: { type: "number", description: "walk past the first pots: the `next_offset` a cut page handed you" } },
   media: { limit: { type: "number", description: "how many uploads a page carries (default 20, at most 200)" },
            offset: { type: "number", description: "walk past the first uploads: the `next_offset` a cut page handed you" } },
@@ -2074,7 +2076,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         // POS-732 (Darko, POS-1524/a): the quests and the pots page in step, one limit and one offset (page-rows.mjs § pageInStep)
         return fromIndex(async (ix) => { const r = await questsRead(handle, { ix }); return r?.error ? r : questsPage(r, { limit: f.limit, offset: f.offset }); });
       }
-      return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset } }); }); // POS-732: the pots page, 20 a page
+      return fromIndex(async (ix) => { let list = []; try { list = (await ix.potBoard())?.list ?? []; } catch (e) { if (e instanceof TownIndexUnreachable) throw e; list = []; } return fundReadOf(list, { page: { limit: f.limit, offset: f.offset }, pot: f.pot }); }); // POS-732: the pots page, 20 a page; POS-1946: pot: names one
     }
     // ── media (2026-08-23) ───────────────────────────────────────────────────
     // The media ledger has existed since 2026-08-15 with no door: upload_media

@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { isPrincipal } from "./ops.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns, profile first
 import { householdOf, householdOfVia, giverLookup } from "./households.mjs";
-import { HOLO_CAPTION, TEACH, postingsWithoutPots } from "./funding.mjs";
+import { HOLO_CAPTION, TEACH, postingsWithoutPots, potPeriodOf } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
@@ -2099,8 +2099,11 @@ export async function withGivers(board) {
   };
 }
 
-/** The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source. */
-export function potBoardOf(rows, extraInvalid = []) {
+// The town's day, by the expression every dated derivation resolves through (tools/quest-progress.mjs § townDay; townClock above).
+const townToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
+
+/** The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source. `today` (POS-1946) is the town day each pot's `period` is counted on. */
+export function potBoardOf(rows, extraInvalid = [], { today = townToday() } = {}) {
   const pots = rows.pots.map((r) => {
     const d = JSON.parse(r.json);
     const { roll, receipts, staked } = r;
@@ -2168,6 +2171,9 @@ export function potBoardOf(rows, extraInvalid = []) {
           : {}),
         list: receipts.slice(-POT_ROWS),
       },
+      // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows
+      // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are
+      period: potPeriodOf(d, receipts, today),
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every

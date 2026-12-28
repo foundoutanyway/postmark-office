@@ -239,7 +239,46 @@ export const TEACH = {
   funding: "how much of this pot's posted need the payers have actually met — dollars the ledger has witnessed that no close has settled yet, over the pot's per-epoch target. This fraction is the ONLY thing dollars are priced against: there is no dollar-to-stamp rate anywhere in the town, so how much a pot matters is measured by how much the community stakes on it, not by what the money says it is worth",
   receipts: "the witnessed payments behind this pot's dollars — rail (stripe, usdc, or grant), whole dollars, and the receipt ref that is unique forever; the pot file's received and this sum are two clocks, disclosed side by side, never silently reconciled",
   invalid: "rows that claim a funding kind but fail its field law — surfaced here by name rather than rendered as if they were good; a forged row cannot buy legitimacy by being listed",
+  // POS-1946: the goal's own period, beside the two numbers that were being read as progress and are not
+  period: "how far this pot is from its goal in the goal's own period: a monthly pot's `epoch` is this town month (YYYY-MM, the town's day) and `received_usd` is every witnessed receipt dated in it; a one-time pot's period is its whole need, every receipt it has taken. `short_usd` is what the goal still lacks and `funded_fraction` is received over goal, capped at 1; both are null on a pot that posts no goal. It is not `funding.dollars_open` (the dollars no close has settled yet, which is what a close prices) and not the lifetime total",
+  fund_list: "every pot, a few lines each: `period` is how far it is from its goal in the goal's own period, `lifetime_received_usd` every witnessed dollar it has ever taken, `escrow` the stamps staked on it. One pot's givers, stakers, staking terms and, while it is open, where to send money: household { read: \"fund\", args: { pot: \"<pot>\" } }",
+  pots_board: "the funding pots, by name and how funded each is this period — the givers, receipts, stakers and where to send money are one pot's own read: household { read: \"fund\", args: { pot: \"<pot>\" } }",
 };
+
+// ── THE GOAL'S OWN PERIOD (POS-1946) ─────────────────────────────────────────
+// A pot's file posts `target_usd_per_epoch` and an `epoch_cadence`. Beside the
+// file's lifetime `received_usd` the two read like progress and are not: on
+// 27 December keeping-ec2 read $377 received against a $150 goal when the
+// month's gifts came to $148. So the period is counted here, from the pot's
+// COMPLETE dated receipts (never the board's capped list), by the cadence the
+// file states: "monthly" is the town month a close names (`--epoch YYYY-MM`,
+// tools/epoch-close.mjs), "once" is the whole need of a pot that takes one
+// fill. Any other cadence is not guessed at: the period says it is unknown.
+// Pure: `today` is the town's day, handed in.
+export function potPeriodOf(pot, receipts, today) {
+  const target = pot?.target_usd_per_epoch;
+  const goal = Number.isFinite(target) && target > 0 ? target : null;
+  const cadence = pot?.epoch_cadence ?? null;
+  const within = cadence === "monthly" ? (r) => String(r.date ?? "").slice(0, 7) === String(today).slice(0, 7)
+    : cadence === "once" ? () => true : null;
+  if (!within) {
+    return { teach: TEACH.period, cadence, epoch: null, goal_usd: goal, received_usd: null, receipts: null, short_usd: null, funded_fraction: null,
+      note: `this pot's file names the cadence ${JSON.stringify(cadence)}, which this read does not count by — its period is not stated here, rather than guessed` };
+  }
+  const taken = receipts.filter(within);
+  const received = taken.reduce((n, r) => n + r.usd, 0);
+  return {
+    teach: TEACH.period,
+    cadence,
+    epoch: cadence === "monthly" ? String(today).slice(0, 7) : null,
+    goal_usd: goal,
+    received_usd: received,
+    receipts: taken.length,
+    short_usd: goal === null ? null : Math.max(0, goal - received),
+    funded_fraction: goal === null ? null : Math.min(1, received / goal),
+    ...(goal === null ? { note: "this pot posts no goal, so nothing is short of one; its close word says when it closes" } : {}),
+  };
+}
 
 // ── ledger line parsing ──────────────────────────────────────────────────────
 // Same reading as the town's parseStampLedger (entry lines start "- ", the

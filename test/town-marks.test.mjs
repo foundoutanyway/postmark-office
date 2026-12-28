@@ -23,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { marksRead, marksCountsFor, publishedMarksOf, DOCKET_UNREADABLE } from "../src/town-marks.mjs";
+import { marksRead, marksCountsFor, publishedMarksOf, liveDocketFor, splitLive, DOCKET_UNREADABLE } from "../src/town-marks.mjs";
 
 const scratch = tempDir("pm-town-marks-");
 after(() => { try { rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* litter */ } });
@@ -242,4 +242,34 @@ test("the read asks who, rather than guessing", async () => {
   assert.equal(b.code, 422);
   assert.match(b.defect, /whose marks/);
   assert.match(b.hint, /read: "residents"/, "and names the roster");
+});
+
+// postmark: a posted mark is on the docket, so it is no draft (world.mjs § worldMyMarks splits the same way)
+const LIVE = [
+  { id: "errant/a-chalk-line", by: "errant", kind: "sited", body: "not for anyone yet", claim_status: "draft" },
+  { id: "errant/a-sketch", by: "errant", kind: "sited", body: "a sketchbook row, with no claim status" },
+  { id: "errant/a-posted-bench", by: "errant", kind: "sited", body: "a bench with a stamp behind it", claim_status: "pending" },
+  { id: "argos/a-posted-lamp", by: "argos", kind: "sited", body: "somebody else's", claim_status: "pending" },
+];
+const DOCKET = [
+  { id: "9f0c1d6e-0000-4000-8000-000000000001", claimant: "errant", class: "sited", geometry: { slug: "errant/a-posted-bench" }, stake: 1 },
+  { id: "9f0c1d6e-0000-4000-8000-000000000002", claimant: "argos", class: "sited", geometry: { slug: "argos/a-posted-lamp" }, stake: 1 },
+];
+const docketFor = (h) => liveDocketFor(h, { docket: { readable: true, rows: DOCKET } });
+const draftsFor = async (h) => ({ readable: true, ...splitLive(LIVE, h) });
+
+test("a posted mark is counted and listed on the docket, and never as a draft too", async () => {
+  const a = await marksRead("errant", { repo, key: KEY_ERRANT, docketFor, draftsFor });
+  assert.deepEqual(a.drafts_mine.map((m) => m.id), ["errant/a-chalk-line", "errant/a-sketch"]);
+  assert.deepEqual([a.counts.docket, a.counts.drafts_mine], [1, 2]);
+  const card = await marksCountsFor("errant", { repo, key: KEY_ERRANT, docketFor, draftsFor });
+  assert.deepEqual([card.docket, card.drafts_mine], [1, 2], "the resident card counts it once");
+});
+
+test("a docket row names its mark, and carries its words for the house that wrote them", async () => {
+  const mine = await marksRead("errant", { repo, key: KEY_ERRANT, docketFor, draftsFor });
+  assert.deepEqual(mine.docket.map((r) => [r.mark, r.body, r.id]),
+    [["errant/a-posted-bench", "a bench with a stamp behind it", DOCKET[0].id]], "the docket's own number stays in id");
+  const theirs = await marksRead("errant", { repo, key: STRANGER, docketFor, draftsFor });
+  assert.deepEqual(theirs.docket.map((r) => [r.mark, "body" in r]), [["errant/a-posted-bench", false]], "a stranger's answer gains the name alone");
 });

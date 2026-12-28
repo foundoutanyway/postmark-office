@@ -257,6 +257,11 @@ async function storeDetachments(env) {
 // roads: the pin match and the login fallback. Every pinned handle still enters `pinnedHandles`, so dropping a pin's
 // attachment never hands its handle to the login road. Off UAT `detached` is null and nothing below changes
 // (src/uat-live-attachments.mjs).
+//
+// A RETIRED NAME ACTS FOR NOBODY (POS-1908). A rename keeps the old pin, same account, `retired` and `renamed_to` (019),
+// so nobody can take the name and history keeps it. It stays in `pinnedHandles`, so the login road can never hand its
+// spelling to anyone, but it is no handle a key acts as: the resident acts under the name the pins hold now. Either
+// marker retires it, as the town's own rename writes both (tools/stamp-mint.mjs § liveResidentRefusal reads `retired`).
 export async function householdFor(db, ghId, ghLogin, env = process.env) {
   const handles = new Set();
   const pinnedHandles = new Set();
@@ -264,7 +269,7 @@ export async function householdFor(db, ghId, ghLogin, env = process.env) {
   const detached = await storeDetachments(env);
   for (const [handle, rec] of Object.entries(pins)) {
     pinnedHandles.add(handle);
-    if (rec && rec.id === ghId && !pinDetached(detached, ghId, handle)) handles.add(handle);
+    if (rec && rec.id === ghId && !(rec.retired || rec.renamed_to) && !pinDetached(detached, ghId, handle)) handles.add(handle);
   }
   const login = (ghLogin ?? "").toLowerCase();
   if (login) for (const h of loginIndex(db, pinnedHandles).get(login) ?? []) if (!loginDetached(detached, ghId, login, h)) handles.add(h);

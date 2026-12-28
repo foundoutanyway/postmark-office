@@ -386,11 +386,11 @@ test("serve refuses another tool, another clone, another env value, or no JSON, 
   assert.equal(existsSync(marker), false, "the mint was never run");
 });
 
-test("a unit whose STAMP_UAT_TRUST isn't the fixed path refuses the verify, visibly, and runs nothing; the ferry is untouched (POS-1214)", { skip: posix }, async () => {
+test("a unit whose STAMP_UAT_TRUST isn't the fixed path refuses the verify, visibly, and runs nothing; the ferry and the quests are untouched (POS-1214)", { skip: posix }, async () => {
   const marker = join(scratch, `verify-ran-${Math.random().toString(36).slice(2)}`);
   const t = town({
     "tools/stamp-verify.mjs": `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran");\n` + VERIFY_LIB,
-    "tools/ferry.mjs": ENV_STUB,
+    "tools/ferry.mjs": ENV_STUB, "tools/quest-progress.mjs": ENV_STUB,
   });
   const clone = realpathSync(t.clone);
   const pinsDir = pinTown(t.clone);
@@ -403,6 +403,10 @@ test("a unit whose STAMP_UAT_TRUST isn't the fixed path refuses the verify, visi
   const f = await serveOnce(clone, { tool: "ferry", clone }, { pinsDir, unitEnv });
   assert.equal(f.code, 0, f.err);
   assert.deepEqual(JSON.parse(Buffer.from(f.answer.out, "base64").toString()).env, ["HOME", "PATH"], "the ferry gets no trust and no path");
+  // nor do the quests, a pinned tool that verifies nothing (POS-1516: the trust goes by the verifier, not by being pinned)
+  const q = await serveOnce(clone, { tool: "quests", clone }, { pinsDir, unitEnv });
+  assert.equal(q.code, 0, q.err);
+  assert.deepEqual(JSON.parse(Buffer.from(q.answer.out, "base64").toString()).env, ["HOME", "PATH"], "the quests get no trust and no path");
 });
 
 test("serve passes a tool's own refusal through as ok:false with its exit", { skip: posix }, async () => {

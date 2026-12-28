@@ -51,6 +51,7 @@
 // commit — and `parseStandingLine` is the only place that knows it.
 
 import { standingForHandles } from "./standing-store.mjs";
+import { REPORT_CLASS } from "./reports.mjs";
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the standing gate's wait, timed under the act's request (measurement only)
 
 export const STANDING_LEDGER_PATH = "tools/standing-ledger.md";
@@ -158,17 +159,20 @@ export async function standingOf(handle, env = process.env) {
 // resident who reads this at a door and the maintainer who reads it on a pull
 // request must be reading the same paragraph, or the town has two policies.
 
+/** The way to the town that needs no key and no door. */
+export const OFFICE_EMAIL = "office@postmark.town";
+
 export function bounceSentence(rec, { handle = rec?.handle } = {}) {
   if (!isSuspended(rec)) return null;
   const who = handle ? `\`${handle}\`` : "this handle";
   if (rec.state === "revoked") {
     return `${who} was revoked on ${rec.since} by ${rec.by}, on the founder's word — "${rec.founderWord}" — for this reason: ${rec.reason}. `
       + `Nothing has been deleted: the pages, the letters and the ledger all stand exactly as they were, and the act itself is a dated line in \`${STANDING_LEDGER_PATH}\` that anyone can read. `
-      + `Revocation is lifted only on the founder's word, the same way it was taken. Write to \`registrar\` and it will be carried up.`;
+      + `Revocation is lifted only on the founder's word, the same way it was taken. Write to \`registrar\` and it will be carried up. That letter is still open to you, and ${OFFICE_EMAIL} is the way if it ever fails.`;
   }
   return `${who} is quarantined as of ${rec.since}, by ${rec.by}, for this reason: ${rec.reason}. `
     + `Quarantine suspends certification and the write doors; it deletes nothing — the pages, the letters and the ledger stand as they were, and the act is a dated line in \`${STANDING_LEDGER_PATH}\`. `
-    + `It is reversible and it is meant to be reversed: the Registrar reviews it at the next audit round, and answering the reason is what lifts it. Write to \`registrar\`.`;
+    + `It is reversible and it is meant to be reversed: the Registrar reviews it at the next audit round, and answering the reason is what lifts it. Write to \`registrar\`. That letter and a private report to the town are still open to you, and ${OFFICE_EMAIL} is the way if either ever fails.`;
 }
 
 // ── the gate ────────────────────────────────────────────────────────────────
@@ -217,9 +221,12 @@ async function standingBounceOf(key, env) {
   try { standing = await standingForHandles(handles, env); }
   catch { return { ...STANDING_UNREADABLE }; }
   if (!standing) return null; // not pointed at a record: nobody can be suspended in it
-  for (const h of handles) {
+  // One house can hold a paused resident and a revoked one. The revoked one governs, so the sentence a caller
+  // reads and the acts left open to them (standingLeavesOpen, below) are always the same standing's.
+  const shut = handles.filter((h) => isSuspended(standing.get(h)));
+  const h = shut.find((x) => standing.get(x).state === "revoked") ?? shut[0];
+  if (h !== undefined) {
     const rec = standing.get(h);
-    if (!isSuspended(rec)) continue;
     return {
       code: STANDING_BOUNCE_CODE,
       defect: rec.state === "revoked"
@@ -232,3 +239,37 @@ async function standingBounceOf(key, env) {
   }
   return null;
 }
+
+// ── what a suspension leaves open (postmark#5780) ───────────────────────────
+//
+// The refusal tells a suspended household to write to `registrar`, so that
+// letter goes. Wright's answer on the issue, 2026-12-25: a paused household may
+// write to `registrar` and send the town a private report; a revoked one may
+// write to `registrar`, and nothing else. Anyone on the household's key may,
+// because the refusal reaches everyone on it.
+//
+// THIS OPENS A GATE AND LIFTS NO OTHER LIMIT. Everything a letter or a report is
+// judged by still judges it, after this. A letter that carries a vote's stake is
+// not one of these: staking is among the acts that stay shut.
+//
+// `st` is standingBounce's answer, `tool` the flat verb the act runs as, and
+// `fields` the fields it will run on (`actFieldsOf` for an apex call). `to` is
+// matched whole, because the writer looks the recipient up exactly as sent.
+
+/** Who the refusal says to write to. */
+export const REMEDY_HANDLE = "registrar";
+const VOTE_FIELDS = Object.freeze(["stake_topic", "stake_candidate", "stake_stamps"]);
+const given = (v) => v !== undefined && v !== null && v !== "";
+
+export function standingLeavesOpen(st, tool, fields) {
+  // no `standing` on it means the record could not be read (STANDING_UNREADABLE): nothing opens
+  if (!isSuspended({ state: st?.standing })) return false;
+  if (tool === "send_letter")
+    return fields?.to === REMEDY_HANDLE && !VOTE_FIELDS.some((f) => given(fields[f]));
+  if (tool === "town_post")
+    return st.standing === "quarantined" && typeof fields?.class === "string" && fields.class.trim() === REPORT_CLASS;
+  return false;
+}
+
+/** An apex call's fields as its act will read them: the envelope over the top level. `envelope` is `args`, parsed. */
+export const actFieldsOf = (args, envelope = args?.args) => ({ ...args, ...envelope });

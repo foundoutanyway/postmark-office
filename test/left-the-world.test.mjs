@@ -145,6 +145,11 @@ test("B · the door counts as the read does: 23 more fit beside the rope, and 24
   assert.equal(await hands("sbx-cy"), "24 of 24 slots · 25 things in all");
 });
 
+test("B · a take of the gone lamp cy already holds is refused, and does not let it go (POS-1805)", { skip }, async () => {
+  await assert.rejects(hold.callHoldTool("world_hold", { thing: LAMP }, CY, { verb: "take" }), (e) => e.code === 409 && /already in your hands/.test(e.hint));
+  assert.ok((await inHand("sbx-cy")).includes(LAMP), "still in cy's hands");
+});
+
 test("B · cy lets the gone lamp go: no stamp is asked, nothing claims it was set down, and the hold ends", { skip }, async () => {
   const r = await act({ thing: LAMP }, CY);
   assert.equal(r.did, "drop");

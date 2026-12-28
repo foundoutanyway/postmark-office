@@ -314,6 +314,12 @@ export async function amendmentBeforeRecord(id, { household = undefined, actor =
     port.pgAmendmentBefore(client, id, { keys: key == null ? [] : keys }));
 }
 
+/** The same record read inside a write's own transaction, which has already declared the house it writes for (POS-1798; world.mjs § journalLeaveMark). */
+export async function amendmentBeforeVia(client, id) {
+  const { declaredKeys } = await import("./world2-claims.mjs");
+  return port.pgAmendmentBefore(client, id, { keys: await declaredKeys(client, null) });
+}
+
 /**
  * 1.0's `liveChildrenOf(db, id, {household})` — withdraw's stranding check.
  *

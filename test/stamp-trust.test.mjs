@@ -36,7 +36,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -169,6 +169,14 @@ test("the loader: asked for and unusable fails closed, by name, every way (the w
 });
 
 // LAW (the paired contract, POS-1213/1214): "do not obtain trust from the clone, ledger, resident requests or a production signing key."
+test("the loader: a trust file that is a symlink is refused, even to a usable file outside the town", (t) => {
+  const real = trustFile({ pubkeyPem: UAT.pub, afterSeal: "b".repeat(64) });
+  const link = join(fresh("trust-link"), "stamp-trust.json");
+  try { symlinkSync(real, link); } catch (e) { if (e.code !== "EPERM") throw e; return t.skip("this Windows user may not make a symlink"); }
+  assert.ok(uatHandoff({ env: { [UAT_TRUST_ENV]: real } }), "control: the file it points at is usable");
+  assert.throws(() => uatHandoff({ env: { [UAT_TRUST_ENV]: link } }), (e) => e.code === "STAMP_UAT_TRUST_UNUSABLE" && /it is a symlink/.test(e.message));
+});
+
 test("the loader: a child of the clone is inside it, even one named with a leading '..'; a file outside it is accepted (the path-component check)", () => {
   const seal = "c".repeat(64);
   const town = fresh("town-clone");

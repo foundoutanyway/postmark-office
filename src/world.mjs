@@ -53,7 +53,7 @@ import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsidePar
 import { markFilingSource } from "./mark-filing-source.mjs";
 import { amendmentBeforeRecord, amendmentBeforeVia, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
-import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
+import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
@@ -7102,14 +7102,9 @@ export function previewStakeNoteOf(result) {
   return `with ✦${n} this act would stand in escrow behind the mark and its claim would go on the public docket: ${DOCKET_RULING}. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
 }
 
-/**
- * WHAT HAPPENS TO A CLAIM ON THE DOCKET (POS-1947 FIX, Truey's Finding 1), said the way the pending receipt says it (mark-receipt.mjs
- * § PENDING_RULING): the candle's clearing rules at its close, and it can lock, refuse by name, or hold for review
- * (world2/tools/clearing-job.mjs: contested claims are "held for REVIEW (a mind rules)"); only a lock reaches the world, at the
- * settlement that carries that candle. "Locks or is refused by name at the next settlement" left out the hold and folded the
- * clearing into the carriage. The real act's escrow note and the staked preview's both read it from here.
- */
-export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+// DOCKET_RULING (POS-1947) is world-stake.mjs's, imported above and said here too: this module already imports that one, so the
+// sentence lives where both can read it without a cycle.
+export { DOCKET_RULING };
 
 export function publishNoteFor({ id, parent, by, marks, residentsOf, kind = null, ownGround = null, groundUnread = null }) {
   if (kind === "parcel") return null; // a parcel is its own ground — it publishes free (Keemin 2026-09-27, POS-233)
@@ -8993,7 +8988,7 @@ export function townPostVisible(result, stamps = 1) {
   const putForward = result?.put_forward;
   if (putForward !== true && putForward !== false) return TOWN_POST_VISIBLE;
   if (putForward && result.staked?.applied > 0 && result.publishing?.note)
-    return "the claim is on the public docket and locks or is refused by name at the next settlement";
+    return `the claim is on the public docket: ${DOCKET_RULING}`; // POS-1947: the three rulings, as the escrow note says them
   const bounced = result?.stake_bounce != null;
   if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
   if (!bounced)

@@ -167,6 +167,16 @@ export const commonsAtZero = (mark) =>
  * clearing refuses before 5.5 (steps 1–5.4), what the carry moves, or a claim
  * filed after this act, so it says how the ground reads as things stand now.
  */
+/**
+ * WHAT HAPPENS TO A CLAIM ON THE DOCKET (POS-1947, Truey's Finding 1 and Facet's FIX 2), said the way the pending receipt says it
+ * (mark-receipt.mjs § PENDING_RULING): the candle's clearing rules at its close, and it can lock, refuse by name, or hold for review
+ * (world2/tools/clearing-job.mjs: contested claims are "held for REVIEW (a mind rules)"); only a lock reaches the world, at the
+ * settlement that carries that candle. "Locks or is refused by name at the next settlement" (and "… when that candle is ruled")
+ * left out the hold and folded the clearing into the carriage. Every pending-claim sentence of this door and the leave door
+ * (world.mjs re-exports it; it imports this module, so the sentence lives here) reads it from this one place.
+ */
+export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+
 function homeWords(tier) {
   if (tier === "constitution") return "by the crossing's own walk it reads as the town's own as things stand now, which needs no stake";
   return "by the crossing's own walk, its ground reads as home to it (your household's ground, or ground that has welcomed it) as things stand now, where nothing needs buying";
@@ -178,7 +188,7 @@ function homeWords(tier) {
  * the crossing still judges.
  */
 export function zeroStakeAnswer({ mark, ground }) {
-  const docket = "It is on the public docket now and locks, or is refused by name, at the next settlement.";
+  const docket = `It is on the public docket now: ${DOCKET_RULING}.`;
   if (!ground?.known)
     return { ground: null,
       effect: "put forward with no escrow. The office could not read its ground just now, so the crossing judges it: " +
@@ -910,16 +920,16 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         // both windows rather than quietly moving one.
         ...(putForward.late_from ? { late_from_crossing: putForward.late_from } : {}),
         effect: (putForward.late_from
-          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now, and locks or is refused by name at the next settlement.`
-          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now, and locks or is refused by name at the next settlement.`)
+          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now: ${DOCKET_RULING}.`
+          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now: ${DOCKET_RULING}.`)
           + (applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
     : docket != null
       // ALREADY PUT FORWARD (postmark#3139): the escrow joined the one pending
       // claim on this window's docket, and the answer says which window.
       ? { ...staked, stamps: stampsAt, ...withReadBack, window: docket,
           effect: (applied > 0
-            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one; it locks or is refused by name when that candle is ruled.`
-            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was, and locks or is refused by name when that candle is ruled.`)
+            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one: ${DOCKET_RULING}.`
+            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was: ${DOCKET_RULING}.`)
             + (applied > 0 && applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
       : { ...staked, stamps: stampsAt, ...withReadBack };
 }

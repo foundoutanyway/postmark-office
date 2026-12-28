@@ -5224,6 +5224,9 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const verdict = putForwardVerdict({
       staking, stamps: stakeN, amending, escrowBehind, groundMin: ground?.min ?? 1, backedBy, groundBacking, refiling });
     const putForward = verdict.put_forward;
+    const { STILL_POSTED } = await import("./mark-receipt.mjs");
+    const stillPosted = !putForward && live.some((m) => m.id === id && m.claim_status === "pending")
+      ? { still_posted: `${STILL_POSTED}. Put this change forward and it replaces the posted one.` } : {};
 
     // The refusal is a refusal to PUBLISH, never a refusal to save: the
     // declaration stands as the author's own private draft either way, and they
@@ -5286,7 +5289,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         ...(amending ? { amended: true, moved: false, _verdict: verdict, ...lossWords } : {}),
         ...(carries ? { carries } : {}),
         _ground_min: groundMin,
-        _ground_own: groundOwn,
+        _ground_own: groundOwn, ...stillPosted,
         nothing_written: "a preview: no draft, no journal row, no stake — leave the mark without preview: true to write it",
       };
     }
@@ -5401,6 +5404,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         to_publish: groundRefusal
           ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. On your own household's ground, stamps: 0 is enough and is a deliberate putting-forward.",
         ...(groundRefusal ? { refused_the_stake: true } : {}),
+        ...stillPosted,
       }),
     };
   }
@@ -5504,7 +5508,10 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     }
     // `seq` is the ACT'S id since G1 — there is no sqlite rowid left — and
     // `log` has one answer because there is one record.
-    return { id, withdrawn: true, was_published: wasPublished, effect: row.effect, seq: row.actId, crossing: row.crossing, log: row.record ?? "acts" };
+    // a withdraw takes the private draft first, and a posted version with it only on the next call (world2-claims.mjs § withdraw)
+    const has = (status) => live.some((m) => m.id === id && m.claim_status === status);
+    const left = has("draft") && has("pending") ? { still_posted: `${(await import("./mark-receipt.mjs")).STILL_POSTED}. Withdraw again to take it off.` } : {};
+    return { id, withdrawn: true, was_published: wasPublished, effect: row.effect, ...left, seq: row.actId, crossing: row.crossing, log: row.record ?? "acts" };
   }
 }
 

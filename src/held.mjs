@@ -183,17 +183,31 @@ export function heldMadeMarks(view, marks = []) {
 /**
  * HAS A HELD THING LEFT THE WORLD (town #5753)? Its maker withdrew it, or a settlement let it go, while somebody
  * else had it in hand: neither writes a holding act, so the hold record still says "taken". PURE. True only when
- *   · canon has no mark by this id, and none is on its way there, put forward again by its maker (`standing` holds both), and
+ *   · canon has no mark by this id (`standing`). One its maker has put forward again is not there until a settlement prints
+ *     it: until then its holder keeps what left, as it was (POS-1805, Rivet 2026-12-28), and
  *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
  *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
  *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
- *     Unless its maker withdrew it once it was published (`withdrawn`, the store's own word for it): that is no draft,
- *     so it has left whoever holds it, a housemate or the maker too (POS-1805). One a settlement let go is its house's
- *     draft again (WLD-51 G1), and in that house's hands it stays one.
+ *     Unless its maker withdrew it once it was published, with this hold already on it (`withdrawn`, § keptWithdrawn):
+ *     that is no draft, so it has left whoever holds it, a housemate or the maker too (POS-1805). One a settlement let go
+ *     is its house's draft again (WLD-51 G1), and in that house's hands it stays one.
  */
 export const leftTheWorld = (id, holder, { standing, made, withdrawn = null, sameHouse }) =>
   String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id))
     && (withdrawn?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
+
+/**
+ * Of the marks their makers withdrew (`{ slug, left_at }`, WITHDRAWN_SQL's rows), the ones still in the hands they were in
+ * when they left. A hold begun after that is on something new, its maker's next draft or claim by the same name, which
+ * the maker's house may hold and set down as any of its own. PURE. `last` is § latestRows.
+ */
+export const keptWithdrawn = (rows, last) => new Set(rows.filter((r) => {
+  const since = Date.parse(last.get(String(r.slug))?.born_at);
+  return r.left_at == null || !(since > new Date(r.left_at).getTime());
+}).map((r) => String(r.slug)));
+/** The marks their makers withdrew once they were published, and when each left: at the clearing that retired it. `$1` the ids, or null for all. */
+export const WITHDRAWN_SQL = `SELECT m.slug, w.cleared_at AS left_at FROM marks m LEFT JOIN windows w ON w.id = m.retired_window
+  WHERE m.status = 'retired' AND m.retired_cause = 'settlement-withdraw' AND ($1::text[] IS NULL OR m.slug = ANY($1::text[]))`;
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

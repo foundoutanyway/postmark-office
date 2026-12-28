@@ -136,14 +136,16 @@ test("B · withdrawn while cy holds it: the lamp stays in cy's hands and gives i
   assert.deepEqual(await inHand("sbx-cy"), [LAMP, ROPE], "nothing was taken out of anybody's hands");
 });
 
-test("B · dee puts the lamp forward again: it's on its way back, so it fills its slot; retracted, it gives the slot back", { skip }, async () => {
+// Until 2026-12-28 this asserted that a thing on its way back fills its slot. The ruling says it fills none "until they let it go" (POS-1805; Rivet's
+// review), so it fills none until canon has it: the-holder-keeps-it.test.mjs, B4b, walks the way back.
+test("B · dee puts the lamp forward again: until the World has it, it still fills no slot", { skip }, async () => {
   const c = await store.connect("world2_owner");
   try {
     await c.query("INSERT INTO windows (id, opens_at, closes_at) VALUES (900, now() - interval '1 hour', now() + interval '11 hours') ON CONFLICT DO NOTHING");
     await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
                    VALUES (900, 'thing', 'sbx-dee', 'sbx-dee', 'pending', 'A lamp.', $1, '((1,1),(0,0))'::box, 1, '{}', $2)`,
       [JSON.stringify({ slug: LAMP, at: { x: 0, y: 0 }, extent: { w: 1, h: 1 } }), LAMP]);
-    assert.equal(await hands("sbx-cy"), "2 of 24 slots · 2 things in all");
+    assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");
     await c.query("UPDATE claims SET status = 'retracted' WHERE slug = $1", [LAMP]);
   } finally { await c.end(); }
   assert.equal(await hands("sbx-cy"), "1 of 24 slots · 2 things in all");

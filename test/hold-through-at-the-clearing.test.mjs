@@ -281,17 +281,18 @@ test("5b2. A THING THAT HAS LEFT THE WORLD FILLS NO SLOT (town #5753): the one s
 test("POS-1805 · ITS MAKER'S OWN WITHDRAWN THING FILLS NO SLOT EITHER: berthillon withdrew the spoon in berthillon's own hands, and the cone comes back to them", { skip }, async () => {
   await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
   await withLaw({ capacity: 1, parcel: true, spoonHeld: true });
-  await retire(OTHER, "settlement-withdraw");
+  await retire(OTHER, "settlement-withdraw", "2026-10-18T21:00:00Z"); // it left an hour after berthillon picked it up
   const r = clear();
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
 });
 
 /** The store retires a mark, by its own writer. */
-async function retire(slug, cause) {
+async function retire(slug, cause, at = null) {
   const { retireMarks } = await import("../world2/tools/materialize.mjs");
   const c = await store.connect("world2_owner");
-  try { assert.equal((await retireMarks((sql, p) => c.query(sql, p), { slugs: [slug], windowId: WIN - 1, cause })).retired.length, 1); } finally { await c.end(); }
+  try { assert.equal((await retireMarks((sql, p) => c.query(sql, p), { slugs: [slug], windowId: WIN - 1, cause })).retired.length, 1);
+    if (at) await c.query("UPDATE windows SET cleared_at = $1 WHERE id = $2", [at, WIN - 1]); } finally { await c.end(); }
 }
 /** The cone left the World in sb-ash's hands, sb-ash let it go (`dx`, `dy` as the act names a place, or none), and berthillon's returned draft goes forward on a stake: no act id rides it. */
 async function broughtBack({ dx = null, dy = null } = {}) {

@@ -152,6 +152,7 @@ async function leave(ids, cause) {
   const { retireMarks } = await import("../world2/tools/materialize.mjs");
   const r = await owner((c) => retireMarks((sql, p) => c.query(sql, p), { slugs: ids, windowId: 300, cause }));
   assert.equal(r.retired.length, ids.length, "the store's own retirement ran");
+  await owner((c) => c.query("UPDATE windows SET cleared_at = now() WHERE id = 300")); // the moment they left (clearing-job.mjs)
 }
 /** Refused, in words that match, with nothing written and the thing still in the same hands. */
 async function refused(run, words, holder, id) {
@@ -178,9 +179,9 @@ test("B0b · ordinary hands cost nothing more: with a published thing and one ma
   const made = await world.leaveMarkViaOffice(repo, { slug: "a-paper-boat", kind: "thing", body: "Folded from a receipt.", to: "sbx-dot" }, DOT);
   assert.equal(made.error, undefined, JSON.stringify(made).slice(0, 300));
   const { Client } = (await import("pg")).default, real = Client.prototype.query, asked = [];
-  const { goneInHands, ON_THE_WAY_SQL, GONE_ROWS_SQL } = await import("../src/held-view.mjs");
+  const { goneInHands, GONE_ROWS_SQL } = await import("../src/held-view.mjs"), { WITHDRAWN_SQL } = await import("../src/held.mjs");
   Client.prototype.query = function (q, ...a) { asked.push(typeof q === "string" ? q : q?.text); return real.call(this, q, ...a); };
-  const ours = () => asked.filter((q) => q === ON_THE_WAY_SQL || q === GONE_ROWS_SQL).length;
+  const ours = () => asked.filter((q) => q === WITHDRAWN_SQL || q === GONE_ROWS_SQL).length;
   try {
     assert.equal((await goneInHands([CUP, "sbx-dot/a-paper-boat"], "sbx-dot")).size, 0);
     assert.equal(ours(), 0);
@@ -192,6 +193,9 @@ test("B0b · ordinary hands cost nothing more: with a published thing and one ma
 
 test("B1 · the lamp is withdrawn and the cone let go: every read of cy's hands names them, gives their last words and marks them gone; the rope reads as before", { skip }, async () => {
   await world.withdrawMarkViaOffice(repo, { mark: LAMP }, DEE);
+  // the clearing before it left had sealed the World it stood in, by the store's own writer
+  const { sealSnapshot } = await import("../world2/tools/world-snapshot-seal.mjs");
+  await owner((c) => sealSnapshot((sql, p) => c.query(sql, p), { windowId: 299 }));
   await leave([LAMP], "settlement-withdraw");
   await leave([CONE], "settlement-unpublish");
   // the cone is a private draft of dee's again, and dee has since written other words on it: those are nobody else's to read
@@ -265,6 +269,38 @@ test("B4 · amended: the maker is told there is nothing standing to amend, who s
   assert.equal((await rowOf(LAMP)).body, WORDS[LAMP], "its last words are what they were");
 });
 
+test("B4b · dee puts the cone forward again: pending, held for review, and locked but not printed yet, cy keeps its LAST words, never the waiting ones, and it fills no place", { skip }, async () => {
+  const NEW = PRIVATE; // the draft the settlement gave back to dee, with dee's own words on it since; staked, it goes forward
+  const claim = (sql, ...p) => owner((c) => c.query(sql, p));
+  const cleared = async (sql, ...p) => { const c = await store.connect("clearing_job"); try { return await c.query(sql, p); } finally { await c.end(); } }; // the clearing's own pen
+  const { rows: [{ id }] } = await claim("UPDATE claims SET status = 'pending', submitted_at = now(), stake = 1 WHERE slug = $1 AND status = 'draft' RETURNING id::text", CONE);
+  const keeps = async (when) => {
+    const row = (await hold.callHoldTool("world_holdings", {}, CY)).holding[1];
+    assert.deepEqual([row.thing, row.name, row.body, row.left_the_world, row.why], [CONE, "A Cone", WORDS[CONE], true, "it had no stamps behind it, so a settlement let it go"], `${when}: ${RULED}`);
+    assert.equal(await slots("sbx-cy"), "1 of 24 slots · 4 things in all", `${when}: ${RULED}`);
+    const v2 = await apex.worldApex({ read_shape: "v2" }, CY), look = await world.worldInvestigate({ mark: CONE }, CY);
+    assert.deepEqual([v2.you.holding[1].body, look.standing, look.body], [WORDS[CONE], false, WORDS[CONE]], when);
+    assert.ok(!JSON.stringify([row, v2, look]).includes(NEW), `${when}: the waiting words are not its last words`);
+    await refused(() => act("give", { thing: CONE, to: "sbx-dee" }, CY), /can't be given/, "sbx-cy", CONE);
+  };
+  await keeps("pending");
+  await cleared("UPDATE claims SET status = 'held_review' WHERE id = $1", id);
+  await keeps("held for review");
+  // the clearing locks it: the retired row stands again under the new words (materialize.mjs § fileOne), and the World has not printed it
+  await cleared("UPDATE claims SET status = 'locked', decided_at = now() WHERE id = $1", id);
+  await claim("UPDATE marks SET status = 'standing', retired_window = NULL, body = $1, locked_window = 300 WHERE slug = $2", NEW, CONE);
+  await keeps("locked, not printed yet");
+  // THE WORLD HAS IT AGAIN: the same hold, an ordinary thing in cy's hands, in its place among the 24
+  const f = join(repo, "WORLD/world-state.json"), s = JSON.parse(readFileSync(f, "utf8"));
+  const print = (marks) => { writeFileSync(f, JSON.stringify({ ...s, tick: s.tick + 1, marks })); git("add", "-A", "WORLD"); git("commit", "-qm", "the World's fold"); };
+  print([...s.marks, { id: CONE, by: "sbx-dee", slug: "a-cone", kind: "thing", body: NEW, held_by: "sbx-cy" }]);
+  assert.deepEqual((await hold.callHoldTool("world_holdings", {}, CY)).holding[1], { thing: CONE, made_by: "sbx-dee" });
+  assert.equal(await slots("sbx-cy"), "2 of 24 slots · 4 things in all");
+  // and let go by a settlement once more, for what follows
+  print(s.marks);
+  await claim("UPDATE marks SET status = 'retired', retired_window = 300, body = $1, locked_window = 299 WHERE slug = $2", WORDS[CONE], CONE);
+});
+
 test("B5 · the read offers only what the doors allow: with nothing but gone things in hand, letting go is offered and giving is not", { skip }, async () => {
   const { usablePairs } = await import("../src/usable-verbs.mjs");
   const { classViewOf } = await import("../src/world-units.mjs");
@@ -285,6 +321,14 @@ test("B6 · in a housemate's hands: dot keeps dee's withdrawn cup, it fills none
   const r = await act("drop", { thing: CUP }, DOT);
   assert.equal(r.left_the_world, true, "and it is let go free");
   assert.equal(r.terms, undefined);
+});
+
+test("B6b · dee drafts the cup again and dot picks THAT up: it is their house's draft, as any draft of theirs is, never the cup that left", { skip }, async () => {
+  await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug)
+    VALUES (300, 'thing', 'sbx-dee', 'hh:sbx-dee', 'draft', 'A new cup.', '{"at":{"x":1011,"y":11},"extent":{"w":1,"h":1}}', 0, '{}', $1)`, [CUP]));
+  await act("take", { thing: CUP }, DOT);
+  assert.deepEqual((await hold.callHoldTool("world_holdings", {}, DOT)).holding, [{ thing: CUP, made_by: "sbx-dee" }]);
+  assert.equal(await slots("sbx-dot"), "1 of 24 slots · 1 thing in all");
 });
 
 test("B7 · cy lets the lamp go: free, said as letting go and not as setting down, with no place on the act; it is gone for good, and its history stays", { skip }, async () => {

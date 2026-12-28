@@ -115,7 +115,12 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
 - **Leave a retired pot's file open; close the file later.** The town retires and closes a monthly pot only
   while its file says `open`. A file closed too early leaves the staying stakes in the pot, and leaves any
   payment still on its way with no close to answer it. Close the file once a plan reads the pot `empty`
-  and no payment to it is still on its way. A late payment closes in the ordinary way, at 0 holo.
+  and no payment to it is still on its way. A late payment closes in the ordinary way, at 0 holo. Once the
+  file is closed, every door refuses a payment to that pot, and the pot's reads say it takes no more dollars.
+- **Never close an older month after a newer one, once a stake is staying.** A close for a month before
+  the stake choice's first one (`ECONOMY-DIALS.json` § `law_side.keeping.stake_choices.from_epoch`) follows
+  the old rule: it sends every stake home, the staying ones too, and the town's verifier accepts it. If an
+  older month was missed, leave it unclosed and report it.
 - **On or after the 1st,** the plan prints each keeping pot's rows and a fingerprint. The apply is a
   separate invocation bound to that fingerprint (`apply … --fingerprint <hex>`), and it refuses
   `plan-changed` if any input moved since the review: run a fresh plan and review again. A stop after a

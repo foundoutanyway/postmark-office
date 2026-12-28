@@ -57,7 +57,7 @@ import { isResidentHandle } from "./residency.mjs";
 // The caption is LAW, and funding.mjs is where it lives. Two hand-typed
 // copies stood here until the household door was built — the exact drift
 // the single home exists to prevent, on the surface that can least afford it.
-import { HOLO_CAPTION, RETIRED_GIFT_SAYS, RETIREMENT_UNREAD, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
+import { HOLO_CAPTION, RETIRED_GIFT_SAYS, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
 import { TREASURY_POT, classifyFundingRow } from "./funding.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 
@@ -117,7 +117,7 @@ export function settledRefs(entries) {
   return refs;
 }
 
-/** A payment into a retired pot, for the receipt and for a watcher's plan (`g` is fundGuards' answer): the epoch and the one sentence. */
+/** A payment TAKEN into a retired pot (its file says open, or § potGate refused it), for the receipt and for a watcher's plan (`g` is fundGuards' answer): the epoch and the one sentence. */
 export const retiredOn = (g) => (g?.retired_at ? { retired_at: g.retired_at, retired_note: RETIRED_GIFT_SAYS } : {});
 
 export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRef, households = null }) {
@@ -442,14 +442,15 @@ export async function fundVerifyViaOffice(clone, body, { key = null } = {}) {
 // null) rather than a guessed one — refuse or disclose, never quietly
 // substitute, on the surface where substituting is money gone.
 //
-// A RETIRED POT PUBLISHES NO ADDRESS (CORE-307). `retired` is funding.mjs §
-// retiredPotsOf's answer: the pots the ledger says have retired, or null when it
-// could not be read, and then no pot's address is published. The bare answer
-// names no pot, so it is as it was.
-export function intakeDisclosure(pot = null, { map = null, retired = new Map() } = {}) {
-  const retiredAt = pot == null ? null : retired?.get(String(pot)) ?? null;
-  if (pot != null && (retiredAt || retired === null)) {
-    return { address: null, pot: String(pot), ...(retiredAt ? { why: `this pot was retired at its ${retiredAt} close, so no address is published for it`, ...retiredOn({ retired_at: retiredAt }) } : { why: RETIREMENT_UNREAD }) };
+// A RETIRED POT PUBLISHES NO ADDRESS (CORE-307). `retirement` is funding.mjs §
+// potRetirementOf's answer for this pot: its epoch and its sentence, null when
+// it has not retired, or `unread` when the ledger could not say, and then the
+// address is not published either. The bare answer names no pot, so it is as it
+// was.
+export function intakeDisclosure(pot = null, { map = null, retirement = null } = {}) {
+  if (pot != null && retirement) {
+    return { address: null, pot: String(pot), ...(retirement.unread ? { why: retirement.unread }
+      : { why: `this pot was retired at its ${retirement.at} close, so no address is published for it`, retired_at: retirement.at, retired_note: retirement.says }) };
   }
   const potMap = map ?? readIntakeMap().map;
   const address = pot == null ? INTAKE : addressForPot(String(pot), potMap);

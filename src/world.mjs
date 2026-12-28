@@ -6824,7 +6824,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
       if (result.publishing?.heads_up) result.publishing = {
-        note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement.`,
+        note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };
     }
   }
@@ -7091,16 +7091,25 @@ export function overhangOf({ id, kind, parent, at, extent, standing, spine, sing
 /**
  * POS-1947 (1): the publish note a leave-mark PREVIEW with a stake carries, or null to leave the answer's own note standing. It replaces
  * the draft heads-up only when the same call would publish: the preview put the mark forward, its stamps block moves at least one stamp,
- * and no stake bounce rides. Then it says what the real act's note says (escrow behind it, the public docket, decided at the next
- * settlement), in the conditional, and that this preview wrote nothing and moved nothing.
+ * and no stake bounce rides. Then it says what the real act's note says (escrow behind it, the public docket, the candle's three
+ * rulings and the settlement that carries a lock: DOCKET_RULING), in the conditional, and that this preview wrote nothing and moved nothing.
  */
 export function previewStakeNoteOf(result) {
   if (result?.preview !== true || result?.put_forward !== true || result?.stake_bounce) return null;
   if (!result?.publishing?.heads_up) return null;
   const n = Number(result?.stamps?.this_act?.stamps ?? 0);
   if (!(n >= 1)) return null;
-  return `with ✦${n} this act would stand in escrow behind the mark: its claim would go on the public docket and lock or be refused by name at the next settlement. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
+  return `with ✦${n} this act would stand in escrow behind the mark and its claim would go on the public docket: ${DOCKET_RULING}. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
 }
+
+/**
+ * WHAT HAPPENS TO A CLAIM ON THE DOCKET (POS-1947 FIX, Truey's Finding 1), said the way the pending receipt says it (mark-receipt.mjs
+ * § PENDING_RULING): the candle's clearing rules at its close, and it can lock, refuse by name, or hold for review
+ * (world2/tools/clearing-job.mjs: contested claims are "held for REVIEW (a mind rules)"); only a lock reaches the world, at the
+ * settlement that carries that candle. "Locks or is refused by name at the next settlement" left out the hold and folded the
+ * clearing into the carriage. The real act's escrow note and the staked preview's both read it from here.
+ */
+export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
 
 export function publishNoteFor({ id, parent, by, marks, residentsOf, kind = null, ownGround = null, groundUnread = null }) {
   if (kind === "parcel") return null; // a parcel is its own ground — it publishes free (Keemin 2026-09-27, POS-233)

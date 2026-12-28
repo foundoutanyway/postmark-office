@@ -202,7 +202,9 @@ test("B · the same commons idea when the stake lands → both receipt fields de
   assert.equal(r.put_forward, true);
   assert.equal(r.stake_bounce, undefined);
   assert.equal(stakes.length, 1, "control: the stake was asked");
-  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement\./, "control: the leave door's own backed note");
+  // POS-1947 FIX: the leave door's backed note names all three rulings (lock, refuse by name, hold for review) and that only a lock is carried
+  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — the claim is on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\./, "control: the leave door's own backed note");
+  assert.doesNotMatch(r.publishing.note, /locks or is refused by name at the next settlement/);
   assert.match(r.visible, /locks or is refused by name at the next settlement/);
 });
 

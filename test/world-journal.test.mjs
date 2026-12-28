@@ -828,7 +828,7 @@ test("PREVIEW, flag on — says where the mark would nest and writes no row, no 
   t.diagnostic(`this_act ✦${seen.stamps.this_act.stamps} · publishing ${JSON.stringify(seen.publishing).slice(0, 160)}`);
   if (Number(seen.stamps.this_act.stamps) >= 1) {
     assert.equal(seen.publishing.heads_up, undefined, "no draft-only heads-up beside an act that would publish");
-    assert.match(seen.publishing.note, /^with ✦\d+ this act would stand in escrow behind the mark: its claim would go on the public docket and lock or be refused by name at the next settlement\. This is a preview: no mark is written and no stamps move/);
+    assert.match(seen.publishing.note, /^with ✦\d+ this act would stand in escrow behind the mark and its claim would go on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\. This is a preview: no mark is written and no stamps move/);
   } else assert.ok(seen.publishing.heads_up);
   assert.equal(store.acts.length, 0, "NO ROW IN THE RECORD — a preview is not a declaration");
   assert.equal(store.claims.length, 0, "and no docket row either");

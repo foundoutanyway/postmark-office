@@ -46,7 +46,8 @@ const leave = async (payload) => {
   return leaveMarkViaOffice(CLONE, payload, { household: `${payload.handle}-house`, handles: new Set([payload.handle]) });
 };
 const said = (r) => JSON.stringify({ put_forward: r.put_forward, stake_bounce: r.stake_bounce, this_act: r.stamps?.this_act, publishing: r.publishing }).slice(0, 500);
-const NOTE = (n) => `with ✦${n} this act would stand in escrow behind the mark: its claim would go on the public docket and lock or be refused by name at the next settlement. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
+// POS-1947 FIX (Truey's Finding 1): the three rulings the clearing can give, as the pending receipt says them, never a two-way outcome
+const NOTE = (n) => `with ✦${n} this act would stand in escrow behind the mark and its claim would go on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
 
 test("POS-1947/1 · a funded staked preview says the docket, from the block's own count, and that it writes and moves nothing", { skip: SKIP }, async () => {
   for (const [asked, moves] of [[1, 1], [9, 5]]) {
@@ -57,6 +58,13 @@ test("POS-1947/1 · a funded staked preview says the docket, from the block's ow
     assert.equal(r.stamps?.this_act?.stamps, moves, `the block's own count, clipped to the ✦5 balance: ${said(r)}`);
     assert.deepEqual(r.publishing, { note: NOTE(moves) }, `the note names what the block moves, never the ask: ${said(r)}`);
     assert.ok(r.nothing_written, "and the preview's own word that nothing was written still rides");
+  }
+  // COHERENT WITH POINT 7: the preview, the real act's note and the pending receipt give the same three rulings and the same carriage
+  const { DOCKET_RULING } = await import("../src/world.mjs");
+  const { PENDING_RULING } = await import("../src/mark-receipt.mjs");
+  for (const s of [DOCKET_RULING, PENDING_RULING]) {
+    assert.match(s, /locks/); assert.match(s, /refused by name|refuses it by name/); assert.match(s, /mind's review/);
+    assert.match(s, /only a locked mark reaches the world, at the settlement that carries that candle$/);
   }
 });
 

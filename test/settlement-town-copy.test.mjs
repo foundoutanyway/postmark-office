@@ -139,6 +139,21 @@ test("NO QUESTION REACHES THE SOURCE: it has stood at the pinned commit, and the
   assert.ok((await calls(() => ancestorOfPin(early, t.shas[1], pinsAt(t.shas[2], early)))).asked > 0);
 });
 
+test("NOR DOES ANY OTHER COPY'S: one borrowed from a full clone, one copied whole, and the keep tick's own, each asked about a commit it hasn't got", async () => {
+  const t = town(), full = join(box, `full-${n += 1}`), src = join(box, `ingest-${n += 1}`), keep = join(box, `keep-${n += 1}`);
+  git(t.dir, "branch", "day2", t.shas[1]);
+  for (const [dir, depth] of [[full, []], [src, ["--depth", "1"]]]) execFileSync("git", ["clone", "-q", ...depth, "--branch", "day2", "--single-branch", url(t.dir), dir]);
+  execFileSync("git", ["clone", "--local", "--no-checkout", "--quiet", full, keep], { stdio: "ignore" }); // as deploy/office-keep.sh makes it
+  const error = console.error; console.error = () => {};
+  const whole = townAtSha(src, t.shas[1], root(), { small: () => { throw new Error("not this time"); } }); console.error = error;
+  const borrowed = townAtSha(full, t.shas[1], root());
+  refresh(src);
+  for (const [which, dir] of [["borrowed", borrowed], ["whole", whole], ["the keep tick's", keep]]) {
+    assert.doesNotMatch(git(dir, "config", "--list", "--local"), /promisor|partialclone/i, `${which}: nothing lets it fetch what it lacks`);
+    assert.deepEqual(await calls(() => ancestorOfPin(dir, t.shas[1], pinsAt(t.shas[2], whole))), { answer: 128, asked: 0 }, which);
+  }
+});
+
 test("MAKING ONE asks the source for the commit and for its files, and no more", () => {
   const t = town(), src = shallowOf(t);
   const { answer, asked } = calls(() => townAtSha(src, t.shas[2], root()));

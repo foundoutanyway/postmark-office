@@ -94,6 +94,32 @@ async function houseOf(ctx, handle) {
 
 // ── the money half: the three rails, through their own deciders ──────────────
 
+/** 25a's refusal when it has nowhere to send its changed input: named, and the step never passes without one. */
+export const NO_ROOM = "no pot in the close has room for the changed-input payment";
+
+/**
+ * THE POT 25a PAYS INTO (POS-1828). The step's whole claim is that an input arriving after the review changes the
+ * plan, so its payment must LAND in a pot the reviewed close selected. A capped pot that already holds its month's
+ * target refuses it (D5, the /fund door's guards), and then nothing changes and the apply closes the copied town's
+ * real pots. So the pot is chosen from the sandbox's own state at that step, never by name: of the reviewed plan's
+ * selected pots, those the door's own guard (`guard(pot)`, fundGuards' answer) would take the payment into, the one with
+ * the most room left this month (an uncapped pot counts as unbounded), the plan's order breaking a tie. None: throws
+ * NO_ROOM by name, so the step reds rather than passing on a payment that never landed.
+ */
+export function potWithRoom(plan, guard) {
+  const selected = (plan?.plan?.pots ?? []).filter((p) => p.status === "selected").map((p) => p.pot);
+  const room = selected
+    .map((pot, i) => ({ pot, i, g: guard(pot) }))
+    .filter((x) => x.g?.ok)
+    .map((x) => ({ ...x, left: x.g.capped === false || x.g.headroom == null ? Infinity : x.g.headroom }));
+  if (!room.length) {
+    const why = selected.map((pot) => { const g = guard(pot); return `${pot}: ${g?.ok ? "ok" : g?.defect ?? "refused"}`; });
+    throw new Error(`${NO_ROOM} (selected: ${why.join("; ") || "none"})`);
+  }
+  room.sort((a, b) => b.left - a.left || a.i - b.i);
+  return room[0].pot;
+}
+
 async function townFacts(ctx) {
   // POS-346: the watchers resolve the payer from the store (fund-holder.mjs §
   // payerRegistry: the registry rows and the town_residents roll the sandbox
@@ -695,14 +721,20 @@ export function scenario(ctx) {
     // reviewed plan); no sandbox resident has a stake or a receipt in these pots, so none of them moves.
     {
       id: "25a", event: "month-close", verify: true,
-      title: "the monthly close's CHANGED-INPUT refusal: a dry run is reviewed, a payment then reaches meeps-fund, and the apply bound to the reviewed fingerprint refuses plan-changed and writes nothing",
+      title: "the monthly close's CHANGED-INPUT refusal: a dry run is reviewed, a payment then reaches a pot the close selected that still has room this month, and the apply bound to the reviewed fingerprint refuses plan-changed and writes nothing",
       run: async () => {
         const mc = await ctx.importOffice("src/month-close.mjs");
+        const { fundGuards } = await ctx.importOffice("src/fund.mjs");
         const reviewed = await mc.planMonthClose(closeArgs());
-        // a new input after the review: a signed-out card payment (an outside gift, so it moves no resident)
-        const pay = await cardPayment(ctx, { id: "cs_sbx_after_the_review", usd: 7, pot: "meeps-fund" });
+        if (!reviewed.ok) return { reviewed, notes: ["the reviewed dry run refused; nothing was paid or applied"] };
+        // a new input after the review: a signed-out card payment (an outside gift, so it moves no resident), into a
+        // pot the review selected and the door would still take $7 into (POS-1828; potWithRoom throws NO_ROOM if none)
+        const usd = 7;
+        const facts = await townFacts(ctx);
+        const pot = potWithRoom(reviewed, (p) => fundGuards({ engine: facts.engine, entries: facts.entries, clone: ctx.town, pot: p, handle: "outside:stripe", usd, receiptRef: "sandbox: the room probe, never recorded" }));
+        const pay = await cardPayment(ctx, { id: "cs_sbx_after_the_review", usd, pot });
         const apply = await ctx.pushing(() => mc.applyMonthClose({ ...closeArgs(), fingerprint: reviewed.fingerprint, keyPath: ctx.keyPath }));
-        return { reviewed, pay, apply, notes: [`reviewed ${reviewed.fingerprint ?? "(refused)"}; apply: ${apply.status} ${(apply.refusals ?? []).map((f) => f.code).join(", ")}`] };
+        return { reviewed, pot, pay, apply, notes: [`the changed input: $${usd} into ${pot}; reviewed ${reviewed.fingerprint ?? "(refused)"}; apply: ${apply.status} ${(apply.refusals ?? []).map((f) => f.code).join(", ")}`] };
       },
       expect: { lines: { "pot-receipt": 1 } },
       check: (c, r) => {

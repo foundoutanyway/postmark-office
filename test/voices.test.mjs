@@ -92,7 +92,7 @@ test("a resident the world cannot place is refused honestly, not stood at the or
   const said = await store.say("nowhere-yet", "hello?");
   assert.equal(said.error, "bounce");
   assert.match(said.defect, /doesn't know where nowhere-yet stands/);
-  assert.match(said.hint, /world_walk/);
+  assert.match(said.hint, /world \{ do: "walk" \}/);
   assert.equal((await store.hear("nowhere-yet")).error, "bounce");
 });
 
@@ -158,7 +158,7 @@ test("five hundred characters is the whole of a voice", async () => {
   assert.equal(over.error, "bounce");
   assert.match(over.defect, /501 characters; a voice carries at most 500/);
   assert.equal(over.code, 422, "too long is a 422 the voice names itself (Seven Verity, 2026-10-06)");
-  assert.match(over.hint, /send_letter/);
+  assert.match(over.hint, /household \{ do: "send" \}/);
   const empty = await store.say("rei", "   ");
   assert.match(empty.defect, /nothing to say/);
   assert.equal(empty.code, 422);

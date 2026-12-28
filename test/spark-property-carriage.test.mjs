@@ -76,7 +76,7 @@ test("values that LOOK risky but read back whole are carried: opaque ids, expone
   assert.deepEqual(S.carriedProperties("spark", { picture: "" }, SPARK_PROPS), { fields: {} }, "an empty text writes nothing, as null does (the record writes no empty line)");
 });
 
-// The office's PINNED reader (src/world-pins/, World e9ef3604 since POS-1710), the one its writer quotes for: the clone's reader above
+// The office's PINNED reader (src/world-pins/, World b5e34550, whose quoted-text reader came with POS-1710), the one its writer quotes for: the clone's reader above
 // sits at test/clone-pins.json's older World, which does not read a quoted text whole
 const pinnedFold = await import(pathToFileURL(join(ROOT, "src", "world-pins", "tools", "marks-fold.mjs")));
 

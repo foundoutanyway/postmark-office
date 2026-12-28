@@ -35,9 +35,9 @@ export const DEV_PORT = 4381;
 
 // ── the open train ──────────────────────────────────────────────────────────
 // The open train is the newest train/<year>-w<week>[suffix] or train/y<year>-w<week>[suffix]: the
-// next train opens from the frozen tip the night of the freeze (SHIPPING § 2.1), so the frozen
-// release's train is always an older one. Both forms are read (POS-1574; Darko, 2026-12-22: "with
-// every tool reading both forms"), and every ISO-form train is older than every town-age one, so
+// next train opens when the last one closes, Saturday 06:00 UTC (SHIPPING § 2.9), so a train that
+// has closed or frozen is always an older one. Both forms are read (POS-1574; Darko, 2026-12-22:
+// "with every tool reading both forms"), and every ISO-form train is older than every town-age one, so
 // train/y1-w31 is newer than train/2026-w54 (tools/week-names.mjs). A branch that is not named like
 // a train is not one (train/anything-else), and neither is a full ref (refs/heads/train/…).
 export function parseTrain(name) {

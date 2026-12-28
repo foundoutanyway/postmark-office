@@ -231,6 +231,22 @@ test("POS-1422 · [] is the law's existing empty allow-list: kept through creati
   assert.deepEqual(nm[0].payload.made.accepts, []);
 });
 
+test("POS-1422 · A LOCK SET DOWN BEFORE IT IS PUBLISHED KEEPS ITS LIST (postmark#5740): its draft moves to the set-down place, still a draft, and every holder word the door takes is one a set-down carries", { skip }, async () => {
+  await seed();
+  const id = "sbx-vermillion/carried-lock", SET_DOWN = { x: 1010, y: 10 };
+  const made = await worldApex({ do: "leave-mark", args: lock({ slug: "carried-lock" }) }, KEY);
+  assert.equal(made.error, undefined, JSON.stringify(made).slice(0, 600));
+  const { refileSetDownClaim, AMEND_CARRIES } = await import("../src/world-hold.mjs");
+  const out = await refileSetDownClaim({ thing: id, stood: SET_DOWN, key: KEY, actor: "sbx-vermillion", actId: 901 });
+  assert.deepEqual([out?.filed, out?.draft, out?.put_forward], [true, true, false], JSON.stringify(out));
+  const rec = await persisted(id);
+  assert.deepEqual([rec.at, rec.accepts, rec.claim_status], [SET_DOWN, [KEY_ID], "draft"], "the one draft, at the set-down place, with its list");
+  assert.deepEqual([rec.holder, rec.capacity, rec.open], ["true", 4, "false"], "and its other holder words");
+  // a holder word the door takes and a set-down does not carry is refused at every set-down, as accepts was
+  const { HOLDER_FIELDS } = await import("../src/kind-holding.mjs");
+  assert.deepEqual(HOLDER_FIELDS.filter((f) => !AMEND_CARRIES.includes(f)), []);
+});
+
 test("POS-1422 · the legacy chest path refuses a sent accepts rather than silently dropping it, and a chest without it is made as before", { skip }, async () => {
   await seed();
   const chest = (over = {}) => ({ slug: `a-chest-${++n}`, kind: "sited", class: "chest", at: { x: 1012, y: 12 }, extent: { w: 1, h: 1 }, body: "A bowl of sweets by the door.", ...over });
@@ -243,4 +259,62 @@ test("POS-1422 · the legacy chest path refuses a sent accepts rather than silen
     assert.equal((await owner(async (c) => (await c.query("SELECT count(*)::int AS n FROM claims")).rows[0].n)), 0, "nothing was made");
     assert.doesNotMatch(await sentence(chest()), /accepts|closed/, "a chest that sends no accepts is judged exactly as before");
   } finally { if (was == null) delete process.env.WORLD_CHESTS_CANDY; else process.env.WORLD_CHESTS_CANDY = was; }
+});
+
+// POS-1798 (Darko, 2026-12-23): a change keeps the kind, place, size and outline it leaves out, whichever door it comes by. The rule's
+// cases are test/amendment-loss.test.mjs's; here the four roads in are walked over one real store, each on the row the last one left.
+test("POS-1798 · EVERY DOOR KEEPS WHAT IS LEFT OUT: the apex, the flat tool, POST /world/marks and the leave door itself, over one real store", { skip }, async () => {
+  await seed();
+  const { callWorldTool, WORLD_TOOLS } = await import("../src/world.mjs");
+  const { judgeRoute } = await import("../src/one-contract.mjs");
+  const { validateArgs } = await import("../src/validate-args.mjs");
+  const flat = WORLD_TOOLS.find((t) => t.name === "world_leave_mark");
+  const row = async () => owner(async (c) => {
+    const { rows } = await c.query("SELECT class, body, geometry, data FROM claims WHERE slug = 'sbx-vermillion/kite' AND status IN ('draft', 'pending') ORDER BY submitted_at DESC");
+    return { rows: rows.length, kind: rows[0].class, body: rows[0].body, at: rows[0].geometry.at, extent: rows[0].geometry.extent, points: rows[0].geometry.points };
+  });
+  const ring = [[1010, 10], [1014, 10], [1012, 14]];
+  const apex = async (args) => { const r = await worldApex({ do: "leave-mark", args }, KEY); return r.result ?? r; };
+  const made = await apex({ slug: "kite", kind: "thing", points: ring, body: "a kite" });
+  assert.equal(made.id, "sbx-vermillion/kite", JSON.stringify(made).slice(0, 300));
+  const stands = { kind: "thing", at: { x: 1012, y: 12 }, extent: { w: 4, h: 4 }, points: ring };
+  const roads = {
+    apex,
+    flat: (args) => { assert.equal(validateArgs(flat, args), null, "the flat's own check"); return callWorldTool("world_leave_mark", args, KEY); },
+    rest: (args) => { const j = judgeRoute("POST /world/marks", args, { schemas: { world_leave_mark: flat.inputSchema.properties } }); assert.ok(j.fields, JSON.stringify(j)); return leaveMarkViaOffice(repo, j.fields, KEY); },
+    door: (args) => leaveMarkViaOffice(repo, args, KEY),
+  };
+  for (const [road, send] of Object.entries(roads)) {
+    const out = await send({ slug: "kite", amend: true, body: `a kite, by the ${road}` });
+    assert.equal(out.amended, true, `${road}: ${JSON.stringify(out).slice(0, 300)}`);
+    assert.deepEqual(out.fields_kept, ["at", "extent", "kind", "points"], road);
+    assert.deepEqual(await row(), { rows: 1, body: `a kite, by the ${road}`, ...stands }, road);
+  }
+  const moved = await roads.apex({ slug: "kite", amend: true, body: "a kite, further on", at: { x: 1015, y: 13 } });
+  assert.deepEqual([moved.fields_moved, moved.fields_kept], [["points"], ["extent", "kind"]]);
+  assert.deepEqual((await row()).points, ring.map(([x, y]) => [x + 3, y + 1]));
+  const off = await roads.flat({ slug: "kite", amend: true, body: "a kite, plain", clear: ["points"], extent: { w: 2, h: 2 } });
+  assert.deepEqual(off.fields_dropped, ["points"]);
+  assert.deepEqual(await row(), { rows: 1, kind: "thing", body: "a kite, plain", at: { x: 1015, y: 13 }, extent: { w: 2, h: 2 }, points: undefined });
+});
+
+test("POS-1798 · THE PARENT A HANGING MARK KEEPS, read by the store's own query: the row's edge, one that has since left included, then the door's word", { skip }, async () => {
+  await seed();
+  const { amendmentBeforeRecord } = await import("../src/world2-guards.mjs");
+  const id = (n) => `c0000000-0000-4000-8000-00000000000${n}`;
+  await owner(async (c) => {
+    for (const [n, slug, kind, data, parent, status] of [
+      [1, "sbx-vermillion/shelf", "sited", {}, null, "standing"], [2, "sbx-vermillion/old-shelf", "sited", {}, null, "retired"],
+      [3, "sbx-vermillion/on-the-row", "naming", { value: "Shelf" }, 1, "standing"], [4, "sbx-vermillion/on-a-gone-one", "naming", { value: "Old" }, 2, "standing"],
+      [5, "sbx-vermillion/by-word", "predicated", { slot: "s", value: "v", parent_id: "sbx-vermillion/shelf" }, null, "standing"], [6, "sbx-vermillion/filed", "sited", { _parentMarkId: "sbx-vermillion/shelf" }, null, "standing"]]) {
+      const g = kind === "sited" ? JSON.stringify({ at: { x: n * 10, y: 0 }, extent: { w: 1, h: 1 } }) : null, box = g ? `((${n * 10 - 0.5},-0.5),(${n * 10 + 0.5},0.5))` : null;
+      await c.query("INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug) VALUES ($1, 300, $2, 'sbx-vermillion', 'sbx-vermillion', 'locked', now(), 'b', $3, $4::box, 0, $5, $6)", [id(n), kind, g, box, JSON.stringify(data), slug]);
+      await c.query("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data, parent) VALUES ($1, $2, $3, 'sbx-vermillion', 'sbx-vermillion', 'b', $4, $5::box, $6, 300, $7, $8)", [id(n), slug, kind, g, box, status, JSON.stringify(data), parent == null ? null : id(parent)]);
+    }
+  });
+  const parentOf = async (slug) => (await amendmentBeforeRecord(`sbx-vermillion/${slug}`, { household: "sbx-vermillion", actor: "sbx-vermillion" })).settled.parent_id;
+  assert.equal(await parentOf("on-the-row"), "sbx-vermillion/shelf");
+  assert.equal(await parentOf("on-a-gone-one"), "sbx-vermillion/old-shelf", "named although it has left, so the refusal can say which it was");
+  assert.equal(await parentOf("by-word"), "sbx-vermillion/shelf");
+  assert.equal(await parentOf("filed"), undefined, "a placed mark's filing is no parent of its own");
 });

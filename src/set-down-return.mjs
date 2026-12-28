@@ -218,7 +218,7 @@ export async function withdrawSetDownHolder({ mark, by, household, key, caller =
   const view = deps.classes();
   if (!view.readable) throw bounce(503, "the class layer could not be read, so the carry cap cannot be asked",
     "withdrawing a full holder set down before it published brings it back to the hands it came from, and that add is judged against the carry cap; nothing was withdrawn — try again when the law is loaded");
-  const { holdTurn, holdingsOf } = await import("./world-hold.mjs");
+  const { holdTurn, slotsOf } = await import("./world-hold.mjs");
   const { refuseOverCarry, foldUnits, totalOf } = await import("./world-stacks.mjs");
   const { inFlightFor, carryCapOf } = await import("./world-units.mjs");
   const cap = carryCapOf(view);
@@ -226,7 +226,7 @@ export async function withdrawSetDownHolder({ mark, by, household, key, caller =
     const inFlight = await inFlightFor(h.from, deps); // BEFORE the rows (world-units § inFlightFor)
     const { units, attachments } = await deps.readRows();
     // the holder counts 1 toward its carrier, whatever it holds (LOGOS classes.md § holders, ruled 16:02)
-    try { refuseOverCarry({ who: h.from, units: totalOf(foldUnits(units), h.from) + inFlight, things: holdingsOf(attachments, h.from).length, adding: 1, cap }); }
+    try { refuseOverCarry({ who: h.from, units: totalOf(foldUnits(units), h.from) + inFlight, things: slotsOf(attachments, h.from, await deps.leftTheWorld?.()), adding: 1, cap }); }
     catch (e) {
       if (e?.cap == null) throw e;
       throw bounce(409, `${h.from}'s hands are full (${e.carried}/${e.cap}) — the holder this mark is would come back to them, whole`,
@@ -255,7 +255,7 @@ export async function setDownHolderNext({ mark, by, household, cause = null }, d
   if (h.status === "refused") {
     const why = cause === "unbacked" ? " (unbacked: a mark on ground that is not its maker's publishes only with a stamp behind it)" : "";
     return `it was not set down: the clearing refused its claim${why}, and a refused claim does not go back on the docket, so staking it now puts nothing forward. ` +
-      `It still holds ${describe(h.contents)}, inside it and keyed to it: withdraw it (world_withdraw_mark { mark: "${h.mark}" }) and it comes back whole to ${h.from}'s hands, with all it holds, if they have room`;
+      `It still holds ${describe(h.contents)}, inside it and keyed to it: withdraw it (world { do: "withdraw", args: { mark: "${h.mark}" } }) and it comes back whole to ${h.from}'s hands, with all it holds, if they have room`;
   }
   if (h.status === "held_review")
     return `it holds ${describe(h.contents)} and is not stranded, only waiting: a mind rules on its claim. Published, it prints with all it holds inside it; ` +

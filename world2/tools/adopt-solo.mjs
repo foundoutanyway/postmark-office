@@ -79,6 +79,7 @@ import { materializeClaims, recomputeStanding } from "./materialize.mjs";
 import { parcelCapLawAt } from "./parcel-cap.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
 import { houseRowsVia } from "../../src/household-deriver.mjs";
+import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
 import {
   planAdoption, renderAdoption, adoptionEffect, soloCountedAt,
   SOLO_MARKS_SQL, PARCEL_SPELLINGS_SQL, PENDING_ADOPTIONS_SQL,
@@ -158,7 +159,8 @@ export async function adoptHouse(q, planned, { windowId, at = new Date(), cap = 
   const amends = new Map();
   for (const m of house.marks) {
     const id = adoptionClaimId(m.id, house.key);
-    const data = { ...(parsed(m.data) ?? {}), [ADOPTED_KEY]: { from: m.household, to: house.key, at: CAUSE }, _act_id: String(act.id) };
+    const data = { ...(parsed(m.data) ?? {}), [ADOPTED_KEY]: { from: m.household, to: house.key, at: CAUSE }, _act_id: String(act.id),
+      [PLACE_FROM]: { act: placeActOf(parsed(m.data)) } }; // an adoption gives no place, so it passes on which act gave this one (POS-1941)
     const c = {
       id, window_id: windowId, slug: m.slug, class: m.kind, claimant: m.owner, household: house.key,
       submitted_at: at, status: "locked", decided_at: at, body: m.body ?? null,

@@ -1,7 +1,7 @@
 // pos-1710-quoted-values.test.mjs — the Office half of WLD-281: the writer, the loss guard and the World pin follow the
 // quoted-value rule together, proved by round trips through the REAL writer (mark-record.mjs § markRecord), the REAL guard
 // (event-sparks.mjs § recordLoss, through carriedProperties) and the office's PINNED reader (src/world-pins/tools/marks-fold.mjs
-// § parseRecord, World e9ef3604), never the suite clone's tools/, which sits at test/clone-pins.json's older World.
+// § parseRecord, World b5e34550), never the suite clone's tools/, which sits at test/clone-pins.json's older World.
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/pos-1710-quoted-values.test.mjs
 //
@@ -37,8 +37,8 @@ function roundTrip(k, v) {
 }
 const lineOf = (text, k) => text.split("\n").find((l) => l.startsWith(`${k}: `));
 
-test("the office pins World e9ef3604 (World #530's merge into train/2026-w53), whose reader exports needsQuoting", () => {
-  assert.equal(PINS.world_commit, "e9ef3604afe310c064c8f0d205037b1ea3a2497c");
+test("the office pins World b5e34550 (train/2026-w53 as it ships, which holds World #530), whose reader exports needsQuoting", () => {
+  assert.equal(PINS.world_commit, "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61");
   assert.equal(typeof fold.needsQuoting, "function", "the pinned reader names the texts it decodes");
 });
 
@@ -95,7 +95,7 @@ test("nested wrapping holds at every depth: a text wrapped n times reads back as
 });
 
 // ── THE EXISTING QUOTE-LED VALUES, BYTE-UNCHANGED (the eleven derived_from literals, and the four recountings that are not whole
-// literals), read from World train e9ef3604's own records and frozen in test/fixtures/wld-281-quote-led-values.json ──
+// literals), read from World train b5e34550's own records and frozen in test/fixtures/wld-281-quote-led-values.json ──
 
 const QUOTE_LED = JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "wld-281-quote-led-values.json"), "utf8"));
 

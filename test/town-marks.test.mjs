@@ -61,7 +61,7 @@ const KEY_ERRANT = { household: "errant-house", handles: new Set(["errant"]) };
 const STRANGER = { household: "someone-else", handles: new Set(["argos"]) };
 
 test("the published tense is the world's canon, filtered to WHOSE — and the count is of the whole set", async () => {
-  assert.deepEqual(publishedMarksOf("errant", { repo }).map((m) => m.id),
+  assert.deepEqual((await publishedMarksOf("errant", { repo })).rows.map((m) => m.id),
     ["errant/a-paper-epaulette", "errant/the-misfiled-annex", "errant/the-morning-artifacts"]);
   const a = await marksRead("errant", { repo, docketFor: docketWith([]), draftsFor: draftsWith([]) });
   assert.equal(a.counts.published, 3);
@@ -79,29 +79,29 @@ test("the published tense is the world's canon, filtered to WHOSE — and the co
 });
 
 test("A HELD THING SAYS WHO HOLDS IT (POS-688): a row in somebody's hands names them beside its empty place, one set down since the printout stands there, and the rest are canon's", async () => {
-  const { heldRows } = await import("../src/town-marks.mjs");
   const { viewOf } = await import("../src/held.mjs");
   const [annex, epaulette, artifacts] = ["the-misfiled-annex", "a-paper-epaulette", "the-morning-artifacts"].map((s) => `errant/${s}`);
   // the epaulette was taken since the last settlement; the artifacts were set down since
   const act = (target, policy, n) => ({ target, entity: "argos", policy, act_id: String(n), born_at: new Date(n * 1000).toISOString() });
   const view = viewOf({ record: { attachments: [act(epaulette, "cascade", 700), act(artifacts, "cascade", 640), act(artifacts, "detach", 710)], places: new Map([[artifacts, { x: 30, y: 40 }]]), drops: new Map() }, from: 600, through: 650 });
-  const held = (rows) => heldRows(rows, { view });
+  const viewNow = async () => view;
   const at = async (args) => new Map((await marksRead(...args)).published.map((m) => [m.id, [m.at, m.held_by]]));
-  for (const rows of [await at(["errant", { repo, held, docketFor: docketWith([]), draftsFor: draftsWith([]) }]), await at([null, { repo, held, sort: "weight" }])]) {
+  for (const rows of [await at(["errant", { repo, viewNow, docketFor: docketWith([]), draftsFor: draftsWith([]) }]), await at([null, { repo, viewNow, sort: "weight" }])]) {
     assert.deepEqual(rows.get(epaulette), [null, "argos"], "in argos's hands: no place, and whose hands");
     assert.deepEqual(rows.get(artifacts), [{ x: 30, y: 40 }, undefined], "set down since: where it was set down");
     assert.deepEqual(rows.get(annex), [{ x: 1, y: 1 }, undefined], "never held: canon's own place");
   }
   // printed as held already, with no hold record readable: canon's own word is still said
-  const kit = await marksRead("kit", { repo, held: (rows) => heldRows(rows, { view: null }), docketFor: docketWith([]), draftsFor: draftsWith([]) });
+  const kit = await marksRead("kit", { repo, viewNow: async () => null, docketFor: docketWith([]), draftsFor: draftsWith([]) });
   assert.deepEqual(kit.published.map((m) => [m.at, m.held_by]), [[null, "argos"]]);
   assert.match(kit.teach, /held_by is in that holder's hands/);
   // printed as held, and set down since: the holder's name goes
-  assert.deepEqual(await heldRows([{ id: artifacts, at: null, held_by: "argos" }], { view }), [{ id: artifacts, at: { x: 30, y: 40 } }]);
+  const back = viewOf({ record: { attachments: [act(kit.published[0].id, "detach", 710)], places: new Map([[kit.published[0].id, { x: 30, y: 40 }]]), drops: new Map() }, from: 600, through: 650 });
+  const down = await marksRead("kit", { repo, viewNow: async () => back, docketFor: docketWith([]), draftsFor: draftsWith([]) });
+  assert.deepEqual(down.published.map((m) => [m.at, "held_by" in m]), [[{ x: 30, y: 40 }, false]]);
 });
 
 test("WHAT A RESIDENT MADE IN HAND HAS A LIST OF ITS OWN (POS-766/d, \"every reader sees it\"): under its maker, whoever holds it; gone when it is eaten or set down; the printed count unmoved", async () => {
-  const { liveMadeFor, heldRows } = await import("../src/town-marks.mjs");
   const { viewOf } = await import("../src/held.mjs");
   const { foldMade } = await import("../src/named-making.mjs");
   const make = (id, n) => ({ seq: n, action: "make", object: id, payload: { thing: id, made: { id, by: id.split("/")[0], slug: id.split("/")[1], kind: "thing", body: `the ${id}`, date: `2026-12-0${n}` } } });
@@ -112,7 +112,7 @@ test("WHAT A RESIDENT MADE IN HAND HAS A LIST OF ITS OWN (POS-766/d, \"every rea
     attachments: [hold(ticket, "errant", 1), hold(ribbon, "argos/a-bag", 2), hold(crumb, "errant", 3), hold(crumb, null, 5), hold(stool, "errant", 4), hold(stool, null, 6), hold("argos/a-cup", "errant", 7)],
     made: foldMade([make(ticket, 1), make(ribbon, 2), make(crumb, 3), make(stool, 4), { seq: 6, action: "set-down", object: stool }, make("argos/a-cup", 7)]),
     places: new Map(), drops: new Map() } });
-  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), held: (rows) => heldRows(rows, { view }), madeFor: (h, o) => liveMadeFor(h, { ...o, view }) };
+  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), viewNow: async () => view };
 
   const mine = await marksRead("errant", seams);
   assert.deepEqual(mine.made_in_hand.rows, [
@@ -120,6 +120,7 @@ test("WHAT A RESIDENT MADE IN HAND HAS A LIST OF ITS OWN (POS-766/d, \"every rea
     { id: ticket, kind: "thing", body: `the ${ticket}`, date: "2026-12-01", held_by: "errant" }]);
   assert.deepEqual([mine.counts.published, mine.counts.made_in_hand, mine.published.length], [3, 2, 3], "two counts, and the printed one is what it was");
   assert.match(mine.teach, /made_in_hand is what was made straight into hands or a holder/);
+  assert.match(mine.teach, /while made_in_hand\.complete is false, call again with the next_offset inside it/, "the second list is walked by its own cursor");
   // argos made the cup that errant is holding
   assert.deepEqual((await marksRead("argos", seams)).made_in_hand.rows.map((m) => [m.id, m.held_by]), [["argos/a-cup", "errant"]]);
   // its own pages, walked by the same offset
@@ -128,13 +129,15 @@ test("WHAT A RESIDENT MADE IN HAND HAS A LIST OF ITS OWN (POS-766/d, \"every rea
   assert.deepEqual([...one.made_in_hand.rows, ...two.made_in_hand.rows], mine.made_in_hand.rows, "the two pages rejoin whole");
   // the town ranked by stake is the printed marks alone
   assert.equal((await marksRead(null, { ...seams, sort: "weight" })).counts.published, MARKS.length);
-  // one that canon carries already is said once
-  assert.deepEqual((await liveMadeFor("errant", { canon: [{ id: ticket }], view })).rows.map((m) => m.id), [ribbon]);
+  // one that canon carries already is said once, among the printed: the town's read and the house's both take their two lists from here
+  const annex = "errant/the-misfiled-annex";
+  const both = viewOf({ record: { attachments: [hold(annex, "argos", 8)], made: foldMade([make(annex, 8)]), places: new Map(), drops: new Map() } });
+  const said = await publishedMarksOf("errant", { repo, view: both });
+  assert.deepEqual([said.rows.filter((m) => m.id === annex).map((m) => m.held_by), said.made], [["argos"], []]);
 });
 
 test("A HOLD RECORD NOBODY COULD READ ANSWERS null WITH A REASON — never none made", async () => {
-  const { liveMadeFor } = await import("../src/town-marks.mjs");
-  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), madeFor: (h, o) => liveMadeFor(h, { ...o, view: null }) };
+  const seams = { repo, docketFor: docketWith([]), draftsFor: draftsWith([]), viewNow: async () => null };
   const a = await marksRead("errant", seams);
   assert.deepEqual([a.counts.published, a.counts.made_in_hand, a.made_in_hand], [3, null, null], "the printed ones still answer");
   assert.match(a.made_in_hand_unreadable, /never a claim that there is nothing/);
@@ -150,7 +153,7 @@ test("COUNT FIRST, SLICE AFTER — a page never becomes the total", async () => 
   assert.equal(b.counts.published, 3);
   assert.equal(b.complete, true);
   assert.deepEqual([...a.published, ...b.published].map((m) => m.id),
-    publishedMarksOf("errant", { repo }).map((m) => m.id), "the two pages rejoin whole");
+    (await publishedMarksOf("errant", { repo })).rows.map((m) => m.id), "the two pages rejoin whole");
 });
 
 test("A FRACTIONAL limit/offset PAGES AS ITS WHOLE NUMBER — the echo and the next cursor stay whole", async () => {

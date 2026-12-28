@@ -303,7 +303,7 @@ test("at: and on: are EXCLUSIVE — two answers to one question is not a placeme
 test("extent: is REFUSED BY NAME at this door, never dropped in silence", async () => {
   const b = await caught(() => townPost({ class: "idea", slug: "s", body: "b", extent: { w: 4, h: 4 } }, POSTER));
   assert.equal(b?.code, 422, `expected a 422, got ${JSON.stringify(b)}`);
-  assert.match(b.hint, /world_leave_mark/, "…and the refusal names the door that DOES take a footprint");
+  assert.match(b.hint, /world \{ do: "leave-mark"/, "…and the refusal names the door that DOES take a footprint");
 });
 
 // ── REFUSAL PARITY (seam rule 4) ────────────────────────────────────────────

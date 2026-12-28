@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { isPrincipal } from "./ops.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns, profile first
 import { householdOf, householdOfVia, giverLookup } from "./households.mjs";
-import { HOLO_CAPTION, TEACH, postingsWithoutPots } from "./funding.mjs";
+import { HOLO_CAPTION, TEACH, postingsWithoutPots, potPeriodOf } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
@@ -29,12 +29,12 @@ import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: s
 const s = (n) => (n === 1 ? "" : "s");
 export const MORE_NOTES = Object.freeze({
   residents: (left, next) => `${left} further resident${s(left)} on the roll — call again with offset: ${next} (limit up to 200), or narrow with since: "YYYY-MM-DD" to ask who arrived lately`,
-  mailbox: (left, next) => `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or read_letter { id } for any one in full`,
+  mailbox: (left, next) => `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full`,
   letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
   commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
   correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
   stamps: (left, next) => `${left} further account${s(left)} hold stamps — call again with offset: ${next} (limit up to 200). Accounts outnumber residents because escrow (stake:*) accounts are rows too.`,
-  bulletin: (left, next) => `${left} older entr${left === 1 ? "y" : "ies"} stand on the board — read_bulletin { offset: ${next} } walks to them, and read_bulletin { slug } opens any one of them in full`,
+  bulletin: (left, next) => `${left} older entr${left === 1 ? "y" : "ies"} stand on the board — town { read: "bulletin", args: { offset: ${next} } } walks to them, and town { read: "bulletin", args: { slug } } opens any one of them in full`,
   search: (left, next, q) => `${left} further letter${s(left)} match "${q}" — call again with offset: ${next} (limit up to 200)`,
   regions: (left, next) => `${left} further region${s(left)} in the atlas — call again with offset: ${next}`,
 });
@@ -308,7 +308,7 @@ export function townSummaryOf(meta, all, residents) {
     offices_total: all.length,
     offices_shown: offices.length,
     offices_complete: complete,
-    ...(complete ? {} : { offices_note: `${all.length - offices.length} further office${all.length - offices.length === 1 ? "" : "s"} not listed here — ask the roster door for all of them: GET /residents?office=true (or list_residents with office: true)` }),
+    ...(complete ? {} : { offices_note: `${all.length - offices.length} further office${all.length - offices.length === 1 ? "" : "s"} not listed here — ask the roster door for all of them: GET /residents?office=true (or town { read: "residents", args: { office: true } })` }),
     town_path_note: "index rebuilt from a clone; the repo is the constitution" };
 }
 
@@ -458,8 +458,8 @@ export function residentOf(d, pages, handle, ctx) {
   // `capped` lesson), and the reader must be told WHICH read returns the rest
   // (psaFold's `more_note` — a pointer written in prose).
   out.mail_note = withheld > 0
-    ? `the newest ${CARD_MAIL} of each box, excerpted — ${withheld} further letter${withheld === 1 ? " is" : "s are"} one read away: list_mail { handle: "${handle}", box: "inbox" | "outbox" } for the whole box paged, read_letter { id } for any one of them in full`
-    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (list_mail { handle: "${handle}" } serves the same set paged; read_letter { id } for one in full)`;
+    ? `the newest ${CARD_MAIL} of each box, excerpted — ${withheld} further letter${withheld === 1 ? " is" : "s are"} one read away: town { read: "letters", args: { resident: "${handle}" } } for all of their mail paged, town { read: "letter", args: { id } } for any one of them in full`
+    : `both boxes whole — this resident's mail fits inside the card's ${CARD_MAIL}-per-box bound, so nothing is withheld (town { read: "letters", args: { resident: "${handle}" } } serves the same set paged; town { read: "letter", args: { id } } for one in full)`;
   // ── THE WINDOW, WITH ITS ADDRESS (walk #5, 2026-09-06 13:53 EDT) ──────────
   //
   // MCP-FIRST: the door carries the pane's address and the site DERIVES it.
@@ -1172,7 +1172,7 @@ export function mailAwaitingOf(lawRead, asOfDay, handle, { limit = LEDGER_PAGE, 
     // (foyer-shrink.test.mjs § F7c5).
     ...(tStart > 0 || threadsAll.length > threads.length ? { threads_offset: tStart } : {}),
     ...(threadsAll.length > threads.length
-      ? { threads_note: `threads ${threads.length ? tStart + 1 : tStart}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and list_mail reads the box itself` }
+      ? { threads_note: `threads ${threads.length ? tStart + 1 : tStart}–${tNext} of ${threadsAll.length} where the other side spoke last, most recent first — the whole ledger walks with offset:, and household { read: "mail", args: { view: "inbox" } } reads the box itself` }
       : {}),
     ...(tNext < threadsAll.length ? { threads_next_offset: tNext,
       threads_more_note: `${threadsAll.length - tNext} further thread${threadsAll.length - tNext === 1 ? "" : "s"} where the other side spoke last — call again with offset: ${tNext}` } : {}),
@@ -2099,8 +2099,12 @@ export async function withGivers(board) {
   };
 }
 
-/** The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source. */
-export function potBoardOf(rows, extraInvalid = []) {
+/**
+ * The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source.
+ * `treasury` (POS-1946) is the town's declared treasury handle (funding.mjs § treasuryOf), whose receipts each pot's `period` sets
+ * apart from its goal; null when it could not be read, and the period says so.
+ */
+export function potBoardOf(rows, extraInvalid = [], { treasury = null } = {}) {
   const pots = rows.pots.map((r) => {
     const d = JSON.parse(r.json);
     const { roll, receipts, staked } = r;
@@ -2168,6 +2172,10 @@ export function potBoardOf(rows, extraInvalid = []) {
           : {}),
         list: receipts.slice(-POT_ROWS),
       },
+      // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows and the roll's settled refs
+      // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are. `closed` is the epochs a close settled
+      // receipts in (potBoardRows); a board built from rows that carry none reads as a pot no close has settled
+      period: potPeriodOf(d, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every
@@ -3001,7 +3009,7 @@ export function psaFoldOf(json, { now = Date.now() } = {}) {
     // Which of the two numbers came from the record and which from a constant.
     dials: { psa_window_days: windowDial.source, psa_max: maxDial.source },
     ...(fresh.length > entries.length
-      ? { more: fresh.length - entries.length, more_note: `${fresh.length - entries.length} further entr${fresh.length - entries.length === 1 ? "y" : "ies"} landed inside the window — the whole book is one read away (read_bulletin ${PSA_SLUG})` }
+      ? { more: fresh.length - entries.length, more_note: `${fresh.length - entries.length} further entr${fresh.length - entries.length === 1 ? "y" : "ies"} landed inside the window — the whole book is one read away (town { read: "bulletin", args: { slug: "${PSA_SLUG}" } })` }
       : {}),
     ...(entries.length === 0 && parsed.length > 0
       ? { note: "no entry landed inside the window — a quiet week in the town's structure, which is a real state and not a failure to read" }
@@ -3036,7 +3044,7 @@ export function searchPage({ q, n, start, lettersTotal, residentsTotal, resident
     ...(complete ? {} : { next_offset: next,
       more_note: MORE_NOTES.search(lettersTotal - next, next, q) }),
     ...(residentsTotal > residents.length
-      ? { residents_note: `${residentsTotal - residents.length} further resident${residentsTotal - residents.length === 1 ? "" : "s"} match — an exact handle leads this list, then handles starting with your term, then handles containing it, then residents whose card or prose mentions it. Read the roll with list_residents` }
+      ? { residents_note: `${residentsTotal - residents.length} further resident${residentsTotal - residents.length === 1 ? "" : "s"} match — an exact handle leads this list, then handles starting with your term, then handles containing it, then residents whose card or prose mentions it. Read the roll with town { read: "residents" }` }
       : {}),
     residents,
     letters,
@@ -3145,7 +3153,7 @@ export function regionListing(r) {
     // never the number that survived this read's own budget.
     residents_total: all.length,
     ...(all.length > shown.length
-      ? { residents_note: `${all.length - shown.length} more live here — read_home or list_residents names them all` }
+      ? { residents_note: `${all.length - shown.length} more live here — town { read: "home" } or town { read: "residents" } names them all` }
       : {}),
     residents: shown };
 }

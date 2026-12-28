@@ -42,6 +42,9 @@ const LAW = [
   prop("thing", "holder", false, "sovereign"), prop("thing", "capacity", 30, "sovereign", "holder"), prop("thing", "open", true, "sovereign", "holder"),
 ];
 
+// one thing the last settlement printed on the ground, for the reads that lay the hold record over canon
+const LAMP = { id: "sbx-wi/lamp", by: "sbx-wi", slug: "lamp", kind: "thing", tier: "market", date: "2026-12-01", body: "A lamp.", at: { x: 5, y: 5 }, extent: { w: 1, h: 1 }, stamps: 1, weight: 1 };
+
 let callHoldTool, resetLawSnapshot, withdrawMarkViaOffice, leaveMarkViaOffice, worldMarkById;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
@@ -49,7 +52,7 @@ if (!skip) {
     copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
   const root = { id: "the-town/let-there-be-light", by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 } };
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
-  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root] }));
+  put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, LAMP] }));
   copyFileSync(join(WORLD, "WORLD", "skeleton.json"), join(repo, "WORLD", "skeleton.json"));
   execFileSync("git", ["init", "-q", "-b", "main", repo]);
   execFileSync("git", ["-C", repo, "add", "-A", "WORLD", "tools"]);
@@ -121,6 +124,22 @@ test("a thing made in hand at the real door is in its maker's list from the act 
   assert.deepEqual(await list(), [0, 3, [[`${who}/bag`, who], [`${who}/pebble`, who], [`${who}/ticket`, `${who}/bag`]]]);
   await withdrawMarkViaOffice(repo, { mark: `${who}/pebble` }, key);
   assert.deepEqual(await list(), [0, 2, [[`${who}/bag`, who], [`${who}/ticket`, `${who}/bag`]]]);
+});
+
+test("a printed thing taken since the last settlement has no place in any read of the published marks, the town feed's among them (POS-688)", { skip }, async () => {
+  const { marksRead } = await import("../src/town-marks.mjs");
+  const { realSources } = await import("../src/town-feed-sources.mjs");
+  // every reader as the doors run it; only the docket's decided rows are handed in
+  const feed = realSources({ ix: null, clone: null, readers: { claimRowsDecidedSince: async () => [{ slug: LAMP.id, status: "locked", decided_at: "2026-12-22T18:00:00.000Z" }] } });
+  const places = async () => {
+    const of = (await marksRead("sbx-wi", { repo })).published[0], ranked = (await marksRead("", { repo, sort: "weight" })).published.find((m) => m.id === LAMP.id);
+    const [row] = (await feed.mark({ since: null, before: null, resume: null, cap: 10 })).rows;
+    return { of: [of.at, of.held_by], ranked: [ranked.at, ranked.held_by], feed: row.place, backed: row.backed };
+  };
+  assert.deepEqual(await places(), { of: [LAMP.at, undefined], ranked: [LAMP.at, undefined], feed: LAMP.at, backed: 1 }, "on the ground: canon's own place");
+  await q("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), 300, 'sbx-xu', 'take', $1, 'holding', $2::jsonb)",
+    [LAMP.id, JSON.stringify({ thing: LAMP.id, holder: "sbx-xu", previous_holder: null, made_by: "sbx-wi", policy: "cascade", declared_by: "sbx-xu" })]);
+  assert.deepEqual(await places(), { of: [null, "sbx-xu"], ranked: [null, "sbx-xu"], feed: undefined, backed: 1 }, "in somebody's hands: no place anywhere, and still backed");
 });
 
 test("the attachment reads after a mixed record: a legacy attachment (class legacy), a mark's withdraw, a creature's withdraw and a hold-lane withdraw; the holder reads still answer, the legacy row is read, and the mark and creature withdrawals are not", { skip }, async () => {

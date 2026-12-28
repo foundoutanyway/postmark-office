@@ -185,8 +185,10 @@ test("no per-resident fanout: the docket and drafts readers are never asked on t
   test("one resident's 600 printed marks beside 200 made in hand: every page under the cap, one limit, and both lists walk whole", async (t) => {
     const by = "a-busy-maker";
     const dir = worldAt(600, by);
-    const rows = Array.from({ length: 200 }, (_, i) => ({ id: `${by}/made-${String(i).padStart(3, "0")}`, kind: "thing", body: "a small thing made in hand. ".repeat(6).slice(0, 150), date: "2026-12-01", held_by: by }));
-    const read = async (asked) => holdMarks(await marksRead(by, { repo: dir, docketFor: empty, draftsFor: empty, held: (r) => r, madeFor: async () => ({ readable: true, rows }), ...asked }));
+    const made200 = Array.from({ length: 200 }, (_, i) => ({ id: `${by}/made-${String(i).padStart(3, "0")}`, kind: "thing", body: "a small thing made in hand. ".repeat(6).slice(0, 150), date: "2026-12-01", by }));
+    const { viewOf } = await import("../src/held.mjs");
+    const view = viewOf({ record: { attachments: made200.map((m, i) => ({ target: m.id, entity: by, policy: "cascade", act_id: String(i + 1) })), made: new Map(made200.map((m) => [m.id, m])) } });
+    const read = async (asked) => holdMarks(await marksRead(by, { repo: dir, docketFor: empty, draftsFor: empty, viewNow: async () => view, ...asked }));
     const printed = new Set(), made = new Set(), sizes = [];
     for (let offset = 0, more = true; more;) {
       const r = await read({ limit: 100, offset });

@@ -1,7 +1,7 @@
 {
   "world_repo": "postmark-town/postmark-world",
-  "world_commit": "e9ef3604afe310c064c8f0d205037b1ea3a2497c",
-  "read_at": "2026-12-18T19:09:17.164Z",
+  "world_commit": "b5e34550f5873e4faa89e472ba7eab5e3f2bbd61",
+  "read_at": "2026-12-26T19:31:21.243Z",
   "files": {
     "tools/claim-instant.mjs": {
       "blob": "5c6ab12d54acf1ece94128279ad12fd9b6a8ec72",

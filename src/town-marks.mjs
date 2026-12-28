@@ -30,7 +30,7 @@
 //                same set `read: "leave-mark"` counts from (world.mjs
 //                § COUNT FIRST, SLICE AFTER). Counted whole, sliced after.
 //   made_in_hand the things made straight into hands or a holder, and held now:
-//                the hold record's (§ liveMadeFor). Published from the act that
+//                the hold record's (§ publishedMarksOf). Published from the act that
 //                made them, and no settlement prints one while it is held, so
 //                canon never has them. Beside `published`, never inside its
 //                count: a resident can have made hundreds of candies.
@@ -71,6 +71,7 @@
 import { wholeNumber } from "./whole-number.mjs";
 import { holdByLimit, holdPage, keepOrder, pageRows, pageWindow } from "./page-rows.mjs";
 import { publishedState } from "./world-branches.mjs";
+import { unplaceHeld } from "./held.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
@@ -99,44 +100,30 @@ const publicRow = (m) => ({
   weight: Number(m.weight ?? 0),
 });
 
-/**
- * PUBLISHED ROWS, PLACED AS EVERY OTHER READ PLACES THEM (POS-688: "Every read answers a thing's place from the
- * one record"). Canon is the last settlement's printout, so a thing taken since still had its old spot here, and one
- * in somebody's hands had an empty place and no reason. The hold record answers instead (held.mjs § placedMark): held,
- * no place and `held_by`; set down since, where it was set down. A store that cannot say leaves canon's own answer.
- */
-export async function heldRows(rows, { view } = {}) {
-  const now = view === undefined ? await (await import("./held-view.mjs")).heldView() : view;
-  if (!now) return rows;
-  const { placedMark } = await import("./held.mjs");
-  return rows.map((r) => {
-    const p = placedMark(r, now);
-    if (p === r) return r;
-    const { held_by: _canon, ...rest } = r;
-    return { ...rest, at: p.at ?? null, ...(p.held_by ? { held_by: p.held_by } : {}) };
-  });
-}
+/** The hold record as it stands now, or null when the store cannot say. */
+const liveView = async () => (await import("./held-view.mjs")).heldView();
 
 /**
- * THE THINGS MADE IN HAND by one resident, held now (POS-766/b "Free and live", /d "Store, overlaid": "every reader sees
- * it"), in id order: the overlay the World's reads lay in (held.mjs § heldMadeMarks), under their maker whoever holds them.
- * One canon already carries is not said twice. A row has no place and no stake, so it carries neither. A hold record that
- * cannot be read says so, never "none": the shape liveDocketFor answers in.
+ * CANON AS THE WORLD'S READS SEE IT (POS-688, POS-766/d): the one overlay (held.mjs § unplaceHeld) laid over the printed
+ * marks. A held one has no place and says `held_by`; one set down since stands where it was set down. What was made in hand
+ * and is held now is laid in too, and answered apart as `made`: no settlement prints one while it is held. A store that
+ * cannot say leaves canon as printed, and `made` null: "could not look", never "none made".
  */
-export async function liveMadeFor(handle, { canon = [], view } = {}) {
-  const now = view === undefined ? await (await import("./held-view.mjs")).heldView() : view;
-  if (!now) return { readable: false, reason: MADE_UNREADABLE };
-  const { heldMadeMarks } = await import("./held.mjs");
-  return { readable: true, rows: heldMadeMarks(now, canon).filter((m) => m.by === handle)
-    .map((m) => ({ id: m.id, kind: m.kind ?? null, body: m.body ?? null, date: m.date ?? null, held_by: m.held_by }))
-    .sort((a, b) => a.id.localeCompare(b.id)) };
+async function laidOver(marks, view) {
+  const now = view === undefined ? await liveView() : view;
+  const printed = new Set(marks.map((m) => m?.id));
+  const all = unplaceHeld({ marks }, now).marks;
+  return { rows: all.filter((m) => printed.has(m?.id)), made: now ? all.filter((m) => !printed.has(m?.id)) : null };
 }
+const byId = (a, b) => a.id.localeCompare(b.id);
+/** A thing made in hand has no place and no stake while it is held, so its row carries neither. */
+const madeRow = (m) => ({ id: m.id, kind: m.kind ?? null, body: m.body ?? null, date: m.date ?? null, held_by: m.held_by });
 
 export const MADE_UNREADABLE =
   "the record of who holds what could not be read here, so what this resident made in hand cannot be counted: null is the office declining to say, never a claim that there is nothing";
 
 /** What `made_in_hand` is, once, for the reads that carry it. */
-export const MADE_TEACH = "made_in_hand is what was made straight into hands or a holder and is still held: published from the act that made it, and never printed by a settlement while it is held, so it is counted beside the printed marks and not among them";
+export const MADE_TEACH = "made_in_hand is what was made straight into hands or a holder and is still held: published from the act that made it, and never printed by a settlement while it is held, so it is counted beside the printed marks and not among them. It has pages of its own: while made_in_hand.complete is false, call again with the next_offset inside it";
 
 /** What `held_by` on a row means, once, for the reads that carry it. */
 export const HELD_TEACH = "a row with held_by is in that holder's hands: it has no place of its own until it is set down";
@@ -147,13 +134,14 @@ export const HELD_TEACH = "a row with held_by is in that holder's hands: it has 
  * COUNT FIRST, SLICE AFTER is the caller's job — this answers the whole set so
  * the count beside a page cannot be the page's own length wearing a total's
  * name (`read: "leave-mark"`'s own THE COUNTS TRAP, closed 2026-08-25).
+ *
+ * `{ rows, made }`: the printed marks, placed, and the things made in hand (§ laidOver).
  */
-export function publishedMarksOf(handle, { repo = WORLD_CLONE } = {}) {
+export async function publishedMarksOf(handle, { repo = WORLD_CLONE, view } = {}) {
   const state = publishedState(repo).state ?? {};
-  return (state.marks ?? [])
-    .filter((m) => m?.id && m.by === handle)
-    .map(publicRow)
-    .sort((a, b) => a.id.localeCompare(b.id));
+  const theirs = (m) => m?.id && m.by === handle;
+  const { rows, made } = await laidOver((state.marks ?? []).filter(theirs), view);
+  return { rows: rows.map(publicRow).sort(byId), made: made && made.filter(theirs).map(madeRow).sort(byId) };
 }
 
 /** The two ranks the fold gives every published mark: `stamps` is the DIRECT stake on it,
@@ -175,9 +163,9 @@ export function rankMarks(rows, sort) {
  * author to name), in id order, each row saying whose it is. Published only: the
  * docket and the drafts are other tenses and are not read here.
  */
-export function publishedMarksTownwide({ repo = WORLD_CLONE } = {}) {
+export async function publishedMarksTownwide({ repo = WORLD_CLONE, view } = {}) {
   const state = publishedState(repo).state ?? {};
-  return (state.marks ?? [])
+  return (await laidOver(state.marks ?? [], view)).rows
     .filter((m) => m?.id && m.by)
     .map((m) => ({ ...publicRow(m), by: m.by }))
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -200,7 +188,8 @@ export async function marksCountsFor(handle, {
 
   // `publishedOf` is a seam like the two below: the household glance hands its
   // own wrapper so the rows these counts were taken from are its newest marks too
-  try { out.published = publishedOf(handle, { repo }).length; }
+  // the printed count alone, so no hold record is asked (view: null): one read of the acts a card (last-active.test.mjs)
+  try { out.published = (await publishedOf(handle, { repo, view: null })).rows.length; }
   catch (e) { notes.published_unreadable = `the world checkout could not be read (${plainReason(e, "files", "the town's published marks")})`; }
 
   const docket = await docketFor(handle, { repo });
@@ -231,7 +220,7 @@ export async function marksCountsFor(handle, {
  */
 export async function marksRead(handle, {
   repo = WORLD_CLONE, key = null, limit, offset, sort,
-  docketFor = liveDocketFor, draftsFor = liveDraftsFor, held = heldRows, madeFor = liveMadeFor,
+  docketFor = liveDocketFor, draftsFor = liveDraftsFor, viewNow = liveView,
 } = {}) {
   const who = String(handle ?? "").trim();
   const ranked = sort == null || sort === "" ? null : String(sort);
@@ -243,15 +232,17 @@ export async function marksRead(handle, {
   const n = Math.min(Math.max(wholeNumber(limit) || MARKS_PAGE, 1), 200);
   const start = Math.max(wholeNumber(offset) || 0, 0);
 
+  const view = await viewNow(); // the hold record, once for the whole answer
+
   // THE TOWN-WIDE READ (WLD-12, town #3028): no handle, a sort. The whole published set,
   // ranked and THEN paged, in one read. It touches neither the docket nor a sketchbook, and
   // nothing in it depends on the key: published is public.
   if (!who) {
     let everything = [];
     let bad = null;
-    try { everything = rankMarks(publishedMarksTownwide({ repo }), ranked); }
+    try { everything = rankMarks(await publishedMarksTownwide({ repo, view }), ranked); }
     catch (e) { bad = `the world checkout could not be read (${plainReason(e, "files", "the town's ranked marks")})`; }
-    const rows = await held(everything.slice(start, start + n));
+    const rows = everything.slice(start, start + n);
     const upto = start + rows.length;
     const done = upto >= everything.length;
     return {
@@ -271,15 +262,15 @@ export async function marksRead(handle, {
   }
 
   let all = [];
+  let made = null;
   let unreadable = null;
-  try { all = publishedMarksOf(who, { repo }); if (ranked) all = rankMarks(all, ranked); }
+  try { ({ rows: all, made } = await publishedMarksOf(who, { repo, view })); if (ranked) all = rankMarks(all, ranked); }
   catch (e) { unreadable = `the world checkout could not be read (${plainReason(e, "files", "a resident's published marks")})`; }
 
-  const page = await held(all.slice(start, start + n));
+  const page = all.slice(start, start + n);
   const next = start + page.length;
   const complete = next >= all.length;
 
-  const made = await madeFor(who, { canon: all });
   const docket = await docketFor(who, { repo });
   const own = key?.handles?.has?.(who) === true;
   const drafts = own ? await draftsFor(who, { repo, key }) : null;
@@ -291,7 +282,7 @@ export async function marksRead(handle, {
     // lists beside them are cut.
     counts: {
       published: unreadable ? null : all.length,
-      made_in_hand: made.readable ? made.rows.length : null,
+      made_in_hand: made ? made.length : null,
       docket: docket.readable ? docket.rows.length : null,
       drafts_mine: drafts ? (drafts.readable ? drafts.rows.length : null) : null,
     },
@@ -309,9 +300,9 @@ export async function marksRead(handle, {
       more_note: `${all.length - next} further published mark${all.length - next === 1 ? "" : "s"} — call again with offset: ${next}` }),
     // MADE IN HAND, AND HELD NOW: its own pages, walked by the same offset and limit as `published`. Whole here, as `published`
     // is: a reader walking batches gets the batch it asked for, and the agent's door holds the two together (holdMarks).
-    ...(made.readable
-      ? { made_in_hand: pageRows(made.rows, { limit: n, offset: start }, { ...MADE_PAGE, hold: false }) }
-      : { made_in_hand: null, made_in_hand_unreadable: made.reason ?? MADE_UNREADABLE }),
+    ...(made
+      ? { made_in_hand: pageRows(made, { limit: n, offset: start }, { ...MADE_PAGE, hold: false }) }
+      : { made_in_hand: null, made_in_hand_unreadable: unreadable ?? MADE_UNREADABLE }),
     // PUT FORWARD, NOT YET JUDGED. Public: a docket entry is a claim standing
     // in the open, which is what a docket is for.
     ...(docket.readable

@@ -276,7 +276,8 @@ export function liveMarkOf(row) {
   //
   // `_returned` joined them 2026-10-15 (WLD-51 G1, 076): the retire step's note
   // on a draft it wrote back for a mark the settlement took, naming that mark.
-  const { _journal_seq, _act_id, _deferred_act, _returned, ...declared } = data;
+  // `_place_from` too (POS-1798): which act gave the place, on a change that sent none.
+  const { _journal_seq, _act_id, _place_from, _deferred_act, _returned, ...declared } = data;
 
   const payload = {
     ...declared,
@@ -400,6 +401,34 @@ export async function pgLiveMarks(client, { household = null, statuses = LIVE_ST
   // as differences. Sorting by the identity is the one order both sides can hold.
   const { rows } = await client.query(`${LIVE_CLAIM_SELECT} WHERE ${where.join(" AND ")} ORDER BY slug`, args);
   return liveMarkRecords(rows, { strict });
+}
+
+/**
+ * ONE THING'S LIVE CLAIMS, BY STATUS ONLY (POS-1807; review of office #1601): `[{ id, claim_status }]` for `id`, a draft
+ * first, or `[]`. The drop's terms ask whether a thing is its house's draft before anything is written, and answering that
+ * from `pgLiveMarks` loaded every live claim of the house, bodies and all, to find one row.
+ *
+ * The SAME WHERE as `pgLiveMarks` (the statuses, then the household's declared spellings, asserted the same way, and no
+ * household filter when `household` is null, where 007's row policy hides every house's drafts), with the identity added.
+ * It selects only the slug and the status: nothing here is a mark record, so `liveMarkOf`'s refusals (a row with no slug)
+ * cannot arise.
+ *
+ * THE ORDER IS A RULE, not the tie `pgLiveMarks`'s `ORDER BY slug` leaves to the scan: a draft and a pending claim can both
+ * be live for one thing (a draft amend of a claim put forward replaces nothing, world2-claims.mjs § retractReplaced's
+ * caller), and under `ORDER BY slug` alone the one the scan met first came first (pending, where it was written first). The
+ * terms read the first row, and accepting the stamp puts the draft forward, so the draft comes first. The WHERE already fixes
+ * the slug, so ordering by it adds nothing; `status` after the draft rule only makes the rest of the order stable, and rows
+ * that tie on both have the same status, which is all a caller reads.
+ */
+export async function pgLiveClaimStatuses(client, id, { household = null, statuses = LIVE_STATUSES } = {}) {
+  const keys = household == null ? null : await assertHouseholdDeclared(client, household);
+  const where = ["status = ANY($1)"];
+  const args = [statuses];
+  if (household != null) { where.push(`household = ANY($${args.length + 1})`); args.push(keys); }
+  where.push(`slug = $${args.length + 1}`);
+  args.push(String(id));
+  const { rows } = await client.query(`SELECT slug, status FROM claims WHERE ${where.join(" AND ")} ORDER BY (status = 'draft') DESC, status`, args);
+  return rows.filter((r) => r.slug === String(id)).map((r) => ({ id: r.slug, claim_status: r.status }));
 }
 
 /**
@@ -769,11 +798,19 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
     ...(g?.at ? { at: g.at } : {}), ...(g?.extent ? { extent: g.extent } : {}), ...(g?.points ? { points: g.points } : {}),
   });
   const dataOf = (d) => {
-    const { _journal_seq, _act_id, _deferred_act, _returned, ...declared } = d && typeof d === "object" ? d : {};
+    const { _journal_seq, _act_id, _place_from, _deferred_act, _returned, ...declared } = d && typeof d === "object" ? d : {};
     return declared;
   };
   const settledRows = (await client.query(
-    "SELECT kind, owner, body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [id])).rows;
+    "SELECT kind, owner, body, geometry, data, (SELECT p.slug FROM marks p WHERE p.id = marks.parent) AS parent_slug FROM marks WHERE slug = $1 AND status = 'standing'", [id])).rows;
+  // THE MARK A DESCRIPTION HANGS ON (POS-1798), under the door's own name for it. The row's edge first, in the order the fold reads it
+  // (src/world2-fold.mjs § CONTINUED); a parent that has left the World is still named, so the door can say which it was.
+  // A live claim carries the door's `parent_id` in its data already.
+  const parentOf = (r) => {
+    if (!["predicated", "predicate", "naming"].includes(r.kind)) return {};
+    const d = r.data ?? {}, parent = r.parent_slug ?? d._parent_is_law ?? d._explicitParent ?? d._parentMarkId ?? d.parent_id ?? null;
+    return parent == null ? {} : { parent_id: parent };
+  };
   // The same WHERE `pgLiveMarks` asks (statuses, then the household's spellings) with the identity added; the
   // identity is also checked in JS, the way `pgLiveChildrenOf` keeps its predicate in one language.
   const liveRows = keys.length === 0 ? [] : (await client.query(
@@ -782,13 +819,16 @@ export async function pgAmendmentBefore(client, id, { keys = [], statuses = LIVE
     // NEWEST FIRST, in JS too (postmark#5105, Carry): an amend keeps its fields from the maker's own NEWEST waiting
     // declaration (amend-carry.mjs § earlierVersion), so the order is part of the answer, not the database's courtesy.
     .sort((a, b) => (Date.parse(b.submitted_at ?? 0) || 0) - (Date.parse(a.submitted_at ?? 0) || 0));
+  // WHICH ACT GAVE THE PLACE (POS-1798; src/held.mjs § placeActOf), for the next change that sends none: the row's own act, and the
+  // record a change that sent none carries. Underscored: never authored, kept or compared.
+  const placedBy = (d) => ({ ...(d?._act_id == null ? {} : { _act_id: String(d._act_id) }), ...(d?._place_from == null ? {} : { _place_from: d._place_from }) });
   const s = settledRows[0] ?? null;
   // EVERY live row of the id, not the first: a pending claim and a private draft of one slug can coexist (an
   // unstaked amendment stays private while an earlier pending claim stands, world2-claims § the supersession), and
   // the next amendment replaces both — so a field only the other row carries would be hidden by taking one.
   return {
-    settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry) } : null,
-    live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry) })),
+    settled: s ? { ...dataOf(s.data), kind: s.kind, by: s.owner, ...(s.body == null ? {} : { body: s.body }), ...geomOf(s.geometry), ...parentOf(s), ...placedBy(s.data) } : null,
+    live: liveRows.map((l) => ({ ...dataOf(l.data), kind: dataOf(l.data).kind ?? l.class, ...(l.body == null ? {} : { body: l.body }), ...geomOf(l.geometry), ...placedBy(l.data) })),
   };
 }
 

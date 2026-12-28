@@ -12,7 +12,7 @@
 // moves, whichever comes first.
 
 import { world2Enabled } from "./world2-acts.mjs";
-import { viewOf, PLACED } from "./held.mjs";
+import { viewOf, PLACED, latestRows, leftTheWorld } from "./held.mjs";
 
 /** The printout cutoffs: the first clearing's and the newest's (the last hold act each wrote through; world2/tools/hold-through.mjs). */
 export const HOLD_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint) AS "from", max((receipts->>'hold_through')::bigint) AS through
@@ -83,6 +83,34 @@ export async function heldViewFrom(p, { markRows = null } = {}) {
     const num = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     // the things made in hand (POS-766/d): the twin lays them in from its own store, as the office does
     return viewOf({ record: { attachments: atts.rows ?? [], drops, places, made: foldMade(holding) }, from: num(cut?.[0]?.from), through: num(cut?.[0]?.through), placed });
+  } catch { return null; }
+}
+
+/** Of these ids, the ones on their way into the World: on the docket, held for review, or locked and not yet in a settlement. */
+export const ON_THE_WAY_SQL = `SELECT DISTINCT slug FROM claims WHERE slug = ANY($1::text[]) AND (status IN ('pending', 'held_review')
+                               OR (status = 'locked' AND window_id > coalesce((SELECT max(window_id) FROM settlements), -1)))`;
+
+/**
+ * WHICH HELD THINGS HAVE LEFT THE WORLD (town #5753; held.mjs § leftTheWorld): `(id, holder) => boolean`, or `null`
+ * when canon, the docket, the hold record or the household map cannot be read. An unread record proves nothing gone, so on
+ * `null` every caller counts and charges as it did before.
+ */
+export async function leftTheWorldNow() {
+  if (!world2Enabled()) return null;
+  try {
+    const [world, { holdRecordNow }, { householdLookup }, { sameHousehold }] = await Promise.all([
+      import("./world.mjs"), import("./world-kinds.mjs"), import("./households.mjs"), import("./world-hold.mjs")]);
+    const [marks, record, householdOf] = await Promise.all([world.worldMarksAll(), holdRecordNow(), householdLookup()]);
+    if (!marks?.length || !record?.made || !householdOf) return null;
+    const standing = new Set(marks.map((m) => String(m.id)));
+    // held, and in neither: only these are asked of the docket, which most reads therefore never ask
+    const absent = [...latestRows(record.attachments)].filter(([id, r]) => r.policy === "cascade" && !standing.has(id) && !record.made.has(id)).map(([id]) => id);
+    if (absent.length) {
+      const coming = await (await import("./world2-acts.mjs")).actsQuery(ON_THE_WAY_SQL, [absent]);
+      if (!coming) return null;
+      for (const r of coming) standing.add(String(r.slug));
+    }
+    return (id, holder) => leftTheWorld(id, holder, { standing, made: record.made, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same });
   } catch { return null; }
 }
 

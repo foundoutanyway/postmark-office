@@ -481,7 +481,7 @@ const BOUND = {
   "deploy/welcome-pass.mjs": "welcomePass", "deploy/event-sparks-pass.mjs": "eventSparksPass",
   "world2/tools/stamp-mint-run.mjs": "stampMintRun", "world2/tools/stamp-lines.mjs": "stampLinesTool", "world2/tools/stamp-mint-parity.mjs": "stampMintParity",
   "world2/tools/quest-snapshot-run.mjs": "questSnapshotRun", "tools/ballots-backfill.mjs": "ballotsBackfill", "tools/bug-stage-plan.mjs": "bugStagePlan",
-  "tools/convert-idea-marks.mjs": "convertIdeaMarks", "tools/post-award-plan.mjs": "postAwardPlan", "tools/quest-pay-plan.mjs": "questPayPlan",
+  "tools/convert-idea-marks.mjs": "convertIdeaMarks", "tools/post-award-plan.mjs": "postAwardPlan", "tools/quest-pay-plan.mjs": "questPayPlan", "tools/admit-hand-join.mjs": "admitHandJoin",
 };
 // The pen's own module names its three inner roads; the session lock's module borrows through penLockConnection's `mark-lock` default.
 const INNER = { "src/world2-pen.mjs": ["sessionKeys", "markLock", "penWrite"], "src/mark-stake-lock.mjs": [] };

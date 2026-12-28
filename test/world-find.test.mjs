@@ -22,6 +22,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { join } from "node:path";
 
 import { findMarks, prettyName, FIND_CAP } from "../src/world-find.mjs";
+import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
 // ── the pure half ────────────────────────────────────────────────────────────
@@ -52,6 +53,17 @@ test("\"snug\" finds the Snug Harbour, by its slug, with its owner, kind and pla
   assert.equal(hit.kind, "sited");
   assert.deepEqual(hit.at, { x: -350, y: 4978 });
   assert.ok(!r.hits.some((h) => h.id === "current-the-reader/snug-window"), "a predicate is not a place");
+});
+
+test("`owner` is whose a thing is now, never who made it: the record, else the printout, else the maker (postmark#5773)", () => {
+  const thing = (slug, extra = {}) => ({ id: `cy/${slug}`, kind: "sited", class: "thing", by: "cy", at: { x: 1, y: 1 }, ...extra });
+  const cups = [thing("cup-kept"), thing("cup-given"), thing("cup-printed", { owned_by: "dee" }), thing("cup-given-on", { owned_by: "dee" })];
+  const ownersOf = (opts) => Object.fromEntries(findMarks(cups, "cup", opts).hits.map((h) => [h.id.split("/")[1], h.owner]));
+  // given since the last settlement, and given again since it was printed: the record is newer than the printout
+  const owners = new Map([["cy/cup-given", { owner: "dee", outing: null }], ["cy/cup-given-on", { owner: "fen", outing: null }]]);
+  assert.deepEqual(ownersOf({ owners }), { "cup-kept": "cy", "cup-given": "dee", "cup-printed": "dee", "cup-given-on": "fen" });
+  assert.deepEqual(ownersOf({ owners: null }), { "cup-kept": "cy", "cup-given": "cy", "cup-printed": "dee", "cup-given-on": "dee" },
+    "the record unread: the last printout's word, then the maker's");
 });
 
 test("best match first: an exact id, then starts-with, then contains", () => {
@@ -163,10 +175,10 @@ test("RED CONTROL: a query that names nothing finds nothing", () => {
 
 // ── the door half ────────────────────────────────────────────────────────────
 
-const SOURCE_WORLD = "G:/Postmark/repo-clones/wright/postmark-world";
-const HAVE_SOURCE = existsSync(join(SOURCE_WORLD, "WORLD", "world-state.json"));
+const SOURCE_WORLD = worldClone();
+const HAVE_SOURCE = SOURCE_WORLD !== null && existsSync(join(SOURCE_WORLD, "WORLD", "world-state.json"));
 const repo = tempDir("pm-find-fixture-");
-const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
 const HOUSEHOLD = "fixturehouse";
 const RETIRED = "fixture/a-lantern-long-gone";
@@ -202,7 +214,7 @@ if (HAVE_SOURCE) {
   process.env.WORLD_CLONE = repo;
 }
 
-const skip = HAVE_SOURCE ? false : `no world clone at ${SOURCE_WORLD} — this fixture needs the town's real engine and skeleton`;
+const skip = HAVE_SOURCE ? false : `${NO_WORLD ?? `no WORLD/world-state.json in ${SOURCE_WORLD}`} — this fixture needs the town's real engine and skeleton`;
 const door = async () => (await import("../src/world.mjs")).worldFind;
 
 test("DOOR: \"snug\" finds the Snug Harbour from the published world", { skip }, async () => {
@@ -260,6 +272,9 @@ test("APEX: the description and the schema name find: as a focus, and the read: 
   for (const f of ["find", "find_offset", "find_limit"]) assert.ok(props[f], `the schema declares ${f}`);
   assert.match(props.read.description, /Finding a mark by name is not a read: it is the find: focus/);
   assert.doesNotMatch(props.read.description, /"find" \(args: \{q\}\)/);
+  // POS-1857 (Wright, 24 December 2026): the old spelling answers with no end date, and the schema says so
+  assert.match(props.find.description, /It was read: "find" until train\/2026-w41; that spelling still answers, with a `renamed` row\.\)/);
+  assert.doesNotMatch(props.find.description, /renamed` row until|train\/2026-w42/, "no date the old spelling stops");
 });
 
 test("APEX: findFocusArgs is the decision — null without find:, and the page rides through", async () => {
@@ -287,12 +302,15 @@ test("APEX: find_offset or find_limit with no find: is refused by name", async (
 });
 
 test("APEX: the old spelling's refusals carry the renamed row too", async () => {
-  const { worldApex, FIND_CLAUSE, FIND_READ_ANSWERS_UNTIL } = await apex();
+  const { worldApex, FIND_CLAUSE } = await apex();
   const unknown = await worldApex({ read: "find", args: { q: "snug", near: 1 } }, VISITOR);
   assert.equal(unknown.error, "bounce");
   assert.match(unknown.defect, /near/);
   assert.equal(unknown.card.blurb, FIND_CLAUSE);
-  assert.equal(unknown.renamed[0].answers_until, FIND_READ_ANSWERS_UNTIL);
+  // POS-1857: no end date on the row or in its note; the note still names the new spelling
+  assert.equal(unknown.renamed[0].answers_until, null, "the old spelling has no end date");
+  assert.equal(unknown.renamed[0].note,
+    'read: "find" moved: finding a mark is a focus on the bare read now, like mark: — world { find: "<q>" }, paged with find_offset and find_limit.');
   const empty = await worldApex({ read: "find", args: {} }, VISITOR);
   assert.equal(empty.error, "bounce");
   assert.match(empty.defect, /`q` is empty/);
@@ -348,15 +366,15 @@ test("APEX: the focus pages with find_offset, and its more note says so", { skip
   assert.equal(p2.found.offset, p1.found.next_offset);
 });
 
-test("APEX: the old spelling world { read: \"find\" } still answers for one release, and says where it moved", { skip }, async () => {
-  const { worldApex, FIND_CLAUSE, FIND_READ_ANSWERS_UNTIL } = await apex();
+test("APEX: the old spelling world { read: \"find\" } still answers, with no end date, and says where it moved", { skip }, async () => {
+  const { worldApex, FIND_CLAUSE } = await apex();
   const r = await worldApex({ read: "find", args: { q: "snug" } }, VISITOR);
   assert.ok(!r.error, JSON.stringify(r).slice(0, 300));
   assert.equal(r.read, "find");
   assert.equal(r.card.blurb, FIND_CLAUSE);
   assert.ok(r.hits.find((h) => h.id === SNUG), "the same hits as before");
   assert.deepEqual(r.renamed.map(({ read, now, answers_until }) => ({ read, now, answers_until })),
-    [{ read: "find", now: 'world { find: "snug" }', answers_until: FIND_READ_ANSWERS_UNTIL }]);
-  assert.equal(FIND_READ_ANSWERS_UNTIL, "train/2026-w42", "one release past the train that moved it");
+    [{ read: "find", now: 'world { find: "snug" }', answers_until: null }], "POS-1857: pointed, with no end date");
   assert.match(r.renamed[0].note, /focus on the bare read/);
+  assert.doesNotMatch(r.renamed[0].note, /answers until|then stops/, "the note names the new spelling, not a stop");
 });

@@ -51,6 +51,20 @@ const pointOf = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Num
 // a hold row's act id; a frozen-era row has none (its `seq` is the old log's, not an act's), so it is the oldest
 export const actIdOf = (r) => { const n = r?.act_id == null ? NaN : Number(r.act_id); return Number.isFinite(n) ? n : -Infinity; };
 
+/**
+ * WHICH ACT GAVE A MARK THE PLACE IT HAS (POS-1798), in its store row's `data` and never printed: `{ act }`, that act's id (null: none on
+ * record), or `{ draft }`, a private draft's place, given when the date says and by no act until the draft is put forward (by the act that
+ * does). Written by a change that did not send a place, which copies it from the version it keeps from, and by the stake that puts a
+ * draft forward. Absent, the row's own act gave it.
+ */
+export const PLACE_FROM = "_place_from";
+
+/** The id of the act that gave a row's place, off its `data`: what the settlement orders a set-down against (hold-through.mjs). */
+export function placeActOf(data) {
+  const from = data?.[PLACE_FROM];
+  return from && "act" in from ? from.act ?? null : data?._act_id ?? null;
+}
+
 /** The latest hold row per thing (the record's own order is the replay order: last wins). */
 export function latestRows(attachments = []) {
   const last = new Map();
@@ -179,6 +193,17 @@ export function heldMadeMarks(view, marks = []) {
   }
   return out;
 }
+
+/**
+ * HAS A HELD THING LEFT THE WORLD (town #5753)? Its maker withdrew it, or a settlement let it go, while somebody
+ * else had it in hand: neither writes a holding act, so the hold record still says "taken". PURE. True only when
+ *   · canon has no mark by this id, and none is on its way there, put forward again by its maker (`standing` holds both), and
+ *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
+ *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
+ *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
+ */
+export const leftTheWorld = (id, holder, { standing, made, sameHouse }) =>
+  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id)) && !sameHouse(String(id).split("/")[0], String(holder));
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

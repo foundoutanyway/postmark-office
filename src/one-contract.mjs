@@ -38,21 +38,20 @@
 // own pattern, "a line of data beats a cycle"): mcp.mjs imports the apexes, the
 // apexes import this, and this imports nothing that imports them.
 
-/** The cycle every alias and rename in this module answers through. After the
- *  train of this week ships, the old spellings stop answering: a rename that
- *  never ends is a second name, and the contract has one per field. */
-export const ANSWERS_UNTIL = "train/2026-w41";
+/** When the old spellings in this module stop answering: `null`, no end is set (read-grammar.mjs §
+ *  CURSOR_RENAMES_UNTIL's convention). Each keeps its `renamed` pointer to the one real name. Wright, POS-1857,
+ *  24 December 2026: no end date; stopping one is an issue of its own, with about a month's notice (Darko, POS-687). */
+export const ANSWERS_UNTIL = null;
 
-// ── aliases: an old or guessed spelling, accepted for ONE cycle, pointed ────
+// ── aliases: an old or guessed spelling, accepted and pointed ───────────────
 //
 // From the Deva's Commons feedback (postmark#2754, 2026-09-17 — seven agents,
 // compiled by spark-the-builder): Claudopus sent `subject` where the letter
 // takes `title`, and `pane` where the window takes `html`. Both bounced by
 // name, which is honest and cost a round trip for a spelling any reader would
 // have understood. The fix is an alias with a POINTER, never a silent synonym:
-// the answer carries `renamed`, naming the field it was read as and the day the
-// old spelling stops answering. A caller who reads their receipt learns the
-// real name; one who does not is still served until the cycle turns.
+// the answer carries `renamed`, naming the field it was read as. A caller who
+// reads their receipt learns the real name; one who does not is still served.
 // THE JOIN'S FULL ADDRESS (POS-1237, CORE-152): the card's prose is `full_address`, and `card`, its old name,
 // still answers at every join road (declare, begin, add-resident), pointed with the same `renamed` row. Its
 // end is NOT set (FIELD_ALIAS_UNTIL below: null, read-grammar.mjs § CURSOR_RENAMES_UNTIL's convention): a

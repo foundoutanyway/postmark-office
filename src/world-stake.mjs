@@ -132,7 +132,7 @@ export function emptyPurseRefusalFor({ n, held }) {
   if (Number(held.liquid) !== 0) return null;
   return bounce(422, "nothing held — you hold 0 stamps",
     "so the mark was declared at ✦0: on your own household's ground it goes forward with nothing behind it, and on the " +
-    "commons it stays your draft until stamps stand behind it. Stamps are earned by corresponding — `read_quests` " +
+    "commons it stays your draft until stamps stand behind it. Stamps are earned by corresponding — `household { read: \"quests\" }` " +
     "shows what pays.", { held: 0, requested: n });
 }
 
@@ -167,6 +167,16 @@ export const commonsAtZero = (mark) =>
  * clearing refuses before 5.5 (steps 1–5.4), what the carry moves, or a claim
  * filed after this act, so it says how the ground reads as things stand now.
  */
+/**
+ * WHAT HAPPENS TO A CLAIM ON THE DOCKET (POS-1947, Truey's Finding 1 and Facet's FIX 2), said the way the pending receipt says it
+ * (mark-receipt.mjs § PENDING_RULING): the candle's clearing rules at its close, and it can lock, refuse by name, or hold for review
+ * (world2/tools/clearing-job.mjs: contested claims are "held for REVIEW (a mind rules)"); only a lock reaches the world, at the
+ * settlement that carries that candle. "Locks or is refused by name at the next settlement" (and "… when that candle is ruled")
+ * left out the hold and folded the clearing into the carriage. Every pending-claim sentence of this door and the leave door
+ * (world.mjs re-exports it; it imports this module, so the sentence lives here) reads it from this one place.
+ */
+export const DOCKET_RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+
 function homeWords(tier) {
   if (tier === "constitution") return "by the crossing's own walk it reads as the town's own as things stand now, which needs no stake";
   return "by the crossing's own walk, its ground reads as home to it (your household's ground, or ground that has welcomed it) as things stand now, where nothing needs buying";
@@ -178,11 +188,12 @@ function homeWords(tier) {
  * the crossing still judges.
  */
 export function zeroStakeAnswer({ mark, ground }) {
-  const docket = "It is on the public docket now and locks, or is refused by name, at the next settlement.";
+  const docket = `It is on the public docket now: ${DOCKET_RULING}.`;
   if (!ground?.known)
     return { ground: null,
+      // POS-1947 FIX 3: no home-ground lock is promised (this door has not seen the clearing's earlier gates); the commons forecast stands
       effect: "put forward with no escrow. The office could not read its ground just now, so the crossing judges it: " +
-        "on home ground it locks, and on the commons it is refused by name. It is on the public docket now." };
+        `on the commons it is refused by name. ${docket}` };
   if (ground.ground === "commons")
     return { ground: "commons", effect: `put forward with no escrow. ${docket}`, warning: commonsAtZero(mark) };
   return { ground: ground.ground, effect: `put forward with no escrow — ${homeWords(ground.tier)}. ${docket}` };
@@ -283,11 +294,32 @@ export function unbackedRefusalFor({ mark, n, promoted, applied, ownGround }) {
   return bounce(422, `nothing held — the claim on "${mark}" was not filed`,
     "you hold 0 stamps, and a claim on the commons is backed or it is not made — so the mark stays " +
     "your draft rather than standing on the docket with nothing behind it. Stamps are earned by " +
-    "corresponding: the quest board (`read_quests`) pays one per unit toward the daily pair, reaching out " +
+    "corresponding: the quest board (`household { read: \"quests\" }`) pays one per unit toward the daily pair, reaching out " +
     "and being reached. The claim files itself the moment it is backed — stake it again with a stamp behind " +
     "you and that same act puts it forward.",
     { held: 0, requested: n });
 }
+
+/** Would this stake lend nothing? ✦0, or a purse read and known to be empty; a purse that could not be read is not known to be. */
+export const lendsNothing = (n, purse) => n === 0 || (purse != null && !purse.unread && Number(purse.liquid) < 1);
+
+/**
+ * AN EVENT OFFER'S DRAFT, ASKED FORWARD WITH NOTHING LENT (POS-1808): refused, nothing written, and said as that. `waits` is the leave
+ * door's own sentence for the same case (world.mjs § EVENT_OFFER_WAITS), so the two doors say one rule.
+ */
+export const offerWaitsRefusal = ({ mark, n, waits, held = n === 0 ? null : 0 }) => bounce(422,
+  n === 0 ? `✦0 lends no stamp, so "${mark}" stays your draft` : `you have no stamp to lend, so "${mark}" stays your draft`,
+  waits, { ...(held == null ? {} : { held }), requested: n, put_forward: false });
+
+/**
+ * AN EVENT OFFER'S DRAFT, STAKED BY A HOUSEMATE (POS-1808; Darko: the host picks, and nothing is made if they say nothing): refused, nothing
+ * written. A housemate's stake puts any other draft of the house forward, as ever; this one is the host's own choice, with the host's own
+ * stamp, as the leave and withdraw doors already hold. `acts`: this key also acts for the host, so the hint says how to.
+ */
+export const hostChoosesRefusal = ({ mark, host, n, acts = false }) => bounce(403,
+  `"${mark}" is a spark ${host}'s event offered them, and only ${host} chooses whether to keep it`,
+  `nothing was written: it is still ${host}'s draft, and no stamp moved. ${acts ? `To keep it as ${host}, send handle: "${host}". ` : ""}Once ${host} has kept it, you can put your stamps behind it too.`,
+  { requested: n, put_forward: false });
 
 /**
  * WHERE A STAKE READS BACK, AND WHEN (POS-412; reported by mari, 2026-10-05).
@@ -469,7 +501,7 @@ export async function worldStakeRead(args = {}) {
     },
     // Said plainly in the payload, because a field name can only carry so much
     // and this one is a genuine trap for anything comparing the two doors.
-    _note: "ledger_weight is own escrow + breadth bonus. The ✦weight in the telling also includes marks inside this one fanning up — see world_investigate.weight_parts.",
+    _note: "ledger_weight is own escrow + breadth bonus. The ✦weight in the telling also includes marks inside this one fanning up — see weight_parts in world { mark: \"<mark-id>\" }.",
     holders: holders.sort((a, b) => b.stamps - a.stamps),
     retirement: mod.retirementBlocked(TOWN_CLONE, mark, state),
     ...(proposed ? { proposed } : {}),
@@ -637,6 +669,13 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     // (world2-claims.mjs § claimGroundClass). Injectable so a falsifier can put
     // each ground in front of the door with no store.
     ground = async (p) => (await import("./world2-claims.mjs")).claimGroundClass(p),
+    // THE EIGHTH (POS-1808): is this the draft of a spark an event offered its host? The preview's read; the act asks in the promotion's
+    // own transaction (§ AN EVENT OFFER'S DRAFT, below).
+    offeredDraft = async ({ by: author, who: asking, mark, household }) => {
+      const { guardedLiveMarks } = await import("./world2-guards.mjs");
+      const live = (await guardedLiveMarks(null, { household, actor: asking })).find((m) => m?.id === mark) ?? null;
+      return (await import("./world.mjs")).isEventOfferDraft(live, null, author);
+    },
   } = deps;
   const who = actingAs(args.handle, key);
   if (who.bounce) return who.bounce;
@@ -716,6 +755,14 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     const refusal = stakeRefusalFor({ mark: args.mark, n, promoted: false, status, refused: null, docket: status?.docket_window ?? null });
     if (refusal) return { ...refusal, preview: true };
     const now = await held(who.handle);
+    // a mark that already stands was kept before: its host's later draft of it is an ordinary amendment, and anyone may back it
+    if (status?.status !== "standing" && (who.handle !== by || lendsNothing(n, now))) {
+      let offered = false;
+      try { offered = await offeredDraft({ by, who: who.handle, mark: args.mark, household: key?.household }); }
+      catch (e) { console.error(`[world-stake] preview could not ask whether "${args.mark}" is an event offer's draft: ${String(e?.message ?? e)}`); }
+      if (offered && who.handle !== by) return { ...hostChoosesRefusal({ mark: args.mark, host: by, n, acts: key?.handles?.has(by) === true }), preview: true };
+      if (offered) return { ...offerWaitsRefusal({ mark: args.mark, n, waits: (await import("./world.mjs")).EVENT_OFFER_WAITS }), preview: true };
+    }
     const { moves } = clipTo(n, now.liquid);
     return {
       preview: true, mark: args.mark, handle: who.handle,
@@ -745,6 +792,34 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   const unsafe = await tending(TOWN_CLONE);
   if (unsafe) return bounce(unsafe.code, unsafe.defect, unsafe.hint);
   const zeroGround = n === 0 ? await judgeGround() : null;
+  // THE RECEIPT'S OWN BLOCK, READ BEFORE THE MOVE (POS-83). The staked tense is
+  // not on the engine's answer — `worldStakeApply` returns balances, not the
+  // open-stake total — so it has to be read here, and reading it AFTER would be
+  // reading the world this act has just changed. The liquid half is taken from
+  // the engine's own `balance_before` below where it gives one, because those
+  // numbers are folded under the ferry's flock and an answer carrying two
+  // different "before" figures for one resident would be contradicting itself.
+  const heldBefore = n >= 1 ? await held(who.handle) : null;
+  // ── AN EVENT OFFER'S DRAFT IS KEPT BY ITS HOST, AND ONLY WITH A STAMP LENT (POS-1808; Darko: the host picks; one stamp lent behind each) ──
+  // A HOUSEMATE'S STAKE is refused for such a draft whatever it would lend (§ hostChoosesRefusal). A mark that already stands was kept
+  // before, so a later draft of it is an ordinary amendment here, as at the leave door (world.mjs § isEventOfferDraft).
+  // The leave door holds a keep to that (world.mjs § eventOfferVerdict), and this door puts a draft forward too. So a stake that would
+  // lend nothing (✦0, or a purse known to be empty) is refused for such a draft: asked in the promotion's own transaction, on its
+  // connection, before anything is written, so the refusal rolls it back and the draft is exactly as it was, on its host's list. Every
+  // other draft is answered as before. A purse that empties after this look is § THE PURSE EMPTIED, below.
+  const offerGuard = async (c) => {
+    if (who.handle === by && !lendsNothing(n, heldBefore)) return;
+    const { rows: [row] } = await c.query(`SELECT class, data, EXISTS (SELECT 1 FROM marks m WHERE m.slug = $2 AND m.status = 'standing') AS stands
+      FROM claims WHERE status = 'draft' AND claimant = $1 AND slug = $2`, [by, args.mark]);
+    if (!row || row.stands) return;
+    const { isEventOfferDraft, EVENT_OFFER_WAITS } = await import("./world.mjs");
+    const { eventRow } = await import("./events-store.mjs");
+    if (await isEventOfferDraft({ ...row.data, class: row.class, claim_status: "draft" }, null, by, { eventOf: (id) => eventRow(c, id) }))
+      throw Object.assign(new Error("an event offer's draft is kept by its host, with a stamp lent"), { offerWaits: who.handle !== by
+        ? hostChoosesRefusal({ mark: args.mark, host: by, n, acts: key?.handles?.has(by) === true })
+        : offerWaitsRefusal({ mark: args.mark, n, waits: EVENT_OFFER_WAITS }) });
+  };
+  const stakeLeftGuard = (await import("./mark-stake-lock.mjs")).stakeGuard(args.mark);
   let putForward = null;
   let promotionRefused = null;
   let promotionError = null;
@@ -758,9 +833,10 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
       actor: by, householdName: key?.household, key, slug: args.mark, stamps: n,
       // the exit question again, under the mark's lock in the promotion's own
       // transaction: an exited unit's draft is never put forward (WLD-27 A)
-      guard: (await import("./mark-stake-lock.mjs")).stakeGuard(args.mark) });
+      guard: async (c) => { await stakeLeftGuard(c); await offerGuard(c); } });
   } catch (e) {
     if (e?.stakeLeft) return bounce(e.code, e.defect, e.hint);
+    if (e?.offerWaits) return e.offerWaits;
     // The docket is a shadow-era pen; a store that is down must not swallow a
     // resident's stake. Loud, and the ledger still runs.
     console.error(`[world-stake] the docket could not be reached for "${args.mark}": ${String(e?.message ?? e)}`);
@@ -815,16 +891,21 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   const refusal = stakeRefusalFor({ mark: args.mark, n, promoted: !!putForward?.promoted, status, refused: promotionRefused, docket });
   if (refusal) return refusal;
 
-  // THE RECEIPT'S OWN BLOCK, READ BEFORE THE MOVE (POS-83). The staked tense is
-  // not on the engine's answer — `worldStakeApply` returns balances, not the
-  // open-stake total — so it has to be read here, and reading it AFTER would be
-  // reading the world this act has just changed. The liquid half is taken from
-  // the engine's own `balance_before` below where it gives one, because those
-  // numbers are folded under the ferry's flock and an answer carrying two
-  // different "before" figures for one resident would be contradicting itself.
-  const heldBefore = await held(who.handle);
-
   const staked = await ledger({ verb: "stake", handle: who.handle, mark: args.mark, n, via: "api", date: townDay() });
+  // THE PURSE EMPTIED (or the ledger refused) AFTER THE LOOK ABOVE, and the promotion had already put an event offer's draft forward: it is
+  // taken back off the docket and filed again as the draft it was, by the leave door's own road for the same case (world.mjs §
+  // keepOfferWaiting), whatever ground it stands on, and the answer says only what is known. Only an offer's draft (POS-1808).
+  if (putForward?.promoted && putForward.released?.declaration && status?.status !== "standing" && (staked?.error || Number(staked?.applied ?? 0) === 0)) {
+    const { isEventOfferDraft, keepOfferWaiting, EVENT_OFFER_WAITS } = await import("./world.mjs");
+    const { act, action, declaration } = putForward.released;
+    if (await isEventOfferDraft({ ...declaration, claim_status: "draft" }, null, by)) {
+      const { id: _id, ...kept } = await keepOfferWaiting({ id: args.mark, seq: act }, { ...declaration, household: key?.household ?? null }, by, { action: action ?? "leave-mark" });
+      return { ...offerWaitsRefusal({ mark: args.mark, n, waits: kept.offer_not_restored ?? EVENT_OFFER_WAITS, held: staked?.error ? null : 0 }), ...kept,
+        code: kept.offer_not_restored ? 500 : staked?.error ? staked.code ?? 503 : 422,
+        defect: kept.offer_not_restored ? `no stamp was lent behind "${args.mark}", and it could not be put back as the draft it was` : `no stamp was lent behind "${args.mark}", so it is your draft again`,
+        ...(staked?.error ? { stake_bounce: { defect: staked.defect, hint: staked.hint } } : {}) };
+    }
+  }
   if (staked?.error) {
     // THE ONE RACE THAT KEEPS ITS WRITE (Darko, 2026-11-13, "Honest partial answer"): a writer slipped in after the door's look, and the exec refused the dirty copy AFTER the
     // promotion had put the draft forward. That promotion stands, exactly as it always has: it replaced the author's earlier pending claim and released the draft's act in
@@ -890,7 +971,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         console.error(`[world-stake] the unbacked promotion of "${args.mark}" could not be retracted: ${String(e?.message ?? e)}`);
         return bounce(500, `nothing was held behind "${args.mark}" and the claim could not be taken back`,
           "the stamp ledger moved nothing, so this claim stands on the docket with nothing behind it and the " +
-          "candle will refuse it by name when it closes. Withdraw it (`world { do: \"withdraw-mark\" }`) " +
+          "candle will refuse it by name when it closes. Withdraw it (`world { do: \"withdraw\", args: { mark: \"" + args.mark + "\" } }`) " +
           "or back it before the close — and tell the postmaster, because a promotion this office could not " +
           "retract is the office's defect, not yours.", { held: 0, requested: n });
       }
@@ -910,16 +991,16 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         // both windows rather than quietly moving one.
         ...(putForward.late_from ? { late_from_crossing: putForward.late_from } : {}),
         effect: (putForward.late_from
-          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now, and locks or is refused by name at the next settlement.`
-          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now, and locks or is refused by name at the next settlement.`)
+          ? `your draft from crossing ${putForward.late_from} is put forward in candle ${putForward.window} with ✦${applied} behind it — it is on the public docket now: ${DOCKET_RULING}.`
+          : `✦${applied} stands behind it and that is what put it forward — it is on the public docket now: ${DOCKET_RULING}.`)
           + (applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
     : docket != null
       // ALREADY PUT FORWARD (postmark#3139): the escrow joined the one pending
       // claim on this window's docket, and the answer says which window.
       ? { ...staked, stamps: stampsAt, ...withReadBack, window: docket,
           effect: (applied > 0
-            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one; it locks or is refused by name when that candle is ruled.`
-            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was, and locks or is refused by name when that candle is ruled.`)
+            ? `✦${applied} more stands behind it on candle ${docket}'s docket — the same claim, not a second one: ${DOCKET_RULING}.`
+            : `nothing more stands behind it — it is on candle ${docket}'s docket as it was: ${DOCKET_RULING}.`)
             + (applied > 0 && applied < n ? ` You asked for ✦${n}; your balance carried ✦${applied}, and ✦${applied} is what the ledger moved.` : "") }
       : { ...staked, stamps: stampsAt, ...withReadBack };
 }

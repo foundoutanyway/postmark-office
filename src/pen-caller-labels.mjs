@@ -74,6 +74,7 @@ export const PEN_CALLERS = Object.freeze({
   convertIdeaMarks: "convert-idea-marks",
   postAwardPlan: "post-award-plan",
   questPayPlan: "quest-pay-plan",
+  admitHandJoin: "admit-hand-join",
 });
 
 /** What a borrow that names no caller carries: the compatibility default, said as such. */

@@ -313,6 +313,12 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   assert.ok(existsSync(GOLDEN), `the golden is the receipt; without it this test proves nothing (${GOLDEN})`);
   assert.deepEqual(shapeOf(full), JSON.parse(readFileSync(GOLDEN, "utf8")),
     "a pane in the wild reads named keys off this answer. A key REMOVED or RETYPED is the break the shape rule names. A key ADDED reddens this too, and is meant to: additive growth is lawful but 'shape changes ship with a PSA' (founder, 2026-08-31), so the golden is regenerated deliberately, with the PSA, rather than drifting quietly — which is exactly what the old byte golden let the profile act do");
+  // ⚑ REGENERATED 2026-12-23 FOR POS-1808 (Darko, 2026-12-23: the host picks; keep-all is opt-in): the act `host` gained the optional
+  // field `keep_all_sparks`. ADDITIVE and proven so: captured to a scratch file and diffed, the golden gained exactly
+  // `/acts/11/fields/keep_all_sparks/{type,description}` (2 leaves) and removed or retyped none; applied here by hand. PSA for the
+  // release notes: "an event you host now asks you, when it ends, which of its sparks to keep: they wait as your drafts, all 20 of its
+  // stamps come home, and each spark you keep has one of your current stamps lent behind it. household { do: \"host\", args: { …,
+  // keep_all_sparks: true } } (or town { do: \"post\" } / \"amend\") keeps them all for you, as before."
   // ⚑ REGENERATED 2026-12-04 FOR postmark#5191 (the Burdock Beetle, cause and light brief approved 2026-12-04 01:35Z, tracking 1190/1191): the act
   // `rsvp` gained the optional field `withdraw`, an RSVP taken back. ADDITIVE and proven so: the golden gained exactly
   // `/acts/13/fields/withdraw/{type,description}` (2 leaves) and removed or retyped none, by hand, not re-captured. PSA for the release

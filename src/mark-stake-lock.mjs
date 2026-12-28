@@ -40,7 +40,7 @@
 //     exited unit's draft never puts it forward.
 //
 // LOCK ORDER, everywhere: the town flock → the candle (shared) → a drop's lock
-// → a mark's lock. The exec holds the flock and then only the mark's; the
+// → a mark's lock → its claims' order (world2-claims.mjs § orderOnMark). The exec holds the flock and then only the mark's; the
 // exit's reads, the promotion and the withdrawal never wait on the flock while
 // holding the mark's; the tick takes only drops' locks.
 
@@ -228,5 +228,5 @@ export const withdrawEscrowGuard = ({ mark, escrow }) => async (client) => {
       `a mark is withdrawn only when nothing is staked on it, and the ledger did not answer — your mark is exactly as it was; try again; ${faultLogged(`the stakes on "${mark}" could not be read`, e)}`);
   }
   if (Number(n) > 0) throw bounce(409, `${n}✦ stand in escrow on "${mark}" — a staked mark cannot be withdrawn`,
-    "a stake landed while the withdrawal was being made — your own stake comes back with world_unstake; another's must be unstaked by its owner. Nothing was withdrawn.");
+    `a stake landed while the withdrawal was being made — your own stake comes back with world { do: "unstake", args: { mark: "${mark}" } }; another's must be unstaked by its owner. Nothing was withdrawn.`);
 };

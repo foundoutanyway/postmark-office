@@ -35,22 +35,42 @@
 
 import { execFileSync } from "node:child_process";
 import { releaseWeek, todayLocal } from "./train-week-check.mjs";
+import { newestWeekName, parseWeekName } from "./week-names.mjs";
 
 const strip = (ref) => String(ref ?? "").replace(/^refs\/heads\//, "");
 
-/** The open train on a local date: train/<year>-w<current release week + 1> (train-week-check's arithmetic). */
-export function openTrain(on = todayLocal()) {
+/**
+ * The open train on a local date, for the retarget hint.
+ *
+ * Once a train named by the town's age exists (`train/y1-w31` on, POS-1574), the hint names the
+ * newest train among the branches (`trains`, read from git), since the town's names are not the
+ * ISO clock's to compute. Until one exists it is train/<year>-w<current release week + 1>
+ * (train-week-check's arithmetic), as it always was.
+ */
+export function openTrain(on = todayLocal(), trains = []) {
+  const names = (trains ?? []).map(strip).filter((n) => parseWeekName(n)?.kind === "train");
+  if (names.some((n) => parseWeekName(n).form === "town")) return newestWeekName(names);
   const cur = releaseWeek(on);
   return `train/${cur.year}-w${cur.week + 1}`;
 }
 
+/** The train/* branch names git holds here, local and origin's, as `train/<name>`. [] when git cannot answer: they only shape a hint. */
+export function trainBranches({ cwd = process.cwd() } = {}) {
+  try {
+    const out = execFileSync("git", ["for-each-ref", "--format=%(refname)", "refs/heads/train/", "refs/remotes/origin/train/"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return out.split("\n").filter(Boolean).map((r) => r.replace(/^refs\/(heads|remotes\/origin)\//, ""));
+  } catch {
+    return [];
+  }
+}
+
 /** Rule 1. Returns { ok, note } or { ok: false, defect, hint }. */
-export function judgeBase({ base, head, on = todayLocal() }) {
+export function judgeBase({ base, head, on = todayLocal(), trains = [] }) {
   const b = strip(base), h = strip(head);
   if (b !== "main") return { ok: true, note: `base ${b} is not main — the base guard does not apply` };
   if (/^train\/./.test(h)) return { ok: true, note: `${h} into main is the weekly ship` };
   if (/^hotfix\/./.test(h)) return { ok: true, note: `${h} into main is a hotfix (Darko's word on it is a human matter, not this check's)` };
-  const train = openTrain(on);
+  const train = openTrain(on, trains);
   return {
     ok: false,
     defect: `a pull request into main from ${h}: main takes only train/* (the weekly ship) and hotfix/* (a fix carried to prod mid-week)`,
@@ -95,7 +115,7 @@ if (isMain) {
   }
   const onArg = arg(args, "--on");
   const on = onArg ? new Date(`${onArg}T00:00:00Z`) : todayLocal();
-  const verdicts = [judgeBase({ base, head, on })];
+  const verdicts = [judgeBase({ base, head, on, trains: trainBranches() })];
   let missing = [];
   if (strip(base) === "main" && /^train\/./.test(strip(head))) {
     try {

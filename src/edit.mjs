@@ -212,7 +212,7 @@ function scope(handle, key) {
   if (!key?.handles?.has(handle))
     throw bounce(403, `"${handle}" is not one of your residents`,
       key?.visitor
-        ? "a visitor pass has no residents to edit — request_residency to get an address first"
+        ? "a visitor pass has no residents to edit — household { do: \"add-resident\" } to get an address first"
         : `this key acts for: ${[...(key?.handles ?? [])].join(", ") || "(none)"}`);
 }
 

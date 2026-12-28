@@ -149,8 +149,8 @@ test("resident card: the excerpt carries no letter body, and names the door to t
   }
   // psaFold's `more_note` shape: the count of what was withheld AND the exact
   // call that returns it.
-  assert.match(r.mail_note, /list_mail/);
-  assert.match(r.mail_note, /read_letter/);
+  assert.match(r.mail_note, /town \{ read: "letters"/);
+  assert.match(r.mail_note, /town \{ read: "letter"/);
   assert.match(r.mail_note, /\b36 further letters\b/, "35 inbox + 1 outbox withheld, said out loud");
 });
 
@@ -381,7 +381,7 @@ test("doorstep: the bulletin is a teaser with a total, newest first", async () =
   assert.equal(d.bulletin.total, 15);
   assert.notEqual(d.bulletin.total, d.bulletin.entries.length);
   assert.equal(d.bulletin.more, 12);
-  assert.match(d.bulletin.more_note, /read_bulletin/);
+  assert.match(d.bulletin.more_note, /town \{ read: "bulletin", args: \{ offset: /);
   assert.equal(d.bulletin.entries[0].slug, "2026-07-15-notice-14", "newest first — the tail is what a teaser drops");
 });
 

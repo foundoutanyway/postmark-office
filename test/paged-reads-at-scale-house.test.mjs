@@ -176,13 +176,12 @@ const marksReaders = ({ drafts, pending, standing, made_in_hand: made }) => ({
     liveDocket: async () => ({ readable: true, rows: Array.from({ length: pending }, (_, i) => ({ ...markRow(member(i), i, "docket"), claimant: member(i), submitted_at: new Date(NOW - i * 60_000).toISOString() })) }),
     liveDocketFor: async (h, { docket }) => ({ readable: true, rows: docket.rows.filter((c) => c.claimant === h) }),
     liveDraftsFor: async (h) => ({ readable: true, rows: Array.from({ length: drafts }, (_, i) => i).filter((i) => member(i) === h).map((i) => markRow(h, i, "draft")) }),
-    publishedMarksOf: (h) => Array.from({ length: standing }, (_, i) => i).filter((i) => member(i) === h).map((i) => markRow(h, i, "standing")),
-    liveMadeFor: async (h) => ({ readable: true, rows: Array.from({ length: made }, (_, i) => i).filter((i) => member(i) === h).map((i) => {
+    publishedMarksOf: async (h) => ({ rows: Array.from({ length: standing }, (_, i) => i).filter((i) => member(i) === h).map((i) => ({ ...markRow(h, i, "standing"), held_by: member(1) })), // every row held: the widest a standing row gets
+      made: Array.from({ length: made }, (_, i) => i).filter((i) => member(i) === h).map((i) => {
       const { id, kind, date } = markRow(h, i, "candy");
       return { id, kind, body: body(i, 150), date, held_by: member(i + 1) };
     }) }),
   },
-  heldRows: async (rows) => rows.map((r) => ({ ...r, held_by: member(1) })), // every row held: the widest a standing row gets
   claimEffects: async () => ({ readable: true, events: [] }),
   stakesFor: async () => ({ next_settlement: { at: "2026-12-11T18:00:00.000Z" }, rows: [] }),
 });

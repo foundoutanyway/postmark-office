@@ -209,6 +209,10 @@ test("a carrier is ours: a fork's PR from a branch named like one is still a fix
   // a hand-named take-main whose title forgets the words (#1219's head, a shorter title) is still read by its head
   assert.equal(isCarrier({ head: { ref: "jetto/w49-takes-main-w48.6", repo: { full_name: OFFICE_REPO } }, title: "STAR-237's hotfix (w48.6) into week 49" }, OFFICE_REPO), true);
   assert.equal(isCarrier({ head: { ref: "pos-1086/train-copy-1110", repo: { full_name: OFFICE_REPO } }, title: "#1110 for the week" }, OFFICE_REPO), true);
+  // POS-1574: a week named by the town's age, in a carrier's head or title
+  assert.equal(isCarrier({ head: { ref: "jetto/y1-w32-takes-y1-w31", repo: { full_name: OFFICE_REPO } }, title: "frozen fixes forward" }, OFFICE_REPO), true);
+  assert.equal(isCarrier({ head: { ref: "jetto/forward", repo: { full_name: OFFICE_REPO } }, title: "y1-w32 takes y1-w31's fixes" }, OFFICE_REPO), true);
+  assert.equal(isCarrier({ head: { ref: "jetto/forward", repo: { full_name: OFFICE_REPO } }, title: "y1-w32 takes y1 notes" }, OFFICE_REPO), false, "y1 alone is not a week");
 });
 
 test("a re-run posts nothing, and a line already said by anyone is not said again", async () => {
@@ -286,6 +290,26 @@ test("without --from, the release before is the newest tag of the same kind belo
   assert.equal(r.from, "release/2026-w48.10", "w48.10 sorts above w48.9: weeks and re-cuts are numbers, not strings");
   assert.equal(gh.posts().length, 1);
   assert.ok(gh.calls.some((c) => c.path === `/repos/${OFFICE_REPO}/compare/release/2026-w48.10...release/2026-w50`));
+});
+
+// POS-1574 (Darko, 2026-12-22): "Switch now, as ruled: `train/y1-w31`, with every tool reading both forms."
+test("both forms: the release before release/y1-w31 is the newest ISO-form tag, and a town tag is never below an ISO one (POS-1574)", async () => {
+  const office = repoModel();
+  office.commit("a"); office.tag("release/2026-w54");
+  office.commit("b"); office.tag("release/2026-w54.3");
+  office.merge(1950, { body: "Refs postmark-town/postmark#9301" }); office.tag("release/y1-w31");
+  office.commit("c"); office.tag("release/y1-w31.1");
+  office.commit("d"); office.tag("release/y1-w9");     // a town name below y1-w31 by number, and above every ISO name
+  const gh = fakeGithub({ repos: { [OFFICE_REPO]: office }, issues: { 9301: issue() } });
+  const first = await run(gh, { repo: OFFICE_REPO, to: "release/y1-w31" });
+  assert.equal(first.from, "release/y1-w9", "y1-w9 is below y1-w31 by number, and above w54.3 by form; as text it would sort above");
+  const gh2 = fakeGithub({ repos: { [OFFICE_REPO]: (() => { const o = repoModel(); o.commit("a"); o.tag("release/2026-w54.3"); o.commit("b"); o.tag("release/2026-w54"); o.merge(1951, { body: "Refs postmark-town/postmark#9302" }); o.tag("release/y1-w31"); return o; })() }, issues: { 9302: issue() } });
+  const r = await run(gh2, { repo: OFFICE_REPO, to: "release/y1-w31" });
+  assert.equal(r.from, "release/2026-w54.3", "the newest ISO-form tag, by number");
+  assert.equal(gh2.posts().length, 1);
+  assert.ok(gh2.calls.some((c) => c.path === `/repos/${OFFICE_REPO}/compare/release/2026-w54.3...release/y1-w31`));
+  const shipped = await run(fakeGithub({ repos: { [OFFICE_REPO]: office }, issues: { 9301: issue() } }), { repo: OFFICE_REPO, to: "release/2026-w54.3" });
+  assert.equal(shipped.from, "release/2026-w54", "an ISO --to never reaches up into the town's names");
 });
 
 test("a rollback or a redeploy of the same tag says nothing", async () => {
@@ -383,8 +407,12 @@ test("proposedPr and tagOrder read the shapes GitHub and the release tools write
   assert.equal(proposedPr("Merge pull request #1431 from postmark-town/hotfix/pos-1112-ferry-rebase-once\n\nbody"), 1431);
   assert.equal(proposedPr("WLD-300: a law fix (#480)"), 480);
   assert.equal(proposedPr("Merge branch 'main' into hotfix/x"), null);
-  assert.deepEqual(tagOrder("release/2026-w48.36", "release"), [2026, 48, 36]);
-  assert.deepEqual(tagOrder("release/2026-w50", "release"), [2026, 50, 0]);
+  // [form, year, week, k] since POS-1574 (until 2026-12-22 these asserted [year, week, k]): form 0 is ISO, 1 the town's age
+  assert.deepEqual(tagOrder("release/2026-w48.36", "release"), [0, 2026, 48, 36]);
+  assert.deepEqual(tagOrder("release/2026-w50", "release"), [0, 2026, 50, 0]);
+  assert.deepEqual(tagOrder("release/y1-w31.2", "release"), [1, 1, 31, 2]);
+  assert.equal(tagOrder("release/y0-w31", "release"), null);
+  assert.equal(tagOrder("train/y1-w31", "release"), null);
   assert.equal(tagOrder("settlement/S171", "release"), null);
   assert.deepEqual(tagOrder("settlement/S171", "settlement"), [171]);
   assert.equal(labelOf("settlement/S171"), "S171");

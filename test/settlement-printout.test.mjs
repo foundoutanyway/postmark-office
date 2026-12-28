@@ -18,8 +18,9 @@
 //
 //   node --test test/settlement-printout.test.mjs
 //
-// Minutes by design since CORE-311 pinned the World at 9c7be1ce: every printing test takes about twice as long over it
-// as over 9ae5cf39 (86 s for the file before, 171 s and over 180 s after, on CI, 28 December 2026).
+// Minutes by design, and too near the suite's 180 s to run without a cap of its own. On CI on 28 December 2026 it took
+// 108, 116 and 171 s over CORE-311's World pin (9c7be1ce), and once passed 180 s; over the pin before it, 86 s that day.
+// The runner's own speed is part of that spread, so how much of it is the pin's is not measured.
 // suite-file-timeout: 600000
 
 import { after, test } from "node:test";

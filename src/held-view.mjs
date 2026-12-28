@@ -114,7 +114,7 @@ async function lastWorlds() {
     const rows = absent.length ? await lastWorldRows(absent, record) : [];
     if (!rows) return null;
     const kept = keptHolds(rows, last), facts = { standing, made: record.made, kept, sameHouse: (a, b) => sameHousehold(a, b, householdOf).same };
-    return { left: (id, holder) => leftTheWorld(id, holder, facts), rows };
+    return { left: (id, holder) => leftTheWorld(id, holder, facts), rows, sameHouse: facts.sameHouse };
   } catch { return null; }
 }
 export async function leftTheWorldNow() { return (await lastWorlds())?.left ?? null; }
@@ -139,7 +139,8 @@ export async function goneInHands(ids = [], holder = null, key = null) {
     const [{ goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
     const byId = new Map(last.rows.map((r) => [String(r.slug), r]));
     const theirs = await readsForHolder(key, String(holder));
-    return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName); return [id, theirs ? r : goneToOthers(r)]; }));
+    return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName); 
+      return [id, !theirs ? goneToOthers(r) : last.sameHouse(id.split("/")[0], String(holder)) ? { ...r, yours_to_bring_back: true } : r]; }));
   } catch { return new Map(); }
 }
 

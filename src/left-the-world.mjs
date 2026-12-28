@@ -33,8 +33,14 @@ export const goneToOthers = ({ body: _words, why: _why, ...row }) => ({ ...row, 
 /** Is this row, or this close look, one of these things? */
 export const isGone = (m) => m?.left_the_world === true || m?.not_in_the_world === true;
 
-/** What its holder can do with one: keep it, or let it go, always said to be for good. */
-export const keepOrLetGo = (id, gone) => `It's yours to keep${gone?.body ? ", with its last words" : ""}, or you can let it go, free and for good: world { do: "drop", args: { thing: "${id}" } }.`;
+/**
+ * HOW IT COMES BACK, to a holder of its maker's household (`yours_to_bring_back`, held-view.mjs § goneInHands). Letting it go is final for
+ * everybody else, and never for them: whatever became of it, theirs is the draft, the claim on the docket, or the leaving of it again.
+ */
+const COMES_BACK = "It can come back: your household made it, so leave it again, or put a stamp behind the draft or claim you already have of it.";
+
+/** What its holder can do with one: keep it, or let it go, said to be for good wherever it is. */
+export const keepOrLetGo = (id, gone) => `It's yours to keep${gone?.body ? ", with its last words" : ""}, or you can let it go, free${gone?.yours_to_bring_back ? "" : " and for good"}: world { do: "drop", args: { thing: "${id}" } }.${gone?.yours_to_bring_back ? ` ${COMES_BACK}` : ""}`;
 
 /** The line beside a list that holds any (`rows`: `{ id, ...goneRow }`): what each mark on it means and, in your own hands, how to let one go. `holder` when they are somebody else's hands. */
 export function goneNote(rows = [], holder = null) {
@@ -44,7 +50,9 @@ export function goneNote(rows = [], holder = null) {
   if (rows.some((r) => r.left_the_world)) says.push(`left_the_world: true marks a thing that has left the World. It stays in ${whose} hands${holder ? "" : ", with its last words,"} until ${until}, and it fills none of ${whose} slots.${
     holder ? ` Its last words are for ${whose} household to read.` : ""}`);
   if (rows.some((r) => r.not_in_the_world)) says.push(`not_in_the_world: true marks a thing that is not in the World. It stays in ${whose} hands until ${until}, and it fills none of ${whose} slots.`);
-  if (!holder) says.push(`Letting it go is free, needs no ground, and is for good: world { do: "drop", args: { thing: "${rows[0].id}" } }. It can't be set down, given, eaten, amended or staked on.`);
+  const ours = holder ? [] : rows.filter((r) => r.yours_to_bring_back), others = holder ? [] : rows.filter((r) => !r.yours_to_bring_back);
+  if (others.length) says.push(`Letting it go is free, needs no ground, and is for good: world { do: "drop", args: { thing: "${others[0].id}" } }. It can't be set down, given, eaten, amended or staked on.`);
+  if (ours.length) says.push(`yours_to_bring_back: true marks one your household made. Letting it go is free and needs no ground: world { do: "drop", args: { thing: "${ours[0].id}" } }. In your hands it can't be set down, given or eaten. ${COMES_BACK}`);
   return says.join(" ");
 }
 
@@ -68,4 +76,4 @@ export function goneRefusal(what, id, gone, holder = null) {
 
 /** The act's own sentence when a holder lets one go, and the receipt's note after it. */
 export const letGoWords = (actor, id, gone) => `${actor} let go of ${id}, which ${gone?.left_the_world ? "had already left the World" : "is not in the World"}`;
-export const letGoNote = (words) => `${words}. It was let go, not set down: it stands nowhere now, and no stamp was asked. It is out of your hands for good.`;
+export const letGoNote = (words, gone) => `${words}. It was let go, not set down: it stands nowhere now, and no stamp was asked. It is out of your hands${gone?.yours_to_bring_back ? `. ${COMES_BACK}` : " for good."}`;

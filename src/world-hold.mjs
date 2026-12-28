@@ -2092,7 +2092,7 @@ export async function declareHoldingFlipped({ db, thing, to = null, actor, dials
     // `row.seq` and so answered null on every act since G1 — found by POS-138,
     // which needs the drop act's id to attribute the amend to.
     // it was let go and stands nowhere, so the receipt says that in place of the propagation's "set down"
-    if (words) return { ...did, [gone.left_the_world ? "left_the_world" : "not_in_the_world"]: true, note: words.letGoNote(entry.effect), log: "acts", seq: row.actId ?? row.seq ?? null };
+    if (words) return { ...did, [gone.left_the_world ? "left_the_world" : "not_in_the_world"]: true, note: words.letGoNote(entry.effect, gone), log: "acts", seq: row.actId ?? row.seq ?? null };
     return { ...dressReceipt(did, { reached, stood }), log: "acts", seq: row.actId ?? row.seq ?? null };
   } catch (err) {
     if (err?.name === "PenUnreachableError")

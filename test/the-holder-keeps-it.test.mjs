@@ -340,6 +340,18 @@ test("B9 · the rope, which never left, is untouched: the same row, the same slo
   assert.deepEqual([r.recorded, r.stake], [false, 1]);
 });
 
+test("B11 · hands holding both kinds: each sentence is about its own", async () => {
+  const { goneNote, keepOrLetGo } = await import("../src/left-the-world.mjs");
+  const theirs = { id: "dee/a-lamp", body: "x", left_the_world: true }, ours = { id: "cy/a-kite", body: "x", left_the_world: true, yours_to_bring_back: true };
+  const both = goneNote([ours, theirs]);
+  assert.match(both, /is for good: world \{ do: "drop", args: \{ thing: "dee\/a-lamp" \} \}\. It can't be set down, given, eaten, amended or staked on\./);
+  assert.match(both, /yours_to_bring_back: true marks one your household made\..*can come back/);
+  assert.equal(goneNote([theirs]).includes("bring_back"), false, "and nobody else reads anything new");
+  assert.equal(goneNote([ours, theirs], "cy").includes("bring_back"), false, "nor does anybody looking at another's hands");
+  assert.match(keepOrLetGo(theirs.id, theirs), /free and for good/);
+  assert.doesNotMatch(keepOrLetGo(ours.id, ours), /for good/);
+});
+
 test("B10 · a gone thing's name: the one it was given, or its slug in words where the World gave it none, or two", { skip }, async () => {
   const { goneRow } = await import("../src/left-the-world.mjs");
   const nameOf = () => "A Cone";
@@ -363,6 +375,9 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
   const print = (change) => { const f = join(repo, "WORLD/world-state.json"), w = JSON.parse(readFileSync(f, "utf8"));
     writeFileSync(f, JSON.stringify({ ...w, tick: w.tick + 1, marks: change(w.marks) })); git("add", "-A", "WORLD"); git("commit", "-qm", "the World's fold"); };
   const holdings = async (k) => (await hold.callHoldTool("world_holdings", {}, k)).holding;
+  // WHAT EACH READER IS TOLD OF LETTING GO: to a stranger it is for good; the maker's household can bring the thing back, and is told how
+  const FINAL = /for good/, NO_STAKE = /amended or staked on/, RETURN = /can come back.*leave it again, or put a stamp behind the draft or claim/s;
+  const told = (h, words, who) => { assert[h === "eve" ? "match" : "doesNotMatch"](words, FINAL, `${who}: ${words}`); assert[h === "eve" ? "doesNotMatch" : "match"](words, RETURN, `${who}: ${words}`); };
   const live = TABLE.filter((id) => id !== NEW_ONE);
   const heldBy = async (id) => hold.liveHolder((await kinds.holdRecordNow()).attachments, id);
 
@@ -423,9 +438,17 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       const who = `${state}, in ${h}'s hands`, [withdrawn, fell] = KEPT(h), me = `sbx-${h}`;
       const all = (await inHand(me)).length;
       // READ, and COUNT
-      const rows = await holdings(k), row = (id) => rows.find((r) => r.thing === id);
+      const said = await hold.callHoldTool("world_holdings", {}, k), rows = said.holding, row = (id) => rows.find((r) => r.thing === id);
       if (GONE(i)) {
-        assert.deepEqual(row(withdrawn), { ...ordinary(withdrawn), name: nameOf(h), body: WORDS[withdrawn], left_the_world: true, why: "its maker withdrew it" }, who);
+        assert.deepEqual(row(withdrawn), { ...ordinary(withdrawn), name: nameOf(h), body: WORDS[withdrawn], left_the_world: true, why: "its maker withdrew it", ...(h === "eve" ? {} : { yours_to_bring_back: true }) }, who);
+        told(h, said.left_the_world_note, who);
+        assert[h === "eve" ? "match" : "doesNotMatch"](said.left_the_world_note, NO_STAKE, who);
+        // AND IT IS SO: put forward again, a stamp of the maker's household goes behind it, and a stranger's is refused
+        if (i === 3) {
+          let staked = 0;
+          const r = await stake.worldStakeViaOffice({ mark: fell, stamps: 1 }, k, { tending: async () => null, held: async () => ({ liquid: 1, staked: 0 }), ledger: async () => { staked += 1; return { ok: true, balance_before: 1, balance_after: 0 }; } });
+          assert.deepEqual([staked, Boolean(r?.error)], h === "eve" ? [0, true] : [1, false], `${who}: ${JSON.stringify(r).slice(0, 200)}`);
+        }
         assert.deepEqual([row(fell).body, row(fell).left_the_world, row(fell).why], [WORDS[fell], true, "it had no stamps behind it, so a settlement let it go"], who);
       } else assert.deepEqual([row(withdrawn), row(fell)], [ordinary(withdrawn), ordinary(fell)], who);
       assert.equal(await slots(me), `${GONE(i) ? 0 : all} of 24 slots · ${all} things in all`, `${who}: ${RULED}`);
@@ -434,12 +457,16 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       const seen = GONE(i) ? JSON.stringify((await apex.worldApex({ investigate: me }, CY)).investigated.holds) : "";
       if (GONE(i)) assert.ok(seen.includes(nameOf(h)) && !seen.includes(WORDS[withdrawn]) && !seen.includes(NEW), `${who}: another household sees its name, and no words`);
       // TAKE: by its holder, and by anybody else
-      if (GONE(i)) await refused(() => act("take", { thing: withdrawn }, k), /can't be taken.*already/is, me, withdrawn);
+      if (GONE(i)) {
+        await refused(() => act("take", { thing: withdrawn }, k), /can't be taken.*already/is, me, withdrawn);
+        await act("give", { thing: withdrawn, to: "sbx-cy" }, k).then(() => assert.fail("given"), (e) => told(h, e.hint, `${who}, refused a give`));
+      }
       await assert.rejects(act("take", { thing: withdrawn }, CY), (e) => e.code === 403 && /is holding/.test(e.defect), `${who}: nobody takes it out of their hands`);
       // LET GO
       const id = LET_GO(h, i), r = await act("drop", { thing: id }, k);
       if (!GONE(i)) { assert.equal(r.left_the_world, undefined, `${who}: an ordinary thing is set down, never let go`); continue; }
       assert.deepEqual([r.did, r.left_the_world, r.terms, r.staked], ["drop", true, undefined, undefined], who);
+      told(h, r.note, `${who}, let go`);
       const { rows: [a] } = await q("SELECT at_anchor, at_dx, at_dy FROM acts WHERE object = $1 AND class = 'holding' ORDER BY id DESC LIMIT 1", id);
       assert.deepEqual([a.at_anchor, a.at_dx, a.at_dy], [null, null, null], `${who}: the act names no place`);
       assert.equal(await heldBy(id), null, who);

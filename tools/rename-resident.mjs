@@ -61,10 +61,11 @@
 // renamed-away pin; no redirect is added.
 //
 // WHAT IT REFUSES, writing nothing: a handle holding any record kind the act does
-// not move (marks, events and RSVPs, harness bindings, pictures and likeness,
+// not move (marks, unfinished drafts and claims waiting for the settlement, things
+// in their hands, events and RSVPs, harness bindings, pictures and likeness,
 // media, notes, standing acts, key claims or a key scope naming it, an open
-// arrival, mail still waiting in an outbox, any act kind but speech, walking and
-// entering, and the rest, each named with its count); a new handle anything
+// arrival, mail still waiting in an outbox, any act kind but speech, walking,
+// entering and a draft let go, and the rest, each named with its count); a new handle anything
 // already holds; a retirement day on which a sealed line paid to the old name
 // would turn unlawful (the dated-pay check, the Quay greeting among them); and a
 // town printout that is behind the store anywhere else.
@@ -133,9 +134,19 @@ const gitOut = (clone, args) => execFileSync("git", ["-C", clone, ...args], { en
 // caller holds: the office's pool for the dry run, the owner's client inside the
 // store transaction for the recount. A table or column a store has not taken
 // reads as nothing held, and is listed under `unread`.
+//
+// A PRIVATE DRAFT HAS NO ACT (POS-1991): it is a `claims` row alone (world-journal.mjs § privateDraftAct), so counting acts and
+// marks missed it, and the rename left it under a name nobody can act as. It is refused, never carried: the store's guard lets
+// nobody change whose a draft is (007 § claims_update_guard). The way out is to let it go first, and that writes one `withdraw`
+// act. So `withdraw` is history this act keeps; whoever ever put a mark forward is still refused, by its row or its other acts.
+//
+// NAMED IN THE STORE AND NOT COUNTED, each read (POS-1991): who declared or invited a household, who filed a report about whom,
+// a room's frozen `participants`, what others wrote (history, which no rename rewrites); and the town's index, stamp, escrow and
+// World tables, which are printed again from the ledger, the pages and canon. STAMPS ARE HELD BY NAME in the ledger: this act
+// moves none and does not refuse them.
 
-/** The act kinds the readers follow through the lens: speech (voices, circles), departures (positions), passages (containment). */
-export const SUPPORTED_ACTIONS = Object.freeze(["say", "walk", "land", "legacy:departure", "enter", "exit", "legacy:enter", "legacy:exit"]);
+/** The act kinds this act keeps as history: speech (voices, circles), departures (positions), passages (containment), each read through the lens; and a draft let go. */
+export const SUPPORTED_ACTIONS = Object.freeze(["say", "walk", "land", "legacy:departure", "enter", "exit", "legacy:enter", "legacy:exit", "withdraw"]);
 
 const HELD = Object.freeze([
   // [label, sql, kept] — kept: history this act keeps and the lens reads; otherwise a binding it refuses
@@ -145,8 +156,12 @@ const HELD = Object.freeze([
   ["position_snapshot_rows", "SELECT count(*)::int AS n FROM position_snapshot_rows WHERE handle = $1", true],
   ["office_town_journal", "SELECT count(*)::int AS n FROM office_town_journal WHERE handle = $1", true],
   ["refused_acts", "SELECT count(*)::int AS n FROM refused_acts WHERE handle = $1", true],
+  ["claims.decided", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status IN ('locked', 'refused', 'retracted')", true],
+  ["claims.draft", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status = 'draft'", false],
+  ["claims.waiting", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status NOT IN ('draft', 'locked', 'refused', 'retracted')", false],
   ["arrival_entries.open", "SELECT count(*)::int AS n FROM arrival_entries WHERE handle = $1 AND settled_at IS NULL", false],
   ["acts.filed_for_by_another", "SELECT count(*)::int AS n FROM acts WHERE for_handle = $1 AND actor IS DISTINCT FROM $1", false],
+  ["acts.put_in_their_hands_by_another", "SELECT count(*)::int AS n FROM acts WHERE payload ->> 'holder' = $1 AND actor IS DISTINCT FROM $1", false],
   ["marks.owner", "SELECT count(*)::int AS n FROM marks WHERE owner = $1", false],
   ["events.host", "SELECT count(*)::int AS n FROM events WHERE host = $1", false],
   ["event_rsvps", "SELECT count(*)::int AS n FROM event_rsvps WHERE handle = $1", false],
@@ -162,6 +177,7 @@ const HELD = Object.freeze([
   ["resident_notes", "SELECT count(*)::int AS n FROM resident_notes WHERE handle = $1", false],
   ["parcel_room_nonces", "SELECT count(*)::int AS n FROM parcel_room_nonces WHERE handle = $1", false],
   ["depictions", "SELECT count(*)::int AS n FROM depictions WHERE made_by = $1", false],
+  ["depictions.of_them_by_another", "SELECT count(*)::int AS n FROM depictions WHERE subject = $1 AND made_by IS DISTINCT FROM $1", false],
   ["mail_blocks", "SELECT count(*)::int AS n FROM mail_blocks WHERE placed_by = $1 OR lifted_by = $1", false],
   ["reports", "SELECT count(*)::int AS n FROM reports WHERE filed_by = $1", false],
   ["letter_notes", "SELECT count(*)::int AS n FROM letter_notes WHERE marked_by = $1", false],
@@ -292,6 +308,19 @@ const empty = (fp) => !Object.keys(fp.kept).length && !Object.keys(fp.refused).l
 const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(", ");
 
 /**
+ * What stands in the way, by kind and count, then in words the resident can be told. A draft is private to its household, so it is
+ * counted and never named: the resident sees their own list.
+ */
+export function inTheWay(handle, refused) {
+  const says = [];
+  const drafts = refused["claims.draft"] ?? 0, waiting = refused["claims.waiting"] ?? 0;
+  if (drafts) says.push(`${handle} has ${drafts === 1 ? "1 unfinished draft" : `${drafts} unfinished drafts`}, and a rename would leave ${drafts === 1 ? "it" : "them"} under the old name, where nobody could put ${drafts === 1 ? "it" : "them"} forward. `
+    + `They can keep the words, let ${drafts === 1 ? "it" : "each one"} go, and leave ${drafts === 1 ? "it" : "them"} again after the rename: household { read: "marks" } lists ${drafts === 1 ? "it" : "them"}, and world { do: "withdraw", args: { mark: "<its id>" } } lets one go`);
+  if (waiting) says.push(`${handle} has ${waiting === 1 ? "1 mark" : `${waiting} marks`} waiting for the settlement, and this act does not rename a resident who has put a mark forward`);
+  return says.length ? `${listed(refused)}. To tell them: ${says.join(". ")}.` : listed(refused);
+}
+
+/**
  * The plan, decided from the store's rows, the two footprints and the clone as
  * they stand. Reads only; throws a named refusal. `classify` is the pinned town
  * classifier for the ledger's dated-pay lines.
@@ -326,7 +355,7 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const [hh] = house;
 
   // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses.
-  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, listed(footprint.refused));
+  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(from, footprint.refused));
   const pending = pendingMail(clone, from);
   if (pending.length) throw refuse(RENAME_REFUSALS.PENDING_MAIL, pending.slice(0, 5).join(", ") + (pending.length > 5 ? `, +${pending.length - 5} more` : ""));
 

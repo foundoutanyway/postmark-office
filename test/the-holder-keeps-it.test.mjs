@@ -419,6 +419,9 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 301, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 300");
       await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 302, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 301");
       await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 303, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 302");
+      // the claim each was first published by, which stays locked for ever and says nothing of a version waiting now
+      await q(`INSERT INTO claims (window_id, class, claimant, household, status, decided_at, body, geometry, stake, data, slug)
+               SELECT 299, 'thing', 'sbx-fay', 'hh:sbx-fay', 'locked', now(), 'The first words.', $1, 1, '{}', unnest($2::text[])`, JSON.stringify({ at: AT, extent: EXT }), [...TABLE, ...AGAINS]);
       await seal(300); await settled(300); // the World with the names in it
       // taken, as the door writes it (B0 takes through the door itself)
       for (const h of Object.keys(HOLDERS)) await q(`INSERT INTO acts (at, crossing, actor, action, object, class, payload)
@@ -439,10 +442,10 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
                SELECT 302, 'thing', 'sbx-fay', 'hh:sbx-fay', 'pending', $1, $2, 1, '{}', unnest($3::text[])`, NEW, JSON.stringify({ at: AT, extent: EXT }), TABLE);
       await act("take", { thing: NEW_ONE }, IVY); // ivy picks up the NEW version, their house's own claim
     },
-    async () => clearing("UPDATE claims SET status = 'held_review' WHERE slug = ANY($1)", TABLE),
+    async () => clearing("UPDATE claims SET status = 'held_review' WHERE slug = ANY($1) AND window_id = 302", TABLE),
     async () => {
       // the clearing locks them: every retired row stands again under the new words (materialize.mjs § fileOne), printed held where it is held (hold-through.mjs)
-      await clearing("UPDATE claims SET status = 'locked', decided_at = now() WHERE slug = ANY($1)", TABLE);
+      await clearing("UPDATE claims SET status = 'locked', decided_at = now() WHERE slug = ANY($1) AND window_id = 302", TABLE);
       const place = { at: AT, extent: EXT };
       for (const id of TABLE) {
         const by = await heldBy(id);

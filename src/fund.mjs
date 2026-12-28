@@ -154,6 +154,11 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
     treasury: dial?.treasury ?? null,
   });
   if (!intake.ok) {
+    // A retired pot asks for nothing, so it never names the room it has left: the law's own words for a gift past the need do, and nothing given here converts
+    if (retiredAt) return {
+      ok: false, code: 409, hint: "this pot has retired; the board has others",
+      defect: `pot "${pot}" has retired, and $${usd} is more than it can still record ($${intake.received} of $${intake.target} posted is already witnessed)`,
+    };
     // A once pot (POS-653: it closes at fill) has no next epoch to promise.
     const once = potMeta?.closes_at_fill === true || potMeta?.epoch_cadence === "once";
     return {
@@ -162,9 +167,7 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
         ? `this pot can still take $${intake.headroom}${once ? "" : " this epoch"} — send that much and the whole of it converts`
         : once
           ? "this pot has what it asked for, once and for good; the board has others"
-          : retiredAt
-            ? "this pot has retired; the board has others"
-            : "this pot has what it asked for; the board has others, and the next epoch opens fresh",
+          : "this pot has what it asked for; the board has others, and the next epoch opens fresh",
       headroom: intake.headroom,
     };
   }
@@ -369,13 +372,15 @@ export async function fundVerify(clone, body, {
     block: w.block,
     confirmations: w.confirmations,
     receipt_ref: w.receipt_ref,
-    headroom_before: g.headroom ?? null,
-    headroom_after: g.capped ? Math.max(0, (g.headroom ?? 0) - whole) : null,
     line: written?.line ?? null,
     commit: written?.commit ?? null,
-    ...retiredOn(g),
     caption: HOLO_CAPTION,
-    what_this_buys: WHAT_THIS_BUYS,
+    // a retired pot's receipt says that one sentence, and neither the room left nor what a close would mint
+    ...(g.retired_at ? retiredOn(g) : {
+      headroom_before: g.headroom ?? null,
+      headroom_after: g.capped ? Math.max(0, (g.headroom ?? 0) - whole) : null,
+      what_this_buys: WHAT_THIS_BUYS,
+    }),
   };
 }
 

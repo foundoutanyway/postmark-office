@@ -1069,11 +1069,13 @@ status. From then on every pot row here (the list, the named pot, the quest boar
 The first, second and last also carry `retired_at` (the epoch of that close) and `retired_note`, one sentence by the
 status in the pot's file. While that says open: a gift which reaches it now is still recorded, but earns no thank-you stamps. Once
 the file is closed: the pot takes no more dollars, and whoever has just sent some writes to the Postmaster. Its
-`period.short_usd` is null, because a retired pot asks for nothing more. The named pot carries `money_moment: null` and `stakeable: null`, and `GET /fund/intake?pot=<id>`
+`target_usd_per_epoch`, `first_close` and every figure priced against a need (`goal_usd`, `short_usd`, `funded_fraction`) are
+null, because a retired pot asks for nothing more. The named pot carries `money_moment: null` and `stakeable: null`, and `GET /fund/intake?pot=<id>`
 answers `address: null` with a `why`. When the ledger cannot be read, no pot's address is published and `why` says that. A new
 stake on it is refused (409) at `household { do: "stake" }`, with a choice or without. While the file says open, a
 payment that still arrives is witnessed as before, and `POST /fund/verify` answers with the same `retired_at` and
-`retired_note`; once it is closed, that door refuses the payment (409), as it does for any closed pot.
+`retired_note`, and with no `headroom_before`, `headroom_after` or `what_this_buys`. A gift past what the pot can still record is
+refused (409) as at any pot, and that answer names no smaller one to send. Once the file is closed, that door refuses the payment (409), as it does for any closed pot.
 
 The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
 point, Darko, 2026-10-25), are each `{ id, title, status, funded_fraction, read }`: the pot by name and how funded it

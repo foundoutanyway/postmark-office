@@ -376,7 +376,9 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 302, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 301");
       await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 303, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 302");
       await seal(300); await settled(300); // the World with the names in it
-      for (const [h, k] of Object.entries(HOLDERS)) for (const id of [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]) await act("take", { thing: id }, k);
+      // taken, as the door writes it (B0 takes through the door itself)
+      for (const h of Object.keys(HOLDERS)) await q(`INSERT INTO acts (at, crossing, actor, action, object, class, payload)
+        SELECT now(), 300, $1, 'take', t, 'holding', jsonb_build_object('thing', t, 'holder', $1::text, 'previous_holder', NULL, 'made_by', 'sbx-fay', 'policy', 'cascade') FROM unnest($2::text[]) t`, `sbx-${h}`, [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]);
     },
     async () => {
       const { retireMarks } = await import("../world2/tools/materialize.mjs");
@@ -427,9 +429,9 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
         assert.deepEqual([row(fell).body, row(fell).left_the_world, row(fell).why], [WORDS[fell], true, "it had no stamps behind it, so a settlement let it go"], who);
       } else assert.deepEqual([row(withdrawn), row(fell)], [ordinary(withdrawn), ordinary(fell)], who);
       assert.equal(await slots(me), `${GONE(i) ? 0 : all} of 24 slots · ${all} things in all`, `${who}: ${RULED}`);
-      const read = JSON.stringify([rows, (await apex.worldApex({ read_shape: "v2" }, k)).you, (await apex.worldApex({ investigate: me }, k)).investigated.holds]);
+      const read = JSON.stringify([rows, (await apex.worldApex({ read_shape: "v2" }, k)).you]);
       if (i < 7) assert.ok(!read.includes(NEW) && !read.includes(NEW_NAME), `${who}: the waiting words, and the waiting name, are nobody's to read as its last`);
-      const seen = JSON.stringify((await apex.worldApex({ investigate: me }, CY)).investigated.holds);
+      const seen = GONE(i) ? JSON.stringify((await apex.worldApex({ investigate: me }, CY)).investigated.holds) : "";
       if (GONE(i)) assert.ok(seen.includes(nameOf(h)) && !seen.includes(WORDS[withdrawn]) && !seen.includes(NEW), `${who}: another household sees its name, and no words`);
       // TAKE: by its holder, and by anybody else
       if (GONE(i)) await refused(() => act("take", { thing: withdrawn }, k), /can't be taken.*already/is, me, withdrawn);

@@ -60,8 +60,11 @@
 --     -c "SET ROLE world2_owner;" -f world2/schema/108_returned_draft_set_aside.sql
 --
 -- Code first is safe and incomplete: the clearing still brings the mark back, its
--- draft stays in the household's drafts, and the window's receipt says `kept`. Once
--- 108 is on, that copy goes the next time its mark leaves and comes back.
+-- draft stays in the household's drafts. Once 108 is on, that copy goes the next time
+-- its mark leaves and comes back.
+--
+-- ROLLING THE CODE BACK after a copy has been set aside takes one statement on the
+-- store, before the older code serves (deploy/DEPLOY.md § 108, step 4).
 -- It waits at most 5 s for its locks. A later re-run of 007, 024, 076 or 078
 -- restores that file's own policy or function; run this file again after it.
 --

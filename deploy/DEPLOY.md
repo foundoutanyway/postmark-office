@@ -4263,7 +4263,7 @@ A stamp that lands just after a settlement has read the ledger counts at the nex
 Box steps (Jetto's hand, never a lane's):
 
 1. **Apply and prove 108 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship, the Testing site's (`world2_uat`) before a carry to it, and the dev office's store before the open train carries the code to dev. Not in the minutes around a clearing (05:45:40 / 17:45:40Z) or its settlement (06:00 / 18:00Z).
-   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts and the window's receipt says `kept`. Only a clearing that brings a mark back looks at its draft, so that copy stays until the same mark leaves and comes back again.
+   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts. Only a clearing that brings a mark back looks at its draft, so that copy stays until the same mark leaves and comes back again.
    - **It waits at most 5 s for its locks,** in its own transaction. A blocked apply fails whole and is run again.
    - The pipe is 105's above, with `108_returned_draft_set_aside.sql` and the reviewed commit as `REF`.
 
@@ -4276,5 +4276,10 @@ Box steps (Jetto's hand, never a lane's):
    sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('clearing_job', 'claims', 'DELETE')"   # f
    ```
 2. **Deploy the code only once step 1's proof reads as above.**
-3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, the stamps counted, and `draft` (`set_aside`, or `kept` when the household still holds a draft of it). `unchecked` names a mark still waiting because that settlement couldn't read the stamps.
-4. **Rollback** needs no store step: older code never writes `set_aside`, and the rows that carry it stay private.
+3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, and the stamps counted. `unchecked` names a mark still waiting, because that settlement couldn't read the stamps or read the ledger at the same commit as the one that took it. The clearing's own log says what became of the draft.
+4. **Rolling the code back** once a copy has been set aside takes one statement first. The rows stay private, but older code doesn't know the status: it would tell the owner's own house that the copy "went forward onto the docket". So, before the older code serves, hide those rows from every reader. Nothing else on the store changes:
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -c "ALTER POLICY claims_read ON claims USING (status <> 'set_aside' AND (status <> 'draft' OR household = ANY(string_to_array(NULLIF(current_setting('app.household_keys', true), ''), ','))));"
+   ```
+   Before the newer code serves again, run 108 again: it puts the rule back. If no copy has been set aside yet, a rollback needs no store step.

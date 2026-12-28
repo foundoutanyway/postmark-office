@@ -94,6 +94,8 @@ function clear(w) {
 }
 const rowOf = async (slug) => (await read("SELECT id::text, status, retired_window, retired_cause, kind, owner, household, body, geometry, bbox::text AS bbox, parent::text AS parent, locked_window, data FROM marks WHERE slug = $1", [slug]))[0];
 const lateOf = async (w) => (await read("SELECT receipts->'late_stamp' AS late FROM windows WHERE id = $1", [w]))[0].late ?? null;
+/** What the clearing's own log says became of each restored mark's draft; the receipt says nothing of it. */
+const draftsIn = (out) => Object.fromEntries([...out.matchAll(/late stamp: (\S+) — back where it stood(.*)$/gm)].map(([, slug, rest]) => [slug, /returned draft set aside/.test(rest) ? "set_aside" : /still holds a draft/.test(rest) ? "kept" : null]));
 const sealed = async (w) => (await read("SELECT sm.slug FROM world_snapshots s JOIN world_snapshot_marks sm ON sm.marks_digest = s.marks_digest WHERE s.window_id = $1", [w])).map((r) => r.slug);
 const registered = async (slug) => (await read("SELECT class, from_window FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [slug]));
 /** Window A takes `slugs`: none has a stamp at A's pin. */
@@ -120,7 +122,7 @@ test("THE SAME MARK, BACK WHERE IT STOOD: one row, its own words and place, regi
   assert.deepEqual(await read(count), rows);
   assert.deepEqual(await registered(LAMP), [{ class: "commons", from_window: B }]);
   assert.ok((await sealed(B)).includes(LAMP) && !(await sealed(A)).includes(LAMP));
-  assert.deepEqual(await lateOf(B), { town_sha: PIN[B], restored: [{ slug: LAMP, id: before.id, left_window: A, left_town_sha: PIN[A], stamps: 2, draft: "set_aside" }], not_restored: [], unchecked: [] });
+  assert.deepEqual(await lateOf(B), { town_sha: PIN[B], restored: [{ slug: LAMP, id: before.id, left_window: A, left_town_sha: PIN[A], stamps: 2 }], not_restored: [], unchecked: [] });
   assert.match(out, /late stamp: sable\/the-lamp — back where it stood: 2✦ behind it at town bbbbbbbb, landed after window 410 read the ledger at aaaaaaaa/);
   assert.equal(await lateOf(A), null, "A's own record is untouched: it says what A read");
 });
@@ -184,9 +186,28 @@ test("ONE HEARING, AT THE FIRST SETTLEMENT THAT CAN READ THE LEDGER: unread at B
   }
   await pin(D, { [LAMP]: 1 });
   clear(D);
-  assert.deepEqual((await lateOf(D)).restored, [{ slug: LAMP, id: before, left_window: A, left_town_sha: PIN[A], stamps: 1, draft: "set_aside" }], "the hearing it was owed since A");
+  assert.deepEqual((await lateOf(D)).restored, [{ slug: LAMP, id: before, left_window: A, left_town_sha: PIN[A], stamps: 1 }], "the hearing it was owed since A");
   assert.deepEqual([(await rowOf(LAMP)).status, (await rowOf(CUP)).status], ["standing", "retired"]);
   assert.deepEqual((await lateOf(D)).unchecked, [], "the cup was read at D, and had none: nobody waits any more");
+});
+
+// A clearing over twelve hours late clears several windows on one refresh of the town (deploy/world2-clearing.sh, MAX_CATCHUP), so B's
+// pin can be the very commit A took the mark at. That is A's reading again, not a second one.
+test("THE SAME COMMIT IS NOT A SECOND READING: B pinned where A was leaves the mark waiting, and so does C; the first window with a new pin hears it, either way", { skip }, async () => {
+  for (const later of [1, 2]) for (const stamp of [1, 0]) {   // the reviewer's input, then three windows in one run
+    await seed();
+    await mark(LAMP);
+    await takenAtA(LAMP);
+    const run = [B, C].slice(0, later), next = [B, C, D][later];
+    for (const w of run) {
+      clear(w);   // no pin(w): the head is still A's
+      assert.deepEqual(await lateOf(w), { town_sha: PIN[A], restored: [], not_restored: [], unchecked: [{ slug: LAMP, why: "the ledger was read at town aaaaaaaa, the commit it was read at when the mark left: nothing newer to count" }] });
+    }
+    await pin(next, stamp ? { [LAMP]: 1 } : {});
+    clear(next);
+    assert.equal((await rowOf(LAMP)).status, stamp ? "standing" : "retired", `${later + 1} windows on one pin, ${stamp ? "the stamp there" : "none there"} at the next`);
+    assert.deepEqual((await lateOf(next))?.restored.map((r) => [r.slug, r.left_window]) ?? [], stamp ? [[LAMP, A]] : []);
+  }
 });
 
 test("A REAL ZERO ENDS IT: unread at B, none at C, a stamp by D: gone for good; and read at B with none, an unread C reopens nothing", { skip }, async () => {
@@ -283,9 +304,8 @@ test("ITS AUTHOR'S OWN DRAFT, WRITTEN WHILE IT WAS OUT, is a change to it once i
   await owner((c) => c.query(`UPDATE claims SET body = 'The lamp, moved.', geometry = $2, bbox = $3::box, data = '{"by":"sable","date":"2026-11-02"}' WHERE slug = $1 AND status = 'draft'`,
     [LAMP, JSON.stringify({ slug: LAMP, at: { x: 7000, y: 9000 }, extent: EXT }), box({ x: 7000, y: 9000 }, EXT)]));
   await pin(B, { [LAMP]: 1 });
-  clear(B);
+  assert.deepEqual(draftsIn(clear(B)), { [LAMP]: "kept" });
   assert.equal((await rowOf(LAMP)).geometry.at.x, 9000, "B brings back the mark, not the draft");
-  assert.equal((await lateOf(B)).restored[0].draft, "kept");
   assert.deepEqual(await read("SELECT body FROM claims WHERE slug = $1 AND status = 'draft'", [LAMP]), [{ body: "The lamp, moved." }], "the edited draft stays its author's");
   // a draft of rei's under a name whose mark is sable's (a shape no door writes): the promotion must not adopt it
   await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES ($1, 'sited', 'rei', 'hh:rabbit', 'draft', 'Not mine.', '{}', 0, '{}', $2)`, [C, ANCHOR.replace("rei", "sable")]));
@@ -358,9 +378,8 @@ test("THE SETTLEMENT'S OWN COPY IS SET ASIDE: out of the drafts, its row kept an
   const [copy] = await copiesOf(LAMP);
   assert.equal(copy.status, "draft");
   await pin(B, { [LAMP]: 1 });
-  clear(B);
+  assert.deepEqual(draftsIn(clear(B)), { [LAMP]: "set_aside" });
   assert.deepEqual(await copiesOf(LAMP), [{ ...copy, status: "set_aside", refusal_check: SET_ASIDE_CAUSE, dated: true }], "the same row, its window and words as they were");
-  assert.equal((await lateOf(B)).restored[0].draft, "set_aside");
   const seen = (role, keys) => asPen(role, keys, async (c) => (await c.query("SELECT status FROM claims WHERE id = $1", [copy.id])).rows.map((r) => r.status));
   assert.deepEqual(await seen("office_api", "hh:rabbit"), ["set_aside"], "its own house may read it");
   for (const [role, keys] of [["office_api", null], ["office_api", "hh:otter"], ["snapshot_reader", null], ["clearing_job", null]])
@@ -402,8 +421,8 @@ test("A DRAFT ITS AUTHOR EDITED STAYS, WHICHEVER PART THEY EDITED: composed agai
   const drafts = await read("SELECT slug, class, body, geometry, bbox::text AS bbox, data, parent::text AS parent, stake, supersedes::text AS supersedes FROM claims WHERE status = 'draft' AND slug <> $1 ORDER BY slug", [plain]);
   assert.equal(drafts.length, names.length);
   await pin(B, { [CUP]: 1, [plain]: 1, ...Object.fromEntries(slugs.map((s) => [s, 1])) });
-  clear(B);
-  assert.deepEqual(Object.fromEntries((await lateOf(B)).restored.map((r) => [r.slug, r.draft])), { [plain]: "set_aside", ...Object.fromEntries(slugs.map((s) => [s, "kept"])) }, "every mark is back; only the copy nobody touched is set aside");
+  assert.deepEqual(draftsIn(clear(B)), { [plain]: "set_aside", ...Object.fromEntries(slugs.map((s) => [s, "kept"])) }, "every mark is back; only the copy nobody touched is set aside");
+  assert.deepEqual((await lateOf(B)).restored.map(({ slug, id: _id, ...said }) => [slug, said]), [...slugs, plain].sort().map((slug) => [slug, { left_window: A, left_town_sha: PIN[A], stamps: 1 }]), "and the receipt says the same of each");
   assert.deepEqual(await read("SELECT slug, class, body, geometry, bbox::text AS bbox, data, parent::text AS parent, stake, supersedes::text AS supersedes FROM claims WHERE status = 'draft' ORDER BY slug"), drafts, "and each edited draft is exactly as its author left it");
 });
 
@@ -430,21 +449,42 @@ test("NO DOOR CAN MAKE THE MARKER, AND THE MARKER ALONE PROVES NOTHING: a forged
   await planted(`INSERT INTO claims (window_id, slug, class, claimant, household, status, body, geometry, bbox, stake, data)
     SELECT $2, slug, kind, owner, household, 'draft', body, jsonb_build_object('slug', slug) || geometry, bbox, 0, data || jsonb_build_object('_returned', jsonb_build_object('mark', id::text, 'window', $2::int, 'cause', 'settlement-unpublish')) FROM marks WHERE id = $1`, [cup, A]);
   await pin(B, { [LAMP]: 1, [CUP]: 1 });
-  clear(B);
-  assert.deepEqual(Object.fromEntries((await lateOf(B)).restored.map((r) => [r.slug, r.draft])), { [CUP]: "kept", [LAMP]: "set_aside" });
+  assert.deepEqual(draftsIn(clear(B)), { [CUP]: "kept", [LAMP]: "set_aside" });
   assert.equal((await rowOf(LAMP)).id, id);
 });
 
-test("THE CLEARING'S OWN PEN IS NARROW: set aside only once the mark stands, with a cause, with nothing else changed, in a house it declared; and never undone or moved on", { skip }, async () => {
+test("THE CLEARING'S OWN PEN IS NARROW: set aside only once that very mark stands, on the word of the window that took it, with a cause, with nothing else changed, in a house it declared; and never undone or moved on", { skip }, async () => {
   await seed();
   const id = await mark(LAMP);
+  await owner((c) => c.query("UPDATE marks SET geometry = jsonb_build_object('slug', slug) || geometry WHERE id = $1", [id]));   // as a row written at a door
   await takenAtA(LAMP);
   const [{ id: copy }] = await copiesOf(LAMP);
   const aside = "status = 'set_aside', refusal_check = 'why', decided_at = now()";
   const tryIt = (set, keys = "hh:rabbit") => asPen("clearing_job", keys, async (c) => (await c.query(`UPDATE claims SET ${set} WHERE id = $1`, [copy])).rowCount);
   const REFUSED = /may change a private row in one way/;
   await assert.rejects(tryIt(aside), REFUSED, "its mark is still out");
-  await owner((c) => c.query("UPDATE marks SET status = 'standing', retired_window = NULL WHERE id = $1", [id]));
+  const back = "UPDATE marks SET status = 'standing', retired_window = NULL WHERE id = $1";
+  // the receipt of the window that took it must say so in both places, each on its own
+  const receipt = (sql) => owner((c) => c.query(`UPDATE windows SET receipts = ${sql} WHERE id = $1`, [A]));
+  await owner((c) => c.query(back, [id]));
+  for (const [said, path] of [["that it took the mark", "{settlement,unpublished}"], ["that it returned the copy", "{settlement,drafts,returned}"]]) {
+    const [{ receipts }] = await read("SELECT receipts FROM windows WHERE id = $1", [A]);
+    await receipt(`jsonb_set(receipts, '${path}', '[]')`);
+    await assert.rejects(tryIt(aside), REFUSED, `a receipt that doesn't say ${said}`);
+    await receipt(`'${JSON.stringify(receipts)}'::jsonb`);
+  }
+  // the mark that stands must be the one the copy was made of: its name, its owner and its house, each on its own. (A row written at a
+  // door carries its name in its geometry too, so the name is asked of the mark itself.)
+  const was = { slug: LAMP, ...await rowOf(LAMP) };
+  for (const [column, other] of [["slug", "sable/another-lamp"], ["owner", "rei"], ["household", "hh:otter"]]) {
+    const put = (v) => owner(async (c) => {
+      await c.query("ALTER TABLE marks DISABLE TRIGGER USER");
+      try { await c.query(`UPDATE marks SET ${column} = $2 WHERE id = $1`, [id, v]); } finally { await c.query("ALTER TABLE marks ENABLE TRIGGER USER"); }
+    });
+    await put(other);
+    await assert.rejects(tryIt(aside), REFUSED, `a mark with another ${column}`);
+    await put(was[column]);
+  }
   await assert.rejects(tryIt("status = 'set_aside', decided_at = now()"), REFUSED, "no cause");
   for (const more of ["body = 'other'", "stake = 1", "window_id = window_id - 1", "submitted_at = now() - interval '1 day'"]) await assert.rejects(tryIt(`${aside}, ${more}`), REFUSED, more);
   for (const status of ["pending", "locked", "retracted"]) await assert.rejects(tryIt(`status = '${status}'`), REFUSED, status);
@@ -456,7 +496,7 @@ test("THE CLEARING'S OWN PEN IS NARROW: set aside only once the mark stands, wit
   await assert.rejects(asPen("office_api", "hh:rabbit", (c) => c.query("UPDATE claims SET status = 'draft' WHERE id = $1", [copy])), /nothing changes it after/);
 });
 
-test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all the same, its draft stays, and the receipt says kept; 108's probe reads false, then true, running it again changes nothing, and the copy goes the next time the mark comes back", { skip }, async () => {
+test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all the same and its draft stays; 108's probe reads false, then true, running it again changes nothing, and the copy goes the next time the mark comes back", { skip }, async () => {
   const sql = (f) => readFileSync(join(ROOT, "world2", "schema", f), "utf8");
   const fn = (f, name) => new RegExp(`CREATE OR REPLACE FUNCTION ${name}\\(\\)[\\s\\S]*?\\nEND \\$\\$;`).exec(sql(f))[0];
   const probe = async () => (await read(`SELECT (${LANDED["108_returned_draft_set_aside.sql"].probe}) AS landed`))[0].landed;
@@ -476,9 +516,8 @@ test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all
     await mark(LAMP);
     await takenAtA(LAMP);
     await pin(B, { [LAMP]: 1 });
-    clear(B);
+    assert.deepEqual(draftsIn(clear(B)), { [LAMP]: "kept" });
     assert.equal((await rowOf(LAMP)).status, "standing");
-    assert.equal((await lateOf(B)).restored[0].draft, "kept");
     assert.deepEqual((await copiesOf(LAMP)).map((r) => r.status), ["draft"]);
   } finally {
     for (let i = 0; i < 2; i++) await owner((c) => c.query(sql("108_returned_draft_set_aside.sql")));
@@ -489,7 +528,24 @@ test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all
   clear(C);
   assert.deepEqual((await copiesOf(LAMP)).map((r) => [r.window_id, r.status]), [[A, "draft"]], "taken again, the house already holds a draft of it: A's copy");
   await pin(D, { [LAMP]: 1 });
-  clear(D);
-  assert.equal((await lateOf(D)).restored[0].draft, "set_aside");
+  assert.deepEqual(draftsIn(clear(D)), { [LAMP]: "set_aside" });
   assert.deepEqual((await copiesOf(LAMP)).map((r) => [r.window_id, r.status]), [[A, "set_aside"]]);
+});
+
+test("ROLLING THE CODE BACK: DEPLOY.md § 108's one statement hides a set-aside copy from its own house too, and touches no draft; 108 run again puts the rule back", { skip }, async () => {
+  const step = /-c "(ALTER POLICY claims_read ON claims [^"]*;)"/.exec(readFileSync(join(ROOT, "deploy", "DEPLOY.md"), "utf8").split("\n## 108:")[1])[1];
+  await seed();
+  await mark(LAMP);
+  await mark(CUP, { x: 9100 });
+  await takenAtA(LAMP, CUP);
+  await pin(B, { [LAMP]: 1 });
+  clear(B);
+  const house = () => asPen("office_api", "hh:rabbit", async (c) => (await c.query("SELECT slug, status FROM claims WHERE jsonb_typeof(data->'_returned') = 'object' ORDER BY slug")).rows.map((r) => [r.slug, r.status]));
+  assert.deepEqual(await house(), [[CUP, "draft"], [LAMP, "set_aside"]]);
+  try {
+    await owner((c) => c.query(step));
+    assert.deepEqual(await house(), [[CUP, "draft"]], "older code can't tell a house what it can't read");
+    assert.deepEqual(await asPen("office_api", null, async (c) => (await c.query("SELECT slug FROM claims WHERE status IN ('draft', 'set_aside')")).rows), [], "and no draft is any more public");
+  } finally { await owner((c) => c.query(readFileSync(join(ROOT, "world2", "schema", "108_returned_draft_set_aside.sql"), "utf8"))); }
+  assert.deepEqual(await house(), [[CUP, "draft"], [LAMP, "set_aside"]]);
 });

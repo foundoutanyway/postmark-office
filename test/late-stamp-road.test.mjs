@@ -143,20 +143,20 @@ const childEnv = () => ({ PATH: process.env.PATH, SystemRoot: process.env.System
   ...(({ hostname, port, pathname, username, password }) => ({ PGHOST: hostname, PGPORT: port, PGDATABASE: pathname.slice(1), PGUSER: username, PGPASSWORD: decodeURIComponent(password) }))(new URL(store.url("law_ingester"))) });
 
 /** The real clearing of `win`. `inTheGap` runs after the clearing pinned the ledger and before it holds the candle. */
-async function clear(win, { inTheGap = null } = {}) {
+async function clear(win, { inTheGap = null, town = TOWN } = {}) {
   let door = null;
   if (inTheGap) {
     door = await store.connect("office_api");
     await door.query("BEGIN");
     await door.query(DOOR_SHARES_THE_CANDLE);
   }
-  const child = spawn(process.execPath, [TOOL("clearing-job.mjs"), "--window", String(win), "--town-repo", TOWN, "--world-repo", WORLD], { cwd: ROOT, env: childEnv() });
+  const child = spawn(process.execPath, [TOOL("clearing-job.mjs"), "--window", String(win), "--town-repo", town, "--world-repo", WORLD], { cwd: ROOT, env: childEnv() });
   let out = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { out += d; });
   const done = new Promise((ok) => child.on("close", (code) => ok(code)));
   if (door) {
-    const pin = git(TOWN, "rev-parse", "HEAD");
+    const pin = git(town, "rev-parse", "HEAD");
     for (let waits = 0; !waits;) {
       [{ waits }] = await read("SELECT count(*)::int AS waits FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()");
       if (child.exitCode !== null) throw new Error(`the clearing ended before it asked for the candle:\n${out}`);
@@ -306,7 +306,32 @@ test("THE ROAD: the late stamp saves nothing at A, and at B it brings back exact
   const [{ town_sha: pinA }] = await read("SELECT town_sha FROM windows WHERE id = $1", [A]);
   assert.deepEqual(late_stamp, { town_sha: pinB, not_restored: [{ slug: MAST_NAME.slug, stamps: 1, why: `it continues ${MAST.slug}, which isn't in the World` }], unchecked: [],
     restored: await Promise.all([HULL.slug, MARKS.kept, MARKS.nested, HULL_NOTE.slug, HULL_NAME.slug].map(async (slug) => (
-    { slug, id: (await markOf(slug)).id, left_window: A, left_town_sha: pinA, stamps: 1, draft: "set_aside" }))) }, "the receipt names each mark, the window that took it, and both ledger commits");
+    { slug, id: (await markOf(slug)).id, left_window: A, left_town_sha: pinA, stamps: 1 }))) }, "the receipt names each mark, the window that took it, and both ledger commits");
   assert.deepEqual((await alerts(["sable", "rei"])).alerts.map((a) => [a.kind, a.about.mark, a.message.includes(LATE_STAMP_WORDS)]).sort(),
     [["escrow-on-missing-mark", MAST_NAME.slug, false], ...[MARKS.gone, MARKS.never, MAST.slug, MAST_NAME.slug].map((m) => ["mark-taken", m, false])].sort(), "a mark that is back is no longer said to have left, and the marks still out are promised nothing");
+});
+
+// deploy/world2-clearing.sh, over twelve hours late: it refreshes its checkout of the town once, then clears each window that is due.
+test("A LATE RUN: three windows on one refresh of the town are one reading. A stamp signed just after the first is heard once the town is refreshed again, and the household is told to wait until then", { skip, timeout: 900000 }, async () => {
+  const [X, Y, Z, NEXT] = [1, 2, 3, 4].map((n) => B + n), lamp = MARKS.early;
+  const checkout = join(tempDir("late-stamp-checkout-"), "town");
+  const refresh = () => { if (existsSync(checkout)) git(checkout, "pull", "-q", "--ff-only"); else execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", TOWN, checkout]); };
+  ledger(unstake(lamp));
+  refresh();
+  const read1 = git(checkout, "rev-parse", "HEAD");
+  await clear(X, { town: checkout, inTheGap: () => ledger(stake(lamp)) });
+  assert.equal((await markOf(lamp)).status, "retired");
+  for (const w of [Y, Z]) {
+    await clear(w, { town: checkout });
+    const [{ town_sha, receipts }] = await read("SELECT town_sha, receipts FROM windows WHERE id = $1", [w]);
+    assert.equal(town_sha, read1, "the fixture: the same commit, ingested again");
+    assert.deepEqual(receipts.late_stamp.unchecked.filter((u) => u.slug === lamp), [{ slug: lamp, why: `the ledger was read at town ${read1.slice(0, 8)}, the commit it was read at when the mark left: nothing newer to count` }]);
+    assert.equal((await markOf(lamp)).status, "retired");
+  }
+  const [told] = (await alerts(["sable"])).alerts.filter((a) => a.about.mark === lamp);
+  assert.ok(told.message.includes(LATE_STAMP_WORDS));
+  refresh();
+  await clear(NEXT, { town: checkout });
+  assert.equal((await markOf(lamp)).status, "standing");
+  assert.deepEqual((await read("SELECT receipts->'late_stamp'->'restored' AS back FROM windows WHERE id = $1", [NEXT]))[0].back.map((r) => [r.slug, r.left_window, r.left_town_sha, r.stamps]), [[lamp, X, read1, 1]]);
 });

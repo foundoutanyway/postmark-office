@@ -704,6 +704,8 @@ async function setReturnedDraftAside(q, m) {
  * can't names every mark still waiting in its receipt's `unchecked`, those carried to
  * it included, so the last window's list is the whole unbroken line back to each take.
  * A real reading ends it either way: with no stamp there, the mark is out for good.
+ * A window pinned at the very commit the mark left on has read nothing new (a late run
+ * clears several windows on one refresh of the town), so there the mark waits too.
  *
  * THE DOCKET DECIDES FIRST. Called after the window's claims have filed, so a mark its
  * author put forward again and that locked is standing already, as its author left it.
@@ -725,18 +727,20 @@ async function setReturnedDraftAside(q, m) {
  * the row left where it is and still private (108). Only the settlement's own copy,
  * exactly as it was written; 108's trigger is the judge of that. A draft its author
  * has edited, or one the store can't prove, stays as it is, and so does every draft
- * on a store without 108: the mark is back either way, and the receipt says which.
+ * on a store without 108: the mark is back either way. What became of the draft is
+ * answered beside the receipt (`drafts`), for the clearing's own log, never on it.
  *
  * NOTHING TWICE: the UPDATE carries the whole condition, so a row already standing,
  * or retired by anything else, is not touched.
  *
- * @returns `{ town_sha, restored, not_restored, unchecked }`: `restored` `{ slug, id,
- *   left_window, left_town_sha, stamps, draft? }` (`draft`: "set_aside", or "kept" when
- *   the household still holds a draft of it), `not_restored` `{ slug, stamps, why }`,
- *   `unchecked` `{ slug, why }` (the stamps could not be read here: the mark stays out).
+ * @returns `{ late, drafts }`. `late` is the receipt's: `{ town_sha, restored,
+ *   not_restored, unchecked }`, with `restored` `{ slug, id, left_window,
+ *   left_town_sha, stamps }`, `not_restored` `{ slug, stamps, why }`, `unchecked`
+ *   `{ slug, why }` (no new reading of its stamps here: the mark waits). `drafts` is
+ *   Map slug → "set_aside", or "kept" when the household still holds a draft of it.
  */
 export async function restoreLateBacked(q, { windowId, townSha, cause = "settlement-unpublish" }) {
-  const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] };
+  const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] }, drafts = new Map();
   const { rows: left } = await q(
     `WITH last AS MATERIALIZED (
        SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS unchecked FROM windows WHERE id < $1 ORDER BY id DESC LIMIT 1)
@@ -746,12 +750,11 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
         AND (w.id = last.id OR last.unchecked @> jsonb_build_array(jsonb_build_object('slug', m.slug)))
         AND w.receipts->'settlement'->'unpublished' ? m.slug
       ORDER BY m.slug`, [windowId, cause]);
-  if (!left.length) return out;
-  const escrow = townSha ? await escrowPresenceAt(q, { townSha }) : null;
-  if (escrow === null) {
-    out.unchecked = left.map((m) => ({ slug: m.slug, why: `the stamps at town ${String(townSha ?? "?").slice(0, 8)} could not be read` }));
-    return out;
-  }
+  if (!left.length) return { late: out, drafts };
+  const escrow = townSha ? await escrowPresenceAt(q, { townSha }) : null, here = String(townSha ?? "?").slice(0, 8);
+  const unread = (m) => (escrow === null ? `the stamps at town ${here} could not be read`
+    : m.left_town_sha === townSha ? `the ledger was read at town ${here}, the commit it was read at when the mark left: nothing newer to count` : null);
+  out.unchecked = left.filter(unread).map((m) => ({ slug: m.slug, why: unread(m) }));
   /** The mark `m` continues: `{ slug, out }`, or null for a mark that stands on its own. */
   const parentOf = async (m) => {
     if (!["predicated", "predicate", "naming"].includes(m.kind)) return null;
@@ -760,7 +763,7 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
       [m.parent, m.data?.parent_id ?? m.data?._parentMarkId ?? null]);
     return { slug: p?.slug ?? m.data?._parent_is_law ?? m.data?._explicitParent ?? m.data?._parentMarkId ?? null, out: !!p && p.status !== "standing" };
   };
-  let waiting = left.map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
+  let waiting = left.filter((m) => !unread(m)).map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
   for (let went = true; went && waiting.length;) {   // a parent restored in this step frees the marks that continue it
     went = false;
     const still = [];
@@ -774,12 +777,13 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
       if (!rowCount) continue;
       const draft = m.household ? await setReturnedDraftAside(q, m) : null;   // before the standing is walked again: the row is still the one that was copied
       if (parent?.slug && !m.data?.parent_id) await q("UPDATE marks SET data = data || jsonb_build_object('parent_id', $2::text) WHERE id = $1", [m.id, parent.slug]);
-      out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps, ...(draft ? { draft } : {}) });
+      if (draft) drafts.set(m.slug, draft);
+      out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps });
     }
     waiting = still;
   }
   for (const m of waiting) out.not_restored.push({ slug: m.slug, stamps: m.stamps, why: `it continues ${m.gone}, which isn't in the World` });
-  return out;
+  return { late: out, drafts };
 }
 
 /**

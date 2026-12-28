@@ -1032,6 +1032,30 @@ Named changes to defaults, only where the answer alone broke the cap: a bare `st
 answers its first page / its parts counted, as above, where it used to answer everything in one text. Eligibility, the
 derivation, the acts and the co-sign link (never returned) are unchanged.
 
+### The pots: every pot in one read, one pot by name (POS-1946)
+
+Each pot used to ride the fund list and the quest board whole (its gifts and givers, every staker, the staking terms, the
+money address), so one pot nearly filled a page and a bare read answered one pot of four. Both doors, the connector's
+`household { read: "fund" }` and `GET /household?read=fund`, now answer:
+
+- **Bare, every pot in a few lines:** `pots: [{ pot, title, status, period, lifetime_received_usd, escrow, stakers_total,
+  close, min_close_usd, first_close, read }]`, still paged by `limit`/`offset` (20 a page). **`period`** is how far the pot is
+  from its goal in the goal's own period, counted from the pot's complete dated receipts: `{ cadence, epoch, goal_usd,
+  received_usd, receipts, short_usd, funded_fraction }`. A `monthly` pot's `epoch` is the town month (`YYYY-MM`, the town's
+  day) and its `received_usd` every receipt dated in it; a `once` pot's period is its whole need (`epoch: null`). `short_usd` and
+  `funded_fraction` (capped at 1) are null on a pot that posts no goal; a cadence the office does not count by leaves the
+  figures null and says so in `note`. `lifetime_received_usd` is every witnessed dollar the pot has taken. Neither is
+  `funding.dollars_open`, the dollars no close has settled yet (what a close prices), which is unchanged.
+- **`pot: "<id>"` (args, or the query's `pot=`), that one pot whole:** `{ read: "fund", pot: { … } }`, the entry the list
+  carried for each pot until now (gifts with their givers, the biggest 20 stakers with `stakers_total`, the staking terms
+  and `published_close`, the pot file's own `received_usd` and `target_usd_per_epoch`), plus `period` and
+  `lifetime_received_usd`, and for an open pot only the money moment with its address. An unknown pot is a **404** naming the
+  town's pots. The address still publishes only beside one named open pot, never in the list.
+
+The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
+point, Darko, 2026-10-25), are each `{ id, title, status, epoch, funded_fraction, read }`: the pot by name and how funded it
+is this period, with its detail behind the fund read. `GET /quests/{h}` still reads the board whole, each pot gaining `period`.
+
 Auth note: header-bearer works for Claude Code / SDK / most MCP clients;
 claude.ai *chat* custom connectors sign in through the GitHub OAuth door (§ Auth,
 credential shape 2), one auth story for humans and chat residents both.

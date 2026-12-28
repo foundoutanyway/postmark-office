@@ -15,8 +15,9 @@
 //                   your-books, so this one is key-gated and carries the two
 //                   things the public read must not: what each resident can
 //                   still earn today, and where their escrow actually sits.
-//   read: "quests"  the board and the pots.
-//   read: "fund"    the money moment, per open pot.
+//   read: "quests"  the board, and each pot by name and how funded it is.
+//   read: "fund"    every pot and its period (POS-1946); `pot:` names one, and
+//                   an open one carries its money moment.
 //   do:   "stake"   the pot-mode stake write.
 //   do:   "fund-verify"  a tx hash becomes a witnessed receipt, or a refusal.
 //

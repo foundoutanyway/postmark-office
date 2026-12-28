@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { isPrincipal } from "./ops.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns, profile first
 import { householdOf, householdOfVia, giverLookup } from "./households.mjs";
-import { HOLO_CAPTION, TEACH, postingsWithoutPots, potPeriodOf } from "./funding.mjs";
+import { HOLO_CAPTION, RETIRED_GIFT_SAYS, RETIREMENT_UNREAD, TEACH, postingsWithoutPots, potPeriodOf } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
@@ -2104,10 +2104,13 @@ export async function withGivers(board) {
  * `treasury` (POS-1946) is the town's declared treasury handle (funding.mjs § treasuryOf), whose receipts each pot's `period` sets
  * apart from its goal; null when it could not be read, and the period says so.
  */
-export function potBoardOf(rows, extraInvalid = [], { treasury = null } = {}) {
+export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired = new Map() } = {}) {
   const pots = rows.pots.map((r) => {
     const d = JSON.parse(r.json);
     const { roll, receipts, staked } = r;
+    // CORE-307: the epoch whose close retired this pot (the ledger's own row, funding.mjs § retiredPotsOf), or null. `retired`
+    // itself is null when the ledger could not be read, and the pot then says that instead of reading as not retired.
+    const retiredAt = retired?.get(r.id) ?? null;
     // WHO holds that escrow. The store's potBoardRows hands them over by size and
     // then by handle (bytewise), so the order is total (two stakers at the same
     // size would otherwise come back in whatever order Postgres happened to scan
@@ -2126,7 +2129,10 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null } = {}) {
       target_usd_per_epoch: d.target_usd_per_epoch,
       received_usd: d.received_usd,
       epoch_cadence: d.epoch_cadence,
-      status: d.status,
+      // A retired pot reads `retired` whatever its file says: a reader that offers money or a stake on `open` then offers neither
+      status: retiredAt ? "retired" : d.status,
+      ...(retiredAt ? { retired_at: retiredAt, retired_note: RETIRED_GIFT_SAYS } : {}),
+      ...(retired === null ? { retirement_unread: RETIREMENT_UNREAD } : {}),
       // WHAT A CLOSE DOES HERE, and the floor it needs to run. Carried because
       // the reader now carries them (funding.mjs § THE ELASTIC AMENDMENT) and a
       // door that dropped them would leave every consumer to re-derive the law

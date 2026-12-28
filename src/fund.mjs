@@ -57,7 +57,7 @@ import { isResidentHandle } from "./residency.mjs";
 // The caption is LAW, and funding.mjs is where it lives. Two hand-typed
 // copies stood here until the household door was built — the exact drift
 // the single home exists to prevent, on the surface that can least afford it.
-import { HOLO_CAPTION, WHAT_THIS_BUYS } from "./funding.mjs";
+import { HOLO_CAPTION, RETIRED_GIFT_SAYS, RETIREMENT_UNREAD, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
 import { TREASURY_POT, classifyFundingRow } from "./funding.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 
@@ -117,10 +117,17 @@ export function settledRefs(entries) {
   return refs;
 }
 
+/** A payment into a retired pot, for the receipt and for a watcher's plan (`g` is fundGuards' answer): the epoch and the one sentence. */
+export const retiredOn = (g) => (g?.retired_at ? { retired_at: g.retired_at, retired_note: RETIRED_GIFT_SAYS } : {});
+
 export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRef, households = null }) {
   const gate = potGate({ engine, clone, pot });
   if (!gate.ok) return gate;
   const { potMeta } = gate;
+  // CORE-307: a retired pot still takes a payment. The town's law refuses it no receipt ("Dollars that still arrive are counted
+  // at a later ordinary close", STAMPS.md § Pots), so refusing one here would be this door writing law. It is named instead,
+  // on every road these guards serve (/fund/verify, the card, PayPal and USDC watchers): it earns no holo.
+  const retiredAt = foldRetiredPots(entries).get(pot) ?? null;
 
   // "one dollar, one mint chance — a re-recorded receipt bounces." Checked here
   // for the sentence; enforced by the town's CLI and by stamp-verify regardless.
@@ -155,11 +162,13 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
         ? `this pot can still take $${intake.headroom}${once ? "" : " this epoch"} — send that much and the whole of it converts`
         : once
           ? "this pot has what it asked for, once and for good; the board has others"
-          : "this pot has what it asked for; the board has others, and the next epoch opens fresh",
+          : retiredAt
+            ? "this pot has retired; the board has others"
+            : "this pot has what it asked for; the board has others, and the next epoch opens fresh",
       headroom: intake.headroom,
     };
   }
-  return { ok: true, potMeta, headroom: intake.headroom, capped: intake.capped, receipts_settled: settledRefs(entries).size };
+  return { ok: true, potMeta, headroom: intake.headroom, capped: intake.capped, receipts_settled: settledRefs(entries).size, ...(retiredAt ? { retired_at: retiredAt } : {}) };
 }
 
 /**
@@ -364,6 +373,7 @@ export async function fundVerify(clone, body, {
     headroom_after: g.capped ? Math.max(0, (g.headroom ?? 0) - whole) : null,
     line: written?.line ?? null,
     commit: written?.commit ?? null,
+    ...retiredOn(g),
     caption: HOLO_CAPTION,
     what_this_buys: WHAT_THIS_BUYS,
   };
@@ -431,7 +441,16 @@ export async function fundVerifyViaOffice(clone, body, { key = null } = {}) {
 // A pot the map somehow names twice publishes NO address (addressForPot returns
 // null) rather than a guessed one — refuse or disclose, never quietly
 // substitute, on the surface where substituting is money gone.
-export function intakeDisclosure(pot = null, { map = null } = {}) {
+//
+// A RETIRED POT PUBLISHES NO ADDRESS (CORE-307). `retired` is funding.mjs §
+// retiredPotsOf's answer: the pots the ledger says have retired, or null when it
+// could not be read, and then no pot's address is published. The bare answer
+// names no pot, so it is as it was.
+export function intakeDisclosure(pot = null, { map = null, retired = new Map() } = {}) {
+  const retiredAt = pot == null ? null : retired?.get(String(pot)) ?? null;
+  if (pot != null && (retiredAt || retired === null)) {
+    return { address: null, pot: String(pot), ...(retiredAt ? { why: `this pot was retired at its ${retiredAt} close, so no address is published for it`, ...retiredOn({ retired_at: retiredAt }) } : { why: RETIREMENT_UNREAD }) };
+  }
   const potMap = map ?? readIntakeMap().map;
   const address = pot == null ? INTAKE : addressForPot(String(pot), potMap);
   return {

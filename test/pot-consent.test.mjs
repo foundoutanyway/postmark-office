@@ -362,21 +362,24 @@ test("THE REAL INGEST WRITES THE LOTS: seed and then a delta through world2/tool
   } finally { await c.end(); await s.stop?.(); }
 });
 
-// ── the retire seam (CORE-307/b and /c ruled; the act is CORE-306's) ─────────
+// ── a retirement is the town's act, never the monthly close's (CORE-307/b and /c; CORE-306) ─────────
 
-test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a pot no longer open is skipped, its staying stamps named as waiting, nothing returned or counted", async () => {
+// What the plan says of staying stamps in a pot whose file is not open. Until 28 December 2026 this asserted that the act "is not
+// built"; the town at the Office's pin has it (tools/epoch-close.mjs --close --retire), so the note names it.
+const WAITS = /4 staked stamp\(s\) in it chose to stay, and they go home only when the pot is retired at one of its closes \(the town's tools\/epoch-close\.mjs --close --retire, by the founder, while the pot's file says open\): nothing here returns or counts them/;
+
+test("A CLOSED FILE IS NOT A RETIREMENT: the monthly close never stands in for the retire act; a pot no longer open is skipped, its staying stamps named with the act that sends them home, nothing returned or counted", async () => {
   // LAW CORE-307/b (Darko, 2026-12-18): "I think "retire" should be its own thing that causes this, rather than flaky logic on
   // sendings stamps on the last close. so stamps by default return on close, stamps that stay return on retire". CORE-307/c
-  // (Darko, 18 December 2026): "retire happens at a close". The retire act is not built (no town primitive at 0b1ff596; it is
-  // CORE-306's, in the Town), so this asserts only the seam: the monthly close does not approximate it. It asserts NO
-  // outcome for the retire act itself.
+  // (Darko, 18 December 2026): "retire happens at a close". The act is the town's own (CORE-306), and what it does at the
+  // Office's doors is test/pot-retired.test.mjs's. This asserts that the monthly close does not approximate it.
   const { readTown, derivePlan, stayingIn } = await import("../src/month-close.mjs");
   const t = await town();
   const s = await act(t, { from: "ana", pot: "keep", stamps: 4, keep: "stay" }, KEY("ana"));
   await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "back" }, KEY("ana"));
   await act(t, { from: "bo", pot: "keep", stamps: 1 }, KEY("bo"));
   assert.equal(stayingIn(t.M, entriesOf(t), "keep"), 4, "only the staying lot waits; back and no-choice stamps are the close's");
-  // the pot's file is set to closed (today's founder file act; it is not the retire act and claims to be none)
+  // the pot's file is set to closed (a founder's file act; it is not the retire act and claims to be none)
   const p = join(t.dir, "WHITE_PAGES", "pot-keep.json");
   writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
   git(t.dir, "add", "-A"); git(t.dir, ...ident, "commit", "-q", "-m", "keep closes");
@@ -384,7 +387,7 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
   const keep = plan.pots.find((x) => x.pot === "keep");
   assert.equal(keep.status, "skipped");
   assert.equal(keep.code, "not-open");
-  assert.match(keep.reason, /4 staked stamp\(s\) in it chose to stay and wait for the retire act \(CORE-307\/b\), which is not built/);
+  assert.match(keep.reason, WAITS);
   assert.equal(keep.lines, undefined, "no row is planned for it: nothing returned, nothing counted");
   // and the REVIEWED-ORDER loop, the one every real monthly pot goes through, says the same (the review of #1535, F3)
   const ordered = derivePlan({ engine: t.M, town: readTown(t.dir, t.M), month: E1, date: CLOSE1, attested: [], order: ["keep"] })
@@ -392,10 +395,19 @@ test("THE RETIRE SEAM: the monthly close never stands in for the retire act; a p
   assert.equal(ordered.order, 1, "control: the pot went through the reviewed-order loop");
   assert.equal(ordered.status, "skipped");
   assert.equal(ordered.code, "not-open");
-  assert.match(ordered.reason, /4 staked stamp\(s\) in it chose to stay and wait for the retire act \(CORE-307\/b\), which is not built/);
+  assert.match(ordered.reason, WAITS);
   assert.equal(ordered.lines, undefined, "no row is planned for it there either");
   assert.equal(open(t, "keep", "ana"), 6, "and the ledger still holds every stamp it held");
   assert.ok(s.lot, "control: the staying stake was made");
+  // and the note is true: the town refuses to retire it while its file says closed, and retires it once the file says open
+  const retire = () => spawnSync(process.execPath, [join(t.dir, "tools", "epoch-close.mjs"), "--close", "--retire", "--pot", "keep", "--epoch", E1, "--date", CLOSE1, "--key", t.keyFile, "--repo", t.dir], { encoding: "utf8" });
+  const shut = retire();
+  assert.notEqual(shut.status, 0);
+  assert.match(`${shut.stdout}${shut.stderr}`, /is closed, not open/);
+  assert.equal(open(t, "keep", "ana"), 6, "nothing moved");
+  writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "open" }, null, 2) + "\n");
+  assert.equal(retire().status, 0);
+  assert.equal(open(t, "keep", "ana"), 0, "the retirement sent every stake home, the staying one too");
   // control: a town whose pot holds no staying lot gives exactly the skip line it always gave, in both loops
   const t2 = await town();
   await act(t2, { from: "ana", pot: "keep", stamps: 2, keep: "back" }, KEY("ana"));

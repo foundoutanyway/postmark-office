@@ -475,3 +475,44 @@ test("THE CREDENTIAL IS NOT THE NAME: POSTMARK_HUMAN_NAMES maps a login's shown 
     if (prev == null) delete process.env.POSTMARK_HUMAN_NAMES; else process.env.POSTMARK_HUMAN_NAMES = prev;
   }
 });
+
+// ── POS-1908 · the human stands beside one resident, whichever spelling the key was resolved with ──
+// Invented: the-quill was renamed wanderer; ink-a shares their account and stays who they are. A key resolved before the
+// rename (or captured by a request in flight) still carries both spellings; humanStand chooses over the names held now.
+
+test("POS-1908 · a key holding a renamed resident under both spellings: the human's label, the aboard and placed rungs and the with: check name the current resident once; peers unchanged", async () => {
+  const { __humanStandForTest: stand, __setHumanStandpointForTest: placing } = await import("../src/world.mjs");
+  const { adoptLensFrom, __forgetLens, lensNow } = await import("../src/resident-rename.mjs");
+  const OLD = "the-quill", NEW = "wanderer";
+  const PINS = { [OLD]: { login: "ink-gh", id: 7101, pinned: "2026-12-25", retired: "2026-12-27", renamed_to: NEW },
+    [NEW]: { login: "ink-gh", id: 7101, pinned: "2026-12-25" }, "ink-a": { login: "ink-gh", id: 7101, pinned: "2026-10-02" } };
+  const KEY = () => ({ household: "ink-gh", handles: new Set([OLD, NEW, "ink-a"]) });
+  // where each stands: the renamed resident's place is one place under either name (the standpoint reads through the lens)
+  const stands = (where) => placing(async (h) => {
+    const w = where[lensNow().current(h)];
+    return w ? { handle: h, placed: true, x: 100, y: 100, aboard: Boolean(w.aboard) } : { handle: h, placed: false };
+  });
+  adoptLensFrom(PINS);
+  try {
+    // aboard: the renamed resident is at sea, ink-a ashore
+    stands({ [NEW]: { aboard: true }, "ink-a": {} });
+    const atSea = await stand({ human: true }, KEY());
+    assert.equal(atSea.standAs, NEW, "the aboard rung names the resident as now, never the spelling the key listed first");
+    assert.equal(atSea.speaker, `human-of-${NEW}`, "the human's label is drawn from the names held now");
+    // nobody placed: the first handle, as now
+    stands({});
+    assert.equal((await stand({ human: true }, KEY())).standAs, NEW);
+    // only the peer placed: the peer, unchanged
+    stands({ "ink-a": {} });
+    assert.equal((await stand({ human: true }, KEY())).standAs, "ink-a");
+    assert.equal((await stand({ human: true, with: "ink-a" }, KEY())).standAs, "ink-a");
+    // with: names a current resident; the retired spelling is no resident to stand beside
+    stands({ [NEW]: {}, "ink-a": {} });
+    assert.equal((await stand({ human: true, with: NEW }, KEY())).standAs, NEW);
+    assert.match((await stand({ human: true, with: OLD }, KEY())).defect, /"the-quill" is not one of your residents/);
+    // the key itself is not rewritten
+    const k = KEY();
+    await stand({ human: true }, k);
+    assert.deepEqual([...k.handles], [OLD, NEW, "ink-a"]);
+  } finally { placing(null); __forgetLens(); }
+});

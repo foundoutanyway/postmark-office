@@ -49,6 +49,9 @@ import { heldFiling, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 
 import { execFileSync } from "node:child_process";
 
+/** A published mark its house has withdrawn, until the settlement takes it: said here and on its row in the house's list. */
+export const WITHDRAWAL_STANDING = "you have declared this mark withdrawn; it stands in the world until a crossing carries the removal";
+
 // ── the clock, named every time (R4) ────────────────────────────────────────
 //
 // THREE CLOCKS WEAR THE WORD "CROSSING" and the walk found all three in one
@@ -479,7 +482,7 @@ export function receiptFrom(records = {}) {
           : `published at S${published_at.s} (${String(published_at.sha).slice(0, 8)})${published_at.at ? ` on ${published_at.at}` : ""}`)
         : `published${amended ? `, last amended at S${amended.s}` : ""} — the record holds this mark, and which settlement carried it could not be read from the tags`,
       ...(withdrawn
-        ? { withdrawal_standing: "you have declared this mark withdrawn; it stands in the world until a crossing carries the removal" }
+        ? { withdrawal_standing: WITHDRAWAL_STANDING }
         : {}),
     };
   }

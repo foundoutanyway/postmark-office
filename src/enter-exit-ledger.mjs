@@ -108,6 +108,7 @@ import { pathToFileURL } from "node:url";
 
 import { actsQuery } from "./world2-acts.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
+import { lensNow, actorsThrough } from "./resident-rename.mjs"; // POS-1908: passages read under the name a resident holds now
 
 /** The derived record, under its own name. */
 export const LEDGER_NEW = "WORLD/enter-exit-ledger.md";
@@ -490,14 +491,27 @@ const deepFrozen = (o) => {
  * The engine's parse of a derived ledger's text, kept for that parser and that text (§ DERIVED ONCE PER IDENTICAL INPUT). `parse` is the loaded
  * grammar's own `parseEnterExitLedger`; the answer is exactly what it answers, frozen.
  */
+//
+// BOTH NAMES, ONE RESIDENT (POS-1908). The acts are handed out READ THROUGH THE RENAME RELATIONSHIP (resident-rename.mjs § THE LENS, as this
+// process last read it): a passage made under a name since renamed away is handed back as a copy naming the resident now, so every caller's
+// `occupancyAt` folds one stack behind both names (a room entered under the old name is left under the new one). Each act's `line` is the
+// ledger's own line, untouched. The lensed answer is kept beside the parse for that lens, so a town with no rename is handed the parse itself.
 export function parsedLedger(parse, text) {
   const s = String(text ?? "");
-  const kept = _parsed.get(parse);
-  if (kept && kept.text === s) return kept.parsed;
-  _work.parsed++;
-  const parsed = deepFrozen(parse(s));
-  _parsed.set(parse, { text: s, parsed });
-  return parsed;
+  let kept = _parsed.get(parse);
+  if (!kept || kept.text !== s) {
+    _work.parsed++;
+    kept = { text: s, parsed: deepFrozen(parse(s)), lens: null, lensed: null };
+    _parsed.set(parse, kept);
+  }
+  const lens = lensNow();
+  if (!lens.size) return kept.parsed;
+  if (kept.lens !== lens) {
+    const acts = actorsThrough(kept.parsed.acts, lens);
+    kept.lens = lens;
+    kept.lensed = acts === kept.parsed.acts ? kept.parsed : deepFrozen({ ...kept.parsed, acts });
+  }
+  return kept.lensed;
 }
 
 /**

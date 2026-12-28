@@ -593,10 +593,14 @@ export async function assertHouseholdDeclared(client, household) {
 // Since 055 (POS-350) `identities` is the registry's VIEW and answers only
 // `hh:<slug>` or `solo:<handle>`, the set's first members; the set still
 // matters for the acts' own `household` column, which keeps old spellings.
+// A withdrawal its maker has since answered by leaving or amending the mark again is over: the settlement carries the
+// latest act only (fold-delta.mjs § WITHDRAWN_OWED_SELECT), and `acts` keeps the old one for good.
 export const WITHDRAW_ACT_SELECT =
   `SELECT a.id, a.at, a.actor, a.object, a.household, a.payload
      FROM acts a
     WHERE a.class = 'mark' AND a.action = 'withdraw'
+      AND NOT EXISTS (SELECT 1 FROM acts b WHERE b.object = a.object AND b.actor = a.actor
+                         AND b.class = 'mark' AND b.action IN ('leave-mark', 'amend') AND b.id > a.id)
       AND (a.actor IN (SELECT handle FROM identities WHERE household = ANY($1))
            OR (COALESCE(array_length($2::text[], 1), 0) > 0 AND a.household = ANY($2)))`;
 

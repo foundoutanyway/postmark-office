@@ -126,6 +126,7 @@ import { footprintCaps, footprintRefusal } from "./mark-footprint.mjs"; // POS-1
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { trailingFlight } from "./store-pool.mjs"; // POS-1048: one enter-record scan for a whole burst of acts
 import { actSpan } from "./read-timing.mjs"; // POS-1110: that scan's wait, timed under the act's request (measurement only)
+import { residentLens, lensNow, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's records, read under the name they hold now
 
 // ── engine + world cache ─────────────────────────────────────────────────────
 let _mods = null;         // { verbs, build }
@@ -846,7 +847,27 @@ const walkLedgerAtMain = (repo) => readAtRef(repo, mainRef(repo), "WORLD/walk-le
 // exactly as it reduces every record, and NOT every record. A snapshot that is
 // discarded is disclosed (`positions-snapshot-discarded`) and the whole record
 // answers; no snapshot at all answers from the whole record silently.
-export async function departuresAcrossEras(worldClone = WORLD_CLONE, { atMs = Date.now(), fromSnapshot = false } = {}) {
+//
+// BOTH NAMES, ONE RESIDENT (POS-1908). A rename keeps every record under the
+// name it was made with, and its old pin says `renamed_to`. The departures are
+// handed out READ THROUGH THAT RELATIONSHIP (resident-rename.mjs § THE LENS): a
+// copy of each record made under a renamed-away name names the resident now, so
+// `governingOf`, `whereIs` and the roster find one resident behind both names,
+// from the whole record, from the snapshot and its delta, and in the kept
+// projection born from either. A town with no rename is handed the same arrays.
+export async function departuresAcrossEras(worldClone = WORLD_CLONE, opts = {}) {
+  const lens = await residentLens();
+  return erasThroughRenames(await departuresOfRecord(worldClone, opts), lens);
+}
+
+/** `departuresAcrossEras`' shape with its departures read through `lens`; the same object when nothing was renamed. */
+export function erasThroughRenames(eras, lens) {
+  if (!eras || !Array.isArray(eras.departures)) return eras;
+  const departures = actorsThrough(eras.departures, lens);
+  return departures === eras.departures ? eras : { ...eras, departures };
+}
+
+async function departuresOfRecord(worldClone = WORLD_CLONE, { atMs = Date.now(), fromSnapshot = false } = {}) {
   const disclosed = [];
   if (fromSnapshot && movementV2Enabled()) {
     const kept = await storedGoverningDepartures({ atMs });
@@ -934,7 +955,8 @@ onAnnounce("position", ({ record, actId }) => positionProjection.record(record, 
 
 /** `departuresAcrossEras`' shape — from the projection when this office keeps one for this clone. */
 async function erasFor(worldClone) {
-  if (positionsProjected() && worldClone === WORLD_CLONE) return positionProjection.snapshot();
+  // the kept projection may predate a rename by up to its age: read through the lens here too (POS-1908)
+  if (positionsProjected() && worldClone === WORLD_CLONE) return erasThroughRenames(await positionProjection.snapshot(), await residentLens());
   return departuresAcrossEras(worldClone);
 }
 
@@ -945,7 +967,7 @@ async function erasFor(worldClone) {
  * does — and the door stops paying for both eras on every walk.
  */
 export async function departuresForWalk(worldClone) {
-  if (positionsProjected() && worldClone === WORLD_CLONE) return positionProjection.departures();
+  if (positionsProjected() && worldClone === WORLD_CLONE) return actorsThrough(await positionProjection.departures(), await residentLens());   // POS-1908
   return departuresNow(worldClone);
 }
 
@@ -1209,6 +1231,12 @@ async function recordedStandpoint(handle, w = null, { since = null } = {}) {
   let departures = [];
   try { departures = projected ? await positionProjection.departures() : await departuresNow(WORLD_CLONE); }
   catch { /* no ledger and no store — ground is still an honest answer */ }
+  // BOTH NAMES, ONE RESIDENT (POS-1908): a walk made under a name since renamed governs the resident it names now, and the old
+  // name asks after that same resident. The kept projection may predate the rename by up to its age, so its records are read
+  // through the lens here as well as at its rebuild; the records themselves are never rewritten.
+  const lens = await residentLens();
+  departures = actorsThrough(departures, lens);
+  handle = lens.current(handle);
   // A RE-MINTED BERTH STARTS AT THE WATER (POS-739, review of #743): a visitor's
   // body is berth-<slug>, and a slug is reused after a sunset, so only the walks
   // made since THIS berth was minted are its own.
@@ -2633,6 +2661,7 @@ const sayDoorExtra = ({ logged = false, standingWith = null } = {}) => (out) => 
 
 async function sayAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
+  await residentLens();   // POS-1908: the voices' sync reads (circles, participants, hearing) take the lens as the store holds it now
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()) });
   if (circled.bounce) return circled.bounce;
   if (circled.replyTo != null && !laneFlipped("say"))
@@ -2712,6 +2741,7 @@ let _humanStandpointSeam = null;
 const humanStandpointOf = (handle) => (_humanStandpointSeam ?? residentStandpoint)(handle);
 export const __setHumanStandpointForTest = (fn) => { _humanStandpointSeam = fn ?? null; };
 async function humanStand(args = {}, key = null) {
+  const lens = await residentLens();   // POS-1908: voices.lastPresent below reads the lens; the stream reaches here without sayHumanAct's refresh
   if (args.handle)
     return { error: "bounce", defect: "one voice at a time",
       hint: "speak as your resident with handle:, or as yourself with human: true — not both" };
@@ -2722,7 +2752,9 @@ async function humanStand(args = {}, key = null) {
   if (agentHeld(key))
     return { error: "bounce", code: 403, defect: "this key is an agent's own, not the household's human",
       hint: "speak as your resident with handle:; the human speaks with their own sign-in or the household key they hold" };
-  const handles = [...(key?.handles ?? [])];
+  // POS-1908: the current selection is made over the names the residents hold NOW, one each, so the label, the aboard and
+  // placed rungs and lastPresent choose one resident whichever spelling a key was resolved with (the key is not changed).
+  const handles = [...new Set([...(key?.handles ?? [])].map((h) => lens.current(h)))];
   if (!handles.length)
     return { error: "bounce", defect: "no residents on this key",
       hint: "a human speaks from their household's ground — sign in with the account that holds your residents" };
@@ -2790,6 +2822,7 @@ export const __humanStandForTest = humanStand;
 export async function worldSayHuman(args = {}, key = null, { roll = null } = {}) { return perceived(() => sayHumanAct(args, key, { roll })); } // `roll` as worldSay's
 async function sayHumanAct(args = {}, key = null, { roll = null } = {}) {
   { const fz = worldFreezeBounce(); if (fz) return fz; }
+  await residentLens();   // POS-1908: as sayAct
   // POS-1035: circles on the human's say too — but here `with` keeps its older meaning, the housemate the human stands beside
   const circled = circleArgsOf(args, { speaking: Boolean(String(args.text ?? "").trim()), withAllowed: false });
   if (circled.bounce) return circled.bounce;
@@ -2915,7 +2948,9 @@ export function worldConversations(query = null, page = null, latestOut = null) 
   const voicesBefore = conversationCursor(query?.get("voices_before"));
   // POS-1035: ?circle= / ?room= finds a named conversation in memory (the record's read, where engaged, is handed in as `page`)
   const find = page ? null : findOf(query);
-  const base = { pinned: activeNotices(), ...(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut })) };
+  // POS-1908: who took part, one name each — a resident renamed since they spoke is one participant, named as now. Read at this
+  // output, not inside voices.mjs, whose thread derivation world2/tools/conversations.mjs vendors and pins byte for byte (POS-779).
+  const base = { pinned: activeNotices(), ...bodyParticipantsThrough(page ?? voices.conversations({ closedMax: num("closed"), voiceCap: num("voices"), before, voicesBefore, find, latestOut }), lensNow()) };
   return emissionsEnabled()
     ? { ...base, record: "Presence fades; occurrence is history. A voice stays hearable within earshot until its conversation closes, an hour after a settlement unless someone speaks in that hour; the words themselves — with who spoke them, where, and when — are written into Postmark's public record at every crossing and kept. The town does not secretly log its residents; it openly remembers them." }
     : base;
@@ -7719,15 +7754,18 @@ async function sitedWithin(parcel, marks) {
 // with a ledger and a clock, this answers "what is this resident within, now",
 // and a falsifier can hand it a row from the future and watch it stay out.
 export async function occupiedNowBy(who, thresholds, deps) {
-  return [...((await occupancyNowAll(thresholds, deps)).get(who) ?? [])];
+  return [...((await occupancyNowAll(thresholds, deps)).get((await residentLens()).current(who)) ?? [])];
 }
 
 // Everyone's stack now, the same fold (creature-sight.mjs reads it once for a creature's many residents).
+// BOTH NAMES, ONE RESIDENT (POS-1908): the passages are folded with each actor read through the rename relationship, so a room
+// entered under an old name is left under the new one, and the stack is keyed by the name the resident holds now. The parsed
+// ledger is never changed in place.
 export async function occupancyNowAll(thresholds, deps) {
   const atNow = thresholds.stampAt(deps.now());
   // the grammar's parse of an unchanged ledger is kept (POS-1224; enter-exit-ledger.mjs § parsedLedger); the fold is this instant's own
   const { parsedLedger } = await import("./enter-exit-ledger.mjs");
-  const acts = parsedLedger(thresholds.parseEnterExitLedger, await deps.ledger()).acts;
+  const acts = actorsThrough(parsedLedger(thresholds.parseEnterExitLedger, await deps.ledger()).acts, await residentLens());
   return thresholds.occupancyAt(acts, atNow);
 }
 

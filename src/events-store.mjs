@@ -191,7 +191,7 @@ export const rowOf = (r) => (r ? { ...r, place_x: numOrNull(r.place_x), place_y:
   fields: typeof r.fields === "string" ? JSON.parse(r.fields) : { ...(r.fields ?? {}) } } : null);
 const doorsOf = (row) => row.fields?.doors_open ?? row.starts;
 
-async function eventRow(client, id, { forUpdate = false } = {}) {
+export async function eventRow(client, id, { forUpdate = false } = {}) {
   const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE id = $1 AND class = $2${forUpdate ? " FOR UPDATE" : ""}`, [id, EVENT_CLASS]);
   return rowOf(rows[0]);
 }

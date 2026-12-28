@@ -956,8 +956,9 @@ export function sparksOffer(r) {
     event: r.id, title: r.title ?? null, host: r.host, completed_at: r.completed_at, drafts,
     cause: `your event "${r.title ?? r.id}" has ended, and its sparks are yours to choose from: ${drafts.length === 1 ? `${drafts[0]} waits` : `${listed(drafts)} wait`} as your drafts, one per room — not the town's canon: they live only in your own reading of the world. Keep the ones you want, let go of any you don't; leaving them as they are, or editing them, is fine too`
       + (over ? `. ${over} more of its rooms formed past the ${EVENT_SPARKS_MAX} an event offers, so they have no spark of their own` : "")
+      + `. Until you write what happened, each one carries your invitation's words. Send yours as properties: { recounting: "…" }`
       + emptyRoomLine(drafts, stands, "draft"), // § AN EMPTY ROOM: the recounting ask's own line, under its own conditions
-    keep: `world { do: "leave-mark", args: { slug: "${leaf(drafts[0])}", amend: true, …, stamps: 1 } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]). One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
+    keep: `world { do: "leave-mark", args: { slug: "${leaf(drafts[0])}", amend: true, …, stamps: 1 } } — the draft as it stands${stands.length ? " (as_it_stands below: every field it holds, sent back whole)" : ""}; an amendment keeps every field it does not send except the body, which it always needs, so any other field left out stays as it is, and one is removed only when clear names it (clear: ["properties.present"]). One of your current stamps is lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here`,
     let_go: `world { do: "withdraw", args: { mark: "${drafts[0]}" } } — lets that draft go: it leaves your drafts and this list`,
     ...(over ? { rooms_not_offered: over } : {}),
     ...(stands.length ? { as_it_stands: stands } : {}),
@@ -1026,9 +1027,14 @@ export function sparkNoteOf(row, evidence, { now = Date.now() } = {}) {
       ? `${evidence.rooms.length} rooms formed, and an event makes at most ${EVENT_SPARKS_MAX} sparks, one per room in the order the rooms began — the last ${over} have none of their own (every room is still listed, and its gallery covered)`
       : undefined;
   }
-  if (!evidence.complete || Date.parse(row.ends) > now) return "its sparks are made after it ends, one per room";
+  // POS-1808: until it is completed, the note follows the choice as it stands now (the host may still change it before the end)
+  const keepsAll = keepsAllSparks(row.fields);
+  if (!evidence.complete || Date.parse(row.ends) > now)
+    return keepsAll ? "its sparks are made after it ends, one per room"
+      : "its host chooses which of its rooms' sparks to keep after it ends: a spark they keep is an ordinary spark, shown in this event's gallery";
   if (evidence.room_history !== "complete") return "its rooms cannot be told yet, so its sparks wait — unknown, not silence";
-  return "its sparks are made at the office's next keeping tick";
+  return keepsAll ? "its sparks are made at the office's next keeping tick"
+    : "its rooms' sparks are offered to its host at the office's next keeping tick, and its host chooses which to keep: a spark they keep is an ordinary spark, shown in this event's gallery";
 }
 
 /**
@@ -1244,7 +1250,11 @@ export async function completeEvent(row, { clone, keyPem, env = process.env, now
     let recovering = null;
     if (position.returned && chosen) {
       // POS-1808: the host chooses, so this completion's batch is the return ALONE; one with backing after it was not this road's
-      if (landedCompletionOf(entries, row.id, by, n))
+      // (a mark that could be one of its sparks: its own slug, or that slug numbered, § freeSparkSlugs; the host's stake on any other mark
+      // may simply be the ledger's next line, and says nothing of this event)
+      const base = String(row.id).split("/").slice(1).join("/");
+      const its = (id) => id === `${by}/${base}` || (id.startsWith(`${by}/${base}-`) && /^[0-9]+$/.test(id.slice(`${by}/${base}-`.length)));
+      if (landedCompletionOf(entries, row.id, by, n)?.sparks.slice(0, 1).some(its))
         return refusal(503, `the ledger has returned "${row.id}"'s stake to ${by} with spark backing after it, and its host chooses which sparks to keep`,
           "the office's record and the town's ledger disagree; nothing was written — the operator reconciles it");
       recovering = { sparks: [] };

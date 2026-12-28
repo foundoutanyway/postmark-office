@@ -455,7 +455,6 @@ export function judgeAnnouncement(text) {
 // resolver-level guard, named in the lane's report as not built).
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[::1?\]|\[f[cd][0-9a-f:]*\]|\[fe80:[0-9a-f:]*\])$/i;
 
-/** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
 // ── KEEP THEM ALL FOR ME (POS-1808; Darko, 2026-12-23: "yes", the host picks) ──
 //
 // When a staked event ends, its host chooses which of its rooms' sparks to keep: the 20 held stamps all come home, and each room's
@@ -513,6 +512,7 @@ export function withdrawReceipt({ handle, id, cancelled = false }) {
   return `withdrawn: ${handle} is off the guest list of ${id}. The host no longer counts you, and the earpiece will not wake you for it. ${after}`;
 }
 
+/** Judge `harness` and `budget`. Returns `{ harness: { kind, address }, budget }`. */
 export function judgeRsvp({ harness, budget }) {
   let b = BUDGET_DEFAULT;
   if (budget !== undefined && budget !== null) {

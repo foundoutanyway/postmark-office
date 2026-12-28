@@ -84,7 +84,8 @@ test("CORE-97 × the event: a room that carries across a settlement inside the w
 test("spark_note (v1 read): an empty collection says why — free (the rule only, never a draft), cancelled, not ended, untellable rooms, or the next tick; a capped one says so; a whole one needs none", () => {
   const now = Date.parse("2026-11-14T23:00:00Z");
   const ended = "2026-11-14T22:00:00Z";
-  const staked = { ends: ended, fields: { stake: { n: 20, by: "wright" } } };
+  // the host keeps them all (as every staked event did until POS-1808); the host who chooses is below
+  const staked = { ends: ended, fields: { stake: { n: 20, by: "wright" }, keep_all_sparks: true } };
   const ev = (over = {}) => ({ complete: true, room_history: "complete", rooms: [{ id: "t1-a" }], sparks: [], ...over });
   const free = S.sparkNoteOf({ ends: ended, fields: { completed: { act: 9, at: ended, free: true } } }, ev(), { now });
   assert.match(free, /posted before events were staked, so it stays free and keeps no public sparks of its own here: .* its host's draft, not the town's canon, and once published it is an ordinary spark — look for it in the gallery/);
@@ -95,6 +96,12 @@ test("spark_note (v1 read): an empty collection says why — free (the rule only
   assert.match(S.sparkNoteOf(staked, ev({ room_history: "unavailable", rooms: [] }), { now }), /cannot be told yet, .* unknown, not silence/);
   assert.match(S.sparkNoteOf(staked, ev({ rooms: [{ id: "t1-a" }, { id: "t2-b" }] }), { now }), /next keeping tick/, "several rooms are no hold: each will get its own");
   assert.match(S.sparkNoteOf(staked, ev({ rooms: [] }), { now }), /next keeping tick/, "confirmed silence still makes its spark");
+  // POS-1808: a host who chooses (the default) is never told their sparks are made for them, before the end or at the tick
+  const chooses = { ends: ended, fields: { stake: { n: 20, by: "wright" } } };
+  for (const [when, note] of [["running", S.sparkNoteOf({ ...chooses, ends: "2026-11-15T01:00:00Z" }, ev({ complete: false }), { now })], ["just ended", S.sparkNoteOf(chooses, ev(), { now })]]) {
+    assert.match(note, /its host chooses which .*to keep.*: a spark they keep is an ordinary spark, shown in this event's gallery$/, `${when}: the host chooses`);
+    assert.doesNotMatch(note, /sparks are made/, `${when}: none is made for them`);
+  }
   assert.equal(S.sparkNoteOf(staked, ev({ sparks: [{ id: "wright/x", accepted: true }] }), { now }), undefined, "a whole collection needs no note");
   const rooms = Array.from({ length: 23 }, (_, i) => ({ id: `t${i}-a` }));
   assert.match(S.sparkNoteOf(staked, ev({ rooms, sparks: rooms.slice(0, 20).map((r) => ({ id: r.id })) }), { now }),
@@ -1727,8 +1734,8 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   const offer = await offerFor("wright", row.id);
   assert.deepEqual(offer?.drafts, [row.id, `${row.id}-2`]);
   assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your drafts, one per room — not the town's canon/);
-  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too/);
-  assert.match(offer.keep, /^world \{ do: "leave-mark", args: \{ slug: .* stamps: 1 .*an amendment keeps every field it does not send.*clear names it.* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
+  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too\. Until you write what happened, each one carries your invitation's words\. Send yours as properties: \{ recounting: "…" \}/);
+  assert.match(offer.keep, /^world \{ do: "leave-mark", args: \{ slug: .* stamps: 1 .*an amendment keeps every field it does not send except the body, which it always needs.*clear names it.* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
   // POS-1808 FIX 3: the withdraw door takes the mark's full id (world.mjs § withdrawMarkViaOffice reads args.mark alone)
   assert.equal(offer.let_go, `world { do: "withdraw", args: { mark: "${row.id}" } } — lets that draft go: it leaves your drafts and this list`);
   assert.equal(offer.as_it_stands.length, 2, "each draft handed back as it stands, to send back whole");
@@ -1798,6 +1805,21 @@ test("POS-1808 · a completion interrupted after its return landed: the retry wr
   assert.match(refused.error?.defect ?? "", /with spark backing after it, and its host chooses/);
   assert.equal((await draftsOf(two.row.id)).length, 0, "no draft");
   assert.equal((await postRow(two.row.id)).fields.completed, undefined, "no receipt");
+
+  // the same landed return, then the host's own 1-stamp stake on ANOTHER mark: the ledger's next line, and nothing to do with this event
+  const dir3 = townInABottle();
+  const three = await chosenEvent(dir3, "Sorbet, then a fountain", { x: 5100, y: 5100 });
+  const mint3 = await import(`${new URL(`file://${join(dir3, "tools", "stamp-mint.mjs")}`).href}?t=${Date.now()}`);
+  const ws3 = await import(`${new URL(`file://${join(dir3, "tools", "world-stake.mjs")}`).href}?t=${Date.now()}`);
+  mint3.appendSigned(dir3, [mint3.postReturnLine({ date: townDay(), post: three.row.id, handle: "wright", n: 20 })], keyPem());
+  assert.equal(ws3.worldStakeApply(dir3, { handle: "wright", mark: "rei/a-fountain", n: 1, via: "api", date: townDay() }, keyPem()).applied, 1);
+  git(dir3, "add", "WHITE_PAGES/stamp-ledger.md");
+  git(dir3, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "landed return, then a stake elsewhere");
+  const after3 = ledgerText(dir3);
+  const third = await complete(dir3, three.row, three.after, { edges: three.edges });
+  assert.equal(third.completed, true, `the retry finishes: ${JSON.stringify(third)}`);
+  assert.equal(ledgerText(dir3), after3, "nothing signed again");
+  assert.equal((await draftsOf(three.row.id)).length, 2, "the drafts, once");
 });
 
 test("POS-1808 · the switch: on at the post, kept by an amendment that leaves it out, off and on again before the end; refused with no write when not a boolean, not yours, too late, on a free event, or on another class", async () => {

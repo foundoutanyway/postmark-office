@@ -7373,7 +7373,8 @@ const stakeMoneyOnly = (staked) => {
   const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
   return money;
 };
-async function keepOfferWaiting(result, clean, by) {
+/** `action` is the act the keep made public: an `amend` from the leave door, the draft's own released act from the stake door. */
+export async function keepOfferWaiting(result, clean, by, { action = "amend" } = {}) {
   const id = result.id;
   const keep = { act: result.seq ?? null, crossing: result.crossing ?? null, log: result.log ?? null };
   const withdrawIt = `world { do: "withdraw", args: { mark: "${id}" } }`, lendOne = `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`; // POS-1859: the calls the connector lists
@@ -7401,7 +7402,7 @@ async function keepOfferWaiting(result, clean, by) {
   for (const k of KEEP_PROMOTION_FIELDS) delete result[k];
   if (result.staked) result.staked = stakeMoneyOnly(result.staked);
   const taken_back = { ...keep, claim: "retracted",
-    says: "the keep put it forward as a public amend act before its stake ran; that act stays in the world's log, and its claim stays in the docket's record as taken back. No stamp moved." };
+    says: `the keep put it forward as a public ${action} act before its stake ran; that act stays in the world's log, and its claim stays in the docket's record as taken back. No stamp moved.` };
   // 3. file the same declaration again, unstaked and new: a draft on any ground (the new-draft contract)
   const { stamps: _s, amend: _a, preview: _p, ...declared } = clean;
   try {
@@ -7435,13 +7436,14 @@ async function keepOfferWaiting(result, clean, by) {
 /**
  * Is this amended mark one of an event offer's own drafts? Read from the live claim the guards already hold (its status, class,
  * `event` and claimant) and the event's record. A record that cannot be read answers yes for such a draft: the safe direction is
- * the one this file always takes, the draft stays a draft, never "published for free".
+ * the one this file always takes, the draft stays a draft, never "published for free". The stake door asks the same question of the
+ * draft it is about to put forward, with `eventOf` reading on the promotion's own connection (world-stake.mjs § AN EVENT OFFER'S DRAFT).
  */
-async function isEventOfferDraft(prior, priorCanon, by) {
+export async function isEventOfferDraft(prior, priorCanon, by, { eventOf = async (id) => (await import("./events-store.mjs")).eventRowAtOffice(id) } = {}) {
   if (!prior || priorCanon || prior.claim_status !== "draft") return false;
   if ((prior.class ?? prior.kind) !== "spark" || typeof prior.event !== "string" || !prior.event) return false;
   let row;
-  try { row = await (await import("./events-store.mjs")).eventRowAtOffice(prior.event); } catch { return true; }
+  try { row = await eventOf(prior.event); } catch { return true; }
   return row?.fields?.completed?.chosen === true && row.fields?.stake?.by === String(by);
 }
 

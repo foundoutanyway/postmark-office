@@ -15,6 +15,10 @@
 //   3. THE CONTROL: the same late refusal on a spark that is not the offer's leaves it put forward, as the ordinary road always has.
 //   4. TAKEN BACK, NOT FILED AGAIN (the record refuses the mark's new claim): the answer says off the docket and off the list, never "waiting"
 //      or "withdraw it", and hands back the whole edited declaration as an unstaked world_leave_mark call, which, sent, files it again.
+//   5–8. THE STAKE DOOR HOLDS THE SAME RULE (the review of 5a4d4942): `world { do: "stake" }` puts a draft forward too. ✦0, or a stake from an
+//      empty purse, is refused for an offer's draft with nothing written, on own ground and on the commons (5, 6); a purse that empties
+//      after that look, or a ledger that refuses, leaves it the listed draft it was (7); a stake that lends keeps it, and every draft that is
+//      not an offer's is answered as before (8). FLIPS: drop offerGuard from the promotion's guard → 5 and 6 red; drop § THE PURSE EMPTIED → 7 red.
 // Test 2's answers are held to the truth too: the keep's public amend act named (taken_back), no promotion field left over, and the
 // stake door's money answer kept without its docket sentence.
 //
@@ -47,6 +51,9 @@ const HOUSEMATE = "pos1808-housemate";
 const KEY2 = { household: HOUSE, handles: new Set([HOST, HOUSEMATE]) };
 const PARCEL = "wright/the-trueing-house-parcel";
 const CHOSEN = `${HOST}/a-chosen-supper`;
+// the housemate hosted one too, and holds no stamp at all: the empty purse (tests 6 and 8)
+const POOR = `${HOUSEMATE}/a-poor-hosts-supper`;
+const COMMONS = { x: 41000, y: 41000 };
 
 // ── THE SCRATCH TOWN, made before any office module reads TOWN_CLONE (world-stake.mjs fixes it at load) ──
 const litter = [];
@@ -120,6 +127,10 @@ async function setup() {
   await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
     VALUES ($1, 'event', 'a chosen supper', '', $2, $3, NULL, 0, 0, now() - interval '3 days', now() - interval '2 days', 'announced', $4::jsonb, 0, 1, 1)`,
   [CHOSEN, HOST, HOUSE, JSON.stringify({ doors_open: new Date(Date.now() - 3 * 86_400_000).toISOString(), stake: { by: HOST, n: 20 },
+    completed: { act: 1, sparks: [], at: new Date().toISOString(), chosen: true } })]);
+  await owner.query(`INSERT INTO posts (id, class, title, body, author, household, place_mark, place_x, place_y, starts, ends, state, fields, revised, posted_act, last_act)
+    VALUES ($1, 'event', 'a poor hosts supper', '', $2, $3, NULL, 0, 0, now() - interval '3 days', now() - interval '2 days', 'announced', $4::jsonb, 0, 1, 1)`,
+  [POOR, HOUSEMATE, HOUSE, JSON.stringify({ doors_open: new Date(Date.now() - 3 * 86_400_000).toISOString(), stake: { by: HOUSEMATE, n: 20 },
     completed: { act: 1, sparks: [], at: new Date().toISOString(), chosen: true } })]);
   door = await import("../src/world.mjs");
   S = await import("../src/event-sparks.mjs");
@@ -249,4 +260,83 @@ test("4 · TAKEN BACK BUT NOT FILED AGAIN (FIX 6 B): the answer says it is off t
   const c = (await owner.query("SELECT status, body, data, claimant FROM claims WHERE slug = $1 AND status IN ('draft', 'pending')", [`${HOST}/${slug}`])).rows[0];
   assert.deepEqual([c?.status, c?.claimant, c?.body, c?.data?.event], ["draft", HOST, "the room by the window, lost", CHOSEN]);
   assert.ok((await listed()).includes(`${HOST}/${slug}`), "back on the host's list");
+});
+
+// ── THE STAKE DOOR (the review of 5a4d4942) ──
+// everything a refused stake may not touch: the claim whole, the acts, the ledger
+const untouched = async (id) => JSON.stringify([(await owner.query("SELECT id, status, window_id, stake, body, data FROM claims WHERE slug = $1 ORDER BY id", [id])).rows,
+  (await owner.query("SELECT count(*)::int AS n FROM acts")).rows[0].n, readFileSync(join(town, "WHITE_PAGES", "stamp-ledger.md"), "utf8")]);
+const listedOf = async (who, event) => (await owner.query(S.EVENT_DRAFTS_SQL, [[who], [event]])).rows.map((r) => r.slug);
+const stakeDoor = async (args, deps) => (await import("../src/world-stake.mjs")).worldStakeViaOffice(args, KEY2, deps);
+const drafted = async (who, slug, where, event) => {
+  const r = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, spark(slug, where, event, { handle: who }), KEY2);
+  assert.equal(r.put_forward, false, `${slug}: the draft, made: ${JSON.stringify(r)}`);
+  return `${who}/${slug}`;
+};
+
+test("5 · THE STAKE DOOR, ✦0: an offer's draft is not put forward with no stamp, on the host's own parcel or on the commons; nothing is written and it stays on the list", { skip }, async () => {
+  await setup();
+  for (const [slug, where] of [["zero-home", here()], ["zero-commons", COMMONS]]) {
+    const id = await drafted(HOST, slug, where, CHOSEN);
+    const before = await untouched(id);
+    const out = await stakeDoor({ handle: HOST, mark: id, stamps: 0 });
+    assert.deepEqual([out.error, out.code, out.put_forward], ["bounce", 422, false], `${slug}: refused: ${JSON.stringify(out)}`);
+    assert.match(out.defect, /lends no stamp, so .* stays your draft$/);
+    assert.equal(out.hint, door.EVENT_OFFER_WAITS, "the leave door's own sentence");
+    assert.equal(await untouched(id), before, `${slug}: nothing written, no act, no ledger line`);
+    assert.ok((await listedOf(HOST, CHOSEN)).includes(id), `${slug}: still on the offer's list`);
+    const seen = await stakeDoor({ handle: HOST, mark: id, stamps: 0, preview: true });
+    assert.deepEqual([seen.preview, seen.put_forward, seen.hint], [true, false, door.EVENT_OFFER_WAITS], "and the preview says the same");
+  }
+});
+
+test("6 · THE STAKE DOOR, an empty purse: stamps: 1 with none to lend leaves an offer's draft as it was, on the host's own parcel and on the commons", { skip }, async () => {
+  await setup();
+  for (const [slug, where] of [["poor-home", here()], ["poor-commons", COMMONS]]) {
+    const id = await drafted(HOUSEMATE, slug, where, POOR);
+    const before = await untouched(id);
+    const out = await stakeDoor({ handle: HOUSEMATE, mark: id, stamps: 1 });
+    assert.deepEqual([out.error, out.code, out.put_forward, out.held], ["bounce", 422, false, 0], `${slug}: refused: ${JSON.stringify(out)}`);
+    assert.match(out.defect, /you have no stamp to lend, so .* stays your draft$/);
+    assert.equal(await untouched(id), before, `${slug}: nothing written`);
+    assert.deepEqual(await statusesOf(id), ["draft"], `${slug}: never put forward, so nothing was retracted`);
+    assert.ok((await listedOf(HOUSEMATE, POOR)).includes(id), `${slug}: still on the offer's list`);
+    assert.equal((await stakeDoor({ handle: HOUSEMATE, mark: id, stamps: 1, preview: true })).put_forward, false, "and the preview says the same");
+  }
+});
+
+test("7 · THE STAKE DOOR, the purse emptied after the look (or the ledger refused): the offer is a draft on the list again, whole, wherever it stands", { skip }, async () => {
+  await setup();
+  const empties = async () => ({ applied: 0, balance_before: 0, reason: "your balance has no stamps free to stake" });
+  const refuses = async () => ({ error: "bounce", code: 503, defect: "the stake could not be recorded", hint: "a test's late refusal" });
+  for (const [slug, where, ledger, code] of [["late-home", here(), empties, 422], ["late-commons", COMMONS, empties, 422], ["late-ledger", here(), refuses, 503]]) {
+    const id = await drafted(HOST, slug, where, CHOSEN);
+    const was = await claimOf(id), held = liquid();
+    const out = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger });
+    assert.deepEqual([out.error, out.code, out.put_forward], ["bounce", code, false], `${slug}: ${JSON.stringify(out)}`);
+    assert.match(out.defect, /no stamp was lent behind .*, so it is your draft again/);
+    assert.match(out.kept_waiting ?? "", /taken back off the docket and stands as your draft again/);
+    assert.equal(out.taken_back?.claim, "retracted");
+    assert.match(out.taken_back.says, /public leave-mark act .* stays in the world's log/, "what did go public is named");
+    assert.equal(out.offer_not_restored, undefined);
+    const now = await claimOf(id);
+    const fields = (d) => Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith("_") && k !== "date"));
+    assert.deepEqual([now?.status, now?.body, fields(now.data)], ["draft", was.body, fields(was.data)], `${slug}: the same draft, every field`);
+    assert.ok((await listedOf(HOST, CHOSEN)).includes(id), `${slug}: back on the offer's list`);
+    assert.equal(liquid(), held, `${slug}: no stamp moved`);
+  }
+});
+
+test("8 · THE STAKE DOOR, the controls: a stake that lends keeps the offer; a draft that is not an offer's is answered as before", { skip }, async () => {
+  await setup();
+  const kept = await drafted(HOST, "staked-kept", here(), CHOSEN), held = liquid();
+  const out = await stakeDoor({ handle: HOST, mark: kept, stamps: 1 });
+  assert.deepEqual([out.put_forward, Number(out.applied), liquid()], [true, 1, held - 1], `one stamp lent: ${JSON.stringify(out)}`);
+  assert.equal((await claimOf(kept))?.status, "pending");
+  assert.equal((await listedOf(HOST, CHOSEN)).includes(kept), false, "kept: off the list");
+  const zero = await stakeDoor({ handle: HOST, mark: await drafted(HOST, "plain-zero", here(), null), stamps: 0 });
+  assert.equal(zero.put_forward, true, `✦0 on own ground still puts any other draft forward: ${JSON.stringify(zero)}`);
+  const plain = await drafted(HOUSEMATE, "plain-poor", here(), null);
+  const poor = await stakeDoor({ handle: HOUSEMATE, mark: plain, stamps: 1 });
+  assert.equal(poor.put_forward, true, `and an empty purse on own ground is as it was for any other draft: ${JSON.stringify(poor)}`);
 });

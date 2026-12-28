@@ -23,7 +23,7 @@ there (the ferry's unit, the index timer, the credential) are already done on pr
   ledger line none of them carried is refused, never committed raw and never handed to `stamp-land.mjs` under
   the lock), the ballot, award and quest passes, and the monthly close.
 - **A town verb run by hand is landed with `tools/stamp-land.mjs`, never `git commit`.** After
-  `stamp-mint.mjs --gift`, `epoch-close.mjs --unstake`, `ballot.mjs --close` or any other town verb that
+  `stamp-mint.mjs --gift`, `epoch-close.mjs --close --retire`, `ballot.mjs --close` or any other town verb that
   writes `WHITE_PAGES/stamp-ledger.md`, under the town lock:
   ```sh
   sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p WorkingDirectory=/srv/postmark-office --pipe --wait \
@@ -121,6 +121,12 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
   the stake choice's first one (`ECONOMY-DIALS.json` § `law_side.keeping.stake_choices.from_epoch`) follows
   the old rule: it sends every stake home, the staying ones too, and the town's verifier accepts it. If an
   older month was missed, leave it unclosed and report it.
+- **Leave Starforge's attestation out for a pot whose every stake stays and which has no receipts to settle.**
+  That pot has nothing to close, and an attestation on it is refused `attested-empty-pot`, which refuses the
+  whole plan: no pot closes that month. Without it, the pot is skipped as `empty` and the others close. What
+  is lost: Starforge's dollars for that pot that month never reach the public record. One stake that comes
+  home, or one receipt, and the pot closes with its attestation as usual. This line goes once the close can
+  record an attestation on such a pot.
 - **On or after the 1st,** the plan prints each keeping pot's rows and a fingerprint. The apply is a
   separate invocation bound to that fingerprint (`apply … --fingerprint <hex>`), and it refuses
   `plan-changed` if any input moved since the review: run a fresh plan and review again. A stop after a

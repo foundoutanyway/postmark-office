@@ -228,9 +228,14 @@ export const HOLO_EXPANSION = "short for holographic stamp — the collector's s
 export const WHAT_THIS_BUYS = "a gift pays a bill and is written down in your name. If the town staked on this pot, the close thanks you in stamps that work like any stamp, including vote; money's share of your household is capped, and stamps never turn into money";
 
 // A GIFT THAT REACHES A RETIRED POT (CORE-307; Rivet, 2026-12-26): the town still witnesses it and a later ordinary close still
-// settles it, but no stake is left to size a reward and none can be made, so it mints 0. One sentence, said before a payment
-// wherever the office speaks of the pot, and on the receipt. One home, as WHAT_THIS_BUYS has.
+// settles it, but no stake is left to size a reward and none can be made, so it mints 0. That holds while the pot's FILE says
+// open. Once the founder closes the file, every money door refuses the payment (fund.mjs § potGate, the watchers' potGateOf, the
+// town's own --receipt), so the second sentence is the true one. Said before a payment wherever the office speaks of the pot, and
+// on the receipt. One home, as WHAT_THIS_BUYS has.
 export const RETIRED_GIFT_SAYS = "This pot has retired and its stakes have gone home. A gift that reaches it now is still recorded, but it earns no thank-you stamps.";
+export const RETIRED_CLOSED_SAYS = "This pot has retired and its stakes have gone home. It takes no more dollars.";
+/** The sentence for a retired pot, by the rule the money doors keep: a file that says anything but open takes no dollars. */
+export const retiredSays = (file) => (file && (!file.status || file.status === "open") ? RETIRED_GIFT_SAYS : RETIRED_CLOSED_SAYS);
 
 // Teach lines — agents learn at the point of contact, so every new surface
 // carries one short self-describing sentence. One home for the wording.
@@ -818,6 +823,13 @@ export function retiredPotsOf(clone) {
     retiredMemo.set(path, { stamp, pots });
     return pots;
   } catch (e) { return e?.code === "ENOENT" ? new Map() : null; }
+}
+/** One pot's retirement, for a door that has no board: `{ at, says }`, null when it has not retired, `{ unread }` when the ledger can't say. */
+export function potRetirementOf(clone, pot) {
+  const retired = retiredPotsOf(clone);
+  if (retired === null) return { unread: RETIREMENT_UNREAD };
+  const at = retired.get(String(pot));
+  return at ? { at, says: retiredSays(readPots(clone).pots.find((p) => p.id === String(pot))?.data) } : null;
 }
 export const RETIREMENT_UNREAD = "the town's stamp ledger could not be read, so whether this pot has retired is not known here, and no address rides beside it";
 

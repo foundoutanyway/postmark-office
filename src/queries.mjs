@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { isPrincipal } from "./ops.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns, profile first
 import { householdOf, householdOfVia, giverLookup } from "./households.mjs";
-import { HOLO_CAPTION, RETIRED_GIFT_SAYS, RETIREMENT_UNREAD, TEACH, postingsWithoutPots, potPeriodOf } from "./funding.mjs";
+import { HOLO_CAPTION, RETIREMENT_UNREAD, TEACH, postingsWithoutPots, potPeriodOf, retiredSays } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
@@ -2131,7 +2131,7 @@ export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired =
       epoch_cadence: d.epoch_cadence,
       // A retired pot reads `retired` whatever its file says: a reader that offers money or a stake on `open` then offers neither
       status: retiredAt ? "retired" : d.status,
-      ...(retiredAt ? { retired_at: retiredAt, retired_note: RETIRED_GIFT_SAYS } : {}),
+      ...(retiredAt ? { retired_at: retiredAt, retired_note: retiredSays(d) } : {}),
       ...(retired === null ? { retirement_unread: RETIREMENT_UNREAD } : {}),
       // WHAT A CLOSE DOES HERE, and the floor it needs to run. Carried because
       // the reader now carries them (funding.mjs § THE ELASTIC AMENDMENT) and a

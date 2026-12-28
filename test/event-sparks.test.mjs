@@ -1734,7 +1734,7 @@ test("POS-1808 · THE DEFAULT (keep_all_sparks left off): all 20 come home, no s
   const offer = await offerFor("wright", row.id);
   assert.deepEqual(offer?.drafts, [row.id, `${row.id}-2`]);
   assert.match(offer.cause, /has ended, and its sparks are yours to choose from: .* wait as your drafts, one per room — not the town's canon/);
-  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too\. Until you write what happened, each one carries your invitation's words\. Send yours as properties: \{ recounting: "…" \}/);
+  assert.match(offer.cause, /leaving them as they are, or editing them, is fine too\. Until you write what happened, each one carries your invitation's words \(or its title\)\. Send yours as properties: \{ recounting: "…" \}/);
   assert.match(offer.keep, /^world \{ do: "leave-mark", args: \{ slug: .* stamps: 1 .*an amendment keeps every field it does not send except the body, which it always needs.*clear names it.* lent behind it, on any ground, and it comes home if you take the spark back; with no stamp to lend it stays your draft, and an edit sent without stamps leaves it waiting here/);
   // POS-1808 FIX 3: the withdraw door takes the mark's full id (world.mjs § withdrawMarkViaOffice reads args.mark alone)
   assert.equal(offer.let_go, `world { do: "withdraw", args: { mark: "${row.id}" } } — lets that draft go: it leaves your drafts and this list`);

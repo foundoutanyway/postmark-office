@@ -19,6 +19,9 @@
 //      empty purse, is refused for an offer's draft with nothing written, on own ground and on the commons (5, 6); a purse that empties
 //      after that look, or a ledger that refuses, leaves it the listed draft it was (7); a stake that lends keeps it, and every draft that is
 //      not an offer's is answered as before (8). FLIPS: drop offerGuard from the promotion's guard → 5 and 6 red; drop § THE PURSE EMPTIED → 7 red.
+//   9. ONLY THE HOST KEEPS ONE (the review of d6c02c0a; Darko: the host picks, nothing is made if they say nothing): a housemate's stake on the
+//      host's offered draft is refused, on their own key and on the house's, whatever it would lend; so is their leave-mark. FLIP: drop
+//      `who.handle === by &&` from offerGuard → 9 red alone.
 // Test 2's answers are held to the truth too: the keep's public amend act named (taken_back), no promotion field left over, and the
 // stake door's money answer kept without its docket sentence.
 //
@@ -49,6 +52,9 @@ const KEY = { household: HOUSE, handles: new Set([HOST]) };
 // a key holding TWO residents of the house, so the resident a call names is a real choice (test 4: the recovery copy keeps it)
 const HOUSEMATE = "pos1808-housemate";
 const KEY2 = { household: HOUSE, handles: new Set([HOST, HOUSEMATE]) };
+// a housemate who holds stamps, on a key of their own (a house with two accounts) and on one that also acts for the host
+const RICH = "pos1808-rich-housemate";
+const RICH_KEY = { household: HOUSE, handles: new Set([RICH]) }, RICH_BOTH = { household: HOUSE, handles: new Set([HOST, RICH]) };
 const PARCEL = "wright/the-trueing-house-parcel";
 const CHOSEN = `${HOST}/a-chosen-supper`;
 // the housemate hosted one too, and holds no stamp at all: the empty purse (tests 6 and 8)
@@ -74,7 +80,8 @@ if (!skip) {
   writeFileSync(keyFile, pem);
   git(town, "init", "-q", "-b", "main");
   MINT = await import(pathToFileURL(join(town, "tools", "stamp-mint.mjs")).href);
-  MINT.appendSigned(town, [MINT.giftLine({ date: "2026-12-01", handle: HOST, n: 5, slug: "pos1808-seed", by: "the-town" })], pem);
+  MINT.appendSigned(town, [MINT.giftLine({ date: "2026-12-01", handle: HOST, n: 5, slug: "pos1808-seed", by: "the-town" }),
+    MINT.giftLine({ date: "2026-12-01", handle: RICH, n: 5, slug: "pos1808-seed-2", by: "the-town" })], pem);
   git(town, "add", "-A");
   git(town, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", "a scratch town: the host holds 5");
   Object.assign(process.env, {
@@ -103,7 +110,7 @@ const LAW = [prop("spark", "makers", true, "constitution"), cls("postmark-node")
   ...["recounting", "experienced_at", "event", "rooms", "circle", "circle_path"].map((n) => prop("spark", n, null, "sovereign"))];
 const REGISTRY = { schema_version: 1, households: {
   // the host shares a household with a real canon parcel's owner, so that parcel is the host's own ground (minimum 0)
-  [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright", HOUSEMATE], accounts: [{ login: "pos1808-gh3", id: 180803 }] },
+  [HOUSE]: { since: "2026-12-01", declared_by: HOST, residents: [HOST, "wright", HOUSEMATE, RICH], accounts: [{ login: "pos1808-gh3", id: 180803 }] },
 } };
 const spark = (slug, where, eventId, over = {}) => ({ handle: HOST, slug, kind: "sited", class: "spark", at: where, extent: { w: 4, h: 4 }, body: "the room by the window",
   properties: { recounting: "we sang", experienced_at: "2026-12-20T20:00:00.000Z", rooms: [`t1-${slug}`], ...(eventId ? { event: eventId } : {}) }, ...over });
@@ -315,6 +322,7 @@ test("7 · THE STAKE DOOR, the purse emptied after the look (or the ledger refus
     const out = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger });
     assert.deepEqual([out.error, out.code, out.put_forward], ["bounce", code, false], `${slug}: ${JSON.stringify(out)}`);
     assert.match(out.defect, /no stamp was lent behind .*, so it is your draft again/);
+    assert.equal(out.held, code === 503 ? undefined : 0, `${slug}: held is said only when the ledger said it`);
     assert.match(out.kept_waiting ?? "", /taken back off the docket and stands as your draft again/);
     assert.equal(out.taken_back?.claim, "retracted");
     assert.match(out.taken_back.says, /public leave-mark act .* stays in the world's log/, "what did go public is named");
@@ -339,4 +347,39 @@ test("8 · THE STAKE DOOR, the controls: a stake that lends keeps the offer; a d
   const plain = await drafted(HOUSEMATE, "plain-poor", here(), null);
   const poor = await stakeDoor({ handle: HOUSEMATE, mark: plain, stamps: 1 });
   assert.equal(poor.put_forward, true, `and an empty purse on own ground is as it was for any other draft: ${JSON.stringify(poor)}`);
+});
+
+test("9 · ONLY THE HOST KEEPS ONE: a housemate's stake on the host's offered draft is refused with nothing written, and the host can then keep it; the housemate may back it after, and may still stake any other draft of the house", { skip }, async () => {
+  await setup();
+  const { worldStakeViaOffice } = await import("../src/world-stake.mjs");
+  const id = await drafted(HOST, "hosts-choice", here(), CHOSEN);
+  const before = await untouched(id);
+  for (const [key, stamps] of [[RICH_KEY, 1], [RICH_KEY, 0], [RICH_BOTH, 1]]) {
+    for (const preview of [true, false]) {
+      const out = await worldStakeViaOffice({ handle: RICH, mark: id, stamps, ...(preview ? { preview } : {}) }, key);
+      const what = `${key === RICH_BOTH ? "the house's key" : "their own key"}, ✦${stamps}${preview ? ", preview" : ""}`;
+      assert.deepEqual([out.error, out.code, out.put_forward, out.preview], ["bounce", 403, false, preview ? true : undefined], `${what}: ${JSON.stringify(out)}`);
+      assert.match(out.defect, new RegExp(`only ${HOST} chooses whether to keep it`), what);
+      assert.equal(/send handle:/.test(out.hint), key === RICH_BOTH, `${what}: told how to act as the host only when the key can`);
+      assert.equal(await untouched(id), before, `${what}: no claim, act or ledger line written`);
+    }
+  }
+  assert.ok((await listedOf(HOST, CHOSEN)).includes(id), "still on the host's list");
+  // the leave door, for the same case: not theirs to leave, as it always was
+  await assert.rejects(door.leaveMarkViaOffice(process.env.WORLD_CLONE, spark("hosts-choice", here(), CHOSEN, { handle: undefined, by: HOST, amend: true, stamps: 1 }), RICH_KEY), (e) => e.code === 403);
+  await assert.rejects(door.leaveMarkViaOffice(process.env.WORLD_CLONE, spark("hosts-choice", here(), CHOSEN, { handle: RICH, amend: true, stamps: 1 }), RICH_BOTH), (e) => e.code === 404);
+  assert.equal(await untouched(id), before, "leave-mark wrote nothing either");
+  // the host keeps it, and then a housemate's stamp stands behind it beside the host's
+  assert.equal((await stakeDoor({ handle: HOST, mark: id, stamps: 1 })).put_forward, true, "the host keeps it");
+  assert.equal(Number((await worldStakeViaOffice({ handle: RICH, mark: id, stamps: 1 }, RICH_KEY)).applied), 1, "once kept, a housemate may back it");
+  // a spark the host kept long ago already STANDS, and has a later draft of its host's: an ordinary amendment, so the offer's rule is over
+  const old = await drafted(HOST, "kept-long-ago", here(), CHOSEN);
+  await standMarks(owner, [{ id: old, by: HOST, kind: "spark", at: here(), extent: { w: 4, h: 4 } }], { window: 299, keyOf: () => `hh:${HOUSE}` });
+  for (const preview of [true, false]) {
+    const backed = await worldStakeViaOffice({ handle: RICH, mark: old, stamps: 1, ...(preview ? { preview } : {}) }, RICH_KEY);
+    assert.equal(backed.error, undefined, `a standing spark takes a housemate's stamp${preview ? " (preview)" : ""}: ${JSON.stringify(backed)}`);
+  }
+  // the control: a housemate's stake still puts any other draft of the house forward
+  const plain = await drafted(HOST, "plain-housemate", here(), null);
+  assert.equal((await worldStakeViaOffice({ handle: RICH, mark: plain, stamps: 1 }, RICH_KEY)).put_forward, true, "an ordinary draft: as before");
 });

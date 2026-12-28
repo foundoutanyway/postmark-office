@@ -296,9 +296,19 @@ export const lendsNothing = (n, purse) => n === 0 || (purse != null && !purse.un
  * AN EVENT OFFER'S DRAFT, ASKED FORWARD WITH NOTHING LENT (POS-1808): refused, nothing written, and said as that. `waits` is the leave
  * door's own sentence for the same case (world.mjs § EVENT_OFFER_WAITS), so the two doors say one rule.
  */
-export const offerWaitsRefusal = ({ mark, n, waits }) => bounce(422,
+export const offerWaitsRefusal = ({ mark, n, waits, held = n === 0 ? null : 0 }) => bounce(422,
   n === 0 ? `✦0 lends no stamp, so "${mark}" stays your draft` : `you have no stamp to lend, so "${mark}" stays your draft`,
-  waits, { ...(n === 0 ? {} : { held: 0 }), requested: n, put_forward: false });
+  waits, { ...(held == null ? {} : { held }), requested: n, put_forward: false });
+
+/**
+ * AN EVENT OFFER'S DRAFT, STAKED BY A HOUSEMATE (POS-1808; Darko: the host picks, and nothing is made if they say nothing): refused, nothing
+ * written. A housemate's stake puts any other draft of the house forward, as ever; this one is the host's own choice, with the host's own
+ * stamp, as the leave and withdraw doors already hold. `acts`: this key also acts for the host, so the hint says how to.
+ */
+export const hostChoosesRefusal = ({ mark, host, n, acts = false }) => bounce(403,
+  `"${mark}" is a spark ${host}'s event offered them, and only ${host} chooses whether to keep it`,
+  `nothing was written: it is still ${host}'s draft, and no stamp moved. ${acts ? `To keep it as ${host}, send handle: "${host}". ` : ""}Once ${host} has kept it, you can put your stamps behind it too.`,
+  { requested: n, put_forward: false });
 
 /**
  * WHERE A STAKE READS BACK, AND WHEN (POS-412; reported by mari, 2026-10-05).
@@ -650,9 +660,9 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     ground = async (p) => (await import("./world2-claims.mjs")).claimGroundClass(p),
     // THE EIGHTH (POS-1808): is this the draft of a spark an event offered its host? The preview's read; the act asks in the promotion's
     // own transaction (§ AN EVENT OFFER'S DRAFT, below).
-    offeredDraft = async ({ by: author, mark, household }) => {
+    offeredDraft = async ({ by: author, who: asking, mark, household }) => {
       const { guardedLiveMarks } = await import("./world2-guards.mjs");
-      const live = (await guardedLiveMarks(null, { household, actor: author })).find((m) => m?.id === mark) ?? null;
+      const live = (await guardedLiveMarks(null, { household, actor: asking })).find((m) => m?.id === mark) ?? null;
       return (await import("./world.mjs")).isEventOfferDraft(live, null, author);
     },
   } = deps;
@@ -734,10 +744,12 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
     const refusal = stakeRefusalFor({ mark: args.mark, n, promoted: false, status, refused: null, docket: status?.docket_window ?? null });
     if (refusal) return { ...refusal, preview: true };
     const now = await held(who.handle);
-    if (lendsNothing(n, now)) {
+    // a mark that already stands was kept before: its host's later draft of it is an ordinary amendment, and anyone may back it
+    if (status?.status !== "standing" && (who.handle !== by || lendsNothing(n, now))) {
       let offered = false;
-      try { offered = await offeredDraft({ by, mark: args.mark, household: key?.household }); }
+      try { offered = await offeredDraft({ by, who: who.handle, mark: args.mark, household: key?.household }); }
       catch (e) { console.error(`[world-stake] preview could not ask whether "${args.mark}" is an event offer's draft: ${String(e?.message ?? e)}`); }
+      if (offered && who.handle !== by) return { ...hostChoosesRefusal({ mark: args.mark, host: by, n, acts: key?.handles?.has(by) === true }), preview: true };
       if (offered) return { ...offerWaitsRefusal({ mark: args.mark, n, waits: (await import("./world.mjs")).EVENT_OFFER_WAITS }), preview: true };
     }
     const { moves } = clipTo(n, now.liquid);
@@ -777,19 +789,24 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   // numbers are folded under the ferry's flock and an answer carrying two
   // different "before" figures for one resident would be contradicting itself.
   const heldBefore = n >= 1 ? await held(who.handle) : null;
-  // ── AN EVENT OFFER'S DRAFT IS KEPT ONLY WITH A STAMP LENT (POS-1808; Darko: one stamp lent behind each spark kept) ──
+  // ── AN EVENT OFFER'S DRAFT IS KEPT BY ITS HOST, AND ONLY WITH A STAMP LENT (POS-1808; Darko: the host picks; one stamp lent behind each) ──
+  // A HOUSEMATE'S STAKE is refused for such a draft whatever it would lend (§ hostChoosesRefusal). A mark that already stands was kept
+  // before, so a later draft of it is an ordinary amendment here, as at the leave door (world.mjs § isEventOfferDraft).
   // The leave door holds a keep to that (world.mjs § eventOfferVerdict), and this door puts a draft forward too. So a stake that would
   // lend nothing (✦0, or a purse known to be empty) is refused for such a draft: asked in the promotion's own transaction, on its
   // connection, before anything is written, so the refusal rolls it back and the draft is exactly as it was, on its host's list. Every
   // other draft is answered as before. A purse that empties after this look is § THE PURSE EMPTIED, below.
   const offerGuard = async (c) => {
-    if (!lendsNothing(n, heldBefore)) return;
-    const { rows: [row] } = await c.query("SELECT class, data FROM claims WHERE status = 'draft' AND claimant = $1 AND slug = $2", [by, args.mark]);
-    if (!row) return;
+    if (who.handle === by && !lendsNothing(n, heldBefore)) return;
+    const { rows: [row] } = await c.query(`SELECT class, data, EXISTS (SELECT 1 FROM marks m WHERE m.slug = $2 AND m.status = 'standing') AS stands
+      FROM claims WHERE status = 'draft' AND claimant = $1 AND slug = $2`, [by, args.mark]);
+    if (!row || row.stands) return;
     const { isEventOfferDraft, EVENT_OFFER_WAITS } = await import("./world.mjs");
     const { eventRow } = await import("./events-store.mjs");
     if (await isEventOfferDraft({ ...row.data, class: row.class, claim_status: "draft" }, null, by, { eventOf: (id) => eventRow(c, id) }))
-      throw Object.assign(new Error("an event offer's draft is kept only with a stamp lent"), { offerWaits: offerWaitsRefusal({ mark: args.mark, n, waits: EVENT_OFFER_WAITS }) });
+      throw Object.assign(new Error("an event offer's draft is kept by its host, with a stamp lent"), { offerWaits: who.handle !== by
+        ? hostChoosesRefusal({ mark: args.mark, host: by, n, acts: key?.handles?.has(by) === true })
+        : offerWaitsRefusal({ mark: args.mark, n, waits: EVENT_OFFER_WAITS }) });
   };
   const stakeLeftGuard = (await import("./mark-stake-lock.mjs")).stakeGuard(args.mark);
   let putForward = null;
@@ -867,12 +884,12 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   // THE PURSE EMPTIED (or the ledger refused) AFTER THE LOOK ABOVE, and the promotion had already put an event offer's draft forward: it is
   // taken back off the docket and filed again as the draft it was, by the leave door's own road for the same case (world.mjs §
   // keepOfferWaiting), whatever ground it stands on, and the answer says only what is known. Only an offer's draft (POS-1808).
-  if (putForward?.promoted && putForward.released?.declaration && (staked?.error || Number(staked?.applied ?? 0) === 0)) {
+  if (putForward?.promoted && putForward.released?.declaration && status?.status !== "standing" && (staked?.error || Number(staked?.applied ?? 0) === 0)) {
     const { isEventOfferDraft, keepOfferWaiting, EVENT_OFFER_WAITS } = await import("./world.mjs");
     const { act, action, declaration } = putForward.released;
     if (await isEventOfferDraft({ ...declaration, claim_status: "draft" }, null, by)) {
       const { id: _id, ...kept } = await keepOfferWaiting({ id: args.mark, seq: act }, { ...declaration, household: key?.household ?? null }, by, { action: action ?? "leave-mark" });
-      return { ...offerWaitsRefusal({ mark: args.mark, n, waits: kept.offer_not_restored ?? EVENT_OFFER_WAITS }), ...kept,
+      return { ...offerWaitsRefusal({ mark: args.mark, n, waits: kept.offer_not_restored ?? EVENT_OFFER_WAITS, held: staked?.error ? null : 0 }), ...kept,
         code: kept.offer_not_restored ? 500 : staked?.error ? staked.code ?? 503 : 422,
         defect: kept.offer_not_restored ? `no stamp was lent behind "${args.mark}", and it could not be put back as the draft it was` : `no stamp was lent behind "${args.mark}", so it is your draft again`,
         ...(staked?.error ? { stake_bounce: { defect: staked.defect, hint: staked.hint } } : {}) };

@@ -73,6 +73,7 @@ import { holdByLimit, holdPage, keepOrder, pageRows, pageWindow } from "./page-r
 import { publishedState } from "./world-branches.mjs";
 import { unplaceHeld } from "./held.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
+import { WITHDRAWAL_STANDING } from "./mark-receipt.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
@@ -98,6 +99,8 @@ const publicRow = (m) => ({
   ...(m.held_by ? { held_by: m.held_by } : {}),
   stamps: Number(m.stamps ?? 0),
   weight: Number(m.weight ?? 0),
+  // only the house's own live layer has this status: a published mark on its way out rides there beside the drafts
+  ...(m.status === "deleted" ? { withdrawal_standing: WITHDRAWAL_STANDING } : {}),
 });
 
 /** The hold record as it stands now, or null when the store cannot say. */

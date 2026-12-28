@@ -5274,8 +5274,10 @@ export function footprintGate(clean) {
 
 /** The refusal of an amend with no mark to amend. A thing of theirs that has left the World and is still in somebody's hands is said as that (POS-1805). */
 async function nothingToAmend(id) {
-  const gone = await (await import("./held-view.mjs")).goneThing(id);
-  return gone ? (await import("./left-the-world.mjs")).goneRefusal("amend", id, gone, gone.holder)
+  const held = await import("./held-view.mjs"), words = await import("./left-the-world.mjs");
+  const gone = await held.goneThing(id);
+  // with no key only what waits is told, and that is all this needs: a draft of theirs would have been there to amend
+  return gone ? words.goneRefusal("amend", id, { ...gone, [words.RETURNS]: (await held.howTheyReturn([id])).get(id) }, gone.holder)
     : { code: 404, defect: `no mark "${id}" to amend`, hint: "ids are <by>/<slug> — leave it first, or drop amend: true" };
 }
 

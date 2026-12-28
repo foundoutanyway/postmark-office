@@ -46,7 +46,7 @@ const repo = tempDir("holder-keeps-");
 const NO_TOWN = tempDir("holder-keeps-no-town-");
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
 const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", ...a]);
-const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "WORLD2_STANCE_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE", "WORLD_APEX"];
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "WORLD2_STANCE_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE", "WORLD_APEX", "WORLD2_CANDLE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
 
 const SHA = "e".repeat(40);
@@ -72,12 +72,14 @@ const HOLDERS = { eve: key("sbx-eve"), gil: { household: "sbx-fay", handles: new
 const HEW = { household: "sbx-fay", handles: new Set(["sbx-hew"]) }, IVY = { household: "sbx-fay", handles: new Set(["sbx-ivy"]) };
 const STATES = ["in the World", "retired, and the World still shows it", "left", "put forward again: pending", "held for review", "locked, not printed", "locked, its printing held back", "in the World again"];
 const GONE = (i) => i >= 2 && i <= 6;
+/** One more in a housemate's hands and in the maker's: the maker leaves it again, and it is a draft (C2). */
+const AGAIN = (h) => `sbx-fay/${h}-left-again`, AGAINS = ["gil", "fay"].map(AGAIN);
 const LATE = "sbx-fay/picked-up-late", NEW_ONE = "sbx-fay/picked-up-new";
 /** Per holder: two kept throughout, one leaving by each door, and one to let go in each state. */
 const KEPT = (h) => [`sbx-fay/${h}-withdrawn`, `sbx-fay/${h}-let-fall`], LET_GO = (h, i) => `sbx-fay/${h}-goes-${i}`;
 const TABLE = [...Object.keys(HOLDERS).flatMap((h) => [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]), LATE, NEW_ONE];
 const LAMP = "sbx-dee/a-lamp", CONE = "sbx-dee/a-cone", CUP = "sbx-dee/a-cup", ROPE = "sbx-dee/a-rope", SKETCH = "sbx-dee/a-sketch", BOX = "sbx-cy/a-box";
-const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", ...Object.fromEntries(TABLE.map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
+const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", ...Object.fromEntries([...TABLE, ...AGAINS].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
 const PRIVATE = "Words dee has told nobody.";
 
 let pool, walk, hold, kinds, world, apex, stake, resetLawSnapshot, resetWorldGraph;
@@ -111,7 +113,7 @@ export function sourceLabel() { return "home"; }
   const { default: pg } = await import("pg");
   pool = new pg.Pool({ connectionString: store.url("office_api") });
   Object.assign(process.env, { TOWN_CLONE: NO_TOWN, WORLD_CLONE: repo, WORLD_SINGLE_LOG: "1", WORLD_POOL: "0", WORLD2_STANCE_URL: store.url("stance_reader"),
-    WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "hold,stance", W2_GUARDS: "1", WORLD_APEX: "1" });
+    WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), W2_PEN: "hold,stance", W2_GUARDS: "1", WORLD_APEX: "1", WORLD2_CANDLE: "1" });
   await owner(async (c) => {
     await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (299, now() - interval '13 hours', now() - interval '1 hour', 'closed'), (300, now() - interval '1 hour', now() + interval '11 hours', 'open')");
     await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES
@@ -340,9 +342,19 @@ test("B9 · the rope, which never left, is untouched: the same row, the same slo
   assert.deepEqual([r.recorded, r.stake], [false, 1]);
 });
 
+/** What the maker's household is told, one sentence for each state (Jetto, 2026-12-28), and the longer words for when the state can't be read. */
+const SAYS = {
+  waiting: "Your household made it, and a version of it is already waiting for the settlement. You don't need to do anything.",
+  draft: "Your household made it, so it can come back: put a stamp behind your draft of it.",
+  left: "Your household made it, so it can come back: leave it again.",
+  leftToMaker: "Your household made it, so it can come back: sbx-fay can leave it again.",
+  unread: "It can come back, because your household made it. If a version of it is already on the docket, the town is deciding that one, and nothing more is needed. If you have a draft of it, put a stamp behind that. If you have neither, leave it again.",
+};
+
 test("B11 · hands holding both kinds: each sentence is about its own", async () => {
   const { goneNote, keepOrLetGo } = await import("../src/left-the-world.mjs");
   const theirs = { id: "dee/a-lamp", body: "x", left_the_world: true }, ours = { id: "cy/a-kite", body: "x", left_the_world: true, yours_to_bring_back: true };
+  const { RETURNS } = await import("../src/left-the-world.mjs");
   const both = goneNote([ours, theirs]);
   assert.match(both, /is for good: world \{ do: "drop", args: \{ thing: "dee\/a-lamp" \} \}\. It can't be set down, given, eaten, amended or staked on\./);
   assert.match(both, /yours_to_bring_back: true marks one your household made\..*can come back/);
@@ -350,6 +362,11 @@ test("B11 · hands holding both kinds: each sentence is about its own", async ()
   assert.equal(goneNote([ours, theirs], "cy").includes("bring_back"), false, "nor does anybody looking at another's hands");
   assert.match(keepOrLetGo(theirs.id, theirs), /free and for good/);
   assert.doesNotMatch(keepOrLetGo(ours.id, ours), /for good/);
+  // two of the household's own, each in its own state: each sentence names its own thing; two in one state share one
+  const kite = { ...ours, [RETURNS]: "waiting" }, bell = { ...ours, id: "cy/a-bell", [RETURNS]: "draft" };
+  assert.ok(goneNote([kite, bell]).endsWith(`cy/a-kite: ${SAYS.waiting} cy/a-bell: ${SAYS.draft}`), goneNote([kite, bell]));
+  assert.equal(goneNote([kite, { ...bell, [RETURNS]: "waiting" }]).split(SAYS.waiting).length, 2, "said once");
+  assert.equal(JSON.stringify(kite), JSON.stringify(ours), "how it was worked out is no field of the answer");
 });
 
 test("B10 · a gone thing's name: the one it was given, or its slug in words where the World gave it none, or two", { skip }, async () => {
@@ -376,8 +393,20 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
     writeFileSync(f, JSON.stringify({ ...w, tick: w.tick + 1, marks: change(w.marks) })); git("add", "-A", "WORLD"); git("commit", "-qm", "the World's fold"); };
   const holdings = async (k) => (await hold.callHoldTool("world_holdings", {}, k)).holding;
   // WHAT EACH READER IS TOLD OF LETTING GO: to a stranger it is for good; the maker's household can bring the thing back, and is told how
-  const FINAL = /for good/, NO_STAKE = /amended or staked on/, RETURN = /can come back.*leave it again, or put a stamp behind the draft or claim/s;
-  const told = (h, words, who) => { assert[h === "eve" ? "match" : "doesNotMatch"](words, FINAL, `${who}: ${words}`); assert[h === "eve" ? "doesNotMatch" : "match"](words, RETURN, `${who}: ${words}`); };
+  const FINAL = /for good/, NO_STAKE = /amended or staked on/;
+  /** Exactly one of the sentences, the one `state` names; a stranger gets none of them. */
+  const told = (h, words, who, state) => {
+    assert[h === "eve" ? "match" : "doesNotMatch"](words, FINAL, `${who}: ${words}`);
+    assert.deepEqual(Object.keys(SAYS).filter((w) => words.includes(SAYS[w])), h === "eve" ? [] : [state], `${who}: ${words}`);
+  };
+  /** The state each holder is told of: the maker's own key can leave it again, and a housemate's can't, so a housemate is told who can. */
+  const stateOf = (h, i) => (i > 2 ? "waiting" : h === "fay" ? "left" : "leftToMaker");
+  /** A stamp put behind it at the real door, over a ledger that counts what it is asked: `[times the ledger was asked, the answer]`. */
+  const stamp = async (id, k) => { let asked = 0;
+    const r = await stake.worldStakeViaOffice({ mark: id, stamps: 1 }, k, { tending: async () => null, held: async () => ({ liquid: 1, staked: 0 }), ledger: async () => { asked += 1; return { ok: true, applied: 1, balance_before: 1, balance_after: 0 }; } });
+    return [asked, r]; };
+  const leaveAgain = (id, k, more = {}) => world.leaveMarkViaOffice(repo, { slug: id.split("/")[1], kind: "thing", body: "Left again.", at: { x: 1012, y: 12 }, extent: { w: 1, h: 1 }, by: "sbx-fay", ...more }, k)
+    .then((r) => (r?.error ? r : { ok: r }), (e) => e);
   const live = TABLE.filter((id) => id !== NEW_ONE);
   const heldBy = async (id) => hold.liveHolder((await kinds.holdRecordNow()).attachments, id);
 
@@ -393,18 +422,18 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       await seal(300); await settled(300); // the World with the names in it
       // taken, as the door writes it (B0 takes through the door itself)
       for (const h of Object.keys(HOLDERS)) await q(`INSERT INTO acts (at, crossing, actor, action, object, class, payload)
-        SELECT now(), 300, $1, 'take', t, 'holding', jsonb_build_object('thing', t, 'holder', $1::text, 'previous_holder', NULL, 'made_by', 'sbx-fay', 'policy', 'cascade') FROM unnest($2::text[]) t`, `sbx-${h}`, [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]);
+        SELECT now(), 300, $1, 'take', t, 'holding', jsonb_build_object('thing', t, 'holder', $1::text, 'previous_holder', NULL, 'made_by', 'sbx-fay', 'policy', 'cascade') FROM unnest($2::text[]) t`, `sbx-${h}`, [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i)), ...AGAINS.filter((id) => id === AGAIN(h))]);
     },
     async () => {
       const { retireMarks } = await import("../world2/tools/materialize.mjs");
       const fall = TABLE.filter((id) => id.endsWith("-let-fall"));
       const go = (slugs, cause) => owner((c) => retireMarks((sql, p) => c.query(sql, p), { slugs, windowId: 301, cause }));
-      await go([...TABLE.filter((id) => !fall.includes(id)), ...Object.keys(HOLDERS).map(namer)], "settlement-withdraw");
+      await go([...TABLE.filter((id) => !fall.includes(id)), ...AGAINS, ...Object.keys(HOLDERS).map(namer)], "settlement-withdraw");
       await go(fall, "settlement-unpublish");
       await q("UPDATE windows SET cleared_at = now() WHERE id = 301");
       await act("take", { thing: LATE }, HEW); // the store has let it go; the World still shows it, on the ground, and hew picks that up
     },
-    async () => { print((ms) => ms.filter((m) => !TABLE.includes(m.id))); await settled(301); },
+    async () => { print((ms) => ms.filter((m) => ![...TABLE, ...AGAINS].includes(m.id))); await settled(301); },
     async () => {
       await q(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug)
                SELECT 302, 'thing', 'sbx-fay', 'hh:sbx-fay', 'pending', $1, $2, 1, '{}', unnest($3::text[])`, NEW, JSON.stringify({ at: AT, extent: EXT }), TABLE);
@@ -432,6 +461,28 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
   ];
 
   const ordinary = (id) => ({ thing: id, made_by: "sbx-fay" });
+  /** NOTHING WAITS, THEN A DRAFT: each sentence, and what it says to do done at the real door. */
+  const comesBack = async (h, k, who) => {
+    const id = AGAIN(h), look = async () => (await world.worldInvestigate({ mark: id }, k)).note;
+    told(h, await look(), who, stateOf(h, 2));
+    if (h === "gil") assert.equal((await leaveAgain(id, k)).code, 403, "a housemate's own key can't leave the maker's mark");
+    const left = await leaveAgain(id, HOLDERS.fay);
+    assert.ok(left.ok, `${who}: ${JSON.stringify(left).slice(0, 300)}`);
+    const now = `${who}, and there is a draft of it`;
+    told(h, await look(), now, "draft");
+    const note = (await hold.callHoldTool("world_holdings", {}, k)).left_the_world_note;
+    assert.ok(note.includes(`${id}: ${SAYS.draft}`) && note.includes(`${KEPT(h)[0]}`) && note.includes(SAYS[stateOf(h, 2)]), `${now}: ${note}`);
+    // its state can't be read: the words that are true in every state, and the rest of the row as ever
+    const { Client } = (await import("pg")).default, real = Client.prototype.query, { COMING_BACK_SQL } = await import("../src/world2-claims.mjs");
+    Client.prototype.query = function (q, ...a) { return (q?.text ?? q) === COMING_BACK_SQL ? Promise.reject(new Error("unread")) : real.call(this, q, ...a); };
+    try { told(h, await look(), `${now}, unread`, "unread"); } finally { Client.prototype.query = real; }
+    const [asked, r] = await stamp(id, k);
+    assert.deepEqual([asked, r?.error], [1, undefined], `${now}: ${JSON.stringify(r).slice(0, 300)}`);
+    // the stamp put the draft on the docket, and the sentence moves with it
+    const gone = await act("drop", { thing: id }, k);
+    assert.equal(gone.left_the_world, true, now);
+    told(h, gone.note, `${now}, with a stamp behind it`, "waiting");
+  };
   STATES.forEach((state, i) => test(`C${i} · ${state}: read, count, take and let go, for a stranger, a housemate and the maker`, { skip }, async () => {
     await REACH[i]();
     for (const [h, k] of Object.entries(HOLDERS)) {
@@ -440,14 +491,19 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       // READ, and COUNT
       const said = await hold.callHoldTool("world_holdings", {}, k), rows = said.holding, row = (id) => rows.find((r) => r.thing === id);
       if (GONE(i)) {
-        assert.deepEqual(row(withdrawn), { ...ordinary(withdrawn), name: nameOf(h), body: WORDS[withdrawn], left_the_world: true, why: "its maker withdrew it", ...(h === "eve" ? {} : { yours_to_bring_back: true }) }, who);
-        told(h, said.left_the_world_note, who);
+        assert.deepEqual(JSON.parse(JSON.stringify(row(withdrawn))), { ...ordinary(withdrawn), name: nameOf(h), body: WORDS[withdrawn], left_the_world: true, why: "its maker withdrew it", ...(h === "eve" ? {} : { yours_to_bring_back: true }) }, who);
+        told(h, said.left_the_world_note, who, stateOf(h, i));
         assert[h === "eve" ? "match" : "doesNotMatch"](said.left_the_world_note, NO_STAKE, who);
-        // AND IT IS SO: put forward again, a stamp of the maker's household goes behind it, and a stranger's is refused
-        if (i === 3) {
-          let staked = 0;
-          const r = await stake.worldStakeViaOffice({ mark: fell, stamps: 1 }, k, { tending: async () => null, held: async () => ({ liquid: 1, staked: 0 }), ledger: async () => { staked += 1; return { ok: true, balance_before: 1, balance_after: 0 }; } });
-          assert.deepEqual([staked, Boolean(r?.error)], h === "eve" ? [0, true] : [1, false], `${who}: ${JSON.stringify(r).slice(0, 200)}`);
+        // AND IT IS SO, AT THE REAL DOORS. While a version waits there is nothing to do: C7 brings every one of these back with nobody
+        // having done anything. A stamp is taken while it is on the docket; once the town has it, it is refused, in the same sentence.
+        const [asked, r] = await stamp(fell, k);
+        assert.deepEqual([asked, Boolean(r?.error)], h !== "eve" && i === 3 ? [1, false] : [0, true], `${who}: ${JSON.stringify(r).slice(0, 300)}`);
+        if (r?.error) told(h, r.hint, `${who}, refused a stake`, stateOf(h, i));
+        if (i !== 3) { // the maker's own change of it, refused: sent to leave it again only when that is the way
+          const amend = await leaveAgain(withdrawn, HOLDERS.fay, { amend: true });
+          assert.match(String(amend.defect), /can't be amended/, who);
+          assert.match(amend.hint, i === 2 ? /leave it again without amend: true/ : /A version of it is already waiting for the settlement/, `${who}: ${amend.hint}`);
+          assert.equal(/leave it again/.test(amend.hint), i === 2, who);
         }
         assert.deepEqual([row(fell).body, row(fell).left_the_world, row(fell).why], [WORDS[fell], true, "it had no stamps behind it, so a settlement let it go"], who);
       } else assert.deepEqual([row(withdrawn), row(fell)], [ordinary(withdrawn), ordinary(fell)], who);
@@ -459,17 +515,18 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       // TAKE: by its holder, and by anybody else
       if (GONE(i)) {
         await refused(() => act("take", { thing: withdrawn }, k), /can't be taken.*already/is, me, withdrawn);
-        await act("give", { thing: withdrawn, to: "sbx-cy" }, k).then(() => assert.fail("given"), (e) => told(h, e.hint, `${who}, refused a give`));
+        await act("give", { thing: withdrawn, to: "sbx-cy" }, k).then(() => assert.fail("given"), (e) => told(h, e.hint, `${who}, refused a give`, stateOf(h, i)));
       }
       await assert.rejects(act("take", { thing: withdrawn }, CY), (e) => e.code === 403 && /is holding/.test(e.defect), `${who}: nobody takes it out of their hands`);
       // LET GO
       const id = LET_GO(h, i), r = await act("drop", { thing: id }, k);
       if (!GONE(i)) { assert.equal(r.left_the_world, undefined, `${who}: an ordinary thing is set down, never let go`); continue; }
       assert.deepEqual([r.did, r.left_the_world, r.terms, r.staked], ["drop", true, undefined, undefined], who);
-      told(h, r.note, `${who}, let go`);
+      told(h, r.note, `${who}, let go`, stateOf(h, i));
       const { rows: [a] } = await q("SELECT at_anchor, at_dx, at_dy FROM acts WHERE object = $1 AND class = 'holding' ORDER BY id DESC LIMIT 1", id);
       assert.deepEqual([a.at_anchor, a.at_dx, a.at_dy], [null, null, null], `${who}: the act names no place`);
       assert.equal(await heldBy(id), null, who);
+      if (i === 2 && h !== "eve") await comesBack(h, k, who);
     }
     // PICKED UP AFTER THE STORE LET IT GO, WHILE THE WORLD STILL SHOWED IT: that is the thing that left, not a draft of their house's
     if (i >= 1) assert.deepEqual([(await holdings(HEW))[0].body, await slots("sbx-hew")], GONE(i) ? [WORDS[LATE], "0 of 24 slots · 1 thing in all"] : [undefined, "1 of 24 slots · 1 thing in all"], `${state}: hew's`);

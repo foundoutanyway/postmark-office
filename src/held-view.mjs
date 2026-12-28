@@ -136,12 +136,25 @@ export async function goneInHands(ids = [], holder = null, key = null) {
     const last = absent.length ? await lastWorlds() : null;
     const gone = last ? absent.filter((id) => last.left(id, String(holder))) : [];
     if (!gone.length) return new Map();
-    const [{ goneRow, goneToOthers }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
+    const [{ goneRow, goneToOthers, RETURNS }, { prettyName }] = await Promise.all([import("./left-the-world.mjs"), import("./world-find.mjs")]);
     const byId = new Map(last.rows.map((r) => [String(r.slug), r]));
     const theirs = await readsForHolder(key, String(holder));
+    const ours = new Set(theirs ? gone.filter((id) => last.sameHouse(id.split("/")[0], String(holder))) : []);
+    const returns = ours.size ? await howTheyReturn([...ours], key) : null;
     return new Map(gone.map((id) => { const r = goneRow(id, byId.get(id) ?? null, prettyName);
-      return [id, !theirs ? goneToOthers(r) : last.sameHouse(id.split("/")[0], String(holder)) ? { ...r, yours_to_bring_back: true } : r]; }));
+      return [id, !theirs ? goneToOthers(r) : ours.has(id) ? { ...r, yours_to_bring_back: true, [RETURNS]: returns.get(id) } : r]; }));
   } catch { return new Map(); }
+}
+
+/**
+ * How each of these comes back, to the reader whose key this is (left-the-world.mjs § HOW), read afresh each time: a claim moves without any
+ * act on the hold, so the minute's cache above can't answer it. Unread, every one is `unread`, and the rest of the answer stands.
+ */
+export async function howTheyReturn(ids, key = null) {
+  const is = await import("./world2-claims.mjs").then((c) => c.comingBackOf(ids, { key })).catch(() => null);
+  const acts = (id) => key?.handles?.has?.(id.split("/")[0]) === true;
+  return new Map(ids.map((id) => { const s = is?.get(id);
+    return [id, !s ? "unread" : s.waiting ? "waiting" : s.draft ? "draft" : acts(id) ? "left" : "leftToMaker"]; }));
 }
 
 /** Does this key read for `holder`: the holder's own, or a housemate's by the town's household record? Unread, no. */

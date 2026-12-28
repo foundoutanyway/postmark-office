@@ -185,9 +185,10 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     // forgot to parse a string here would not be flattered.
     //
     // The class filter is honoured because the callers pass one; an ORDER other
-    // than `id`, or the hold record's own (the act's instant, then its id), falls through to the throw rather than being quietly ignored.
+    // than `id`, or the hold record's own two (the act's instant, then its id; and who-holds-what's, the same with the frozen era first), falls through to the throw rather than being quietly ignored.
     if (/^SELECT/i.test(q) && /FROM acts/i.test(q)) {
-      const byInstant = /ORDER BY acts\.at, acts\.id/i.test(q);
+      const eraFirst = /ORDER BY COALESCE\(\(payload->>'at'\)::timestamptz, acts\.at\), \(action <> 'legacy:attachment'\)/i.test(q);
+      const byInstant = eraFirst || /ORDER BY acts\.at, acts\.id/i.test(q);
       if (/ORDER BY/i.test(q) && !/ORDER BY id/i.test(q) && !byInstant) {
         throw new Error(`acts-pen-stub only answers acts reads ordered by id; this one asks: ${q.slice(0, 200)}`);
       }
@@ -223,7 +224,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
           payload: typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload,
           witnesses: typeof r.witnesses === "string" ? JSON.parse(r.witnesses) : r.witnesses,
         }));
-      if (byInstant) rows.sort((x, y) => x.at - y.at || Number(x.id) - Number(y.id));
+      const bornAt = (r) => (eraFirst && r.payload?.at ? new Date(r.payload.at) : r.at), late = (r) => (eraFirst && r.action !== "legacy:attachment" ? 1 : 0);
+      if (byInstant) rows.sort((x, y) => bornAt(x) - bornAt(y) || late(x) - late(y) || Number(x.id) - Number(y.id));
       return { rows, rowCount: rows.length };
     }
 

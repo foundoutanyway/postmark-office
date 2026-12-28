@@ -314,8 +314,8 @@ test("a word on a thing waits while whose it is can't be read, and nothing is wr
 
 test("one act rests on one reading of the household map, and waits when that can't be read", { skip }, async () => {
   /** The nth read of the household map (its print or the map itself) inside fn does not answer. */
-  const nth = async (k, fn) => { let i = 0;
-    acts.__setPoolForTest({ query: (sql, params) => (HOUSES_SQL(String(sql?.text ?? sql)) && ++i === k ? Promise.reject(new Error("no answer (test)")) : pool.query(sql, params)) });
+  const nth = async (k, fn, unanswered = () => Promise.reject(new Error("no answer (test)"))) => { let i = 0;
+    acts.__setPoolForTest({ query: (sql, params) => (HOUSES_SQL(String(sql?.text ?? sql)) && ++i === k ? unanswered() : pool.query(sql, params)) });
     try { return { ...(await fn().then((ok) => ({ ok }), (err) => ({ err }))), reads: i }; } finally { acts.__setPoolForTest(pool); } };
   HOMES["sbx-ivy"] = HOMES["sbx-ivy-jr"] = YARD_AT;
   try {
@@ -338,5 +338,15 @@ test("one act rests on one reading of the household map, and waits when that can
       await hold("sbx-ivy-jr", { thing: spoon, from: CABINET3 });
     }
     assert.ok(waited > 0);
+    // a word, and a list of words: the owner's household's word on its own thing, or it waits; never judged as somebody else's
+    HOMES["sbx-hal"] = HOMES["sbx-ivy"] = YARD_AT; await hold("sbx-hal", { thing: STOOL2 }); await setDown("sbx-hal", STOOL2);
+    await wordsOpen(async () => {
+      for (const on of [STOOL2, [STOOL2]]) for (const unanswered of [undefined, () => Promise.resolve({ rows: [] })]) for (k = 0; ;) {
+        await something();
+        const r = await nth(++k, () => speak("sbx-ivy", on, k % 2 ? "opposed" : "neutral"), unanswered), one = r.ok?.results ? r.ok.results[0] : r.ok;
+        if (r.err ?? one.refused) waits(STOOL2)(r.err ?? one.refused); else assert.equal(one.answers, "set-down", "read " + k + ": " + JSON.stringify(one).slice(0, 300));
+        if (r.reads < k) break;
+      }
+    });
   } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
 });

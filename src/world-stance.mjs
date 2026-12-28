@@ -1531,7 +1531,7 @@ export function readNeverPerforms(fields) {
 /**
  * A thing's owner and its current outing, from the one fold: `{ owner, outing }`,
  * or `{ unreadable }`. Never throws. `deps.ownership(thing)` stands in for the
- * kept record in a falsifier; `deps.decides` is the word door's, which acts on the answer.
+ * kept record in a falsifier; `deps.decides` is the word door's, which acts on the answer, and has the household map the owner was folded by beside it.
  */
 export async function ownershipFor(thing, deps = {}) {
   try {
@@ -1540,7 +1540,8 @@ export async function ownershipFor(thing, deps = {}) {
     const rec = await holdRecordNow({ owners: true, decides: deps.decides === true });
     if (!rec) return { unreadable: "the holding record is not kept by this office" };
     if (!rec.owners) return { unreadable: "the record did not answer" };
-    return ownershipOf(rec.owners, thing);
+    const own = ownershipOf(rec.owners, thing);
+    return deps.decides ? { ...own, householdOf: rec.houses.look } : own;
   } catch (e) {
     return { unreadable: plainReason(e, "record", "a thing's owner") };
   }
@@ -1960,15 +1961,14 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   //
   // Asked BEFORE the ground's-holder arm, because it is the one case where a
   // house speaks about its own thing, which the ground arm refuses by name. Which
-  // arm a word belongs to rests on whose the thing is: when that, or whose house
-  // the speaker is of, can't be read, the word waits like every other act that
-  // rests on it, and nothing is written (POS-1977).
+  // arm a word belongs to rests on whose the thing is: when that can't be read,
+  // the word waits like every other act that rests on it, and nothing is written
+  // (POS-1977).
   const own = await ownershipFor(on, { ...setDownDeps, decides: true });
   const { ownerUnread } = await import("./world-kinds.mjs");
   if (own?.unreadable) throw ownerUnread(on);
   if (own?.outing) {
-    const householdOf = await householdsForWords(setDownDeps);
-    if (!householdOf && own.owner !== String(by)) throw ownerUnread(on);
+    const householdOf = setDownDeps.householdOf ?? own.householdOf; // the one reading the owner rests on, never a second
     const hold = await import("./world-hold.mjs");
     if (hold.sameHousehold(own.owner, String(by), householdOf).same)
       return await answerWord({ on, stance, by, key, own, dbPath, witnessStamp, crossing, accept, handle: handles.length > 1 ? by : null });
@@ -2112,10 +2112,8 @@ async function listReads(repo, args, key, ids, { dbPath = null, witnessStamp = n
       stanceRows({ dbPath, worldClone: repo }),
       readVersions(ids, { query: townDeps.versionsQuery }),
     ]);
-    let householdOf;
-    try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
     const stamp = witnessStamp && by && key?.handles?.has(by) ? await witnessStamp(by) : undefined;
-    return { geom, world, rows, versions, householdOf, ...(stamp ? { stamp } : {}) };
+    return { geom, world, rows, versions, ...(stamp ? { stamp } : {}) };
   } catch {
     return null;
   }
@@ -2138,11 +2136,10 @@ async function declareStanceList(repo, args, key, opts) {
   }
 
   // THE LIST'S READS, ONCE (review of #678, item 2): the world, its geometry, the stance record, every id's
-  // version, the speaker's witness stamp and the household lookup the set-down arm asks, read before the first
-  // id and handed to each id's call. Each id is still judged by the single door on its own; only the reading is
-  // shared. The town's word (as: "town") reads its own, as it always has.
+  // version and the speaker's witness stamp, read before the first id and handed to each id's call. Each id is still
+  // judged by the single door on its own, whose the thing is included (POS-1977); only the reading is shared. The town's word (as: "town") reads its own, as it always has.
   const shared = args.as ? null : await listReads(repo, args, key, ids.map((id) => id.trim()), opts);
-  const each = shared ? { ...opts, shared, setDownDeps: { householdOf: shared.householdOf, ...(opts.setDownDeps ?? {}) } } : opts;
+  const each = shared ? { ...opts, shared } : opts;
 
   const results = [];
   let fault = null;

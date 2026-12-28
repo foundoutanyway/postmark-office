@@ -20,6 +20,7 @@
 //   · world-apex.mjs § Stage ②: drop the previewRefusal lines           → the world acts red at the world door's two skins, and only there
 //   · one-contract.mjs § previewRefusal: let null through               → every act's test reds on null
 //   · one-contract.mjs § JUDGES_ITS_OWN_PREVIEW: empty the set          → "the two acts that refused it already" reds
+//   · household-apex.mjs: drop the two lines that compare the two previews → every "two previews" row reds, and nothing else
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs --test test/preview-is-true-or-false.test.mjs
 
 import test, { after, before } from "node:test";
@@ -200,7 +201,8 @@ const next = () => { const p = O.people[house++]; assert.ok(p, "out of invented 
 const MARK = "alex-rowan/compact-reads-for-crowded-views"; // a published idea mark in the pinned World: something to stake on, never written to
 const staked = async (p) => { const r = await mcp(p, "town", { do: "stake", args: { mark: MARK, stamps: 50 } }); assert.equal(r.error, undefined, JSON.stringify(r).slice(0, 300)); return p; };
 const spend = () => ({ mark: MARK, stamps: 2 });
-/** `<door> <act>` → who calls it (`who`, else the next house; `each`: a new house at every door, for an act a house does once) and with what. */
+/** `<door> <act>` → who calls it (`who`, else the next house; `each`: a new house at every door, for an act a house does once) and with what.
+ *  `also`: another form of the same act, written by another road. */
 const CALLS = {
   "household stake": { args: (p) => ({ from: p.handle, pot: "keep", stamps: 2 }) },
   "household buy-parcel-room": { each: true, args: (p) => ({ from: p.handle }) },
@@ -210,7 +212,8 @@ const CALLS = {
   "town unstake": { who: () => staked(next()), args: spend },
   "world stake": { args: spend },
   "world unstake": { who: () => staked(next()), args: spend },
-  "world leave-mark": { args: () => ({ slug: `lamp-${++n}`, kind: "sited", at: { x: 41000 + 10 * n, y: 41000 }, extent: { w: 2, h: 2 }, body: `lamp ${n}`, stamps: 1 }) },
+  "world leave-mark": { args: () => ({ slug: `lamp-${++n}`, kind: "sited", at: { x: 41000 + 10 * n, y: 41000 }, extent: { w: 2, h: 2 }, body: `lamp ${n}`, stamps: 1 }),
+    also: { form: "made into hands, to:", args: (p) => ({ slug: `cup-${++n}`, kind: "thing", body: `cup ${n}`, to: p.handle }) } },
   "world spark": { args: () => ({ recounting: `A walk by the water, the ${++n}th`, experienced_at: "2026-11-20T10:00:00.000Z", at: { x: 42000 + 300 * n, y: 52000 }, put_forward: 1 }) },
 };
 const inner = (r) => r?.result ?? r;
@@ -225,9 +228,9 @@ test("every act that declares preview has a real call here, so none is tested by
   for (const d of DECLARING) assert.equal(fieldsOf[d.door](d.act).preview.type, "boolean", `${d.door} ${d.act}'s card says true or false`);
 });
 
-for (const d of DECLARING) {
-  const call = CALLS[`${d.door} ${d.act}`];
-  test(`${d.door} { do: "${d.act}" } · at every door a preview that isn't true or false is refused and writes nothing; true writes nothing; the act writes`, { skip: SKIP }, async () => {
+const forms = (d) => { const call = CALLS[`${d.door} ${d.act}`]; return [[d, call], ...(call?.also ? [[d, call.also]] : [])]; };
+for (const [d, call] of DECLARING.flatMap(forms)) {
+  test(`${d.door} { do: "${d.act}" }${call?.form ? ` (${call.form})` : ""} · at every door a preview that isn't true or false is refused and writes nothing; true writes nothing; the act writes`, { skip: SKIP }, async () => {
     let p = await (call?.who ?? next)();
     const args = () => call?.args(p) ?? {};
     let at = await settled();
@@ -235,7 +238,7 @@ for (const d of DECLARING) {
       if (i && call?.each) p = next();
       // the behaviour first, so a red names the write; the refusal's words after
       const heard = [];
-      for (const v of i ? WRONG_ELSEWHERE : WRONG) heard.push([v, await door.send(p, { ...args(), preview: v })]);
+      for (const v of i || call?.form ? WRONG_ELSEWHERE : WRONG) heard.push([v, await door.send(p, { ...args(), preview: v })]);
       const now = await settled();
       const moved = [...(now.ledger !== at.ledger ? [`the ledger (${now.ledger.slice(at.ledger.length).trim().split("\n").length} lines)`] : []), ...(now.head !== at.head ? ["the town's HEAD"] : []),
         ...O.tables.filter((t) => now.store[t] !== at.store[t])];
@@ -256,6 +259,34 @@ for (const d of DECLARING) {
     }
   });
 }
+
+// ── two previews in one call (the review of office #1723, finding 1) ─────────
+//
+// POST /household takes `preview` beside do and inside `args`, and the one in `args` won in silence: `true` beside do with
+// `false` in args staked, voted, and burned the price of a parcel room. Every other door refuses a `preview` beside do. The
+// two acts that judge their own preview saw only the one in `args`, so `"true"` beside do got past them too.
+// The purse is the ledger's own fold, so a ledger with the same bytes is the same purse.
+for (const d of DECLARING.filter((x) => x.door === "household")) {
+  const own = ["stake_vote", "world_declare_stance"].includes(d.tool); // on the rest a wrong value beside do is refused before args is read
+  for (const [beside, inArgs] of [[true, false], [false, true], ...(own ? [["true", false], ["true", true]] : [])]) {
+    test(`two previews · POST /household { do: "${d.act}" }, ${JSON.stringify(beside)} beside do and ${JSON.stringify(inArgs)} in args: refused, naming both, and nothing is written`, { skip: SKIP }, async () => {
+      const call = CALLS[`household ${d.act}`];
+      const p = await (call.who ?? next)();
+      const at = await settled();
+      const r = await post(p, "/household", { do: d.act, preview: beside, args: { ...call.args(p), preview: inArgs } });
+      assert.deepEqual(await settled(), at, `a call that asked for a preview acted: ${short(r)}`);
+      assert.deepEqual([r.error, r.code, r.defect, r.hint], ["bounce", 422, REFUSED, `got ${JSON.stringify(beside)} beside do and ${JSON.stringify(inArgs)} in args — nothing was written`]);
+    });
+  }
+}
+
+test("two previews that agree are one: true twice previews and writes nothing", { skip: SKIP }, async () => {
+  const p = next();
+  const at = await settled();
+  const r = await post(p, "/household", { do: "stake", preview: true, args: { from: p.handle, pot: "keep", stamps: 2, preview: true } });
+  assert.equal(inner(r).preview, true, short(r));
+  assert.deepEqual(await settled(), at);
+});
 
 test("preview: false is the act, as an absent one is", { skip: SKIP }, async () => {
   const p = next();

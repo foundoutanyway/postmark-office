@@ -399,7 +399,8 @@ export async function pgLiveMarks(client, { household = null, statuses = LIVE_ST
   // insertion order, which is journal order, which nothing downstream depends on
   // — but a comparison does, and an unordered read makes a diff report row moves
   // as differences. Sorting by the identity is the one order both sides can hold.
-  const { rows } = await client.query(`${LIVE_CLAIM_SELECT} WHERE ${where.join(" AND ")} ORDER BY slug`, args);
+  // Then by age: a posted mark can have a newer private change beside it, and whoever keys these by id keeps the last.
+  const { rows } = await client.query(`${LIVE_CLAIM_SELECT} WHERE ${where.join(" AND ")} ORDER BY slug, submitted_at`, args);
   return liveMarkRecords(rows, { strict });
 }
 

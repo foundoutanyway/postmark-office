@@ -102,6 +102,20 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
   `date-in-future`. Any other refusal is a blocker to clear before the 1st: `store-not-on` (the switch is
   off), `store-unverified` or `store-unreachable` (§ 1 and § 2), `ledger-unsettled` (the town's verifier
   is red), `clone-dirty`, `provisional-unreadable`, `town-pin-mismatch`.
+- **If a pot is to be retired this month, retire it before the plan and the apply below** (CORE-307;
+  Darko, 2026-12-18: "retire happens at a close"). A pot closes once a month and this command never retires
+  one, so if it closes the pot first, the retirement waits a month. Retiring is the town's own act, on or
+  after the 1st, by the founder's word, landed as any town verb run by hand is (above):
+  ```sh
+  #   1. node <town-clone>/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --dry-run
+  #   2. the same line with --key FILE in place of --dry-run, then tools/stamp-land.mjs, both under the town lock
+  ```
+  The plan then reads that pot `already-complete`. Give it no Starforge attestation that month: the plan
+  refuses one on a pot already closed.
+- **Leave a retired pot's file open; close the file later.** The town retires and closes a monthly pot only
+  while its file says `open`. A file closed too early leaves the staying stakes in the pot, and leaves any
+  payment still on its way with no close to answer it. Close the file once a plan reads the pot `empty`
+  and no payment to it is still on its way. A late payment closes in the ordinary way, at 0 holo.
 - **On or after the 1st,** the plan prints each keeping pot's rows and a fingerprint. The apply is a
   separate invocation bound to that fingerprint (`apply … --fingerprint <hex>`), and it refuses
   `plan-changed` if any input moved since the review: run a fresh plan and review again. A stop after a

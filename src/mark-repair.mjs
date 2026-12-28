@@ -47,8 +47,12 @@ import { holdsHand } from "./named-hand.mjs";
 import { AS_TOWN, LAW_TIER, TOWN, TOWN_HANDS } from "./town-stance.mjs";
 
 export const REPAIR_ACTS = Object.freeze(["amend", "withdraw"]);
-/** The amend's own fields, the ones a resident's amend sends (leave-mark's), less the stake and the actor. */
-export const REPAIR_AMEND_FIELDS = Object.freeze(["body", "kind", "class", "at", "extent", "points", "slot", "value", "parent_id", "image"]);
+/**
+ * The amend's own fields, the ones a resident's amend sends (leave-mark's), less the stake and the actor. `clear` is
+ * how a repair takes a field OFF a mark: an amend keeps what it does not send (Carry, postmark#5105), so leaving a
+ * picture out no longer removes it. The leave door judges the list exactly as it judges a resident's.
+ */
+export const REPAIR_AMEND_FIELDS = Object.freeze(["body", "kind", "class", "at", "extent", "points", "slot", "value", "parent_id", "image", "clear"]);
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 

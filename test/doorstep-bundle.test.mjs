@@ -391,6 +391,12 @@ test("the retired top-level keys are GONE, and the page names where each went", 
   assert.match(d.moved.awaiting_reply, /awaiting\.threads/);
 });
 
+test("the old `rulings` key is a pointer to `outcomes`, with no end date (POS-1857)", async () => {
+  // the finished bundle: the pointer sits beside `outcomes`, which doorstepBundle attaches, not the sync core
+  const d = await doorstepBundle(HANDLE, ctx);
+  assert.deepEqual(d.rulings, { renamed: [{ segment: "rulings", now: "outcomes", answers_until: null }] });
+});
+
 // ── the doors themselves ────────────────────────────────────────────────────
 
 test("household read: \"doorstep\" and read_doorstep are ONE implementation", async () => {

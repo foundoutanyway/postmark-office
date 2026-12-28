@@ -34,6 +34,14 @@ for (const [k, v] of Object.entries(ENV)) setEnv(k, v);
 
 const { worldApex, APEX_TOOL, APEX_DESCRIPTION, fieldsFor } = await import("../src/world-apex.mjs");
 const { __setPoolForTest } = await import("../src/world2-acts.mjs");
+const { __setPoolForTest: __setPenPoolForTest } = await import("../src/world2-pen.mjs");
+// THE PEN'S RECORD, UNREACHABLE AT ONCE (POS-1684, the red at 6893b8f9). This file's record (the stub above) answers the acts reads; the
+// reads that go through the pen (household activity's shared batch, the calendar) were dialling WORLD2_PG_URL's made-up host instead,
+// and how fast that dial fails is the runner's. Household activity waits for its batch for CALLER_WAIT_MS (1.5 s, a real timer) and
+// then says `ACTIVITY_SLOW`; a batch that fails inside it says `ACTIVITY_UNAVAILABLE`. In CI the first read at a new crossing waited
+// out the 1.5 s and the next did not, so two reads at one held instant differed in `lit_unknown` alone. A pen whose every connection is
+// refused at once is the same record this file always meant, a store that cannot be read, minus the runner's dial time.
+const PEN_UNREACHABLE = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED: this file's record holds no pen store (world-read-shape fixture)"), { code: "ECONNREFUSED" }); } };
 const { toolList, TOOLS: MCP_TOOLS } = await import("../src/mcp.mjs");
 const { ONE_LINERS, namedFields, shapeRead, readShape, simplifyRing, describeAt, oneLine, paceKmH } = await import("../src/world-read-shape.mjs");
 const { TOOLS } = await import("../src/mcp.mjs");
@@ -53,6 +61,7 @@ before(() => {
     "--world", CLONE, "--no-db", "--rows-out", join(dir, "rows.json"), "--no-gexf", "--no-lints"],
   { stdio: "ignore", env: { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir } });
   publishWorld(join(dir, "rows.json"), "the world clone's head");
+  __setPenPoolForTest(PEN_UNREACHABLE);
   __setPoolForTest({ async query(sql, params) {
     const text = String(sql).replace(/\s+/g, " ");
     if (/max\(id\) AS hw, count\(\*\) AS n FROM acts/.test(text)) return { rows: [{ hw: null, n: "0" }] };
@@ -75,6 +84,7 @@ before(() => {
 
 after(() => {
   __setPoolForTest(null);
+  __setPenPoolForTest(null);
   for (const [k, v] of Object.entries(saved)) setEnv(k, v);
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -263,7 +273,11 @@ test("v2: diagnostics rides v2 only; cards: full adds every card whole beside ca
   assert.equal((await v2At({ telling: true })).code, 422, "v2 tells no prose; v1 does (review-555 nit)");
 });
 
-test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes it was", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+// ONE CLOCK (POS-1684). The apex reads the process clock for the crossing it stands at (`"crossing":{"n":…}`) and this file's record
+// dates its acts from it too, so two reads compared byte for byte must stand at one instant: in CI on 17 December the v1 read and the
+// per-call v1 read were the same 10,025 bytes but for `"crossing":{"n":375}` against `376`, a run straddling 00:00Z. The comparison runs
+// with the process clock (node:test's Date mock) held at one instant.
+async function perCallShapeWins() {
   const v1 = JSON.stringify(await bareAt("v1"));
   setEnv("WORLD_READ_SHAPE", "v2");
   try {
@@ -272,6 +286,31 @@ test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes
   } finally { setEnv("WORLD_READ_SHAPE", undefined); }
   assert.equal((await v2At()).read_shape, "v2", "a REST call that asks gets v2 too (W1)");
   assert.ok(!("read_shape" in await worldApex({ handle: WHO }, KEY, {})), "a REST call that does not ask is v0, as ever");
+  return v1;
+}
+
+test("v2: the per-call shape wins over the process's, both ways; v1 is the bytes it was", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await perCallShapeWins();
+});
+
+// THE BOUNDARY, ON PURPOSE (POS-1684): the same comparison held at the last millisecond before the wall clock's next crossing boundary
+// `B`, and at `B` itself. Each side is whole and byte-equal, and the two sides really stand at different crossings.
+test("v2: the per-call shape wins and v1 is the bytes it was, AT EITHER SIDE OF A CROSSING BOUNDARY", { skip: !HAVE_CLONE && WHY_NOT }, async (t) => {
+  const { currentCrossing, nextCrossingAt } = await import("../src/crossings.mjs");
+  const B = Date.parse(nextCrossingAt(Date.now()));
+  t.mock.timers.enable({ apis: ["Date"], now: B - 1 });
+  const before = JSON.parse(await perCallShapeWins());
+  t.mock.timers.setTime(B);
+  const after = JSON.parse(await perCallShapeWins());
+  const n = (a) => JSON.stringify(a).match(/"crossing":\{"n":(\d+)/)?.[1];
+  assert.deepEqual([Number(n(before)), Number(n(after))], [currentCrossing(B - 1), currentCrossing(B - 1) + 1], "the two sides stand at the crossings either side of the line");
+  // and at each side, household activity's answer is the record's own (a store that cannot be read), never the runner's dial time
+  const { ACTIVITY_UNAVAILABLE, ACTIVITY_SLOW } = await import("../src/household-activity.mjs");
+  for (const side of [before, after]) {
+    assert.ok(JSON.stringify(side).includes(JSON.stringify(ACTIVITY_UNAVAILABLE).slice(1, -1)), "the lights say the store could not be read");
+    assert.ok(!JSON.stringify(side).includes(JSON.stringify(ACTIVITY_SLOW).slice(1, -1)), "and never that it did not answer in time");
+  }
 });
 
 test("G9: read: \"view\" is the whole view, ranked as the glance ranks it, with more seats", { skip: !HAVE_CLONE && WHY_NOT }, async () => {

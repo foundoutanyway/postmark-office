@@ -168,7 +168,7 @@ const SETTLEMENTS = [
   { number: 79, tag_sha: "3493e940402acbd9abf90ce0ac04c379ab4ec873", published_at: new Date("2026-09-24T06:00:27Z"), window_id: 208, blessed_at: null },
   { number: 78, tag_sha: "7c616d9c14c20e4dfd45411fc46a2546a1847f46", published_at: new Date("2026-09-23T18:00:37Z"), window_id: 207, blessed_at: null },
 ];
-function fixturePool({ rows = ROWS, law = undefined, claims = [], settlements = SETTLEMENTS, marksHead = null, claimsThrow = false, acts = null } = {}) {
+function fixturePool({ rows = ROWS, law = undefined, claims = [], settlements = SETTLEMENTS, marksHead = null, claimsThrow = false, acts = null, windows = null } = {}) {
   const asked = [];
   return {
     asked,
@@ -183,6 +183,8 @@ function fixturePool({ rows = ROWS, law = undefined, claims = [], settlements = 
         return { rows: claims.filter((c) => c.slug === params[0]) };
       }
       if (/projection_heads WHERE repo = 'world-marks'/i.test(sql)) return { rows: marksHead ? [{ sha: marksHead }] : [] };
+      // a candle by its id (POS-1947/7: a pending receipt reads its candle's close), from `windows` when the case hands some
+      if (windows && /FROM windows WHERE id = \$1/i.test(sql)) return { rows: windows.filter((w) => w.id === params[0]) };
       if (/FROM windows/i.test(sql)) return { rows: /status = 'open'/.test(sql) ? [] : [{ id: 194, law_sha: LAW_SHA }] };
       if (/FROM projection_heads/i.test(sql)) return { rows: [{ sha: LAW_SHA }] };
       if (/FROM law_projection/i.test(sql)) return { rows: law === undefined ? (SKELETON_ROWS ?? []) : law };
@@ -382,6 +384,28 @@ test("RECEIPT · on the docket and not in the rows: answered with its tense, nev
   assert.equal(body.receipt.status, "refused");
   assert.equal(body.note, body.receipt.says);
   assert.match(body.receipt.says, /refused at candle 208/);
+});
+
+// POS-1947/7, at the twin's route: a pending claim's receipt says when its candle closes from the candle's own windows row, and what
+// the ruling may do; with no row for that candle it says the close was not read, and never works one out from a number.
+test("POS-1947/7 · RECEIPT · pending: the candle's own close, read by id, and the ruling that may refuse it", async (t) => {
+  if (!ENGINE) return t.skip(`no world engine: ${ENGINE_WHY}`);
+  const id = "wright/a-pending-shed";
+  const claims = [{ ...claimRow({ slug: id, status: "pending", window_id: 212 }), decided_at: null }];
+  const pool = fixturePool({ claims, windows: [{ id: 212, closes_at: new Date("2026-09-25T18:00:00Z"), status: "open" }] });
+  const { code, body } = await investigate(`mark=${id}`, pool);
+  assert.equal(code, 200);
+  assert.equal(body.receipt.status, "pending");
+  assert.ok(pool.asked.some((q) => /FROM windows WHERE id = \$1/.test(q.sql) && q.params[0] === 212), "the candle was read by its own id");
+  assert.match(body.receipt.says, /candle 212 closes at 2026-09-25T18:00:00Z; then the candle's clearing rules on it: it locks, or it is refused by name/);
+  // the store hands submitted_at as a Date: it is said as an instant, never as Date's own toString (the live receipt of 2026-12-28)
+  assert.match(body.receipt.says, /on the public docket since 2026-09-24T01:00:00Z;/);
+  assert.doesNotMatch(body.receipt.says, /GMT|Coordinated Universal Time/);
+  assert.match(body.receipt.says, /only a locked mark reaches the world, at the settlement that carries that candle$/);
+  const { receiptFrom } = await import("../src/mark-receipt.mjs");
+  assert.equal(body.receipt.says, receiptFrom({ id, claims, candle: { id: 212, closes_at: new Date("2026-09-25T18:00:00Z"), status: "open" } }).says, "the sentence is receiptFrom's own");
+  const unread = (await investigate(`mark=${id}`, fixturePool({ claims, windows: [] }))).body;
+  assert.match(unread.receipt.says, /it is decided when candle 212 closes \(the candle's close time was not read here\)/);
 });
 
 test("RECEIPT · never seen: 404 with the receipt that says so", async (t) => {

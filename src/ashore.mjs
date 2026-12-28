@@ -11,7 +11,8 @@
 //
 //   · recordAshore: every road that lands an ADDRESS writes one row, in the
 //     same act, AFTER the address's commit has landed (declare-exec.mjs,
-//     join-bind.mjs; the drain's settle waits for w43 with POS-268 5b). After,
+//     join-bind.mjs, and the drain's settle, town-bridge.mjs § runTownDrain,
+//     for the rows it settled; POS-1430). After,
 //     never before: a row ahead of its address would open the harbor gate for
 //     a house that is not ashore, and a row that fails to land leaves the
 //     handle exactly where it stood without this file, in the copy at the next

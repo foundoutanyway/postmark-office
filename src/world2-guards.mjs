@@ -292,6 +292,16 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 }
 
 /**
+ * One thing's live claims as `[{ id, claim_status }]` (guard-reads.mjs § pgLiveClaimStatuses), under the same household
+ * scope and refusal as `guardedLiveMarks`: the drop's terms ask only whether the thing is its house's draft.
+ */
+export async function guardedLiveClaimStatuses(id, { household = undefined, actor = undefined } = {}) {
+  return refusing("live-claim-status", async () =>
+    scoped(actor ? { actor, household } : household ?? null, async (client, key) =>
+      port.pgLiveClaimStatuses(client, id, { household: key })));
+}
+
+/**
  * The authored before-record an amendment would replace (POS-1284), as `{ settled, live }`, each a plain
  * record or null (guard-reads.mjs § pgAmendmentBefore), under the same household scope as the live read.
  *
@@ -302,6 +312,12 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 export async function amendmentBeforeRecord(id, { household = undefined, actor = undefined } = {}) {
   return scoped(actor ? { actor, household } : household ?? null, async (client, key, keys) =>
     port.pgAmendmentBefore(client, id, { keys: key == null ? [] : keys }));
+}
+
+/** The same record read inside a write's own transaction, which has already declared the house it writes for (POS-1798; world.mjs § journalLeaveMark). */
+export async function amendmentBeforeVia(client, id) {
+  const { declaredKeys } = await import("./world2-claims.mjs");
+  return port.pgAmendmentBefore(client, id, { keys: await declaredKeys(client, null) });
 }
 
 /**

@@ -449,6 +449,28 @@ export async function amendHouseholdName({ slug, name }, env = process.env) {
 }
 
 /**
+ * Put a household's name back, ONLY if the row still holds the name this act
+ * wrote (CORE-299). The address door names the record before its commit, and
+ * puts the old name back when the commit fails; between the two, another act
+ * may have named the house again and landed. One statement, compare and set,
+ * so a failed act never undoes a later act's success: when the row no longer
+ * holds `wrote`, nothing is written and the answer is `{ kept }`, null-free.
+ *
+ * Returns `{ slug, ord }` when put back, `{ kept: true }` when another name
+ * stands, or `null` when the office is not pointed at the record.
+ */
+export async function restoreHouseholdName({ slug, name, wrote }, env = process.env) {
+  const r = await actsQuery(
+    `UPDATE households
+        SET name = $1
+      WHERE slug = $2 AND name IS NOT DISTINCT FROM $3
+  RETURNING slug, ord`,
+    [name, slug, wrote], env);
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : { kept: true };
+}
+
+/**
  * One resident's house picture, written onto their household's row (POS-219).
  *
  * The ONE store writer of `home_images` (migration 050); `src/home-picture.mjs`

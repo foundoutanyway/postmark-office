@@ -57,7 +57,7 @@ import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHo
 // The escrow PRESENCE gate — the sweep's own rule, ported to the candle before
 // G1 deletes the path it lives on. See step 5.5. Step 3's sufficiency rule
 // lives there too (POS-411), reading the same escrow.
-import { escrowAbsentAmong, escrowPresenceAt, escrowLines, unbackedStakesAmong } from "./escrow-presence.mjs";
+import { escrowAbsentAmong, escrowPresenceAt, escrowLines, unbackedStakesAmong, carriedPastTheClose } from "./escrow-presence.mjs";
 // THE PARCEL CAP — the sweep's own gate, ported to the candle before the sweep
 // has to be the one to say no. The law itself is the WORLD's and is imported
 // from a checkout, never copied. See step 5.6.
@@ -464,8 +464,18 @@ try {
   //     it was, the office and the world agree, and filing the move again next
   //     window locks it. Closing it would make the gate and the carry depend on
   //     each other (a fixed point) for a bounce in a rare double move.
+  //
+  //     A STAKE STILL LANDING IS CARRIED, NOT REFUSED (postmark#5406). The pin
+  //     above is taken in this job's first step, before the candle's lock, and a
+  //     claim's stake reaches the town's ledger seconds after the claim does. A
+  //     staked claim filed after the window's close can therefore find its own
+  //     stake missing from the pinned sha. It stays pending and moves to the
+  //     window this clearing opens, judged there at a later pin
+  //     (`escrow-presence.mjs § carriedPastTheClose` carries the rule).
   let escrowSeen = null;
   const commonsSeen = new Set(), uncheckedSeen = new Set();
+  const claimById = new Map(pending.map((c) => [String(c.id), c]));
+  const carriedOver = [];   // claims this gate carries, pending, into window N+1
   async function escrowGate(judge, { carried = new Map() } = {}) {
     const laid = pending.filter((c) => !outcomes.has(c.id) && slugOf(c));
     const toJudge = laid.filter(judge);
@@ -495,22 +505,26 @@ try {
     const verdict = escrowAbsentAmong(
       toJudge.map((c) => ({ id: c.id, slug: slugOf(c) })),
       { tiers, escrowByMark, townSha });
+    const late = carriedPastTheClose(verdict.refused, { claimOf: (id) => claimById.get(String(id)), closesAt: win.closes_at });
     // A mover is judged in both passes; the receipt counts each claim once.
     for (const c of verdict.commons) commonsSeen.add(c.slug);
     for (const c of verdict.unchecked) uncheckedSeen.add(c.slug);
+    const carriedSlugs = [...(escrowSeen?.carried ?? []), ...late.carried.map((r) => r.slug)];
     escrowSeen = {
       commons: commonsSeen.size,
-      refused: [...(escrowSeen?.refused ?? []), ...verdict.refused.map((r) => r.slug)],
+      refused: [...(escrowSeen?.refused ?? []), ...late.refused.map((r) => r.slug)],
       unchecked: [...uncheckedSeen],
+      ...(carriedSlugs.length ? { carried: carriedSlugs } : {}),
       town_sha: townSha,
     };
-    for (const r of verdict.refused) decide(r.id, "refused", r.check);
+    for (const r of late.refused) decide(r.id, "refused", r.check);
+    for (const r of late.carried) { decide(r.id, "carried"); carriedOver.push(r); }
     // The strings are composed by `escrowLines`, not here, because this file is
     // a script and a line composed here is watched by nothing — which is how
     // the first cut of the UNCHECKED line came to print `[object Object]` over
     // an array of candidate objects while its sibling and the receipt both
     // mapped to `.slug` correctly.
-    for (const line of escrowLines(verdict, townSha)) console.log(`  ⚑ ${line}`);
+    for (const line of escrowLines({ ...verdict, refused: late.refused, carried: late.carried }, townSha)) console.log(`  ⚑ ${line}`);
   }
   // The claims 5.7 reads as movers, by the same test it reads them with.
   // Positioned ground by the class chain: a moved `kind: thing` is a mover exactly as a moved `kind: sited` is.
@@ -583,7 +597,7 @@ try {
     const carried = new Map();
     for (const plan of carries.values()) for (const r of plan.riders) carried.set(r.slug, r.geometry);
     await escrowGate(() => true, { carried });
-    for (const claimId of [...carries.keys()]) if (outcomes.get(claimId)?.status === "refused") carries.delete(claimId);
+    for (const claimId of [...carries.keys()]) if (["refused", "carried"].includes(outcomes.get(claimId)?.status)) carries.delete(claimId);
     for (const plan of carries.values()) console.log(`  ⚑ carry: ${carrySentence(plan)}`);
   }
 
@@ -701,6 +715,9 @@ try {
   const sixCount = { locked: 0, refused: 0, held_review: 0, retracted_before_close: 0, pending_carried: 0 };
   for (const c of pending) {
     const o = outcomes.get(c.id) ?? { status: "locked", refusal_check: null };
+    // A carried claim is not decided here: it stays pending and moves to the
+    // next window once that window exists (below, after it is opened).
+    if (o.status === "carried") { sixCount.pending_carried += 1; continue; }
     await q("UPDATE claims SET status = $2, refusal_check = $3, decided_at = now() WHERE id = $1",
       [c.id, o.status, o.refusal_check]);
     sixCount[o.status === "locked" ? "locked" : o.status === "held_review" ? "held_review" : "refused"] += 1;
@@ -913,6 +930,13 @@ try {
      VALUES ($1, $2, $2::timestamptz + interval '12 hours', 'open')
      ON CONFLICT (id) DO NOTHING`,
     [windowId + 1, win.closes_at]);
+  // THE CARRIED CLAIMS JOIN THE WINDOW JUST OPENED (postmark#5406), still
+  // pending, so the docket shows them and the next clearing judges them.
+  if (carriedOver.length) {
+    await q("UPDATE claims SET window_id = $2 WHERE id::text = ANY($1) AND status = 'pending'",
+      [carriedOver.map((r) => String(r.id)), windowId + 1]);
+    for (const r of carriedOver) console.log(`  ⚑ carried: ${r.slug} (filed ${r.submitted_at}) pending into window ${windowId + 1}`);
+  }
 
   if (has("--dry-run")) {
     await q("ROLLBACK");

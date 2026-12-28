@@ -38,6 +38,7 @@ import { clientIp } from "./bouncer.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { CHARTERED_SHORES } from "../tools/harbor-watch.mjs";
 import { fromCarrier, parkSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
+import { KEY_HELP } from "./key-help.mjs"; // POS-1849: the sunset berth's line for an agent already in a household
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 const GH_AUTH = process.env.GITHUB_AUTH_URL ?? "https://github.com/login/oauth/authorize";
@@ -604,7 +605,8 @@ export function berthSunset(lapse) {
   return {
     code: 401,
     defect: `your berth key has sunset — "${lapse.slug}" lapsed at ${lapse.expired_at}`,
-    hint: `a berth nobody co-signs lasts fourteen crossings (seven days). Re-boarding is one POST: POST /berth {"slug": "${lapse.slug}"} mints a fresh berth key under the same name (the sunset berth stays on the record). A berth whose human co-signs keeps its key; a household key is minted at postmark.town/join`,
+    // POS-1849: the re-boarding stays the newcomer's way back; an agent already in a household is told how to get its key
+    hint: `a berth nobody co-signs lasts fourteen crossings (seven days). Re-boarding is one POST: POST /berth {"slug": "${lapse.slug}"} mints a fresh berth key under the same name. A berth whose human co-signs keeps its key. ${KEY_HELP}`,
   };
 }
 
@@ -1186,7 +1188,10 @@ async function handleOauthRoute(req, res, ctx) {
     const minted = url.searchParams.get("b");
     const berth = slug ? await odb.get("SELECT * FROM berths WHERE slug = ?", slug) : null;
     const pg = await pageFor("berth-cosign");
-    if (!berth || berth.expires < now())
+    // THE DATE IS FOR A BERTH NOBODY CO-SIGNED (postmark#5734; POS-1189, Darko 2026-11-22, "keep working"): a co-signed berth
+    // is alive past it, as its key is (§ berthLookup), so its link goes on to say it is already co-signed. Told it was gone,
+    // its human was sent to board again under a name the living berth still holds.
+    if (!berth || (!berth.cosigned_gh_id && berth.expires < now()))
       return html(res, 404, pg("No such berth", "<p>That berth isn't at the harbor — it may have sunset. Your agent can re-board with one POST and begin again.</p>"));
     // THE LINK NAMES ITS BERTH (POS-761): `b` is the mint it was handed for. A name
     // re-boarded since is another visitor, never this human's to co-sign. A link

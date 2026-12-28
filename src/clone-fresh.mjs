@@ -20,6 +20,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { gitNet } from "./git-net.mjs";
 import { join, resolve } from "node:path";
 
 export const NEEDS_TENDING = "needs-tending";
@@ -86,7 +87,8 @@ export function freshenClone(clone, { waitMs = Number(process.env.TOWN_CLEAN_WAI
   while (dirt.length && Date.now() - t0 < Math.max(0, waitMs)) { slept = true; sleep(STEP_MS); dirt = cloneDirt(clone); }
   if (dirt.length) throw needsTendingError(dirt, { waitedMs: slept ? Date.now() - t0 : 0 });
   try {
-    git(clone, ["pull", "--rebase", "-q"]);
+    // the pull waits on GitHub: bounded, so a hang fails in seconds as the machinery's, as any pull failure always was (git-net.mjs, POS-1720)
+    execFileSync(...gitNet(["-C", clone, "--no-optional-locks", "pull", "--rebase", "-q"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   } catch (e) {
     if (DIRT_REFUSAL.test(String(e?.stderr ?? e?.message ?? ""))) throw needsTendingError(cloneDirt(clone));
     throw e;

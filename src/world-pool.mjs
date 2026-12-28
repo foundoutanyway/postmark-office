@@ -52,6 +52,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { useFlock, townLockPath } from "./town-lock.mjs";
+import { gitNet } from "./git-net.mjs";
 import { mainRef } from "./world-branches.mjs";
 
 const pools = new Map(); // resolved clone path -> pool ledger
@@ -223,8 +224,8 @@ export function householdLockPath(household) {
 // that is safely on origin would be a lie.
 export function pushDraftBranch(clone, branch) {
   return new Promise((res) => {
-    execFile("git", ["-C", clone, "push", "-q", "origin", `refs/heads/${branch}:refs/heads/${branch}`],
-      { encoding: "utf8" }, (error, _stdout, stderr) => {
+    execFile(...gitNet(["-C", clone, "push", "-q", "origin", `refs/heads/${branch}:refs/heads/${branch}`],
+      { encoding: "utf8" }), (error, _stdout, stderr) => {
         if (!error) return res({ pushed: true });
         res({
           pushed: false,

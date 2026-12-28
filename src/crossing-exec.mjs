@@ -31,6 +31,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { gitNet } from "./git-net.mjs";
 import { penCommit } from "./write.mjs";
 import { singleLogEnabled } from "./dynamic-store.mjs";
 import { CLASS_FRAME, appendActFlipped, appendJournal, laneFlipped, settleShadowPens } from "./world-journal.mjs";
@@ -203,7 +204,7 @@ async function main() {
   try { execFileSync("git", ["-C", CLONE, "switch", "-q", "main"], { encoding: "utf8" }); }
   catch (e) { return err(500, "the world clone would not stand on main", faultLogged("the world clone would not stand on main", e)); } // to this child's stderr, the office's log (POS-578)
   if (process.env.TOWN_PUSH === "1")
-    try { execFileSync("git", ["-C", CLONE, "pull", "--rebase", "-q"], { encoding: "utf8" }); } catch { /* offline/behind — serve local */ }
+    try { execFileSync(...gitNet(["-C", CLONE, "pull", "--rebase", "-q"], { encoding: "utf8" })); } catch { /* offline/behind — serve local (bounded: git-net.mjs, POS-1720) */ }
 
   const prev = existsSync(LEDGER) ? readFileSync(LEDGER, "utf8") : LEDGER_HEADER;
   const sep = prev.endsWith("\n") ? "" : "\n";
@@ -217,7 +218,7 @@ async function main() {
 
   let pushed = false, push_error = null;
   if (process.env.TOWN_PUSH === "1" && commit) {
-    try { execFileSync("git", ["-C", CLONE, "push", "-q", "origin", "main"], { encoding: "utf8" }); pushed = true; }
+    try { execFileSync(...gitNet(["-C", CLONE, "push", "-q", "origin", "main"], { encoding: "utf8" })); pushed = true; }
     catch (e) { push_error = String(e?.message ?? e).slice(0, 200); }
   }
 

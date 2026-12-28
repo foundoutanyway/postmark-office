@@ -2,8 +2,9 @@
 //
 // Darko, 2026-11-24 14:24 EST: "we should probaby make a create-spark do: verb first". The law it fills in from is World's
 // (LOGOS/classes.md § The spark): "An event's spark takes its doors-open to its end, or a circle's its first say to its last";
-// "A room-bound spark takes its room's centre and sides as `at` and `extent`"; "With no room, the maker chooses its `at`, with an
-// extent locked at 60 radius"; "A circle's spark uses its source room"; "a spark is never anchored".
+// "A room-bound spark takes its room's centre and sides as `at` and `extent`"; "With no room, the maker chooses its `at` and its extent",
+// from 1 up to 120 m a side (POS-1743/v; before it, "an extent locked at 60 radius"); "A circle's spark uses its source room"; "a spark is
+// never anchored".
 //
 // WHAT THIS RUNS. The act itself (spark-verb.mjs § sparkAct) with its readers handed in: the event as the calendar answers it, the
 // circle as the record answers it, the maker's marks for the slug, and leave-mark as a RECORDER that answers like the door. So
@@ -55,17 +56,25 @@ test('EVENT, ONE ROOM — LAW: "An event\'s spark takes its doors-open to its en
     at: f.at, extent: f.extent, properties: { recounting: "Pica opened the counter; the lemon one ran out first.", event: "pica/sorbet-opening",
       experienced_at: DOORS, experienced_until: ENDS, rooms: [ROOM_A.id] } }, "LAW: the event's window and its one room's frozen frame");
   assert.deepEqual(out.spark.filled.rooms, [ROOM_A.id]);
-  assert.equal(out.spark.gallery.joins, true, "naming the event's room is what puts it in the gallery");
+  // until 19 December 2026 this message said naming the room "is what puts it in the gallery"; CONTRACT § POS-1204 says a spark
+  // naming the event joins it with or without a room, so `joins` is true for every event-tied spark (Platform, on #1544)
+  assert.equal(out.spark.gallery.joins, true, "it is tied to the event, so it joins its gallery once it stands");
   assert.deepEqual(out.spark.leave_mark, { do: "leave-mark", args: r.calls[0].call }, "the answer names the exact call it made");
 });
 
-test("EVENT, NOBODY TALKING — the event's place on the locked 60 m circle, no room, and NOT in the gallery", async () => {
+// until 19 December 2026 this title ended "and NOT in the gallery"; CONTRACT § POS-1204 puts a spark naming the event in its gallery
+// once it stands, room or none
+test("EVENT, NOBODY TALKING — the event's place, 120 × 120 when no extent is named, no room, and still in the gallery once it stands", async () => {
   const r = readers({ event: eventView([]) });
   const out = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening" }, r);
   const call = r.calls[0].call;
   assert.deepEqual([call.at, call.extent], [placeFrame({ x: 100, y: 200 }).at, { w: 120, h: 120 }], "LAW: \"an extent locked at 60 radius\"");
   assert.equal("rooms" in call.properties, false, "no room is written");
-  assert.equal(out.spark.gallery.joins, false);
+  // until 19 December 2026 this asserted joins:false for a room-less event spark; CONTRACT § POS-1204: "a named Spark joins after it
+  // stands at a settlement, and it appears with zero rooms", and this spark names the event, so the answer says it joins (Platform, on #1544)
+  assert.equal(call.properties.event, "pica/sorbet-opening", "it names the event");
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: \"a named Spark joins after it stands at a settlement, and it appears with zero rooms\"");
+  assert.equal("rooms" in out.spark.filled, false, "and the answer still says no room was taken");
 });
 
 test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark binds one room at most\"); named, that room's frame; an unknown room refused", async () => {
@@ -77,7 +86,7 @@ test("EVENT, SEVERAL ROOMS — refused until the maker names one (\"a spark bind
   await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", room: "t1-nobody" }, r), refusedWith(/is not one of the event's rooms/));
 });
 
-test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle, still tied to the event, in no room; the time is still the event's", async () => {
+test("EVENT, THE MAKER'S OWN POINT — at: stands it there, 120 × 120 when no extent is named, still tied to the event, in no room; the time is still the event's", async () => {
   const r = readers({ event: eventView([ROOM_A]) });
   const out = await spark({ recounting: "On the way home.", event: "pica/sorbet-opening", at: { x: 500, y: 600 } }, r);
   const call = r.calls[0].call;
@@ -87,6 +96,44 @@ test("EVENT, THE MAKER'S OWN POINT — at: stands it there on the locked circle,
   assert.equal(call.properties.experienced_at, DOORS, "the doors-open: a tied spark's time is the law's");
   assert.equal(call.properties.experienced_until, ENDS);
   assert.equal(out.spark.filled.experienced_at, DOORS);
+  assert.equal(out.spark.gallery.joins, true, "CONTRACT POS-1204: standing at its own point, in no room, it still names the event and joins its gallery once it stands");
+});
+
+// The independent review on #1544 (finding 1): two events show no gallery, so a spark that names them joins none. A CANCELLED event keeps no
+// evidence and so no gallery (events-store.mjs § calendarAtOffice computes evidence only when the row is not cancelled), and CONTRACT § POS-1204:
+// "A gallery whose rooms genuinely cannot be told is still `null` (unknown, not none), named Sparks included". At c790a814 these answered joins:true.
+const CANCELLED = () => eventView([], { evidence: null, cancelled: true });
+const UNTELLABLE = (rooms = []) => eventView([], { evidence: { window: { from: DOORS, to: ENDS }, rooms: rooms.map(withFrame), room_history: "unavailable", room_note: "the window opens before the oldest settlement" } });
+const NOT_YET_OPEN = () => eventView([], { evidence: null, cancelled: false });
+
+test("EVENT WITH NO GALLERY — cancelled, or rooms that can't be told: the spark is written, and `joins` is false; an event not yet open still joins", async () => {
+  for (const [what, view, fields] of [
+    ["cancelled, at:", CANCELLED(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, at:", UNTELLABLE(), { at: { x: 500, y: 600 } }],
+    ["rooms can't be told, a named room", UNTELLABLE([ROOM_A]), { room: ROOM_A.id }],
+  ]) {
+    const r = readers({ event: view });
+    const out = await spark({ recounting: "After all.", event: "pica/sorbet-opening", ...fields }, r);
+    assert.equal(r.calls.length, 1, `${what}: the spark is still written (leave-mark was called)`);
+    assert.equal(r.calls[0].call.properties.event, "pica/sorbet-opening", `${what}: and it names the event`);
+    assert.equal(out.spark.gallery.joins, false, `${what}: CONTRACT POS-1204 and calendarAtOffice: this event shows no gallery, so joins is false`);
+  }
+  // the control: no evidence because the doors have not opened (not cancelled) — its gallery comes when they do
+  const open = await spark({ recounting: "Before the doors.", event: "pica/sorbet-opening", at: { x: 1, y: 1 } }, readers({ event: NOT_YET_OPEN() }));
+  assert.equal(open.spark.gallery.joins, true, "not yet open is not cancelled: it joins once it stands");
+});
+
+test("THE GALLERY'S WORDS — each case says its own thing (room; no room; cancelled; rooms can't be told), so no two texts can swap", async () => {
+  const saysOf = async (view, fields) => (await spark({ recounting: "Words.", event: "pica/sorbet-opening", ...fields }, readers({ event: view }))).spark.gallery.says;
+  const cases = [
+    ["a room", await saysOf(eventView([ROOM_A]), {}), /^it names the event and one of its rooms, so the event's gallery shows it once it stands at a settlement/],
+    ["no room", await saysOf(eventView([]), {}), /^it names the event but none of its rooms, so the event's gallery still shows it once it stands at a settlement/],
+    ["cancelled", await saysOf(CANCELLED(), { at: { x: 2, y: 2 } }), /^it names the event, but a cancelled event keeps no rooms and shows no gallery, so no gallery will show it$/],
+    ["rooms can't be told", await saysOf(UNTELLABLE(), { at: { x: 2, y: 2 } }), /^it names the event, but the event's rooms can't be told, so its gallery is unknown \(null\), this spark included$/],
+  ];
+  for (const [what, says, re] of cases) assert.match(says, re, `${what}: its own words`);
+  assert.equal(new Set(cases.map((c) => c[1])).size, cases.length, "four cases, four different texts");
+  for (const [what, says] of cases.slice(2)) assert.doesNotMatch(says, /shows it once it stands/, `${what}: no promise of a gallery`);
 });
 
 // POS-1474: LOGOS § The spark: "An event's spark takes its doors-open to its end, or a circle's its first say to its last". The retained build let a
@@ -157,7 +204,7 @@ test('CIRCLE — LAW: "a circle\'s its first say to its last" and "A circle\'s s
   await assert.rejects(spark({ recounting: "x", circle: 50101, at: { x: 1, y: 2 } }, readers({ circle: CIRCLE })), refusedWith(/stands in the room the circle was spoken in/));
 });
 
-test("NEITHER — where the maker stands, on the locked circle; experienced_at is the maker's to state (LOGOS: \"the maker states its start\")", async () => {
+test("NEITHER — where the maker stands, 120 × 120 when no extent is named; experienced_at is the maker's to state (LOGOS: \"the maker states its start\")", async () => {
   const r = readers();
   await spark({ recounting: "A walk by the water.", experienced_at: "2026-11-20" }, r, { standpoint: { x: 40, y: -12 } });
   assert.deepEqual([r.calls[0].call.at, r.calls[0].call.extent], [{ x: 40, y: -12 }, { w: 120, h: 120 }], "the apex's standpoint");
@@ -365,6 +412,103 @@ test("THE NAME is the house's slug rule over the headline, the next free -2 when
 });
 
 // ── the wiring: the door reaches it ───────────────────────────────────────────────────────────────────────────────────────────
+
+// ── POS-1743/v: a spark in no room is as small as the moment it remembers (Darko, 2026-12-20: "as small as a 1 by 1 placed mark, with 120 m as
+// the most it can be, not the only size"). The maker's extent rides every no-room road to leave-mark AS GIVEN (the World judges its size at the
+// door: test/spark-verb-door.test.mjs D5); a room's spark keeps its room's sides, so an extent beside a room is refused by name, never dropped. ──
+
+test("POS-1743 · A MAKER'S EXTENT rides every road to a spark in no room, as given; omitted, it is 120 × 120 as before", async () => {
+  // NEITHER, where they stand: the maker's extent, the standpoint's at; `filled` says the at was filled in and the extent was not
+  const r = readers();
+  const out = await spark({ recounting: "A coin on the step.", experienced_at: "2026-11-20", extent: { w: 1, h: 1 } }, r, { standpoint: { x: 40, y: -12 } });
+  assert.deepEqual([r.calls[0].call.at, r.calls[0].call.extent], [{ x: 40, y: -12 }, { w: 1, h: 1 }], "1 × 1, the least");
+  assert.deepEqual(out.spark.filled.at, { x: 40, y: -12 });
+  assert.equal("extent" in out.spark.filled, false, "the extent was the maker's, not filled in");
+  // NEITHER, at the maker's point: an unequal pair
+  const r2 = readers();
+  const out2 = await spark({ recounting: "Along the jetty.", experienced_at: "2026-11-20", at: { x: -5, y: 5 }, extent: { w: 7.5, h: 40 } }, r2);
+  assert.deepEqual([r2.calls[0].call.at, r2.calls[0].call.extent], [{ x: -5, y: 5 }, { w: 7.5, h: 40 }]);
+  assert.equal("at" in out2.spark.filled || "extent" in out2.spark.filled, false, "nothing of the place was filled in");
+  // the most, named: the same frame as the default
+  const r3 = readers();
+  await spark({ recounting: "The square.", experienced_at: "2026-11-20", at: { x: 1, y: 2 }, extent: { w: 120, h: 120 } }, r3);
+  assert.deepEqual(r3.calls[0].call.extent, { w: 120, h: 120 });
+  // THE DEFAULT, unchanged: no extent is 120 × 120, filled in and said so
+  const r4 = readers();
+  const out4 = await spark({ recounting: "A walk.", experienced_at: "2026-11-20", at: { x: 1, y: 2 } }, r4);
+  assert.deepEqual(r4.calls[0].call.extent, { w: 120, h: 120 }, "omitted: 120 × 120, as before");
+  assert.deepEqual(out4.spark.filled.extent, { w: 120, h: 120 }, "and filled in");
+  assert.deepEqual(placeFrame({ x: 1, y: 2 }), { at: { x: 1, y: 2 }, extent: { w: 120, h: 120 } }, "event-sparks' own default frame, unchanged");
+  // EVENT, the maker's own point: tied to the event, in no room, at the maker's extent; the time is still the event's
+  const r5 = readers({ event: eventView([ROOM_A]) });
+  await spark({ recounting: "On the way home.", event: "pica/sorbet-opening", at: { x: 500, y: 600 }, extent: { w: 12, h: 3 } }, r5);
+  const c5 = r5.calls[0].call;
+  assert.deepEqual([c5.at, c5.extent, c5.properties.event, "rooms" in c5.properties, c5.properties.experienced_at], [{ x: 500, y: 600 }, { w: 12, h: 3 }, "pica/sorbet-opening", false, DOORS]);
+  // EVENT, nobody talking: the event's place, in no room, at the maker's extent
+  const r6 = readers({ event: eventView([]) });
+  const out6 = await spark({ recounting: "A quiet table.", event: "pica/sorbet-opening", extent: { w: 2, h: 2 } }, r6);
+  assert.deepEqual([r6.calls[0].call.at, r6.calls[0].call.extent], [{ x: 100, y: 200 }, { w: 2, h: 2 }]);
+  assert.equal("rooms" in r6.calls[0].call.properties, false);
+  assert.deepEqual(out6.spark.filled.at, { x: 100, y: 200 });
+  assert.equal("extent" in out6.spark.filled, false);
+});
+
+test("POS-1743 · A SIZE IS NEVER CHANGED HERE: one the World refuses (below 1, above 120, zero, negative) reaches the door exactly as given, never clamped, enlarged or defaulted", async () => {
+  for (const extent of [{ w: 0.5, h: 1 }, { w: 121, h: 120 }, { w: 0, h: 0 }, { w: -3, h: 4 }, { w: 1e6, h: 1e6 }]) {
+    const r = readers();
+    await spark({ recounting: "x", experienced_at: "2026-11-20", at: { x: 1, y: 1 }, extent }, r);
+    assert.deepEqual(r.calls[0].call.extent, extent, `${JSON.stringify(extent)} is the World's to judge, carried as given`);
+  }
+});
+
+test("POS-1743 · AN EXTENT NEVER TAKES A SPARK OUT OF ITS ROOM: beside a circle or a named room it is refused before anything is read; for an event whose talk formed rooms it is refused, never dropped", async () => {
+  // a circle's spark: refused by name, nothing read, nothing delegated
+  const rc = readers({ circle: CIRCLE });
+  await assert.rejects(spark({ recounting: "x", circle: CIRCLE.id, extent: { w: 5, h: 5 } }, rc), refusedWith(/a circle's spark takes the sides of the room the circle was spoken in/));
+  assert.deepEqual([rc.asked, rc.calls], [[], []], "judged before the circle was read");
+  // a named room: refused by name before the event is read
+  const rr = readers({ event: eventView([ROOM_A, ROOM_B]) });
+  await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", room: ROOM_B.id, extent: { w: 5, h: 5 } }, rr), refusedWith(/room: and extent: say two frames/));
+  assert.deepEqual([rr.asked, rr.calls], [[], []]);
+  // an event whose talk formed one room, or several: the spark would be the room's, so the extent is refused, with at: offered
+  for (const rooms of [[ROOM_A], [ROOM_A, ROOM_B]]) {
+    const r = readers({ event: eventView(rooms) });
+    await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", extent: { w: 5, h: 5 } }, r),
+      (e) => refusedWith(/formed (a room|2 rooms), and a room's spark takes its room's own sides/)(e) && /pass at: \{ x, y \}/.test(e.hint));
+    assert.equal(r.calls.length, 0, `${rooms.length} room(s): nothing reached leave-mark`);
+  }
+  // CONTROLS: the same events without an extent are the room's spark, the room's own frame (a point's zero side kept)
+  const one = readers({ event: eventView([ROOM_A]) });
+  await spark({ recounting: "x", event: "pica/sorbet-opening" }, one);
+  assert.deepEqual(one.calls[0].call.extent, roomFrame(ROOM_A).extent, "the room's own sides, its zero height kept");
+  const circ = readers({ circle: CIRCLE });
+  await spark({ recounting: "x", circle: CIRCLE.id }, circ);
+  assert.deepEqual([circ.calls[0].call.at, circ.calls[0].call.extent], [roomFrame(ROOM_A).at, roomFrame(ROOM_A).extent]);
+  // a pure caller of tiePart that skipped judgeTies still cannot lay an extent over a circle's room
+  assert.throws(() => V.tiePart({ recounting: "x", extent: { w: 5, h: 5 } }, { circle: CIRCLE }), refusedWith(/a circle's spark takes the sides of the room/));
+});
+
+test("POS-1743 · AN EXTENT IS TWO NUMBERS AS WRITTEN: null, text, a numeric string, one side, an array, NaN and Infinity are refused before anything is read", async () => {
+  for (const bad of [null, "10x10", 10, [10, 10], { w: "10", h: 10 }, { w: 10, h: null }, { w: 10 }, { h: 10 }, { w: NaN, h: 1 }, { w: Infinity, h: 1 }, { w: true, h: 1 }]) {
+    const r = readers({ event: eventView([]) });
+    await assert.rejects(spark({ recounting: "x", experienced_at: "2026-11-20", at: { x: 1, y: 1 }, extent: bad }, r), refusedWith(/extent: is \{ w, h \}, two numbers/), JSON.stringify(bad));
+    assert.deepEqual([r.asked, r.calls], [[], []], `${JSON.stringify(bad)}: nothing read, nothing delegated`);
+    // tied to an event the event is read before the frame is made, so this one shows the refusal comes first, before the calendar is asked
+    const re = readers({ event: eventView([]) });
+    await assert.rejects(spark({ recounting: "x", event: "pica/sorbet-opening", at: { x: 1, y: 1 }, extent: bad }, re), refusedWith(/extent: is \{ w, h \}, two numbers/), `with an event: ${JSON.stringify(bad)}`);
+    assert.deepEqual([re.asked, re.calls], [[], []], `with an event, ${JSON.stringify(bad)}: the event was not read`);
+    assert.throws(() => V.tiePart({ recounting: "x", experienced_at: "2026-11-20", at: { x: 1, y: 1 }, extent: bad }, {}), refusedWith(/extent: is \{ w, h \}, two numbers/), `tiePart alone: ${JSON.stringify(bad)}`);
+  }
+});
+
+test("POS-1743 · THE SCHEMA carries extent: the flat tool declares { w, h } numbers, and the apex's card and its unknown-field check take it", async () => {
+  const ext = V.SPARK_TOOL_DEF.inputSchema.properties.extent;
+  assert.deepEqual([ext?.type, ext?.properties?.w?.type, ext?.properties?.h?.type], ["object", "number", "number"]);
+  assert.match(ext.description, /from 1 up to 120/);
+  assert.match(ext.description, /Omit it and it is 120 × 120/);
+  const apex = await import("../src/world-apex.mjs");
+  assert.ok("extent" in apex.fieldsFor("spark"), "world { do: \"spark\" }'s card names extent");
+});
 
 test("THE WIRING: the apex dispatches spark to world_spark; it is a write, charged as one, delisted, annotated, and its card's fields are the schema's", async () => {
   const apex = await import("../src/world-apex.mjs");

@@ -16,10 +16,18 @@
 //
 // THE ONE DEVIATION is `tier`: the store derives a standing tier onto its rows, and the replacement never
 // carries one from a door, so comparing it would name a derived field as a loss on every town amendment.
+//
+// AND TWO THE SETTLEMENT PRINTS (postmark#5732; POS-688): `held_by`, who holds the thing, and `owned_by`, whose it is
+// when that is not its maker. No maker writes either, the door takes neither, and the settlement prints both again
+// from the hold record in the clearing that locks the change (world2/tools/hold-through.mjs), so an amend never
+// loses them. They are kept out here and not in mark-record.mjs § DERIVED, because the settlement's own print is
+// written through that list and must carry them.
 
+import { HELD_BY } from "./held.mjs";
 import { authoredFields } from "./mark-record.mjs";
+import { OWNED_BY } from "./ownership.mjs";
 
-const NEVER_COMPARED = new Set(["tier"]);
+const NEVER_COMPARED = new Set(["tier", HELD_BY, OWNED_BY]);
 
 const authoredKeys = (record) => {
   const { named, passed } = authoredFields(record ?? {});
@@ -60,9 +68,9 @@ export function amendmentLossAnswer(lost) {
   const names = lost.join(", ");
   return {
     fields_dropped: lost,
-    // Under Carry (postmark#5105) an amend keeps what it does not send, so what is named here is what it CLEARED on
-    // purpose, or the place and shape it did not send again (the door's own rule, which Carry leaves as it was).
-    fields_dropped_note: `when this change publishes, ${lost.length === 1 ? "this authored field is" : "these authored fields are"} removed — ${names}: what clear names goes on purpose, and a ring the amend does not send again is replaced. Everything else the amend does not send is kept.`,
+    // An amend keeps what it does not send (postmark#5105; kind, place, size and outline too, POS-1798), so what is named here
+    // is what it CLEARED on purpose, or what its new kind or class does not carry.
+    fields_dropped_note: `when this change publishes, ${lost.length === 1 ? "this authored field is" : "these authored fields are"} removed — ${names}: what clear names goes on purpose, and a change of kind or class leaves behind what the new one does not carry. Everything else the amend does not send is kept.`,
   };
 }
 

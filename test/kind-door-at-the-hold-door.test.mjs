@@ -180,6 +180,31 @@ test("POS-766 · a thing made in hand changes hands like any held thing: given t
   assert.equal((await worldMarkById(gift)).mark?.held_by, "sbx-dee");
 });
 
+test("a closed box given away at the real door: from the give itself, the one it was given to puts in and takes out, and its maker is refused, nothing written", { skip }, async () => {
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  const box = "sbx-cy/a-closed-box", note = "sbx-dee/a-note-of-dees", ribbon = "sbx-cy/a-ribbon";
+  await leaveMarkViaOffice(repo, { slug: "a-closed-box", body: "A small box with a latch.", holder: true, open: false, to: "sbx-cy" }, KEY);
+  await leaveMarkViaOffice(repo, { slug: "a-ribbon", body: "A blue ribbon.", to: "sbx-cy" }, KEY);
+  await leaveMarkViaOffice(repo, { slug: "a-note-of-dees", body: "A folded note.", to: "sbx-dee" }, DEE);
+  const c = await store.connect("world2_owner");
+  const rows = async () => (await c.query("SELECT count(*)::int AS n FROM acts WHERE object = ANY($1)", [[box, note, ribbon]])).rows[0].n;
+  const shut = (e) => { assert.equal(e.code, 403, `${e.defect} · ${e.hint}`); assert.match(e.defect, /not open to other households/); return true; };
+  try {
+    // still its maker's: dee, beside cy, is kept out
+    await assert.rejects(callHoldTool("world_hold", { thing: note, to: box }, DEE), shut);
+    // the give, and nothing else: no settlement, no printed owner
+    assert.equal((await callHoldTool("world_hold", { thing: box, to: "sbx-dee" }, KEY)).did, "give");
+    const before = await rows();
+    await assert.rejects(callHoldTool("world_hold", { thing: ribbon, to: box }, KEY), shut);
+    assert.equal(await rows(), before, "the maker's refusal wrote nothing");
+    const put = await callHoldTool("world_hold", { thing: note, to: box }, DEE);
+    assert.deepEqual([put.did, put.to], ["give", box], JSON.stringify(put).slice(0, 300));
+    const out = await callHoldTool("world_hold", { thing: note, from: box }, DEE);
+    assert.deepEqual([out.did, out.holder], ["take", "sbx-dee"], JSON.stringify(out).slice(0, 300));
+  } finally { await c.end(); }
+});
+
 test("POS-766 · leave-mark { slug, body, kind, to: yourself } at the flat tool: one make act in the store, the thing in the one world, investigate says published by its holder, its name taken for good, eaten by consume { thing }", { skip }, async () => {
   const { leaveMarkViaOffice, worldMarkById, worldInvestigate } = await import("../src/world.mjs");
   const { callKinds } = await import("../src/world-kinds.mjs");

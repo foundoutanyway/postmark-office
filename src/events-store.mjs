@@ -65,10 +65,11 @@ import {
   judgeText, judgeRsvp, judgeRsvpWithdraw, withdrawReceipt, challengeWebhook, harnessPlan, applyPostAct, responseKey, eventView, calendarFrom, slugFromTitle,
   judgeAnnouncement, announceMax, ANNOUNCE_MAX_ENV, TIME_FIELDS, scheduleNoticeText, rsvpPreferenceCounts, rsvpPreferenceLine,
   cancellationNoticeText,
+  KEEP_ALL_SPARKS, judgeKeepAllSparks, keepsAllSparks,
 } from "./events.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { eventEvidenceInputs, composeEventEvidence, presentParticipants, eventSparksOf, eventSparkIds, eventGalleryOf, sparkNoteOf, EVENT_SPARK_BACKING, EVENT_SPARKS_MAX, sparkTextRefusal } from "./event-sparks.mjs";
+import { eventEvidenceInputs, composeEventEvidence, presentParticipants, eventSparksOf, eventSparkIds, eventGalleryOf, sparkNoteOf, hostingStakeNote, sparkTextRefusal } from "./event-sparks.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1217: a human's public presentation, the book a conversation's lines are said over
 import { faultLogged } from "./fault-words.mjs"; // POS-1035: an event's window, room and who came; its stake
 
@@ -190,7 +191,7 @@ export const rowOf = (r) => (r ? { ...r, place_x: numOrNull(r.place_x), place_y:
   fields: typeof r.fields === "string" ? JSON.parse(r.fields) : { ...(r.fields ?? {}) } } : null);
 const doorsOf = (row) => row.fields?.doors_open ?? row.starts;
 
-async function eventRow(client, id, { forUpdate = false } = {}) {
+export async function eventRow(client, id, { forUpdate = false } = {}) {
   const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE id = $1 AND class = $2${forUpdate ? " FOR UPDATE" : ""}`, [id, EVENT_CLASS]);
   return rowOf(rows[0]);
 }
@@ -297,6 +298,7 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
   const text = judgeText({ title: input.title, body: input.body }, { bodyField: door === "household" ? "invitation" : "body" });
   const interval = judgeInterval(input, now);
   const shape = refuseBareOrigin(judgePlaceShape(input.place)); // POS-1133: a NEW event at no mark and (0, 0) is refused before any write; amendments are not
+  const keepAll = judgeKeepAllSparks(input.keep_all_sparks);   // POS-1808: optional, strictly boolean; left off is the host's choice at the end
   const pushed = {};
   return stakeWindow(pushed, { what: "event's hosting stake", again: "host it again", missing: "the event is not on the calendar",
     stake: stake ? { n: stake.n, by: stake.by } : {} }, () => write(async (client) => {
@@ -308,7 +310,8 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
     if (stake && taken.has(id)) throw refuse(409, `"${id}" was taken while its stake was being signed`, "nothing was written and no stamp moved — host it again", { moved: true });
     const payload = { post: id, class: EVENT_CLASS, title: text.title, body: text.body,
       place: { mark: place.mark, x: place.x, y: place.y }, starts: interval.starts, ends: interval.ends,
-      fields: { doors_open: interval.doors_open, ...(stake ? { stake: { n: stake.n, by: stake.by } } : {}) } };
+      fields: { doors_open: interval.doors_open, ...(stake ? { stake: { n: stake.n, by: stake.by } } : {}),
+        ...(keepAll !== undefined ? { [KEEP_ALL_SPARKS]: keepAll } : {}) } };
     const actId = await insertAct(client, actRow({ action: ACT_POST, actor: handle, event: id, payload, place, now }));
     const household = await householdKeyFor(client, handle);
     const row = applyPostAct({ posts: new Map(), responses: new Map() },
@@ -319,7 +322,7 @@ async function postEvent(handle, input, { now, env, door, stake = null }) {
     if (landed?.error) throw refuse(landed.error.code ?? 503, landed.error.defect, landed.error.hint);
     const where = `${place.mark ?? "a point"} (${place.x}, ${place.y}), ${interval.starts} to ${interval.ends}`;
     const staked = stake ? { stake: { n: stake.n, by: stake.by, ...(landed?.commit ? { commit: landed.commit } : {}),
-      note: `${stake.n} of ${stake.by}'s stamps are staked on this event until it ends or is cancelled: at its end each room its talk formed becomes a spark (one with the 60 m circle if nobody spoke; at most ${EVENT_SPARKS_MAX}), ${EVENT_SPARK_BACKING} stamp backing each and the rest home — one room keeps ${EVENT_SPARK_BACKING} and ${stake.n - EVENT_SPARK_BACKING} come home; cancelled, all ${stake.n} come home` } } : {};
+      note: hostingStakeNote(stake.n, stake.by, keepAll === true) } } : {};
     return door === "household"
       ? { event: eventView(row, [], now), act_id: actId, ...staked, receipt: `hosted: ${id}, at ${where}`, read: READ_HINT(id) }
       : { post: eventView(row, [], now), act_id: actId, ...staked, receipt: `posted: ${id} (an event), at ${where}`, read: POST_READ_HINT(id) };
@@ -378,7 +381,9 @@ export async function nextEventId(handle, title, { now = Date.now(), env = proce
  * a staked, ended, uncancelled, unreturned and uncompleted event — so a retry or a second tick can never complete it twice — then
  * the town's internal `complete` act and the row it folds to (`fields.completed`, the stake's whole return and its spark backing).
  */
-export async function recordCompletionVia(client, id, { sparks, n, to, backing, now }) {
+// `chosen` (POS-1808): the host chooses — `sparks` is empty and `backing` 0, the whole stake comes home, and the act names no draft;
+// `roomsNotOffered` is how many of its PUBLIC rooms formed past the cap (never a count of drafts).
+export async function recordCompletionVia(client, id, { sparks, n, to, backing, now, chosen = false, roomsNotOffered = 0 }) {
   const prev = await eventRow(client, id, { forUpdate: true });
   if (!prev) throw refuse(404, `no event "${id}"`, "nothing was written");
   if (prev.state === STATE_CANCELLED) throw refuse(409, `"${id}" was cancelled`, "a cancelled event makes no spark; its stake came home with the cancellation", { moved: true });
@@ -387,7 +392,12 @@ export async function recordCompletionVia(client, id, { sparks, n, to, backing, 
   if (Date.parse(prev.ends) > now) throw refuse(409, `"${id}" has not ended`, "an event completes at its end", { moved: true });
   if (prev.fields.stake.by !== to || Number(prev.fields.stake.n) !== Number(n)) throw refuse(409, `"${id}"'s stake is ${prev.fields.stake.n} from ${prev.fields.stake.by}`, "nothing was written", { moved: true });
   const at = new Date(now).toISOString();
-  const payload = { post: id, sparks: [...sparks].map(String), at, stake_returned: { n, to }, backing };
+  // the choice is the row's as it stands under the lock: the completion's road must be the one the host left switched on
+  if (keepsAllSparks(prev.fields) === chosen)
+    throw refuse(409, `"${id}"'s keep_all_sparks is ${keepsAllSparks(prev.fields)}`, "the completion read another choice; nothing was written — the next tick completes it as it stands", { moved: true });
+  const payload = chosen
+    ? { post: id, sparks: [], at, stake_returned: { n, to }, backing: 0, chosen: true, ...(roomsNotOffered > 0 ? { rooms_not_offered: roomsNotOffered } : {}) }
+    : { post: id, sparks: [...sparks].map(String), at, stake_returned: { n, to }, backing };
   const actId = await insertAct(client, actRow({ action: ACT_COMPLETE, actor: PEN_HANDLE, event: id, payload, place: placeOfRow(prev), now }));
   const row = applyPostAct({ posts: new Map([[id, prev]]), responses: new Map() }, { id: actId, action: ACT_COMPLETE, actor: PEN_HANDLE, object: id, payload, household: prev.household });
   await updatePost(client, row);
@@ -422,13 +432,14 @@ export const closeStakedEvent = (handle, id, opts) => closeEvent(handle, id, opt
 export const eventRowAtOffice = (id, { env = process.env } = {}) => read((client) => eventRow(client, id), env);
 
 // The amendment's fields, in the order its `changed` list names them.
-const AMENDABLE = ["title", "body", "place", "doors_open", "starts", "ends"];
+const AMENDABLE = ["title", "body", "place", "doors_open", "starts", "ends", KEEP_ALL_SPARKS];
 
 /** Amend an event: one `amend` act carrying ONLY the fields that change. */
 async function amendEvent(handle, id, input, { now, env, door }) {
   const bodyField = door === "household" ? "invitation" : "body";
   const text = judgeText({ title: input.title, body: input.body }, { partial: true, bodyField });
   const shape = input.place !== undefined ? judgePlaceShape(input.place) : null;
+  const keepAll = judgeKeepAllSparks(input.keep_all_sparks);   // POS-1808: left off, the standing choice stays
   return write(async (client) => {
     // THE ROW IS LOCKED BEFORE IT IS COMPARED (POS-1393): two concurrent identical moves must not both compare against the old times and each
     // record a notice. The second waits, reads the committed row, finds no real change, and records nothing.
@@ -442,6 +453,10 @@ async function amendEvent(handle, id, input, { now, env, door }) {
       const words = sparkTextRefusal({ title: text.title, body: text.body });
       if (words) throw refuse(words.code, words.defect, words.hint);
     }
+    // POS-1808: the switch belongs to an event whose stake is still held — one posted before events were staked keeps nothing by itself
+    if (keepAll !== undefined && (!prev.fields?.stake || prev.fields.stake.returned))
+      throw refuse(422, `"${id}" holds no stake, so keep_all_sparks has nothing to keep`,
+        "an event posted before events were staked stays free: its rooms' sparks start as your drafts when it ends; nothing was written", { field: KEEP_ALL_SPARKS });
     // THE DOORS STAY WHERE THEY STAND unless they are sent (Keemin through
     // Wright, 2026-09-28, POS-288 D5). An amendment that moves `starts` used
     // to reset `doors_open` to the new start, changing a field it was not
@@ -458,9 +473,11 @@ async function amendEvent(handle, id, input, { now, env, door }) {
       doors_open: input.doors_open !== undefined ? input.doors_open : keptDoors,
       starts: input.starts ?? prev.starts, ends: input.ends ?? prev.ends }, now);
     const place = shape ? await placeFor(client, shape) : placeOfRow(prev);
+    const keptChoice = keepsAllSparks(prev.fields);
     const now_ = { title: text.title ?? prev.title, body: text.body ?? prev.body, place,
-      doors_open: interval.doors_open, starts: interval.starts, ends: interval.ends };
-    const was = { title: prev.title, body: prev.body, place: placeOfRow(prev), doors_open: keptDoors, starts: prev.starts, ends: prev.ends };
+      doors_open: interval.doors_open, starts: interval.starts, ends: interval.ends, [KEEP_ALL_SPARKS]: keepAll ?? keptChoice };
+    const was = { title: prev.title, body: prev.body, place: placeOfRow(prev), doors_open: keptDoors, starts: prev.starts, ends: prev.ends,
+      [KEEP_ALL_SPARKS]: keptChoice };
     const same = (k) => (k === "place"
       ? now_.place.mark === was.place.mark && now_.place.x === was.place.x && now_.place.y === was.place.y
       : now_[k] === was[k]);
@@ -468,7 +485,7 @@ async function amendEvent(handle, id, input, { now, env, door }) {
     if (!changed.length) throw refuse(422, "nothing to amend", `every field you sent already stands on "${id}"`);
     const payload = { post: id, changed };
     for (const k of changed) {
-      if (k === "doors_open") payload.fields = { doors_open: now_.doors_open };
+      if (k === "doors_open" || k === KEEP_ALL_SPARKS) payload.fields = { ...(payload.fields ?? {}), [k]: now_[k] };
       else if (k === "place") payload.place = { mark: place.mark, x: place.x, y: place.y };
       else payload[k] = now_[k];
     }
@@ -556,7 +573,7 @@ async function closeEvent(handle, id, { now, env, door, stakeReturn = null }) {
 export async function hostAtOffice(fields, key, { now = Date.now(), env = process.env } = {}) {
   const handle = standpointHandle(fields, key);
   const input = { title: fields.title, body: fields.invitation, place: fields.place,
-    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends };
+    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends, keep_all_sparks: fields.keep_all_sparks };
   if (fields.event != null && String(fields.event).trim() !== "")
     return amendEvent(handle, String(fields.event).trim(), input, { now, env, door: "household" });
   return hostOrStake(handle, input, { now, env, door: "household" });
@@ -593,6 +610,7 @@ async function hostOrStake(handle, input, { now, env, door }) {
   judgeText({ title: input.title, body: input.body }, { bodyField: door === "household" ? "invitation" : "body" });
   judgeInterval(input, now);
   judgePlaceShape(input.place);
+  judgeKeepAllSparks(input.keep_all_sparks);
   const words = sparkTextRefusal({ title: input.title, body: input.body });
   if (words) throw refuse(words.code, words.defect, words.hint);
   return viaStakeExec({ mode: "post", handle, input, door, now }, env);
@@ -670,20 +688,28 @@ async function classOf(fields, id, env) {
     : (await bugRow(client, id)) ? BUG_CLASS : (await ideaRow(client, id)) ? IDEA_CLASS : EVENT_CLASS), env);
 }
 
+// POS-1808: keep_all_sparks is an event's alone; any other class refuses it by name rather than take it in silence
+const notAnEventsSwitch = (fields, cls) => {
+  if (fields?.[KEEP_ALL_SPARKS] !== undefined && cls !== EVENT_CLASS)
+    throw refuse(422, `class "${cls}" does not take keep_all_sparks`, "keep_all_sparks is an event's: whether its rooms' sparks are kept for its host when it ends; nothing was written", { field: KEEP_ALL_SPARKS });
+};
+
 export async function postAtTown(fields, key, { now = Date.now(), env = process.env, registry = undefined, roll = null, titleOf = null } = {}) {
   const cls = judgeClass(fields, { required: true, env });
+  notAnEventsSwitch(fields, cls);
   if (cls === QUEST_CLASS) return postQuest(fields, key, { now, env, registry });
   if (cls === BALLOT_CLASS) return (await ballotPen()).ballotAtTown("post", fields, key, { now });
   if (cls === BUG_CLASS) return postBug(fields, key, { now, env, roll });
   if (cls === IDEA_CLASS) return (await ideaPen()).postIdea(fields, key, { now, env, roll, titleOf });
   const handle = standpointHandle(fields, key);
   return hostOrStake(handle, { title: fields.title, body: bodyOf(fields), place: fields.place,
-    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends }, { now, env, door: "town" });
+    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends, keep_all_sparks: fields.keep_all_sparks }, { now, env, door: "town" });
 }
 
 export async function amendAtTown(fields, key, { now = Date.now(), env = process.env } = {}) {
   const id = postId(fields);
   const cls = await classOf(fields, id, env);
+  notAnEventsSwitch(fields, cls);
   if (cls === REPORT_CLASS) throw REPORT_NO_AMEND();
   if (cls === QUEST_CLASS) throw QUEST_NO_AMEND();
   if (cls === BALLOT_CLASS) return (await ballotPen()).ballotAtTown("amend", fields, key, { now });
@@ -691,7 +717,7 @@ export async function amendAtTown(fields, key, { now = Date.now(), env = process
   if (cls === IDEA_CLASS) return (await ideaPen()).amendIdea(fields, key, id, { now, env });
   const handle = standpointHandle(fields, key);
   return amendEvent(handle, id, { title: fields.title, body: bodyOf(fields), place: fields.place,
-    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends }, { now, env, door: "town" });
+    doors_open: fields.doors_open, starts: fields.starts, ends: fields.ends, keep_all_sparks: fields.keep_all_sparks }, { now, env, door: "town" });
 }
 
 export async function closeAtTown(fields, key, { now = Date.now(), env = process.env } = {}) {
@@ -1310,7 +1336,25 @@ async function registerHarness(client, { handle, household, kind, address, secre
  * posts, and the calendar is the event class's), and there the one event is
  * named `post`; either name opens it.
  */
-export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements } = {}) {
+/**
+ * THE EVENTS' CHANGE MARKER (POS-1654): `<n>:<id>`, how many event acts the record holds and the newest one's id (`0:0` before the first).
+ * Every change a reader of the calendar can see (a post, an amendment, a cancellation, an RSVP or its withdrawal, an announcement, a
+ * completion) is an act of class `event`, written by the pen in the change's own transaction (§ actRow, insertAct), and `acts` is
+ * append-only (002_grants.sql § acts_append_only), so the count rises with every committed change, whatever order two of them commit
+ * in; the id alone could stand still when a lower id commits after a higher one. Public: it says how many event acts exist and the
+ * newest one's number, both already in the public act log, and nothing about whose or what. One index read (acts_class_idx).
+ */
+export async function eventsAsOfVia(client) {
+  const { rows: [r] } = await client.query("SELECT count(*)::bigint AS n, coalesce(max(id), 0)::bigint AS id FROM acts WHERE class = $1", [EVENT_CLASS]);
+  return `${r?.n ?? 0}:${r?.id ?? 0}`;
+}
+
+/**
+ * THE CALENDAR READ. `onMarker(marker)`, when given, is called with § eventsAsOfVia inside the whole calendar's own read lease, so the
+ * marker is never newer than the events it was read beside (GET /calendar sets it as `x-postmark-events-as-of`, the site refresh's
+ * quiet-key input, deploy/site-refresh.sh § events_as_of). The one-event and past reads never call it. The answer is the same either way.
+ */
+export async function calendarAtOffice(fields = {}, { now = Date.now(), env = process.env, settlements = publishedSettlements, onMarker = null } = {}) {
   const id = String(fields?.event ?? fields?.post ?? "").trim();
   const past = fields?.past === true || fields?.past === "true";
   if (past && id) throw refuse(422, "past lists events; event opens one", 'town { read: "calendar", args: { past: true } } — or { event: "<host>/<slug>" } for one');
@@ -1354,6 +1398,7 @@ export async function calendarAtOffice(fields = {}, { now = Date.now(), env = pr
   }
   return read(async (client) => {
     if (past) return pastEvents(client, fields, now);
+    if (onMarker) onMarker(await eventsAsOfVia(client));
     const since = new Date(now - ENDED_LIST_DAYS * 86_400_000).toISOString();
     const { rows } = await client.query(`SELECT ${POST_COLUMNS} FROM posts WHERE class = $1 AND ends > $2 ORDER BY starts, id`, [EVENT_CLASS, since]);
     const events = rows.map(rowOf);

@@ -144,8 +144,9 @@ export const FIRST_STEPS = Object.freeze({
   window: 'household { do: "window", handle, args: { html } }',
   address: 'household { do: "address", handle, args: { body } }',
   // eval round 2: parcels publish free (RULED 09-27: min stake 0, everyone), so no stake step;
-  // eval round 3: a placeholder that says where the spot comes from, never a copyable place
-  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { read_shape: "v2" }>, body: "…" } }: free',
+  // eval round 3: a placeholder that says where the spot comes from, never a copyable place;
+  // `stamps: 0` is what puts it forward: a call without it leaves a draft (postmark#5837)
+  parcel: 'world { do: "leave-mark", args: { kind: "parcel", slug: "my-home", at: <open ground from world { }>, body: "…", stamps: 0 } }: free',
   // POS-947/c (Darko 2026-11-08: "acts should be reserved for always-relevant verbs; not one-offs"; Wright 19:34Z):
   // the one-off naming of a household's inviter, offered here only while its record names none (`naming` below),
   // gone once named, never in `can`. The house's, not a member's, so no handle; the card is read: "invited-by".
@@ -267,17 +268,19 @@ export function needsBlock({ stances = {}, needs = {}, tail = null } = {}) {
   const groups = all.slice(0, NEEDS_FIRST);
   const rows = (k) => needs?.[k]?.rows?.length ?? 0;
   const setDowns = rows("set_downs_awaiting");
+  const takes = rows("takes_awaiting");   // a thing of the house's someone outside it took: lent until the house says (POS-688)
   const atRisk = rows("stakes_at_risk");
   const keyAsks = rows("key_asks");
   const alerts = (needs?.alerts ?? []).length;
   // eval round 1: the count is what the key says it is; a bounce is mail, and rides there
   return {
-    count: total + setDowns + atRisk + keyAsks + alerts,
+    count: total + setDowns + takes + atRisk + keyAsks + alerts,
     marks: total,
     groups,
     // round 4: the groups past the first two are named, never dropped silently
     ...(all.length > groups.length ? { more_groups: moreGroups(all.slice(groups.length)) } : {}),
     ...(setDowns ? { set_downs: setDowns } : {}),
+    ...(takes ? { takes } : {}),
     // round 4: these are the house's own marks the next settlement takes, the ones marks.at_risk names
     marks_at_risk: atRisk, key_asks: keyAsks,
     ...(alerts ? { alerts } : {}),
@@ -290,7 +293,7 @@ export function needsBlock({ stances = {}, needs = {}, tail = null } = {}) {
 export const moreGroups = (hidden) => `+${hidden.length} more: ${hidden.slice(0, 2).map((g) => `${g.by}, ${g.count} over ${g.over}`).join("; ")}${hidden.length > 2 ? "; …" : ""} · read "waiting"`;
 
 /** The waiting block's key (eval round 1): what each count is, and the read that lists it. */
-export const WAITING_KEY = 'count = marks + set_downs + marks_at_risk + key_asks · marks_at_risk: yours, named in marks · act answers the whole group · more: read "waiting"';
+export const WAITING_KEY = 'count = marks+set_downs+takes+marks_at_risk+key_asks · marks_at_risk: yours, named in marks · act answers the whole group · more: read "waiting"';
 
 // ── marks and posts (round 4, Darko RULED 2026-10-20 15:06) ─────────────────
 //
@@ -301,7 +304,7 @@ export const WAITING_KEY = 'count = marks + set_downs + marks_at_risk + key_asks
 // second derivation. A zero is left out, and a block with nothing in it is.
 
 /** The marks block's key: what each count is, and the reads behind it. */
-export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { investigate: "<id>" } · more: read "marks"';
+export const MARKS_KEY = 'pending: on the docket · standing: published · keep: world { do: "stake", args: { mark, stamps: 1, preview: true } } · one: world { mark: "<id>" } · more: read "marks"';
 // round 4 (Wright's look): a refusal's cause is said whole, on one line, never cut mid-sentence
 const oneLine = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
 /** One at-risk mark, what happens and why; the keeping call is the key's `keep:`. */
@@ -438,9 +441,12 @@ export function mailBlock({ unanswered = null, bounced = null, standing = null, 
   return { to_answer: unanswered, bounced, on_the_next_boat: standing, ...(notesUnavailable ? { notes_unavailable: notesUnavailable } : {}), key: MAIL_KEY };
 }
 
-/** The stamps block's key (eval rounds 1–3): about 100 characters, the four numbers reconciled in plain words; went joins it when the block carries a went count. */
-export const stampsKey = ({ went = false } = {}) =>
-  `yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}`;
+/** The stamps block's key (eval rounds 1–3): about 100 characters, the numbers on the page reconciled in plain words; went joins it when the block carries a went count.
+ *  POS-1947 (3): `yours` is named only when the block carries it. The glance carries it when the call names one of the key's own residents
+ *  with handle: (household-apex.mjs § the glance's `you`); with no reader named, the key says how to have it. A named reader whose stamps
+ *  could not be read has no `yours` either, and no such line: that resident is under `unread`. The key explains no number it is not showing. */
+export const stampsKey = ({ went = false, yours = false, named = false } = {}) =>
+  `${yours ? "yours: you can spend · " : ""}residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever${went ? ' · went_12h: household { read: "stamps", view: "went" }' : ""}${!yours && !named ? " · name your resident with handle: to see yours" : ""}`;
 
 /**
  * The house's stamps: the residents' own, added up (eval round 2: `spendable`
@@ -464,7 +470,7 @@ export function stampsBlock(details = [], { quests = [], went = null, you = null
     ...(went != null ? { went_12h: went } : {}),
     ...(quests.length ? { quests } : {}),
     ...(known.length < details.length ? { unread: details.filter((d) => !d.tenses).map((d) => d.handle) } : {}),
-    key: stampsKey({ went: went != null }),
+    key: stampsKey({ went: went != null, yours: !!mine, named: !!you }),
   };
 }
 
@@ -507,7 +513,9 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
   const postsOf = posts ? postsBlock(posts, { nowMs, finished: postFinished ?? undefined }) : null;
   return {
     house: {
-      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }), since: house.since ?? null,
+      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }),
+      // POS-1947/4: the day the house came into the registry, only when that is the house's own day; left out when unknown
+      ...(houseSince(house) ? { since: houseSince(house) } : {}),
       // the human's own short line (POS-721), only when they set one
       ...(typeof house.human?.short_line === "string" && house.human.short_line ? { human_line: house.human.short_line } : {}),
       ...(you ? { you } : {}),
@@ -542,6 +550,21 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
 
 /** The newcomer's one line (eval round 3): said only while the house is new. The doc is town-index.mjs § DOC_NAMES "joining". */
 export const ARRIVED_LINE = `You've just arrived; nothing is due. Start with your home page. What the town is and its words (stamp, mark, crossing): town { read: "docs", args: { doc: "joining" } }`;
+/**
+ * The house's own day, or null (POS-1947/4). Every registry row has a `since`, but a house harvested in a consolidation
+ * (the 2026-08-08 harvest and the 2026-08-21 backfill harvest, named at the head of the row's own `declared_by`) was
+ * often given the harvest's day: that is the day the registry took it in, not the day it began, and its residents' acts
+ * can be older. So a `since` equal to the harvest's own day is not said; a harvested house that kept an earlier day of
+ * its own keeps it, and so does every house the declaration door minted (`since` is its declaration day).
+ */
+export const HARVEST_HEAD = /^(\d{4}-\d{2}-\d{2}) consolidation (?:backfill )?harvest\b/;
+export function houseSince(house = {}) {
+  const since = typeof house?.since === "string" && house.since ? house.since : null;
+  if (!since) return null;
+  const harvest = HARVEST_HEAD.exec(String(house?.declared_by ?? ""))?.[1];
+  return harvest && since.slice(0, 10) === harvest ? null : since;
+}
+
 /** How long a house is new: founded under three days ago, or (no founding date known) no member has acted yet. */
 export const NEW_HOUSE_MS = 3 * 86_400_000;
 export function isNewHouse(house = {}, rows = [], nowMs = Date.now()) {
@@ -608,6 +631,25 @@ export const HAPPENED_SHOWN = 5;
 export const LOOKBACK_MS = 12 * 3_600_000;
 
 /**
+ * The friendship milestones the house's residents have passed, by correspondent:
+ * `{ by, rung, day }`, oldest first, as the pair read orders them. `boards` is
+ * [[handle, quest board]]. A board names a rung's number `threshold` and its day
+ * `date` (queries.mjs § standingJoin's earned_with; pair-read.mjs reads the same).
+ */
+export function milestonesBy(boards) {
+  const out = new Map();
+  for (const [by, board] of boards ?? []) {
+    for (const q of board?.quests ?? []) for (const e of q.earned_with ?? []) {
+      const other = e.with ?? e.handle;
+      if (!other) continue;
+      out.set(other, [...(out.get(other) ?? []), { by, rung: e.threshold ?? e.rung ?? null, day: e.date ?? e.day ?? e.since ?? null }]);
+    }
+  }
+  for (const list of out.values()) list.sort((a, b) => String(a.day ?? "").localeCompare(String(b.day ?? "")) || (Number(a.rung) || 0) - (Number(b.rung) || 0) || String(a.by).localeCompare(String(b.by)));
+  return out;
+}
+
+/**
  * Pairs between the house and everyone outside it, from the letters
  * (lettersAround's rows), each as the design's typed row. A letter counts once
  * for every outside party on it, as the correspondents view counts it. D6: no
@@ -668,6 +710,7 @@ export function mintsByLetter(lines, mine) {
  *   mark    stake:world-mark/<id>      a stake behind a mark
  *   idea    stake:world-mark/<id>      …when `ideaIds` (the idea posts' ids) holds that id: an idea is backed through the same target
  *   idea    stake:post/<author>/<slug> a stake on an idea post (POS-854), whatever ids the posts list holds
+ *   event   stake:post/<author>/<slug> …when `postClasses` (the office's posts table: id → class) says that post is an event: its hosting stake (POS-1659)
  *   ballot  stake:vote/…               a stake on a ballot's choice
  *   pot     stake:pot/…                a stake on a funding pot
  *   gift    <handle> · for: gift       stamps given to a resident outside the house
@@ -675,11 +718,13 @@ export function mintsByLetter(lines, mine) {
  *   other   anything else the grammar admits, never guessed into one of the above
  * The row keeps every field it had (from, to, stamps, for, via): `kind` is added beside them, nothing is dropped.
  */
-export function wentKind(to, why, ideaIds = null) {
+export function wentKind(to, why, ideaIds = null, postClasses = null) {
   const target = String(to ?? "");
   if (target.startsWith("stake:world-mark/")) return ideaIds?.has?.(target.slice("stake:world-mark/".length)) ? "idea" : "mark";
-  // POS-1100: an idea is a POST now (POS-854), backed through `stake:post/<author>/<slug>`; the idea class is the only post class that takes a stake (post-stake.mjs § STAKE_POST_CLASSES)
-  if (target.startsWith("stake:post/")) return "idea";
+  // POS-1100: an idea is a POST now (POS-854), backed through `stake:post/<author>/<slug>`; the idea class is the only post class a
+  // resident stakes on (post-stake.mjs § STAKE_POST_CLASSES). POS-1659: but an event's hosting stake (POS-1035) is a `stake:post/` line
+  // too, so the post's own class says which: only the posts table's `event` makes it one; anything else (or a class unread) stays idea
+  if (target.startsWith("stake:post/")) return postClasses?.get?.(target.slice("stake:post/".length)) === "event" ? "event" : "idea";
   if (target.startsWith("stake:vote/")) return "ballot";
   if (target.startsWith("stake:pot/")) return "pot";
   if (target === "BURN") return "burn";
@@ -687,13 +732,20 @@ export function wentKind(to, why, ideaIds = null) {
   return "other";
 }
 
+// POS-1659: what `went` leaves out, said on its answer. The return is confirmed where the office already answers it: the cancellation's own
+// receipt (events-store.mjs § closeEvent: `stake: { returned, to, note }`, on household { do: "cancel-event" } and town { do: "close" } alike).
+// POS-1683: the rows are only the lines the store's stamp_lines holds (town-index-store.mjs § stampLinesSince). While the writers landed in
+// git, that table ran behind and the note said so. The store path is on since 22 December 2026 (STAMP_LINES=store, POS-1309), so it doesn't
+// (postmark#5857). Turned off again, the table would run behind again and the note would need those words back.
+export const WENT_RETURNS_NOTE = "went lists the house's stamps that LEFT it as the office's store records them: a stake (an event's hosting stake reads as kind: event when the store holds its line), a gift outside the house, a burn. Each act's own receipt is the authority for what it moved. Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled, a stake's return or unstake. A cancelled event's return is confirmed by the cancellation's own receipt, `stake: { returned, to }` (household { do: \"cancel-event\" } or town { do: \"close\" }), and shows in household { read: \"stamps\" } once those books have settled. This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved.";
+
 /**
  * The house's stamps that WENT, as dated ledger rows, newest first: every
  * line whose giver is one of `mine` (a stake, a gift, a burn, a pot stake).
  * A MINT is not one (stamps arriving), nor is an escrow coming home, nor a
  * gift between two residents of the house: it never left the house.
  */
-export function wentRows(lines, mine, { house = mine, ideaIds = null } = {}) {
+export function wentRows(lines, mine, { house = mine, ideaIds = null, postClasses = null } = {}) {
   const home = house instanceof Set ? house : new Set(house ?? []);
   const out = [];
   for (const { canonical, written_at } of lines ?? []) {
@@ -703,7 +755,7 @@ export function wentRows(lines, mine, { house = mine, ideaIds = null } = {}) {
     const via = /(?:^| · )via: (\S+)/.exec(note)?.[1] ?? null;
     const why = /(?:^| · )for: (\S+)/.exec(note)?.[1] ?? null;
     out.push({ at: written_at ? new Date(written_at).toISOString() : null, date: m[1], from: m[2], to: m[3], stamps: Number(m[4]),
-      kind: wentKind(m[3], why, ideaIds),
+      kind: wentKind(m[3], why, ideaIds, postClasses),
       ...(why ? { for: why } : {}), ...(via ? { via } : {}) });
   }
   return out;

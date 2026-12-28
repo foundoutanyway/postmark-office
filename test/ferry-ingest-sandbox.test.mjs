@@ -30,7 +30,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath } from "node:url";
@@ -176,7 +176,7 @@ if (args.includes("--seals-to")) process.exit(0);
 const { PGUSER, PGPASSWORD, PGDATABASE } = process.env;
 appendFileSync(process.env.STUB_SEEN, JSON.stringify({ at: Date.now(), PGUSER, PGPASSWORD, PGDATABASE }) + "\\n");
 if (process.env.STUB_SLEEP_MS) await new Promise((r) => setTimeout(r, Number(process.env.STUB_SLEEP_MS)));
-console.log("delta · nothing new");
+console.log(process.env.STUB_ANSWER ?? "delta · nothing new");
 `);
   const creds = join(root, "creds");
   mkdirSync(creds);
@@ -194,6 +194,7 @@ function envFor(l, extra = {}) {
     WORLD2_OFFICE: fwd(join(l.root, "office")),
     WORLD2_ENV_FILE: fwd(join(l.root, "no-such.env")),   // the world2 env file is unreadable here, as under the ferry
     STAMP_LINES: "off",                                  // set, so the script never reads /etc/postmark-office.env
+    SITE_REFRESH_POKE_DIR: "",                           // set (and empty: no poke), for the same reason (POS-1522)
     STUB_SEEN: fwd(l.seen),
     ...extra,
   };
@@ -279,4 +280,228 @@ test("the script: a first clone takes W2_TOWN_URL, never GitHub's URL, when it i
   const url = execFileSync("git", ["-C", l.clone, "remote", "get-url", "origin"], { encoding: "utf8" }).trim();
   assert.equal(url, fwd(join(l.root, "origin")), "the checkout's origin is the override");
   assert.equal(state(l).status, "ok");
+});
+
+// ── part 4: the clone a stopped run left half-moved (POS-1522) ────────────────
+//
+// A run can be stopped while git is moving the checkout: at its unit's limit, and since POS-1522 at the site refresh's own bound on
+// the run it starts (120 s, then KILL). The checkout is then left with HEAD and the index at the old commit and some files already
+// the new one's, and after a KILL with git's .git/index.lock in it. A plain `git checkout` refuses the first and every git command
+// that writes the index refuses the second, so every later run, the timer's and the ferry's too, failed until someone repaired the
+// clone by hand. run() now checks out with --force, and the script removes a stale index.lock once it holds its own lock.
+//
+// The first tests run the script's own two lines against the state a stopped checkout leaves, built by hand (a real kill landing
+// mid-checkout cannot be aimed); they need bash and git only. The last runs the script whole and needs what part 2 needs.
+
+const CHECKOUT = SCRIPT.match(/^  (git -C "\$DIR" checkout [^\n]*\|\| return 2)$/m)?.[1];
+const UNLOCK = SCRIPT.match(/^rm -f "\$DIR\/\.git\/index\.lock"$/m)?.[0];
+const piecesSkip = ["bash", "git"].filter((c) => !works(c, c === "bash" ? ["-c", "true"] : ["--version"])).join(", ") || false;
+const gitIn = (cwd, ...a) => execFileSync("git", ["-C", cwd, ...a], { env: { ...process.env, ...GIT_ENV }, encoding: "utf8", stdio: "pipe" }).trim();
+const FILES = ["README.md", "WHITE_PAGES/a.md", "WHITE_PAGES/b.md"];
+
+// An origin with two commits, A then B (B rewrites three files and adds one), and a clone of it detached at A.
+function twoCommits(name) {
+  const root = join(scratch, name);
+  const origin = join(root, "origin");
+  mkdirSync(join(origin, "WHITE_PAGES"), { recursive: true });
+  gitIn(origin, "init", "-q", "-b", "main");
+  gitIn(origin, "config", "core.autocrlf", "false");   // the bytes written are the bytes compared, on a Windows dev machine too
+  for (const f of FILES) writeFileSync(join(origin, f), `${f} at A\n`);
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "A");
+  const A = gitIn(origin, "rev-parse", "HEAD");
+  for (const f of FILES) writeFileSync(join(origin, f), `${f} at B\n`);
+  writeFileSync(join(origin, "WHITE_PAGES", "new-at-b.md"), "new at B\n");
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "B");
+  const B = gitIn(origin, "rev-parse", "HEAD");
+  const clone = join(root, "clone");
+  execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", fwd(origin), fwd(clone)], { stdio: "pipe" });
+  gitIn(clone, "checkout", "-q", "--detach", A);
+  return { root, origin, clone, A, B };
+}
+// What a checkout from A to B leaves when it is stopped while writing files: HEAD and the index still A's, two of the files already B's.
+function halfMove(c) {
+  for (const f of FILES.slice(0, 2)) writeFileSync(join(c.clone, f), `${f} at B\n`);
+  assert.equal(gitIn(c.clone, "rev-parse", "HEAD"), c.A, "the fixture: HEAD is still A");
+  assert.notEqual(gitIn(c.clone, "status", "--porcelain"), "", "the fixture: the tree no longer matches the index");
+}
+// The script's own run() line (or a stand-in for it), then what the clone looks like.
+function checkout(c, line = CHECKOUT, before = "") {
+  const r = spawnSync("bash", ["-c", `set -uo pipefail\nDIR=${JSON.stringify(fwd(c.clone))}\n${before}\nrun() {\n  ${line}\n}\nrun ${c.B}`], { encoding: "utf8" });
+  return { status: r.status, stderr: r.stderr, head: gitIn(c.clone, "rev-parse", "HEAD"),
+    tree: FILES.map((f) => readFileSync(join(c.clone, f), "utf8")).join("") };
+}
+const AT_B = FILES.map((f) => `${f} at B\n`).join("");
+
+test("a half-moved clone: the script's checkout takes it over, where the plain one it used to run refuses it", { skip: piecesSkip }, () => {
+  assert.ok(CHECKOUT, "town-index-ingest.sh no longer checks out in run() the way this test reads it");
+  assert.match(CHECKOUT, /checkout --quiet --force --detach "\$1" && git -C "\$DIR" clean -qfdx/, "forced, with the clean beside it");
+  // THE DEFECT, reproduced with the line as it was: every later run stops here
+  const old = twoCommits("half-moved-plain"); halfMove(old);
+  const refused = checkout(old, CHECKOUT.replace("--force ", ""));
+  assert.equal(refused.status, 2, "the plain checkout refuses the half-moved tree (run() returns 2, and the ingest exits 1)");
+  assert.match(refused.stderr, /would be overwritten by checkout/);
+  assert.equal(refused.head, old.A, "and the clone stays where the stopped run left it");
+  // THE POINT: the shipped line goes through, and leaves exactly B
+  const c = twoCommits("half-moved"); halfMove(c);
+  const taken = checkout(c);
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.deepEqual([taken.head, taken.tree], [c.B, AT_B], "HEAD and every file are B's");
+  assert.equal(gitIn(c.clone, "status", "--porcelain", "--ignored"), "", "nothing left over: not a modified file, not an untracked one");
+  assert.equal(readFileSync(join(c.clone, "WHITE_PAGES", "new-at-b.md"), "utf8"), "new at B\n");
+});
+
+test("a stale index.lock: the script's own line removes it, and only then can git move the clone", { skip: piecesSkip }, () => {
+  assert.ok(UNLOCK, "town-index-ingest.sh no longer removes its clone's stale index.lock the way this test reads it");
+  // only once the run holds its own lock (no other ingest is in the clone), and before its first git step
+  const at = (re) => SCRIPT.search(re);
+  assert.ok(at(/^flock -w 300 9$/m) > 0 && at(/^flock -w 300 9$/m) < SCRIPT.indexOf(UNLOCK), "after the run has taken $LOCK");
+  assert.ok(SCRIPT.indexOf(UNLOCK) < at(/^git -C "\$DIR" fetch /m), "before the fetch, the run's first git step in the clone");
+  assert.deepEqual(SCRIPT.split("\n").filter((line) => line.includes("/index.lock") && !line.trimStart().startsWith("#")), [UNLOCK], "this one path, in one place");
+  // THE DEFECT: with the lock a KILL left, even the forced checkout cannot start
+  const c = twoCommits("stale-lock"); halfMove(c);
+  writeFileSync(join(c.clone, ".git", "index.lock"), "");
+  const stuck = checkout(c);
+  assert.equal(stuck.status, 2);
+  assert.match(stuck.stderr, /index\.lock/);
+  // THE POINT: the script's line, then its checkout
+  const freed = checkout(c, CHECKOUT, UNLOCK);
+  assert.equal(freed.status, 0, freed.stderr);
+  assert.deepEqual([freed.head, freed.tree], [c.B, AT_B]);
+  assert.equal(existsSync(join(c.clone, ".git", "index.lock")), false);
+});
+
+test("a clean clone: the forced checkout and the lock line change nothing a plain run did not (the timer's and the ferry's ordinary run)", { skip: piecesSkip }, () => {
+  const plain = twoCommits("clean-plain");
+  const forced = twoCommits("clean-forced");
+  const was = checkout(plain, CHECKOUT.replace("--force ", ""));
+  const now = checkout(forced, CHECKOUT, UNLOCK);
+  assert.deepEqual([was.status, now.status], [0, 0], `${was.stderr}${now.stderr}`);
+  assert.deepEqual([now.head === forced.B, now.tree], [was.head === plain.B, was.tree], "the same commit and the same files");
+  for (const c of [plain, forced]) assert.equal(gitIn(c.clone, "status", "--porcelain", "--ignored"), "", "and a clean tree either way");
+  assert.equal(gitIn(forced.clone, "rev-parse", "HEAD^{tree}"), gitIn(forced.origin, "rev-parse", `${forced.B}^{tree}`), "the tree git records is B's own");
+  // already at the target (a run with nothing new): still nothing
+  const again = checkout(forced, CHECKOUT, UNLOCK);
+  assert.deepEqual([again.status, again.head, again.tree], [0, forced.B, AT_B]);
+});
+
+test("the script, run whole on a clone a killed run left: it ingests the new head and ends ok", { skip }, () => {
+  const l = lab("killed-run");
+  const origin = join(l.root, "origin");
+  writeFileSync(join(origin, "README.md"), "a town, a commit later\n");
+  writeFileSync(join(origin, "second.md"), "new\n");
+  gitIn(origin, "add", "-A"); gitIn(origin, "commit", "-qm", "the town moved");
+  const head = gitIn(origin, "rev-parse", "HEAD");
+  // the state a checkout to that commit leaves when it is killed: a file already the new one's, and git's own lock
+  writeFileSync(join(l.clone, "README.md"), "a town, a commit later\n");
+  writeFileSync(join(l.clone, ".git", "index.lock"), "");
+  const r = runSync(envFor(l, { PG_LAW_INGESTER_PASSWORD: "pw" }));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(state(l).status, "ok");
+  assert.equal(state(l).sha, head, "the run reached the town's new head");
+  assert.equal(seen(l).length, 1, "and its tool ran once");
+  assert.equal(gitIn(l.clone, "rev-parse", "HEAD"), head);
+  assert.equal(gitIn(l.clone, "status", "--porcelain"), "");
+  assert.equal(existsSync(join(l.clone, ".git", "index.lock")), false);
+});
+
+// ── part 5: a poke for the site refresh, when the index's head moved (POS-1522, slice 1e) ──
+//
+// The site refresh keys on the index's version and learned of a move at its next half-hour tick. The ingest now leaves an empty
+// file named `ingest` in SITE_REFRESH_POKE_DIR when a run moved the head, and a path unit starts the refresh. This script is the
+// timer's and the ferry's, so what matters most is what the lines CANNOT do: with the setting unset they do nothing; a poke that
+// cannot be left is one line and the same exit code; a run that found nothing new leaves none.
+
+const POKE = SCRIPT.match(/^moved=""\n[\s\S]*?\n^fi\n/m)?.[0];
+const POKE_SETTING = SCRIPT.match(/^if \[ -z "\$\{SITE_REFRESH_POKE_DIR\+set\}" \][^\n]*\n[\s\S]*?\n^fi\n/m)?.[0];
+const MOVED = "delta 0123456789ab from ba9876543210 (3 commits) in 412 ms — wrote town_letters +2/-0";
+const NOTHING_NEW = "delta 0123456789ab from 0123456789ab (0 commits) in 9 ms — wrote nothing";
+
+// The script's own poke lines, with the run's answers as the script holds them (`seals`, `out`) and the unit's environment.
+function poke({ dir, out = MOVED, seals = "", env = {}, before = "" }) {
+  const clean = { ...process.env };
+  delete clean.SITE_REFRESH_POKE_DIR;
+  const r = spawnSync("bash", ["-c", `set -uo pipefail\nseals=${JSON.stringify(seals)}\nout=${JSON.stringify(out)}\n${before}\n${POKE}echo "status=$?"`],
+    { encoding: "utf8", env: { ...clean, ...(dir === undefined ? {} : { SITE_REFRESH_POKE_DIR: fwd(dir) }), ...env } });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+const pokeDir = (name) => { const d = join(scratch, name); mkdirSync(d, { recursive: true }); return d; };
+const left = (d) => readdirSync(d);
+
+test("the poke: left when the head moved (commits, or a seal), by the one name, and never when the run found nothing new", { skip: piecesSkip }, () => {
+  assert.ok(POKE, "town-index-ingest.sh no longer leaves its poke the way this test reads it");
+  const d = pokeDir("poke-moved");
+  assert.deepEqual([poke({ dir: d }).stdout, left(d)], ["status=0\n", ["ingest"]], "the delta carried commits: one empty file, named for who left it");
+  assert.equal(readFileSync(join(d, "ingest"), "utf8"), "", "it says nothing: the refresh reads the version for itself");
+  const again = poke({ dir: d });
+  assert.deepEqual([again.stdout, again.stderr, left(d)], ["status=0\n", "", ["ingest"]], "a second poke on top of one not yet taken is the same one file");
+  const quiet = pokeDir("poke-nothing-new");
+  assert.deepEqual([poke({ dir: quiet, out: NOTHING_NEW }).stdout, left(quiet)], ["status=0\n", []], "nothing new: no poke");
+  assert.deepEqual(left(pokeDir("poke-stub")), []);
+  assert.deepEqual([poke({ dir: quiet, out: "delta · nothing new" }).stdout, left(quiet)], ["status=0\n", []], "an answer that names no commits is not a move");
+  const seal = pokeDir("poke-seal");
+  assert.deepEqual([poke({ dir: seal, out: NOTHING_NEW, seals: "a".repeat(40) }).stdout, left(seal)], ["status=0\n", ["ingest"]], "a crossing's seal was ingested on the way: the head moved");
+  for (const n of ["(10 commits)", "(1 commits)", "(207 commits)"]) {
+    const each = pokeDir(`poke-${n.replace(/\W/g, "")}`);
+    poke({ dir: each, out: MOVED.replace("(3 commits)", n) });
+    assert.deepEqual(left(each), ["ingest"], n);
+  }
+});
+
+test("the poke: OFF unless the setting names a directory that exists, and the script never makes one", { skip: piecesSkip }, () => {
+  const d = pokeDir("poke-off");
+  for (const [what, args] of [
+    ["unset", { dir: undefined }],
+    ["set and empty (what the site refresh hands its own levelling run)", { dir: undefined, env: { SITE_REFRESH_POKE_DIR: "" } }],
+    ["naming a directory that is not there", { dir: join(d, "no-such-directory") }],
+    ["naming a file, not a directory", { dir: (writeFileSync(join(scratch, "poke-is-a-file"), ""), join(scratch, "poke-is-a-file")) }],
+  ]) {
+    const r = poke(args);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "status=0\n", ""], `${what}: nothing is done and nothing is said`);
+  }
+  assert.deepEqual(left(d), [], "and nothing was made anywhere");
+  assert.equal(existsSync(join(d, "no-such-directory")), false);
+});
+
+test("the poke: one that cannot be left is one line, the same exit code, and the run goes on", { skip: piecesSkip }, () => {
+  const d = pokeDir("poke-unwritable");
+  // the touch fails (a read-only directory, a full disk): stood in for by a touch that cannot, so this runs on any machine
+  const r = poke({ dir: d, before: "touch() { return 1; }" });
+  assert.equal(r.stdout, "status=0\n", "the lines end 0 whatever the touch did, and the script's last line (its state file) still decides the exit code");
+  assert.equal(r.stderr.trim().split("\n").length, 1, "one line");
+  assert.match(r.stderr, /^\[town-index\] no poke could be left in .*poke-unwritable for the site refresh \(its next tick surveys anyway\)$/m);
+  assert.deepEqual(left(d), []);
+  // where the lines sit: after the delta has committed, above the run's last line, so the exit code is the state file's as before
+  assert.ok(SCRIPT.indexOf(POKE) > SCRIPT.indexOf('if ! out="$(run "$TARGET")"; then'), "after the delta's own run");
+  assert.match(SCRIPT.slice(SCRIPT.indexOf(POKE) + POKE.length), /^echo "\[town-index\] \$out"\nw2_state "\$STATE" [^\n]*\n$/, "and the script still ends on the two lines it ended on");
+});
+
+test("the poke's setting: read from the office's env file only when UNSET, so the timer's run finds it and an empty one stays empty", { skip: piecesSkip }, () => {
+  assert.ok(POKE_SETTING, "town-index-ingest.sh no longer looks the poke directory up the way this test reads it");
+  assert.equal(POKE_SETTING.split("/etc/postmark-office.env").length - 1, 2, "the one file, tested for and read");
+  const envFile = join(scratch, "office.env");
+  writeFileSync(envFile, 'TOWN_PUSH=1\nSITE_REFRESH_POKE_DIR="/srv/postmark-office/refresh-poke"\nSTAMP_LINES=store\n');
+  const lookup = (env) => {
+    const clean = { ...process.env };
+    delete clean.SITE_REFRESH_POKE_DIR;
+    const r = spawnSync("bash", ["-c", `set -uo pipefail\n${POKE_SETTING.split("/etc/postmark-office.env").join(fwd(envFile))}printf '%s' "\${SITE_REFRESH_POKE_DIR-UNSET}"`], { encoding: "utf8", env: { ...clean, ...env } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  assert.equal(lookup({}), "/srv/postmark-office/refresh-poke", "unset (the timer's unit): the office's line, its quotes dropped");
+  assert.equal(lookup({ SITE_REFRESH_POKE_DIR: "" }), "", "set and empty: left empty, never looked up (the refresh's own levelling run must not poke the refresh)");
+  assert.equal(lookup({ SITE_REFRESH_POKE_DIR: "/elsewhere" }), "/elsewhere", "set (the ferry's unit, from its env file): the environment wins");
+  writeFileSync(envFile, "TOWN_PUSH=1\n");
+  assert.equal(lookup({}), "", "no such line there: nothing");
+});
+
+test("the script, run whole: a run that moved the head leaves the poke; with the setting empty, or nothing new, it leaves none and ends the same", { skip }, () => {
+  const l = lab("poke-whole");
+  const d = pokeDir("poke-whole-dir");
+  const off = runSync(envFor(l, { PG_LAW_INGESTER_PASSWORD: "pw", STUB_ANSWER: MOVED }));
+  assert.deepEqual([off.status, state(l).status, left(d)], [0, "ok", []], "the setting empty: the run is the run it was");
+  const quiet = runSync(envFor(l, { PG_LAW_INGESTER_PASSWORD: "pw", SITE_REFRESH_POKE_DIR: fwd(d), STUB_ANSWER: NOTHING_NEW }));
+  assert.deepEqual([quiet.status, left(d)], [0, []], "nothing new: no poke");
+  const moved = runSync(envFor(l, { PG_LAW_INGESTER_PASSWORD: "pw", SITE_REFRESH_POKE_DIR: fwd(d), STUB_ANSWER: MOVED }));
+  assert.deepEqual([moved.status, state(l).status, left(d)], [0, "ok", ["ingest"]]);
+  assert.equal(moved.stdout, off.stdout, "and it printed what the run without a poke printed");
 });

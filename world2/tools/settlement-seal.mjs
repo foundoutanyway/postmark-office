@@ -147,9 +147,16 @@ async function sealOne(q, d) {
   }
 }
 
-/** What the town's return paid, from its own receipt: the once-only id, and the first return when this was a repeat. */
+/**
+ * What the town's return paid, from its own receipt: the once-only id, and the first return when this was a repeat. POS-1543
+ * (item 3): a return whose commit LANDED and whose store save then failed carries the exec's safe `unrecorded` block
+ * (town-return-exec.mjs, stamp-lines.mjs § unrecordedOf: `{ code, commit, defect, hint }`), and the settlement's receipt says it
+ * (deploy/STAMP-STORE-CUTOVER.md: "the town's return (the settlement's receipt)"): the stamps are home, the store is behind, and
+ * the hint says not to retry. Only those four fields; a receipt without it reads exactly as before.
+ */
 function paidOf(settled) {
   const r = settled.receipt ?? null;
+  const u = r?.unrecorded ?? null;
   return {
     removal: settled.removal, date: settled.date, source: settled.source,
     ...(r?.id ? { id: r.id } : {}),
@@ -157,6 +164,7 @@ function paidOf(settled) {
     ...(r?.first ? { first: r.first } : {}),
     returned: r?.returned ?? [], total: r?.total ?? 0,
     ...(r?.commit ? { commit: r.commit } : {}),
+    ...(u ? { unrecorded: { code: u.code, commit: u.commit ?? null, defect: u.defect, hint: u.hint } } : {}),
   };
 }
 

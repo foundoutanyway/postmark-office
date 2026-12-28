@@ -120,7 +120,8 @@ test("the escrow split explains the total and never replaces it", () => {
   // The remainder is NAMED. A split that covered only pots without saying so
   // would make ballot and world-mark escrow look like nothing.
   assert.equal(e.elsewhere, 4, "10 total − 6 in pots = 4 in ballots and marks");
-  assert.match(e.note, /ballots and world marks/);
+  // POS-1659: posts are named beside them, an event's hosting stake among them
+  assert.match(e.note, /`elsewhere` is the rest, not split here: ballots, world marks and posts — an event's hosting stake/);
 });
 
 test("a handle with no pot escrow reads empty, never absent", () => {
@@ -222,6 +223,8 @@ const potDb = (files, stakers = []) => ({
 // households added, the read shaped.
 const fundRead = async (rows, opts) => fundReadOf((await withGivers(potBoardOf(rows)))?.list ?? [], opts);
 const potIn = (answer, id) => answer.pots.find((p) => p.pot === id);
+// POS-1946: one pot's whole entry (its staking terms, stakers and money moment) is the read that names it
+const named = async (rows, id, opts) => (await fundRead(rows, { ...opts, pot: id })).pot;
 
 test("a pot whose word is `epoch` gets the contract stated, in the pot file's own sentence", async () => {
   // THE LAW THIS ASSERTS — WHITE_PAGES/pot-keeping-ec2.json § source, quoted
@@ -236,8 +239,7 @@ test("a pot whose word is `epoch` gets the contract stated, in the pot file's ow
   // Before the trueing this door gave the keeping pot the UNSTATED warning
   // while the public stamps page promised an epoch close — the same pot, two
   // readers, opposite answers, because each was deriving a word nobody spoke.
-  const answer = await fundRead(potDb([EPOCH_POT]));
-  const ec2 = potIn(answer, "keeping-ec2");
+  const ec2 = await named(potDb([EPOCH_POT]), "keeping-ec2");
   const pc = ec2.stakeable.published_close;
   assert.equal(pc.word, "epoch", "the door says the word the record speaks");
   // POS-1305 (CORE-307): until 2026-12-18 this asserted the close-only sentence ("…every stake comes home whole, and the
@@ -261,8 +263,8 @@ test("the WHOLE point: the humble path survives, for a pot that genuinely has no
   // The defect was one pot's SILENT RECORD, not the reader that said so. This
   // decoy is here so that teaching the door `epoch` cannot quietly delete the
   // path a wordless pot still needs.
-  const answer = await fundRead(potDb([EPOCH_POT, SILENT_POT]));
-  const hushed = potIn(answer, "hushed").stakeable.published_close;
+  const both = potDb([EPOCH_POT, SILENT_POT]);
+  const hushed = (await named(both, "hushed")).stakeable.published_close;
   assert.equal(hushed.word, null, "no word is a real answer, not a missing field");
   assert.equal(hushed.floor_usd, null);
   assert.equal(hushed.unstated,
@@ -271,7 +273,7 @@ test("the WHOLE point: the humble path survives, for a pot that genuinely has no
   assert.equal("says" in hushed, false,
     "and no contract is stated for a pot that stated none");
   // the two pots in one answer: the epoch pot did NOT drag the silent one with it
-  assert.equal(potIn(answer, "keeping-ec2").stakeable.published_close.word, "epoch");
+  assert.equal((await named(both, "keeping-ec2")).stakeable.published_close.word, "epoch");
 });
 
 test("a word the law spells elsewhere is passed through as said, with no invented copy", async () => {
@@ -279,8 +281,7 @@ test("a word the law spells elsewhere is passed through as said, with no invente
   // (pot-darko-fund.json § _close). The door carries them and does not write
   // prose for them here — the elastic contract lives in the pot's own file, and
   // a second copy on this door is a second thing that can drift.
-  const answer = await fundRead(potDb([ELASTIC_POT]));
-  const pc = potIn(answer, "darko-fund").stakeable.published_close;
+  const pc = (await named(potDb([ELASTIC_POT]), "darko-fund")).stakeable.published_close;
   assert.equal(pc.word, "elastic");
   assert.equal(pc.floor_usd, 5, "and the floor rides with the word");
   assert.equal("unstated" in pc, false, "a said word is not a silence");
@@ -519,10 +520,10 @@ test("the money moment carries the POT'S OWN address, from the shipped map", asy
   // stands today: keeping-ec2 has an address of its own (minted 2026-08-25),
   // darko-fund does not and keeps the standing shared intake.
   const { map } = readIntakeMap();
-  const answer = await fundRead(potDb([EPOCH_POT, ELASTIC_POT]));
+  const both = potDb([EPOCH_POT, ELASTIC_POT]);
 
-  const keeping = potIn(answer, "keeping-ec2").money_moment;
-  const darko = potIn(answer, "darko-fund").money_moment;
+  const keeping = (await named(both, "keeping-ec2")).money_moment;
+  const darko = (await named(both, "darko-fund")).money_moment;
   assert.ok(keeping && darko, "both pots are open, so both carry a money moment");
 
   assert.equal(keeping.address, map.get(keeping.address.toLowerCase()) ? keeping.address : null,
@@ -549,8 +550,7 @@ test("a pot that is not open publishes no address, per-pot map or not", async ()
   //     it can take a dollar for. Minting keeping-ec2 an address of its own
   //     must not become a way around that gate.
   const closed = { ...EPOCH_POT, status: "closed" };
-  const answer = await fundRead(potDb([closed]));
-  const row = potIn(answer, "keeping-ec2");
+  const row = await named(potDb([closed]), "keeping-ec2");
   assert.equal(row.money_moment, null);
   assert.match(row.why, /cannot take a dollar/);
   assert.equal(/0x[0-9a-fA-F]{40}/.test(JSON.stringify(row)), false,
@@ -572,8 +572,7 @@ const stakedDb = (files, stakers) => potDb(files, stakers);
 
 test("POS-184 — the `fund` read names WHO staked, and its card says so", async () => {
   const rows = [{ handle: "keemin", staked: 6 }, { handle: "limen", staked: 2 }];
-  const answer = await fundRead(stakedDb([EPOCH_POT], rows));
-  const pot = potIn(answer, "keeping-ec2");
+  const pot = await named(stakedDb([EPOCH_POT], rows), "keeping-ec2");
   assert.deepEqual(pot.stakers, rows, "the read carries them, biggest first, as the board sorted them");
   assert.equal(pot.stakers.reduce((n, s) => n + s.staked, 0), pot.escrow,
     "and the flat `escrow` number it has always carried is exactly their sum");
@@ -585,7 +584,7 @@ test("POS-184 — the `fund` read names WHO staked, and its card says so", async
 
   // AND THE EMPTY CASE, present rather than absent: "nobody yet" is an answer a
   // resident can act on; a missing field is a door that did not look.
-  const bare = potIn(await fundRead(stakedDb([EPOCH_POT], [])), "keeping-ec2");
+  const bare = await named(stakedDb([EPOCH_POT], []), "keeping-ec2");
   assert.deepEqual(bare.stakers, [], "an empty list");
   assert.equal(bare.escrow, 0, "beside the zero it sums to");
 });

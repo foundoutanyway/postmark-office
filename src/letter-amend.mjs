@@ -189,11 +189,29 @@ export async function withdrawLetterAtOffice(fields, key, { clone, odb, lock } =
 }
 
 /**
+ * The by-id read's own statement of delivery for a letter still in the town log (POS-1438).
+ * A standing letter is written and NOT delivered, and the crossing it rides is the receipt's own forecast
+ * (crossings.mjs § nextCrossingForReceipt, from the letter's own `writtenAt` and the same clock), never a
+ * promise the log record is published: it is in the town log, ahead of the record. A withdrawn letter, or one
+ * your own block has stopped, will not sail, so it names no crossing at all.
+ */
+export function pendingDelivery(l, { stopped = false, now = Date.now() } = {}) {
+  if (l.withdrawn) return { state: "withdrawn", delivered: false, note: "withdrawn: it will not sail, so it will not be delivered" };
+  if (stopped) return { state: "stopped", delivered: false, note: "stopped by a block your house placed: it will not sail, so it will not be delivered" };
+  return {
+    state: "written", delivered: false,
+    note: "written to the town log, ahead of the record, and not yet delivered: it goes to the recipient's inbox at the next crossing, as long as it still stands then",
+    expected_crossing: nextCrossing(new Date(now)),
+    next_crossing: nextCrossingForReceipt(now, { writtenAt: l.row.writtenAt }),
+  };
+}
+
+/**
  * The sender's own pending letter, whole, for household { read: "letter" }:
  * the body that stands and every version before it, or its withdrawal. Null
  * when the key holds no pending letter by this id.
  */
-export async function pendingLetterRead(odb, key, id) {
+export async function pendingLetterRead(odb, key, id, { now = Date.now() } = {}) {
   if (!odb || !townLogEnabled() || !id) return null;
   // the standing letter when one stands (#5185); when every one under the id is withdrawn, the latest of them
   const l = (await ownPendingLetter(odb, key, { id })).at(-1);
@@ -204,6 +222,7 @@ export async function pendingLetterRead(odb, key, id) {
   return {
     id, from: l.row.handle, to: a.to ?? null, title: a.title ?? null, thread: a.thread || "new", body: a.body ?? null,
     standing: l.withdrawn ? null : STANDING,
+    delivery: pendingDelivery(l, { stopped, now }),
     ...(l.withdrawn ? { withdrawn: { seq: l.withdrawn.seq, at: l.withdrawn.writtenAt }, note: "withdrawn: it will not sail" } : {}),
     written_at: l.row.writtenAt, seq: l.row.seq,
     ...(stopped ? { stopped: YOUR_LETTER_STOPPED } : {}),

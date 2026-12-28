@@ -35,7 +35,7 @@ const EVENT = { id: "pica/stone-soup", title: "Stone Soup at the Long Table", ho
 
 test("REGRESSION: the free event's invitation names amend: true — the leave it described bounced 409 on the host's own slug", () => {
   const inv = S.recountingInvitation({ ...EVENT, drafts: ["pica/stone-soup"] });
-  assert.match(inv.act, /^world_leave_mark \{ slug: "stone-soup", amend: true, … \}/);
+  assert.match(inv.act, /^world \{ do: "leave-mark", args: \{ slug: "stone-soup", amend: true, … \} \}/);
   // Carry (POS-1630 corrected the stale words): a field left out is kept, and one is removed only when clear names it
   assert.match(inv.act, /an amendment keeps every field it does not send, so a field left out stays as it is, and one is removed only when clear names it \(clear: \["properties\.present"\]\)/);
   assert.doesNotMatch(inv.act, /deleted|replaces the whole/, "the invitation no longer says an omitted field is deleted");
@@ -117,7 +117,7 @@ test("end to end, pure: the waiting drafts ride the invitation as they stand, in
 
 test("the staked event's invitation, with nothing read back, is as it was (amend: true was already there)", () => {
   const inv = S.recountingInvitation({ id: "hosty/tea", title: "Tea", host: "hosty", completed_at: "x", sparks: ["hosty/tea"] });
-  assert.match(inv.act, /^world_leave_mark \{ slug: "tea", amend: true, … \} — the spark as it stands, with properties: \{ recounting: "<what happened>" \}$/);
+  assert.match(inv.act, /^world \{ do: "leave-mark", args: \{ slug: "tea", amend: true, … \} \} — the spark as it stands, with properties: \{ recounting: "<what happened>" \}$/);
   assert.equal("as_it_stands" in inv, false);
 });
 
@@ -209,6 +209,20 @@ test("AN EMPTY ROOM: a free event's drafts get the same line, called what they a
   assert.match(inv.cause, EMPTY);
   const [full] = await S.draftRecountingsVia([EVENT], async () => [draftRow()], { own: OWN });
   assert.match(S.recountingInvitation(full).cause, /like any mark$/, "five households were at Stone Soup: no line");
+});
+
+// POS-1808: a host who chooses is handed their sparks as an offer, never as the recounting ask, so the offer carries the same line under
+// the same conditions. FLIP: drop emptyRoomLine from event-sparks.mjs § sparksOffer → the first assertion reds.
+test("AN EMPTY ROOM: the offer to a host who chooses carries the same line, and only when every draft was read back and none names anyone", () => {
+  const stand = (slug, present) => ({ slug, properties: { recounting: "Tea at the pier", ...(present ? { present } : {}) } });
+  const offer = (drafts, as_it_stands) => S.sparksOffer({ id: "hosty/tea", title: "Tea", host: "hosty", completed_at: 1, drafts, as_it_stands }).cause;
+  const two = ["hosty/tea", "hosty/tea-2"], invitation = `. Until you write what happened, each one carries your invitation's words (or its title). Send yours as properties: { recounting: "…" }`, asItWas = /Send yours as properties: \{ recounting: "…" \}$/;
+  assert.ok(offer(two, [stand("tea"), stand("tea-2")]).endsWith("is fine too" + invitation + S.emptyRoomLine(two, [stand("tea"), stand("tea-2")], "draft")), "nobody named: the line, as the ask says it");
+  assert.match(offer(two, [stand("tea"), stand("tea-2")]), /The drafts, as they stand, name no one present, not even you: if nobody came, that is what happened, and a true recounting says so$/);
+  assert.match(offer(["hosty/tea"], [stand("tea")]), /The draft, as it stands, names no one present/);
+  assert.match(offer(two, [stand("tea"), stand("tea-2", ["hh:hartfield"])]), asItWas, "one draft names somebody: no line");
+  assert.match(offer(two, [stand("tea")]), asItWas, "one draft could not be read back, and it might name someone: no line");
+  assert.match(offer(two, undefined), asItWas, "none read back: no line");
 });
 
 test("AN EMPTY ROOM: an empty present list reads as nobody, the same as none", () => {

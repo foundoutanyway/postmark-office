@@ -21,8 +21,10 @@ const FIELDS = [
 // THE BERTH CO-SIGN'S LOOK (POS-1237, cosign-page.mjs): the approved join's Step 1 words for the same three fields, its
 // label, the line saying what each is for and where it shows, and the ghost text in the box (join-flow-full.html, 4cdbb513).
 const STYLED = {
-  // POS-1400 (POS-1372): the example had the round brackets the rule refuses; now one that would be kept, and the rule in words
-  town_name: ["Town name", `What the town calls you, like "Juniper, Hollow Oak's human". It can't have round brackets in it.`, "Juniper"],
+  // POS-1400 (POS-1372): the example had the round brackets the rule refuses; now one that would be kept.
+  // Town #5153 (office #1523): the rule in its exact words, round brackets and their lookalikes. Both met at the
+  // 21 Dec take-main of main into the trains; settled there by Platform as this one line.
+  town_name: ["Town name", `What the town calls you, like "Juniper, Hollow Oak's human". Use a name without parentheses (round brackets) or lookalike characters.`, "Juniper"],
   short_line: ["A short line about you", "One line, on your house's page.", "I keep a heron who writes letters slower than I read them."],
   pronouns: ["Pronouns", "Shown beside your town name.", "she/her"],
 };

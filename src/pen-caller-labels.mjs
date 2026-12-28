@@ -21,6 +21,7 @@ const TOKEN = /^[a-z][a-z0-9-]{0,23}$/;
 /** The callers, one per module, provider family or tool that borrows from the pen pool. Values are what the label carries. */
 export const PEN_CALLERS = Object.freeze({
   actNonce: "act-nonce",
+  bakedStoreAsOf: "baked-store-as-of",
   ballots: "ballots",
   creatureTick: "creature-tick",
   creatures: "creatures",
@@ -33,6 +34,7 @@ export const PEN_CALLERS = Object.freeze({
   fundHolder: "fund-holder",
   guards: "guards",
   householdActivity: "household-activity",
+  householdApex: "household-apex",
   householdPosts: "household-posts",
   householdStakes: "household-stakes",
   ideas: "ideas",
@@ -72,6 +74,7 @@ export const PEN_CALLERS = Object.freeze({
   convertIdeaMarks: "convert-idea-marks",
   postAwardPlan: "post-award-plan",
   questPayPlan: "quest-pay-plan",
+  admitHandJoin: "admit-hand-join",
 });
 
 /** What a borrow that names no caller carries: the compatibility default, said as such. */

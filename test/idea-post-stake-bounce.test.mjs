@@ -132,9 +132,15 @@ test("mari's shape: put forward, the stake bounced on the town lock, the publish
     /stamps: 3 \}/, "the retry stakes what the poster asked");
 });
 
+// POS-1947 (FIX 2): a docketed claim's visible line names the candle's three rulings and the carriage, as the escrow note and the
+// pending receipt do; never the two-way "locks or is refused by name at the next settlement"
+const RULED = /the claim is on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle$/;
+const TWO_WAY = /locks,? or is refused by name/;
+
 test("#5407 · an inline-backed claim is docketed for a decision, while the own-ground answer stays", () => {
-  const staked = { id: "a/b", put_forward: true, staked: { applied: 1 }, publishing: { note: "✦1 stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement." } };
-  assert.match(townPostVisible(staked, 1), /locks or is refused by name at the next settlement/);
+  const staked = { id: "a/b", put_forward: true, staked: { applied: 1 }, publishing: { note: "✦1 stands in escrow behind it — the claim is on the public docket: …" } };
+  assert.match(townPostVisible(staked, 1), RULED);
+  assert.doesNotMatch(townPostVisible(staked, 1), TWO_WAY);
   // own ground: publishNoteFor is silent there, and a bounced stake was only extra weight, so the mark still publishes free
   assert.equal(townPostVisible({ id: "a/b", put_forward: true, stake_bounce: { defect: LOCK_BUSY.defect } }, 1), TOWN_POST_VISIBLE);
   assert.equal(townPostVisible({ id: "a/b", put_forward: true }, 1), TOWN_POST_VISIBLE);
@@ -202,17 +208,39 @@ test("B · the same commons idea when the stake lands → both receipt fields de
   assert.equal(r.put_forward, true);
   assert.equal(r.stake_bounce, undefined);
   assert.equal(stakes.length, 1, "control: the stake was asked");
-  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement\./, "control: the leave door's own backed note");
-  assert.match(r.visible, /locks or is refused by name at the next settlement/);
+  // POS-1947 FIX: the leave door's backed note names all three rulings (lock, refuse by name, hold for review) and that only a lock is carried
+  assert.match(r.publishing?.note ?? "", /✦1 stands in escrow behind it — the claim is on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\./, "control: the leave door's own backed note");
+  assert.doesNotMatch(r.publishing.note, TWO_WAY);
+  assert.match(r.visible, RULED, "and the town post's visible line, in the same reply, says the same");
 });
 
 test("C · an idea on the poster's own parcel whose stake bounces → still the promise: nothing needs buying there, so it publishes free", { skip }, async () => {
   await seedWindow();
-  const r = await post("an-idea-at-home", YARD, lockBusy);
-  assert.equal(r.put_forward, true);
-  assert.ok(r.stake_bounce, "control: the stake bounced here too");
-  assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
-  assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  // POS-625: the door's ground is the settlement's standing walk over the store, so the poster's house and parcel stand THERE, as the
+  // settlement holds them (the roll names mari's house; the yard is a standing parcel of it), for this case only
+  const yardId = "c0000000-0000-4000-8000-0000000000c1", geometry = JSON.stringify({ slug: `${WHO}/yard`, at: YARD, extent: { w: 25, h: 25 } });
+  const bbox = `((${YARD.x - 12.5},${YARD.y - 12.5}),(${YARD.x + 12.5},${YARD.y + 12.5}))`;
+  await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, 0, 'Mari', ARRAY[$1], '2026-08-01', $1)`, [WHO]);
+    await c.query(`INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, 601, '2026-08-01')`, [WHO]);
+    await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'locked', now(), 'A synthetic parcel.', $5, $6::box, 0, '{}', $7)`, [yardId, WINDOW, WHO, `hh:${WHO}`, geometry, bbox, `${WHO}/yard`]);
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'A synthetic parcel.', $5, $6::box, 'standing', $7, '{"tier":"home"}')`, [yardId, `${WHO}/yard`, WHO, `hh:${WHO}`, geometry, bbox, WINDOW]);
+  });
+  try {
+    const r = await post("an-idea-at-home", YARD, lockBusy);
+    assert.equal(r.put_forward, true);
+    assert.ok(r.stake_bounce, "control: the stake bounced here too");
+    assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
+    assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  } finally {
+    await owner(async (c) => {
+      await c.query("DELETE FROM marks WHERE id = $1", [yardId]);
+      await c.query("DELETE FROM household_pins WHERE handle = $1", [WHO]);
+      await c.query("DELETE FROM households WHERE slug = $1", [WHO]);
+    });
+  }
 });
 
 // The line's second road, driven: once the candle has refused the unbacked claim (written as the clearing writes it, by its
@@ -230,7 +258,7 @@ test("D · after the candle refuses it unbacked, the road the line names works: 
   assert.equal((await claimOf(id))?.status, "refused", "control: the candle refused it");
   const again = await post(slug, { x: COMMONS.x - 3, y: COMMONS.y }, lands);
   assert.equal(again.put_forward, true);
-  assert.match(again.visible, /locks or is refused by name at the next settlement/);
+  assert.match(again.visible, RULED);
   const rows = await q("SELECT status, stake, window_id FROM claims WHERE slug = $1 ORDER BY submitted_at", [id]);
   assert.deepEqual(rows.map((r) => [r.status, Number(r.stake), Number(r.window_id)]), [["refused", 1, WINDOW], ["pending", 1, WINDOW + 1]],
     "the refused row stays as the record of what happened; a new claim stands on the open candle");

@@ -48,3 +48,18 @@ test("POS-710 · a fold whose state is past 1 MiB is read whole (no ENOBUFS)", (
   assert.equal(state.marks.length, 1500);
   assert.ok(JSON.stringify(state).length > 1024 * 1024, "the answer read back is the whole state");
 });
+
+// POS-1712: the forecast's memo kept every (main, pending book) fold for the process's life, a whole folded world each,
+// on each thread that answered one. A new stake is a new book, so it grew without bound. It keeps the newest few now.
+test("POS-1712 · the forecast memo keeps the newest folds only: an older book is let go and re-folds to the same answer", () => {
+  const book = (n) => [{ holder: `h${n}`, mark: "h0/m0", n: 1, weight: 1, tick: 0 }];
+  const first = foldedStateAtRef(repo, "refs/heads/main", { stakes: book(1) });
+  assert.equal(foldedStateAtRef(repo, "refs/heads/main", { stakes: book(1) }), first, "the same book at the same main is the memo's own fold");
+  // two later books, as two new stakes would make: past the cap, the first fold is no longer held
+  foldedStateAtRef(repo, "refs/heads/main", { stakes: book(2) });
+  foldedStateAtRef(repo, "refs/heads/main", { stakes: book(3) });
+  const again = foldedStateAtRef(repo, "refs/heads/main", { stakes: book(1) });
+  assert.notEqual(again, first, "the first book's fold was let go, so asking again folds again");
+  assert.deepEqual(again, first, "and the re-fold is the same answer");
+  assert.equal(again.marks.length, 1500);
+});

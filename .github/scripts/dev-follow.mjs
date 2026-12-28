@@ -13,10 +13,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { LABEL, buildReceipt, decide, devBoxStepsChanged, short } from "./dev-follow-lib.mjs";
+import { LABEL, buildReceipt, decide, devBoxStepsChanged, parseTrain, short } from "./dev-follow-lib.mjs";
 
 const MARKER = "<!-- dev-preview-holder -->";
-const SAFE_TAG = /^(train\/\d{4}-w\d{1,2}[a-z]?|pr\/\d+)$/;
+// The carried target's tag goes into the box's paths and commands, so only these two shapes pass:
+// a train named in either form (POS-1574: train/2026-w54, train/y1-w31, a dev letter allowed) or pr/<n>.
+export const safeTag = (tag) => /^pr\/\d+$/.test(String(tag)) || parseTrain(String(tag)) !== null;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 function args(argv) {
@@ -124,7 +126,7 @@ function plan(o) {
     const full = resolveCommit(dir, result.target.sha);
     if (!full) throw new Error(`cannot read ${result.target.sha} to carry it`);
     result.target.sha = full;
-    if (!SAFE_TAG.test(result.target.tag) || !FULL_SHA.test(full)) throw new Error(`refusing an unexpected target ${result.target.tag} ${full}`);
+    if (!safeTag(result.target.tag) || !FULL_SHA.test(full)) throw new Error(`refusing an unexpected target ${result.target.tag} ${full}`);
     if (result.holder) result.holder.sha = full;
   }
   return { event, box, result, now };

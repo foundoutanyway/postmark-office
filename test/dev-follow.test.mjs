@@ -45,6 +45,27 @@ test("the open train is the newest train: week by number, year first, a suffix a
   assert.equal(newestTrain([]), null);
 });
 
+// POS-1574 (Darko, 2026-12-22): "Switch now, as ruled: `train/y1-w31`, with every tool reading both forms."
+// Every ISO-form train is older than every town-age one, so the dev office follows train/y1-w31 the
+// moment it opens, and a push to the frozen train/2026-w54 leaves dev alone.
+test("both forms: the newest train is the town-age one, numerically within a form, never by text (POS-1574)", () => {
+  const live = ["train/2026-w53", "train/2026-w54", "train/y1-w31"];
+  assert.equal(newestTrain(live), "train/y1-w31");
+  assert.equal(newestTrain([...live].reverse()), "train/y1-w31", "order of the listing does not matter");
+  assert.equal(newestTrain(["train/y1-w31", "train/y1-w9", "train/2027-w5"]), "train/y1-w31", "w31 after w9, and any town name after any ISO year");
+  assert.equal(newestTrain(["train/y1-w52", "train/y2-w1"]), "train/y2-w1", "the town's year comes first");
+  assert.equal(newestTrain(["train/y1-w31", "train/y1-w31b"]), "train/y1-w31b", "a dev letter follows its bare week, in the new form too");
+  assert.equal(newestTrain(["train/2026-w54", "train/y0-w31", "train/y1-w100", "train/y1-w31.2", "refs/heads/train/y1-w31"]), "train/2026-w54", "not train names: y0, a three-digit week, a .k, a full ref");
+  assert.equal(isOpenTrain("train/y1-w31", live), true);
+  assert.equal(isOpenTrain("train/2026-w54", live), false, "the frozen w54: dev does not follow it once y1-w31 exists");
+  assert.deepEqual(parseTrain("train/y1-w31"), { year: 1, week: 31, suffix: "", form: "town" });
+  const r = run({ event: { kind: "push", branch: "train/y1-w31" }, trains: live, trainHeads: { ...HEADS, "train/2026-w54": SHA("4"), "train/y1-w31": SHA("6") } });
+  assert.equal(r.status, "carry");
+  assert.deepEqual(r.target, { tag: "train/y1-w31", sha: SHA("6"), ref: "train/y1-w31" });
+  const frozen = run({ event: { kind: "push", branch: "train/2026-w54" }, trains: live, trainHeads: { ...HEADS, "train/2026-w54": SHA("4"), "train/y1-w31": SHA("6") } });
+  assert.equal(frozen.status, "noop");
+});
+
 test("a push to the frozen release's train is not the open train, and a lone train is", () => {
   const trains = ["train/2026-w48", "train/2026-w49"];
   assert.equal(isOpenTrain("train/2026-w49", trains), true);
@@ -428,11 +449,12 @@ const worlds = new Map();
 function world(opts) {
   // Built once per shape: every test reads it (each `cli` call writes only its own run folder under `base`).
   if (opts.fresh) return buildWorld(opts); // a test that fetches into the clone gets its own
-  const key = String(opts.headChangesDevSteps);
+  const key = `${opts.headChangesDevSteps}|${Boolean(opts.townTrain)}`;
   if (!worlds.has(key)) worlds.set(key, buildWorld(opts));
   return worlds.get(key);
 }
-function buildWorld({ headChangesDevSteps }) {
+// townTrain: origin also holds train/y1-w31 (POS-1574's first town-age name) at the open train's head.
+function buildWorld({ headChangesDevSteps, townTrain = false }) {
   const base = tempDir("dev-follow-");
   const origin = join(base, "origin.git");
   const seed = join(base, "seed");
@@ -451,6 +473,7 @@ function buildWorld({ headChangesDevSteps }) {
   git(seed, "checkout", "-q", "-b", "feature", "main");
   const feature = commit("feature", "feature.txt", "the PR's code\n");
   git(seed, "push", "-q", "origin", "main", "train/2026-w48", "train/2026-w49", "feature");
+  if (townTrain) { git(seed, "branch", "train/y1-w31", head); git(seed, "push", "-q", "origin", "train/y1-w31"); }
   execFileSync("git", ["clone", "-q", "--single-branch", "--branch", "train/2026-w49", pathToFileURL(origin).href, clone]); // a file URL, so only reachable objects travel (a path clone copies every object)
   return { base, clone, c1, c2, head, feature };
 }
@@ -505,6 +528,21 @@ test("CLI, a push to the open train: the real trains and DEPLOY.md say carry, wi
   assert.equal(c.outputs.sha, w.head, "the open train's head on origin, in full");
   assert.equal(c.plan.status, "carry");
   assert.match(c.summary, /Dev office: carry/);
+});
+
+test("CLI, both forms on origin: a push to train/y1-w31 carries under that tag (the safe-tag check reads it), and a push to w49 does not (POS-1574)", () => {
+  const w = world({ headChangesDevSteps: false, townTrain: true });
+  const ev = pushEvent("train/y1-w31");
+  const c = cli(w, "plan", planFlags(ev, { tag: "train/2026-w49", sha: w.c1 }), { event: ev.body });
+  assert.equal(c.r.status, 0, c.r.stderr);
+  assert.equal(c.outputs.carry, "true");
+  assert.equal(c.outputs.tag, "train/y1-w31");
+  assert.equal(c.outputs.sha, w.head);
+  const old = pushEvent("train/2026-w49");
+  const o = cli(w, "plan", planFlags(old, { tag: "train/y1-w31", sha: w.head }), { event: old.body });
+  assert.equal(o.r.status, 0, o.r.stderr);
+  assert.equal(o.outputs.carry, "false");
+  assert.equal(o.outputs.status, "noop", "w49 is older than y1-w31, so it is not the open train");
 });
 
 test("CLI, a push whose DEPLOY.md changes a dev section: nothing carried, the commit's PR is told, the run says it waits", () => {

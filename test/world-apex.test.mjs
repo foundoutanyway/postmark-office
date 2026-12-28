@@ -235,6 +235,13 @@ export function openYourEyes(state, world) {
   return { fov, radial, tell: () => "you see the fixture" };
 }
 export function investigate() { return null; }
+// POS-1836: the engine's point-in-mark, which the office's parcel read (world.mjs § parcelGroundAt) asks of it
+export const pointWithinMark = (pos, m) => pointInRect(pos.x, pos.y, rect(m));
+`);
+// POS-1836: the engine's household grain (world tools/mark-standing.mjs), which keys a conversation's parcel
+put("tools/mark-standing.mjs", `
+export function standingHouseholdOf(mark) { return mark?._cred ?? mark?.declared_household ?? mark?.household ?? mark?.by ?? null; }
+export function townOwned(mark) { return (mark?.by ?? mark?.household) === "the-town"; }
 `);
 put("tools/world-build.mjs", `export function assembleWorld({ worldState, skeleton }) { return { ...worldState, skeleton }; }`);
 put("tools/walk.mjs", `export function parseWalkLedger() { return { departures: [] }; }`);
@@ -654,6 +661,81 @@ test("dispatch: an afforded action reaches the existing implementation", async (
   assert.ok(Array.isArray(r.result.voices), "…and it is world_say's answer, not a new one");
 });
 
+// ── POS-1605 · a human's say beside their own resident (week 52, H6) ─────────
+//
+// CrimsonLace, 2026-12-14: Yourself answered «"say" is granted here, but not to
+// you — undefined», while the same human and companion spoke on the
+// Conversations page. The law read: the human class declares its say `for:
+// human` and declares NO `ambient: true`, so the apex never gathers it (strict
+// class trust: spine, reach, or ambient); no parcel has granted a human anything
+// since POS-955; the only say the apex finds is the resident class's, and the
+// kind fence refuses it. That refusal is lawful and stays. What was wrong is its
+// reason: the door read `because`, the resolver writes `refused`.
+//
+// The two classes below are the World's own declarations (entity/resident v10,
+// entity/human v4), trimmed to say. Nothing here supplies the human class the
+// `ambient: true` the record does not carry.
+const RESIDENT_CLASS = { id: "the-town/resident", by: "the-town", kind: "sited", tier: "constitution", at: { x: -900, y: -760 }, extent: { w: 10, h: 10 },
+  body: "A household's living voice.",
+  props: { class: "resident", class_version: 10, ambient: true, actions: [{ action: "say", residue: "the-town/say" }] } };
+const HUMAN_CLASS = { id: "the-town/human", by: "the-town", kind: "sited", tier: "constitution", at: { x: -900, y: -760 }, extent: { w: 10, h: 10 },
+  body: "The household's human: a voice beside one of their own household's residents, from that resident's standing. Speaking only, for now; walking may come later.",
+  props: { class: "human", class_version: 4, actions: [{ action: "say", for: "human", residue: "the-town/say" }] } };
+
+test("POS-1605 · a human's say at the apex is refused with the resolver's reason, never «undefined», and the direct route still answers", async () => {
+  on();
+  assert.equal("ambient" in HUMAN_CLASS.props, false, "the oracle must not fabricate the ambient declaration the human class lacks");
+  const path = join(repo, "apex-world-pos1605.db");
+  buildStore([...MARKS.filter((m) => m.id !== "the-town/sound"), RESIDENT_CLASS, HUMAN_CLASS], path);
+  await withStore(path, async () => {
+    // THE REFUSAL, AND ITS REASON. Still a 403 (no permission broadening), now
+    // carrying the kind fence's own sentence and the existing recovery guidance.
+    const r = await worldApex({ do: "say", as: "human", args: { text: "hello from the household" } }, KEY_ALPHA);
+    assert.equal(r.error, "bounce", JSON.stringify(r).slice(0, 400));
+    assert.equal(r.code, 403);
+    assert.equal(r.defect, '"say" is granted here, but not to you');
+    assert.doesNotMatch(r.hint, /undefined/, "the refusal's reason was read from a field no refusal carries");
+    assert.ok(r.hint.startsWith("this door is a resident's, and you are acting as a human. "), r.hint);
+    assert.match(r.hint, /This is not a place to walk to — it is a relation, and walking will not change it\.$/);
+    assert.equal(r.from, "the-town/resident", "the say refused is the resident class's, the only one the apex gathers");
+    assert.equal(r.actor_kind, "human");
+    assert.equal(r.dispatched_to, undefined, "nothing was dispatched");
+
+    // THE READ SAYS THE SAME THING. Its `not_yours` block has carried this
+    // reason as `because` all along; the door now agrees with its shadow.
+    const read = await worldApex({ as: "human" }, KEY_ALPHA);
+    const notYours = (read.not_yours ?? []).find((e) => e.action === "say");
+    assert.ok(notYours, JSON.stringify(read.not_yours));
+    assert.ok(r.hint.startsWith(`${notYours.because}. `), `door «${r.hint}» vs read «${notYours.because}»`);
+    assert.ok(!(read.actions ?? []).some((a) => a.action === "say"), "the read must not offer the human a say the door refuses");
+
+    // THE RESIDENT DEFAULT IS UNTOUCHED: absent as:, the same key's bare say is
+    // the resident's listen path through the resident class.
+    const resident = await worldApex({ do: "say" }, KEY_ALPHA);
+    assert.ok(!resident.error, JSON.stringify(resident).slice(0, 400));
+    assert.equal(resident.from, "the-town/resident");
+    assert.equal(resident.dispatched_to, "world_say");
+
+    // A FOREIGN COMPANION is still refused before any grant is gathered.
+    const foreign = await worldApex({ do: "say", as: "human", beside: "beta", args: { text: "hello" } }, KEY_ALPHA);
+    assert.equal(foreign.error, "bounce");
+    assert.equal(foreign.code, 403);
+    assert.notEqual(foreign.defect, '"say" is granted here, but not to you', "the companion fence answers first, as before");
+  });
+
+  // THE EXISTING PERMITTED ROUTE, without opening the apex: POST /world/say
+  // {human: true, text} is `worldSayHuman`. Empty-handed it listens, so this
+  // admits the same household's human beside alpha and writes no voice.
+  const { worldSayHuman } = await import("../src/world.mjs");
+  const heard = await worldSayHuman({ human: true }, KEY_ALPHA);
+  assert.ok(!heard?.error, JSON.stringify(heard).slice(0, 400));
+  // …and its own fence still holds: a key in an agent's hand is not the human's (POS-389).
+  const agentHeld = await worldSayHuman({ human: true }, { ...KEY_ALPHA, keyKind: "claim", heldBy: "resident", claimedHandle: "alpha" });
+  assert.equal(agentHeld.error, "bounce");
+  assert.equal(agentHeld.code, 403);
+  assert.equal(agentHeld.defect, "this key is an agent's own, not the household's human");
+});
+
 test("dispatch: an unaffordable action bounces AND names where it is afforded", async () => {
   on();
   // Run against Stage D: on main every affordance is ambient, so there is no
@@ -936,7 +1018,7 @@ test("the mail: a letter is never a place's affordance, and the bounce says why"
     assert.equal(r.code, 422, verb);
     assert.equal(r.mail_is_global, true, verb);
     assert.match(r.hint, /reaches anyway/, verb);
-    assert.match(r.hint, /send_letter/, verb);
+    assert.match(r.hint, /household \{ do: "send" \}/, verb);
   }
 });
 
@@ -1204,7 +1286,8 @@ test("envelope: an unknown field bounces BY NAME against the target's own schema
   const r = await worldApex({ do: "say", args: { nonsense: 1 } }, KEY_ALPHA);
   assert.equal(r.error, "bounce");
   assert.equal(r.code, 422);
-  assert.match(r.defect, /does not take: nonsense/);
+  // POS-1866: the refusal names the call the reader made, not the flat tool behind it (world_say isn't on the connector's list)
+  assert.equal(r.defect, 'world { do: "say" } does not take: nonsense');
   assert.ok(r.allowed.includes("text"), "the bounce names the fields the act DOES take");
   assert.equal(r.did_you_mean, undefined, "a field far from every name gets no guess");
 });
@@ -2019,6 +2102,36 @@ test("POS-70 · GET /world/apex carries every field the apex declares — `read:
     // And the plain read still answers exactly as it did.
     const bare = await fetch(`${BASE}/world/apex?x=-900&y=-760`);
     assert.equal(bare.status, 200);
+  });
+});
+
+test("postmark#5849 · GET /world/apex?at= is the look as nobody: the route adds nothing of its own for the look to refuse", async () => {
+  on();
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    // The route used to add `telling: false` to every call that left it out, and
+    // the look refused that `telling` as the caller's own, so `at:` never answered here.
+    const look = async (q) => { const res = await fetch(`${BASE}/world/apex?${q}`); return { status: res.status, body: await res.json() }; };
+    const point = await look("at=-900,-760");
+    assert.equal(point.status, 200, JSON.stringify(point.body).slice(0, 300));
+    assert.deepEqual([point.body.at.x, point.body.at.y], [-900, -760]);
+    for (const block of ["now", "view", "who", "heard"]) assert.ok(block in point.body, `${block} is answered`);
+    assert.ok(!("can" in point.body), "a look as nobody carries no can");
+    // a place's name, which x and y can't take
+    const named = await look("at=alpha/quiet-parcel");
+    assert.equal(named.status, 200, JSON.stringify(named.body).slice(0, 300));
+    assert.equal(named.body.at.mark.id, "alpha/quiet-parcel");
+    // it still stands alone, and the refusal names only what was sent
+    const told = await look("at=-900,-760&telling=true");
+    assert.equal(told.status, 422);
+    assert.match(told.body.defect, /telling:/);
+    const focused = await look("at=-900,-760&mark=alpha/quiet-parcel");
+    assert.equal(focused.status, 422);
+    assert.match(focused.body.defect, /mark:/);
+    assert.doesNotMatch(focused.body.defect, /telling:/, "a telling nobody sent isn't named");
+    // an empty at: is no at:, and the plain read is as it was
+    const empty = await look("x=-900&y=-760&at=");
+    assert.equal(empty.status, 200);
+    assert.ok(empty.body.nearby, "the plain read answers");
   });
 });
 

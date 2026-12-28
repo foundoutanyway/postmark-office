@@ -104,6 +104,7 @@
 import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tokenFrom } from "./settlement-escalate.mjs";
+import { parseWeekName } from "../tools/week-names.mjs";
 
 export const TOWN_REPO = "postmark-town/postmark";
 export const OFFICE_REPO = "postmark-town/postmark-office";
@@ -152,15 +153,22 @@ export function kindOf(repo) {
   return null;
 }
 
-/** A tag's place in its kind's order, or null when it is not of that kind. */
+/**
+ * A tag's place in its kind's order, or null when it is not of that kind.
+ *
+ * A release tag reads in either form (POS-1574; Darko, 2026-12-22: "with every tool reading both
+ * forms"): [form, year, week, k], where every ISO-form tag (`release/2026-w54.3`, form 0) comes
+ * before every town-age one (`release/y1-w31`, form 1), so the release before release/y1-w31 is
+ * the newest release/2026-w*. tools/week-names.mjs holds the two patterns.
+ */
 export function tagOrder(tag, kind) {
   const t = String(tag ?? "");
   if (kind === "settlement") {
     const m = /^settlement\/S(\d+)$/.exec(t);
     return m ? [Number(m[1])] : null;
   }
-  const m = /^release\/(\d{4})-w(\d+)(?:\.(\d+))?$/.exec(t);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)] : null;
+  const p = /^refs\//.test(t) ? null : parseWeekName(t);
+  return p && p.kind === "release" ? [p.form === "town" ? 1 : 0, p.year, p.week, p.k ?? 0] : null;
 }
 const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] ?? 0) - (b[i] ?? 0); if (d) return d; } return 0; };
 
@@ -175,8 +183,9 @@ export const lineFor = ({ repo, tag, prRepo = repo, pr }) => `Live: ${bare(repo)
 export const FOOTER = "<sub>Said by the release machinery when that release went live (postmark-office `deploy/live-line.mjs`, POS-1412). It records no rung and closes nothing.</sub>";
 
 const CARRIER_HEAD = /^(main|train\/.+|release\/.+|settlement\/.+|take-main\/.+|train-copy\/.+)$/;
-const CARRIER_NAME = /(?:^|[/-])takes?-(?:main|w\d+)\b|train-cop(?:y|ies)/i;
-const CARRIER_TITLE = /\btakes (?:main|train\/|w\d+)\b|\btrain cop(?:y|ies)\b/i;
+// A week is named either way (POS-1574): `takes-w54` and `takes-y1-w31`, "takes w54" and "takes y1-w31".
+const CARRIER_NAME = /(?:^|[/-])takes?-(?:main|(?:y\d{1,2}-)?w\d+)\b|train-cop(?:y|ies)/i;
+const CARRIER_TITLE = /\btakes (?:main|train\/|(?:y\d{1,2}-)?w\d+)\b|\btrain cop(?:y|ies)\b/i;
 
 /** A ship, a take-main or a train copy from this repository: its work is said under the PR that made it. */
 export function isCarrier(pr, repo) {

@@ -77,13 +77,27 @@
 # ── WHAT THE SNAPSHOT KEY COVERS, AND WHY IT IS NOT JUST THE TOWN ───────────
 #
 # The quiet path is the whole point: on a tick where nothing moved this exits in
-# seconds having done four fetches. But "nothing moved" cannot mean "the town did
+# seconds having done five fetches. But "nothing moved" cannot mean "the town did
 # not move", because the box is now the ONLY thing that publishes prod content —
 # so a newly cut release tag and a newly blessed settlement must wake it too, or
 # they would sit unpublished until the town happened to change. The key is:
 #
 #   town origin/main · site origin/main · newest release/* tag · settlement tags
 #   · the office's town-index version (POS-1034)
+#   · the office's baked-store version (POS-1522)
+#   · the events' change marker (POS-1654)
+#
+# THE EVENTS' CHANGE MARKER IS A SEVENTH (POS-1654). The site builds the calendar and
+# each event's page from the office's GET /calendar, and an event's amendment,
+# cancellation, RSVP or announcement lives only in the office's store: it moves none
+# of the first five inputs above, so a reschedule sat unpublished for hours while every
+# tick said quiet (testers, week 52 K5). (The baked-store token, the sixth, may move
+# with it where the box keys the store; this marker stands on its own, with the store
+# key on or off.) So the key carries the calendar door's
+# `x-postmark-events-as-of` (`<event acts>:<newest event act id>`, moved by every
+# such change), asked and kept by the index's own rules below: unknown keeps what
+# the key last carried, never an empty marker and never a rebuild of its own. It is
+# the key's last term, after `store:` and `index:`.
 #
 # THE OFFICE INDEX IS A FIFTH INPUT (POS-1034). The site builds its resident and
 # household lists from the office's API (tools/fetch-town.mjs walks GET
@@ -103,6 +117,88 @@
 # look; an index that advances during a build is one more moved input for the
 # convergence loop below, inside its same pass and time budgets.
 #
+# THE INDEX CAN BE BROUGHT LEVEL FIRST (POS-1522, off by default). With
+# SITE_REFRESH_LEVEL_INDEX=1 a survey that finds the index behind the town runs
+# the town-index ingest itself, bounded, before it makes the key (level_index()),
+# so one commit is one pass and no pass bakes new town files beside old office
+# rows. The `index:` term stays in the key: level, it is the town's sha; when the
+# ingest cannot run or fails, it is what it was before. The switch alone is not
+# enough on the box: the ingest needs the law pen's password, which this unit
+# does not carry (postmark-site-refresh.service loads no credential and its env
+# file holds none). Without it the ingest exits 2, level_index() says so in one
+# line, and every pass is the old one. (The ingest also writes that refusal into
+# its own state file, $WORLD2_STATE_DIR/town-index.json, over the timer's last
+# "ok", until the timer's next run: a person reading that file should know.)
+#
+# THE OFFICE'S STORE IS A SIXTH INPUT (POS-1522). Much of what the site bakes is
+# read from the office's own record and is in no git repo: the calendar and each
+# event, the quest and idea posts, the Spark register, the households, the words
+# that take a mark out of the baked World. The five inputs above see none of it,
+# so an amended event or a new idea reached its page only when some unrelated
+# commit next moved the key. The office now states ONE token for those rows
+# (src/baked-store-as-of.mjs says which rows, and why a say or a walk is not
+# among them), on the box door only, and store_as_of() asks for it exactly as
+# index_as_of() asks for the index's version. It is optional in the same way:
+# UNKNOWN (an office without the read, a restart, a 503, a value that is not a
+# plain token) keeps whatever the key last carried, and nothing at all for an
+# office that has never answered it, which is the old key byte for byte. So a
+# script installed ahead of its office changes nothing until that office is
+# deployed, and the first answer after that is one build. It is not stamped:
+# the site's stamper names its fields, and this is not one of them. Its off is
+# SITE_REFRESH_STORE_KEY=0: the read is never asked and the key is the five.
+#
+# ── THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER (POS-1522, slice 1e) ───────
+#
+# The timer is the floor and stays exactly as it is. Beside it, the things on
+# this box that move a key input can say so the moment they do: the office's pen
+# when a town commit lands, the office when an act in a baked class commits, the
+# town-index ingest when the index's head moves, the keeping tick when it writes
+# a settlement's row. Each leaves an empty file (a POKE) in one directory,
+# SITE_REFRESH_POKE_DIR, and a path unit (deploy/postmark-site-refresh.path, a
+# proposal, installed by nothing) starts this same service while the directory
+# is not empty.
+#
+# A POKE CARRIES NOTHING. Every signal is already a key input, so a poke means
+# only "survey now": the survey reads the same six inputs it always read and
+# decides from them alone. A dropped poke loses nothing (the next tick surveys);
+# a doubled or a mistaken one costs a quiet survey. The rules that make that so:
+#
+#  * THE POKES ARE REMOVED FIRST, THEN THE INPUTS ARE READ (take_pokes, at the
+#    top of survey(), every survey). A poke left before the removal is covered
+#    by the reads that follow it; one left after survives the run and starts one
+#    more. An emitter pokes only after its change is where a survey can read it.
+#  * THIS SCRIPT NEVER CREATES A POKE. It only removes them. So there is no path
+#    from a run back to a run: every start is the timer's, or a poke an emitter
+#    left for a change of its own. A run that ends with its key still moved says
+#    "the next tick takes it", as it always has, and leaves nothing behind. (The
+#    levelling ingest this script runs is handed no poke directory, so it cannot
+#    poke either.)
+#  * A START THE PATH UNIT MADE TOO SOON AFTER A PASS IS HELD. A pass costs ten
+#    minutes and more of this box, so a start the trigger made within
+#    SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800) of the last pass's start
+#    or end removes the pokes, says so in one line, and exits: no survey, no
+#    report, nothing built. The next tick takes whatever moved, which is what
+#    happened before there was a trigger. At the default the trigger can only
+#    act after a tick that built nothing, so the runs that build in a day never
+#    outnumber the ticks; lowering it is the founder's.
+#  * A TIMED START IS NEVER HELD, and a run by hand is not either: the gap is the
+#    trigger's alone. Which is which comes from systemd's $TRIGGER_UNIT alone
+#    (since 252): a start that names no path unit is the timer's or a hand's.
+#    An older systemd names no trigger, so there the path unit's start could not
+#    be told from the timer's, and a stray file would start quiet surveys back
+#    to back. So systemd 252 or later is a precondition of installing the path
+#    unit, checked in its INSTALL step 0 (deploy/postmark-site-refresh.path).
+#  * A START THAT STANDS DOWN BEHIND THE LOCK REMOVES THE POKES TOO, or the path
+#    unit would start it again at once, for as long as the other run lasted.
+#  * A TICK THE NETWORK COULD NOT SURVEY SPENDS ITS POKES (POS-1717). They were
+#    taken before the reads, as always, and are not put back: put back, the path
+#    unit would start the service again at once, into the same weather, in a
+#    loop. What they stood for waits for the next timer tick (the floor) or the
+#    next poke, and the WARN line names them.
+#
+# With SITE_REFRESH_POKE_DIR unset, or naming no directory, none of this runs:
+# no poke is looked for, no stamp is written, and the script is what it was.
+#
 # Site main is in the key for the transition: while sync-atlas.yml is still
 # enabled it commits every 30 minutes, so main moves every tick and the quiet
 # path will rarely fire. That is correct — it means this timer keeps pace with
@@ -118,6 +214,30 @@
 # site-sentinel's crossing probe is what turns a run of failures into a Discord
 # message. This script alarms nobody itself, by the same rule harbor-watch and
 # site-sentinel follow: detection is mechanical, repair stays a hand.
+#
+# A NETWORK BLIP IS A SKIPPED TICK, NOT A FAILED UNIT (POS-1717). The survey's
+# three reads that cross the network (the town's fetch, the site's fetch, the
+# World's settlement tags by ls-remote) are each tried once more after a short
+# wait (SITE_REFRESH_NET_WAIT_SECS, 10), and each try is bounded the way the
+# office bounds its own git calls (src/git-net.mjs, POS-1720): git's low-speed
+# rule ends a stalled transfer, and coreutils `timeout` ends the whole try at
+# SITE_REFRESH_NET_SECS (60), TERM first and KILL 5 s later. On 18 December 2026
+# four one-off GitHub failures ("Failed to connect to github.com port 443",
+# "error: 503") each failed this unit and barked DOWN. Now:
+#  * BEFORE ANY BUILD, a read that still fails is one WARN line naming it, and
+#    exit 0. Nothing is built and NO REPORT IS WRITTEN: the board keeps the last
+#    real survey's stamp, as the trigger's held start does, so a failure that
+#    lasts turns STALE on the sentinel's own age check (three cadences) and is
+#    never reported as `quiet` for a survey that did not happen.
+#  * AFTER A PUBLISH, a re-survey that cannot read still reports `published`,
+#    says which read it could not make, and exits 0. The next tick takes the rest.
+#  * A read that fails is never made into a key: the inputs are changed only once
+#    all three reads have answered.
+#  * A failure that is NOT the network's (a broken clone, a remote path that is
+#    not a repository, a missing ref) still fails the unit as before. Only a try
+#    the bound ended, or a first fatal/error line in git's own words for a
+#    remote it could not reach (net_blip), counts as the network's; a warning
+#    never decides, and anything else is local.
 #
 # ── BOX FACTS THIS IS DESIGNED AROUND ───────────────────────────────────────
 #
@@ -135,9 +255,15 @@
 # Env (unit): SITE_REFRESH_ROOT, SITE_WEBROOT, SITE_REMOTE, TOWN_REMOTE,
 #             WORLD_REMOTE, WORLD_PACKAGE, POSTMARK_API, SITE_REFRESH_REPORT,
 #             SITE_REFRESH_KEEP, SITE_REFRESH_MAX_PASSES,
-#             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional).
+#             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
+#             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS,
+#             SITE_REFRESH_STORE_KEY (on unless 0),
+#             SITE_REFRESH_POKE_DIR (the trigger; off unless it names a directory),
+#             SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800; 0 is no gap),
+#             SITE_REFRESH_NET_SECS (default 60), SITE_REFRESH_NET_WAIT_SECS (default 10).
 # Cwd: irrelevant — every path is absolute.
-# Exit: 0 published / quiet / stood down behind the lock · 1 the build failed
+# Exit: 0 published / quiet / stood down behind the lock / a tick the network
+#       could not survey (one WARN line, no report) · 1 the build failed
 #       · 143 stopped by the unit's TERM (the board says so first).
 #
 # ── INSTALL (Wright's hand; this script never touches the box itself) ────────
@@ -296,12 +422,58 @@ RELEASES="$ROOT/releases"
 STATE="$ROOT/state.json"
 MANIFESTS="$ROOT/manifests" # one incremental-build manifest per release, named for it; never inside the served tree
 LOCK="$ROOT/refresh.lock"
+# THE INDEX BROUGHT LEVEL BEFORE THE KEY IS MADE (POS-1522; level_index() below says what for and what it must never do).
+# OFF unless SITE_REFRESH_LEVEL_INDEX=1: unset, survey() never calls it, and the script and its key are what they were.
+# The ingest is the office tree's own, beside this script, the one file the town-index timer and the ferry run; the
+# path is a variable only so the falsifiers can stand a stub in its place. The bound is in seconds, and level_index()
+# says why it is 120. A bound of 0 would be NO bound (that is what `timeout 0` means), so 0, an empty value and anything
+# that is not a whole number are the default; the 10# reads "090" as ninety, where bash would otherwise read it as octal and stop.
+LEVEL_INDEX="${SITE_REFRESH_LEVEL_INDEX:-0}"
+LEVEL_INDEX_SECS="${SITE_REFRESH_LEVEL_INDEX_SECS:-120}"
+case "$LEVEL_INDEX_SECS" in ''|*[!0-9]*) LEVEL_INDEX_SECS=120;; esac
+LEVEL_INDEX_SECS=$((10#$LEVEL_INDEX_SECS)); [ "$LEVEL_INDEX_SECS" -gt 0 ] || LEVEL_INDEX_SECS=120
+INDEX_INGEST="${SITE_REFRESH_INDEX_INGEST:-$SELF_DIR/town-index-ingest.sh}"
+# THE NETWORK READS' BOUND AND WAIT (POS-1717; the header's FAILURE POSTURE says what they are for). NET_SECS bounds each try of
+# a read; it is twice the office's own git bound (src/git-net.mjs, 30 s), because a tick's fetch carries up to half an hour of the
+# town, and the low-speed rule (the office's numbers) still ends a stalled transfer at 20 s. NET_WAIT is the pause before the one
+# retry. A bound of 0 would be NO bound (`timeout 0`), so 0, an empty value and anything not a whole number are the default; the
+# wait may be 0.
+NET_SECS="${SITE_REFRESH_NET_SECS:-60}"
+case "$NET_SECS" in ''|*[!0-9]*) NET_SECS=60;; esac
+NET_SECS=$((10#$NET_SECS)); [ "$NET_SECS" -gt 0 ] || NET_SECS=60
+NET_WAIT="${SITE_REFRESH_NET_WAIT_SECS:-10}"
+case "$NET_WAIT" in ''|*[!0-9]*) NET_WAIT=10;; esac
+NET_WAIT=$((10#$NET_WAIT))
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
-TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""
+TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""; SURVEY_MISSED=""
 # The index version the KEY last carried: what the last build's key held (state.json), kept while the version cannot be read (see survey()).
-INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* index:\([^" ]*\)".*/\1/p' "$STATE" | head -1 || true )"
+# (Each token is read wherever it stands in the key, ending at the next space or the closing quote: since POS-1654 the index token is
+# no longer the key's last, and a pattern that wanted it last would lose it on every restart while the office could not be read.)
+INDEX_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* index:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
+# The store token the KEY last carried (POS-1522), kept the same way while it cannot be read. It sits before the index term in the key, and is read
+# wherever it stands, ending at the next space or the closing quote.
+STORE_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": ".* store:\([^" ]*\)[" ].*/\1/p' "$STATE" | head -1 || true )"
+# ITS OFF (POS-1522): SITE_REFRESH_STORE_KEY=0 never asks the office for the token and carries none, whatever the last key held: the key without a store term, byte for byte.
+# On unless it is 0, because an office that has no such read already leaves the key alone; this is for a box whose office HAS it and whose key should not.
+STORE_KEY="${SITE_REFRESH_STORE_KEY:-1}"
+[ "$STORE_KEY" != 0 ] || STORE_KEYED=""
+# THE TRIGGER (POS-1522, slice 1e; the header says what a poke is and the rules it lives by). OFF unless SITE_REFRESH_POKE_DIR names a
+# directory that exists: this script never makes it, so a box where nobody made it has no trigger whatever the variable says.
+# The gap is in seconds between the last pass (its start or its end, whichever is later: PASS_STAMP, touched by build_once and only
+# when the trigger is on) and a start the path unit made. 0 is no gap; an empty value or anything that is not a whole number is the default.
+POKE_DIR="${SITE_REFRESH_POKE_DIR:-}"
+[ -n "$POKE_DIR" ] && [ -d "$POKE_DIR" ] || POKE_DIR=""
+TRIGGER_MIN_GAP="${SITE_REFRESH_TRIGGER_MIN_GAP_SECS:-1800}"
+case "$TRIGGER_MIN_GAP" in ''|*[!0-9]*) TRIGGER_MIN_GAP=1800;; esac
+TRIGGER_MIN_GAP=$((10#$TRIGGER_MIN_GAP))
+PASS_STAMP="$ROOT/last-pass.stamp"
+PRE_POKED=""
+POKED=""
+# The events' change marker the KEY last carried (POS-1654), kept the same way while the marker cannot be read.
+EVENTS_AS_OF=""
+EVENTS_KEYED="$( [ -f "$STATE" ] && sed -n 's/.*"key": "[^"]* events:\([^" ]*\).*/\1/p' "$STATE" | head -1 || true )"
 
 mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 
@@ -310,6 +482,7 @@ mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 # that lands there is the exact failure diagnosed on 2026-08-26.
 export TMPDIR="$ROOT/tmp" TMP="$ROOT/tmp" TEMP="$ROOT/tmp"
 mkdir -p "$TMPDIR"
+NET_ERR="$TMPDIR/site-refresh-net.err"   # what a network read last said on stderr (net_read); one run at a time holds the lock, so one writer
 
 # ── the status board ────────────────────────────────────────────────────────
 # Same shape and same place as settlement-auto.sh's: a small JSON a human or a
@@ -320,6 +493,33 @@ report() { # status detail
     "$(printf '%s' "$2" | tr -d '\n' | tr '"' "'")" > "$OUT" 2>/dev/null || true
 }
 say() { echo "[site-refresh] $*"; }
+
+# WHICH INPUTS MOVED (POS-1522). The key is seven named terms (events joined with POS-1654), and until now a moved key was reported as "the town moved" whatever
+# had moved, which was loose for the index and is wrong more often now that the office's store is a term. moved_terms prints
+# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events), and never a value: the journal
+# already carries the town's and site's short shas on the pass line, and the store's token is nobody's to read there. A term
+# one key has and the other lacks has moved. key_term <key> <name> leaves one term's value in KEY_TERM (empty when the key
+# has no such term); moved_terms <old key> <new key> leaves the names in MOVED. Both answer in a variable and start no
+# process, so asking costs nothing on a box that is building.
+key_term() {
+  local parts t
+  KEY_TERM=""
+  read -ra parts <<< "$1" || true
+  for t in ${parts[@]+"${parts[@]}"}; do
+    case "$t" in "$2":*) KEY_TERM="${t#"$2":}"; return 0;; esac
+  done
+  return 0
+}
+moved_terms() {
+  local t was
+  MOVED=""
+  for t in town site tag world store index events; do
+    key_term "$1" "$t"; was="$KEY_TERM"
+    key_term "$2" "$t"
+    [ "$was" = "$KEY_TERM" ] || MOVED="${MOVED:+$MOVED, }$t"
+  done
+  return 0
+}
 
 # THE BUILD'S STDOUT, LESS ONE LINE PER PAGE (POS-557). Astro prints every page
 # it writes ("13:10:01   ├─ /mail/<slug>/index.html (+3ms)"), about 5,300 a
@@ -341,6 +541,56 @@ quiet_build_log() {
   '
 }
 die() { report failed "$1"; echo "[site-refresh] FAILED: $1" >&2; exit 1; }
+
+# ── the pokes (POS-1522, slice 1e) ──────────────────────────────────────────
+# take_pokes removes every poke in the directory and leaves who left them in POKED, by name. It is called BEFORE the inputs are
+# read, never after: that order is the whole of why a poke cannot be lost (the header). Only the four names the emitters write
+# are removed and printed; anything else in the directory is left alone and never printed, so nothing a stranger could name a
+# file reaches the journal, and nothing that is not a poke is removed. A poke that cannot be removed would have the path unit start this
+# service again and again, so it is said loudly, and a path start that finds pokes left fails at once (§ A PATH START THAT COULD
+# NEVER REST FAILS), so the start limit stops the path unit (never the timer).
+#
+# A POKE IS A FILE, NEVER A TREE (the review's M1). One typo in the setting (/srv/postmark-office, one component short) once
+# meant `rm -rf` on the office's own tree. So only plain files and links are removed, with `rm -f`, and a directory that does
+# not look like a poke directory is refused whole, with one line and nothing removed: one that is /, not absolute, not this
+# user's, or holding anything but plain files and links. A refused directory keeps its pokes, which a path start then stops on.
+take_pokes() {
+  POKED="${PRE_POKED:-}"; PRE_POKED=""   # names a path start's own early take left for the next one to say
+  [ -n "$POKE_DIR" ] || return 0
+  local f name why=""
+  case "$POKE_DIR" in /*) ;; *) why="it is not an absolute path";; esac
+  [ -n "$why" ] || ! [ "$POKE_DIR" -ef / ] || why="it is /"
+  [ -n "$why" ] || [ -O "$POKE_DIR" ] || why="it is not owned by the user this runs as"
+  if [ -z "$why" ]; then
+    for f in "$POKE_DIR"/*; do
+      if [ -L "$f" ] || [ -f "$f" ] || ! [ -e "$f" ]; then continue; fi
+      why="it holds something that is not a plain file or a link"; break
+    done
+  fi
+  if [ -n "$why" ]; then
+    say "trigger: nothing is removed from $POKE_DIR: $why, so it is not taken for a poke directory"
+    return 0
+  fi
+  for f in "$POKE_DIR"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name="${f##*/}"
+    # Only a name an emitter writes (the office's pen and act, the ingest's, the keeping tick's) is ever removed. Anything else is
+    # left where it is, unsaid, so a typo naming a flat directory of someone's files empties nothing; left there, it stops a path start.
+    case "$name" in pen|act|ingest|settlements) ;; *) continue;; esac
+    rm -f -- "$f" 2>/dev/null || say "trigger: a poke in $POKE_DIR could not be removed ($name) — a path start fails on it until it is removed by hand"
+    POKED="${POKED:+$POKED, }$name"
+  done
+  return 0
+}
+# Was this start the path unit's? systemd's TRIGGER_UNIT (since 252) alone says so. A start that names no .path trigger is the timer's
+# or a hand's, whatever else its environment holds: INVOCATION_ID alone is never taken for the path unit's, because under an older
+# systemd the timer's start looks exactly the same. So the path unit is installed only where systemd sets TRIGGER_UNIT (the path unit's
+# INSTALL step 0 checks it), and the stop below (§ A PATH START THAT COULD NEVER REST FAILS) then covers every start it makes.
+by_trigger() {
+  [ -n "$POKE_DIR" ] || return 1
+  case "${TRIGGER_UNIT:-}" in *.path) return 0;; esac
+  return 1
+}
 
 # THE LIVE LINE (POS-1412; Darko, 2026-12-12, POS-1412/a: "Yes, as a hotfix"). When a publish
 # serves a code tag or a settlement the previous release did not, every fix in between is live,
@@ -402,8 +652,39 @@ trap on_term TERM
 # build re-checks the town when it finishes and runs again if it moved, so the
 # work this tick declined to do is not lost, only deferred to the pass that can
 # actually see the newer state.
+# ── A PATH START THAT COULD NEVER REST FAILS (POS-1522, slice 1e, the review's M2) ─────────────────────────────────────
+# A start the path unit made (systemd's TRIGGER_UNIT ends in .path; that alone, so a timer start can never be taken for one,
+# and the path unit is installed only where systemd sets it) exits 1 before the lock and before any fetch when it could only loop: no poke directory
+# here (the drop-in missing, or naming nothing that exists), or pokes still there once taken (one that cannot be removed, or a
+# refused directory). A survey takes seconds, so quiet starts never reach a start limit; quick failing ones do, and the path
+# unit then fails where the roll-call sees it. The timer's start never comes here, so a stuck file never stops the floor.
+if [[ "${TRIGGER_UNIT:-}" == *.path ]]; then
+  [ -n "$POKE_DIR" ] || { say "trigger: started by the path unit, but SITE_REFRESH_POKE_DIR names no directory here; exit 1, so the start limit fails the path unit instead of a quiet loop"; exit 1; }
+  take_pokes
+  for left_poke in "$POKE_DIR"/*; do
+    if [ -e "$left_poke" ] || [ -L "$left_poke" ]; then say "trigger: started by the path unit, and pokes are still in $POKE_DIR once taken; exit 1, so the start limit fails the path unit instead of a quiet loop"; exit 1; fi
+  done
+  PRE_POKED="$POKED"
+fi
+# ── THE TRIGGER'S GAP (POS-1522, slice 1e) ─────────────────────────────────
+# A start the path unit made, too soon after a pass, is HELD: the pokes are removed, one line says so, and it ends here. Before the
+# lock and before any fetch, so a held start costs this box nothing but its own few lines. No survey and no report: the board keeps
+# the last real survey's stamp, exactly as a tick that stands down leaves it. The header says why the gap, and why 1800.
+if by_trigger && [ "$TRIGGER_MIN_GAP" -gt 0 ] && [ -f "$PASS_STAMP" ]; then
+  SINCE_PASS=$(( $(date -u +%s) - $(stat -c %Y "$PASS_STAMP" 2>/dev/null || echo 0) ))
+  if [ "$SINCE_PASS" -ge 0 ] && [ "$SINCE_PASS" -lt "$TRIGGER_MIN_GAP" ]; then
+    take_pokes
+    say "trigger: held (poked by: ${POKED:-nothing}) — the last pass was ${SINCE_PASS}s ago, inside the ${TRIGGER_MIN_GAP}s gap; nothing is surveyed now, and the next tick takes whatever moved"
+    exit 0
+  fi
+fi
+
 exec 9>"$LOCK"
 if ! flock -n 9; then
+  # POS-1522: the pokes go with the stand-down. Left there, the path unit would start this service again the moment it exits, and
+  # again, for as long as the other run lasts. Nothing is lost: the running pass re-surveys when it ends.
+  take_pokes
+  [ -z "$POKED" ] || say "trigger: the pokes ($POKED) are removed and left to the running pass's own re-survey"
   say "a build is already running — this tick stands down (the running pass converges)"
   exit 0
 fi
@@ -428,11 +709,209 @@ index_as_of() {
   return 0
 }
 
+# ── the office's baked-store version, as the box door states it (POS-1522) ───
+# One token for the store rows the site bakes from (src/baked-store-as-of.mjs),
+# in the `x-postmark-baked-store-as-of` header of GET /box/baked-store-as-of,
+# a read the office answers on the box door and nowhere else. Asked and judged
+# exactly as index_as_of() above: keyless, ten seconds at most, and it prints the
+# token or NOTHING. An office that has no such read answers 404, and that, a
+# refused connection, a 503 and a value that is not a plain token are all
+# "unknown". It cannot fail the run.
+store_as_of() {
+  local v
+  v="$(curl -fsS --max-time 10 -D - -o /dev/null "$API/box/baked-store-as-of" 2>/dev/null \
+    | tr -d '\r' | awk '/^HTTP\// { good = ($2 ~ /^2/) } { n = index($0, ":"); if (good && n > 0 && tolower(substr($0, 1, n - 1)) == "x-postmark-baked-store-as-of") { v = substr($0, n + 1); sub(/^[ \t]+/, "", v); print v; exit } }' || true)"
+  if printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._:+-]{1,80}$'; then printf '%s' "$v"; fi
+  return 0
+}
+
+# ── the events' change marker, as the office's own calendar door states it (POS-1654) ──
+# An event's amendment, cancellation, RSVP or announcement lives in the office's store and moves none of the other inputs, so a
+# reschedule sat unpublished for hours (testers, week 52 K5). `x-postmark-events-as-of` rides GET /calendar, the whole calendar the
+# site's own fetch ingests (src/server.mjs; events-store.mjs § eventsAsOfVia: `<event acts>:<newest event act id>`, which every such
+# change moves). Asked exactly as index_as_of() asks: the box door, keyless, bounded; it prints the marker or NOTHING (unreachable, no
+# header, a non-2xx, a value that is not one plain token), and it cannot fail the run.
+events_as_of() {
+  local v
+  v="$(curl -fsS --max-time 10 -D - -o /dev/null "$API/calendar" 2>/dev/null \
+    | tr -d '\r' | awk '/^HTTP\// { good = ($2 ~ /^2/) } { n = index($0, ":"); if (good && n > 0 && tolower(substr($0, 1, n - 1)) == "x-postmark-events-as-of") { v = substr($0, n + 1); sub(/^[ \t]+/, "", v); print v; exit } }' || true)"
+  if printf '%s' "$v" | grep -Eq '^[A-Za-z0-9._:+-]{1,80}$'; then printf '%s' "$v"; fi
+  return 0
+}
+
+# ── the index brought level with the town, before the key is made (POS-1522) ─
+# WHAT IT IS FOR. The index keeps its own clock (:05, :20, :35, :50), so a survey
+# often finds the town a commit or more ahead of it. That pass then bakes the new
+# town files beside the office's old rows, and when the index catches up the key
+# moves a second time and the same commit is built again. The ferry never has
+# this at a crossing: it runs the ingest itself, between the delivery and the
+# mint (deploy/ferry-crossing.sh). This does the same thing here, with the same
+# file, so the pass that follows reads one town: `index:` in the key then equals
+# the town's sha and moves exactly when the town does.
+#
+# ONLY WHEN IT IS BEHIND, AND ONLY WHEN THAT CAN BE TOLD. It runs when the office
+# stated a version and that version is not the town sha just fetched. An office
+# that states none (down, restarting, older than the header) cannot say whether
+# the ingest helped either, so nothing is run and the survey is the old one.
+#
+# WHAT IT MUST NEVER DO.
+#  * Fail the run. A missing ingest, a refusal, a timeout and an office that
+#    stops answering are each one line here and the survey goes on with the
+#    index as it stands, which is what every pass did before this existed.
+#  * Print what the ingest prints. The ingest's own lines can carry a tool's
+#    stderr; this unit's journal gets the exit code and nothing else, and the
+#    reason stays where the ingest writes it ($WORLD2_STATE_DIR/town-index.json).
+#  * Wait without a bound. The ingest waits up to 300 s for its own lock
+#    (.town-index.lock, shared with the timer's run and the ferry's) and its unit
+#    allows it 600 s. A run here has 5 minutes between its own budget
+#    (SITE_REFRESH_MAX_MINUTES, 40) and the unit's kill (45), and the survey
+#    after the last pass is not counted against the budget, so the bound is 120 s:
+#    under half of that slack, with the rest left for a pass that ran long. At
+#    the bound the ingest is stopped: TERM, then KILL 10 s later. (Its own unit
+#    stops it the same way at 600 s, but waits systemd's stop timeout before the
+#    KILL, so this is the harder stop of the two.) What a stopped ingest leaves:
+#    the STORE at a commit it finished, never between two, because each sha it
+#    ingests is one transaction. Its CLONE can be left mid-checkout, or after a
+#    KILL with one of git's lock files in it. The next run of the ingest, from
+#    any caller, takes over the two commonest of those (a half-moved checkout,
+#    by a forced one; a stale index.lock, removed under the ingest's own lock:
+#    deploy/town-index-ingest.sh) and goes on from the store's head. A KILL that
+#    leaves .git/HEAD.lock or a ref's lock is NOT taken over: every ingest then
+#    fails, by name in its state file, until someone removes that lock by hand.
+#  * Start an ingest it may not have time to finish. Near the end of a long run
+#    the survey after the last pass is all that stands before the unit's kill,
+#    so when the run has less of its time budget left than the bound and the
+#    10 s to stop it, no ingest is started, one line says so, and the next tick
+#    (whose budget is whole) levels it.
+#  * Take the town's lock, or touch the office's town clone. The ingest has its
+#    own clone and its own lock, and this holds only refresh.lock.
+#
+# ONE STEP PAST. The ingest fetches the town for itself, so a commit that landed
+# between this survey's fetch and its own leaves the index ahead of TOWN_SHA.
+# The town is then fetched once more, so the pair is level again; if it still
+# is not, the survey carries both as read and says so.
+level_index() {
+  [ -n "$INDEX_AS_OF" ] && [ "$INDEX_AS_OF" != "$TOWN_SHA" ] || return 0
+  local was="$INDEX_AS_OF" rc=0 after
+  if [ ! -f "$INDEX_INGEST" ] || ! command -v timeout >/dev/null 2>&1; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: no ingest at $INDEX_INGEST, or no timeout on PATH — surveying with the index as it stands"
+    return 0
+  fi
+  local left=$(( MAX_MINUTES * 60 - ( $(date -u +%s) - RUN_START ) ))
+  [ "$left" -ge 0 ] || left=0   # a run already past its budget has none left, not a negative amount
+  if [ "$left" -lt $(( LEVEL_INDEX_SECS + 10 )) ]; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: ${left}s of this run's $MAX_MINUTES-minute budget are left, less than the ingest's bound (${LEVEL_INDEX_SECS}s, and 10 to stop it) — surveying with the index as it stands; the next tick levels it"
+    return 0
+  fi
+  # (the ingest is handed no poke directory: it leaves a poke when the index's head moves, and this run is already surveying)
+  SITE_REFRESH_POKE_DIR="" timeout -k 10 "$LEVEL_INDEX_SECS" bash "$INDEX_INGEST" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    say "index: behind the town ($(echo "$was" | cut -c1-8), town $(echo "$TOWN_SHA" | cut -c1-8)) and not brought level: the ingest exited $rc (124 or 137 is the ${LEVEL_INDEX_SECS}s bound; its own reason is in its state file) — surveying with the index as it stands"
+    return 0
+  fi
+  after="$(index_as_of)"
+  if [ -z "$after" ]; then
+    say "index: the ingest ran, and the office did not state a version after it — surveying with the one read before ($(echo "$was" | cut -c1-8))"
+    return 0
+  fi
+  INDEX_AS_OF="$after"
+  if [ "$INDEX_AS_OF" != "$TOWN_SHA" ] && git -C "$TOWN" fetch -q --prune origin 2>/dev/null; then
+    TOWN_SHA="$(git -C "$TOWN" rev-parse origin/main 2>/dev/null || printf '%s' "$TOWN_SHA")"
+  fi
+  if [ "$INDEX_AS_OF" = "$TOWN_SHA" ]; then
+    say "index: brought level with the town ($(echo "$was" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8))"
+  else
+    say "index: the ingest ran and the index is at $(echo "$INDEX_AS_OF" | cut -c1-8), the town at $(echo "$TOWN_SHA" | cut -c1-8) — surveying with both as read"
+  fi
+  return 0
+}
+
+# ── the network reads (POS-1717) ────────────────────────────────────────────
+# net_blip <exit status> <what the read said>: 0 when the failure was the network's. A try the bound ended (124, or 137 after the
+# KILL) is. Otherwise git's FIRST fatal or error line decides (the cause; the lines after it are consequences), and it is the
+# network's only when it is git's own words for a remote it could not reach or that broke off: an URL it could not access, a host
+# it could not resolve or connect to, a transfer that broke (RPC failed, early EOF, the remote end hung up), a 408, 429 or 5xx, or
+# a remote it could not read (ssh's words; the box's remotes are https, by default) unless ssh said the key or the host key was
+# refused. A warning never decides (`warning: unable to access '<a local file>'` is no outage), nor a TLS library's name on its
+# own, nor a fatal `unable to access '<a local path>'`. A fatal `unable to access 'https://…'` whose cause is this machine's own
+# TLS setup is local too, and is asked before the URL is: the CA bundle missing or unreadable (curl's words, as real git prints
+# them: `error setting certificate file: <path>` under openssl, `Problem with the SSL CA cert (path? access rights?)` under
+# libcurl-gnutls, Ubuntu's git). Anything else, or no fatal or error line at all, is a local failure (a broken clone, a remote
+# path that is not a repository), and the caller fails the run on it at once, as before. Asked in variables, with no pipe,
+# because a `printf | grep -q` under pipefail can answer 141 for a match.
+net_blip() {
+  case "$1" in 124|137) return 0;; esac
+  local line cause=""
+  while IFS= read -r line; do
+    case "$line" in "fatal: "*|"error: "*) cause="${line,,}"; break;; esac
+  done <<< "$2"
+  [ -n "$cause" ] || return 1
+  case "$cause" in *"error setting certificate file"*|*"problem with the ssl ca cert"*) return 1;; esac
+  local re="^(fatal|error): (unable to access '[a-z][a-z0-9+.-]*://|.*(could not resolve host|failed to connect|couldn.t connect|connection (refused|reset|timed out)|rpc failed|early eof|remote end hung up|unexpected disconnect|returned error: (408|429|5[0-9][0-9]))|could not read from remote repository)"
+  [[ $cause =~ $re ]] || return 1
+  if [[ $cause == *"could not read from remote repository"* ]]; then
+    local said="${2,,}"
+    [[ $said != *"permission denied (publickey"* && $said != *"host key verification failed"* ]] || return 1
+  fi
+  return 0
+}
+
+# net_read <label> <command...>: one read that crosses the network, tried twice. Each try runs under git's low-speed rule and
+# coreutils `timeout` (the office's own two bounds, src/git-net.mjs: TERM at NET_SECS, KILL 5 s later, to the whole process group,
+# so git's https child goes too), with git's messages in English so net_blip can read them. The command's stdout is left in NET_OUT.
+# NET_MISSED is empty when the read answered; when it failed twice on the network, it names the read and what it last said, and
+# the caller decides. A local failure ends the run here, by die, as an unguarded command did before. It answers 0 either way, so a
+# caller never runs it in a condition (where bash would switch errexit off inside it).
+net_read() {
+  local label="$1" try rc said last; shift
+  NET_OUT=""; NET_MISSED=""
+  for try in 1 2; do
+    rc=0
+    NET_OUT="$(LC_ALL=C GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=20 timeout -k 5 "$NET_SECS" "$@" 2>"$NET_ERR")" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      [ "$try" = 1 ] || say "net: $label answered on the second try"
+      return 0
+    fi
+    said="$(tr -d '\r' < "$NET_ERR" 2>/dev/null || true)"
+    # what to quote: git's first fatal or error line (its later lines are often boilerplate), else the last line it printed
+    last="$(printf '%s\n' "$said" | awk '/^(fatal|error): / && f == "" { f = $0 } NF { l = $0 } END { print (f != "" ? f : l) }' || true)"
+    case "$rc" in 124|137) last="no answer within ${NET_SECS}s";; esac
+    net_blip "$rc" "$said" || die "$label failed, and not on the network (exit $rc): ${last:-it said nothing}"
+    if [ "$try" = 1 ]; then
+      say "net: $label did not answer ($last); trying once more in ${NET_WAIT}s"
+      sleep "$NET_WAIT"
+    else
+      NET_MISSED="$label ($last)"
+    fi
+  done
+  return 0
+}
+
 # ── what the world looks like right now ─────────────────────────────────────
 survey() {
-  git -C "$TOWN" fetch -q --prune origin
+  # POS-1522: the pokes are taken FIRST, and the inputs read after. A poke left before this line is covered by the reads below; one
+  # left after it survives this run and starts one more. Never the other way round.
+  take_pokes
+  [ -z "$POKED" ] || say "poked by: $POKED"
+  # POS-1717: the three reads that cross the network come first, each through net_read. One that still fails leaves SURVEY_MISSED
+  # naming it and returns at once, before any input is changed, so a read that failed never becomes part of a key; the caller says
+  # what that means before a build (a skipped tick) and after a publish (published, and the rest to the next tick).
+  SURVEY_MISSED=""
+  net_read "the town's fetch" git -C "$TOWN" fetch -q --prune origin
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  net_read "the site's fetch" git -C "$SITE" fetch -q --prune --tags --force origin
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  # The settlement listing, hashed. One ls-remote, no clone: enough to notice a
+  # blessing, cheap enough to spend on every quiet tick. The real decision (the
+  # three guardrails) is still resolve-world-pin.mjs's, inside the build.
+  net_read "the World's settlement tags (ls-remote)" git ls-remote "$WORLD_REMOTE" 'refs/tags/settlement/*'
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  # Hashed as the listing came: $(…) dropped its final newline, and it is put back, so the key is the one the old pipe made
+  # (ls-remote | sha1sum), byte for byte; an empty listing (no settlement tag yet) hashes empty, as it always did.
+  local listing="$NET_OUT"
+  [ -z "$listing" ] || listing="$listing"$'\n'
+  WORLD_TAGS="$(printf '%s' "$listing" | sha1sum | cut -d' ' -f1)"
   TOWN_SHA="$(git -C "$TOWN" rev-parse origin/main)"
-  git -C "$SITE" fetch -q --prune --tags --force origin
   SITE_MAIN="$(git -C "$SITE" rev-parse "origin/$DATA_BRANCH")"
   # Newest release tag, by the same rule deploy.yml uses (creatordate, newest
   # first). No tag at all is deploy.yml's own sleeping case, not an error.
@@ -442,20 +921,34 @@ survey() {
   else
     TAG="$(git -C "$SITE" tag -l 'release/*' --sort=-creatordate | head -1)"; CODEREF="refs/tags/$TAG"
   fi
-  # The settlement listing, hashed. One ls-remote, no clone: enough to notice a
-  # blessing, cheap enough to spend on every quiet tick. The real decision (the
-  # three guardrails) is still resolve-world-pin.mjs's, inside the build.
-  WORLD_TAGS="$(git ls-remote "$WORLD_REMOTE" 'refs/tags/settlement/*' 2>/dev/null | sha1sum | cut -d' ' -f1)"
   # POS-1034: the office index's version, when it can be read. UNREADABLE keeps the version the key last carried (INDEX_KEYED), so a blip of the local API
   # (a 10 s timeout, a restart) is not a moved input: a tick that cannot read it decides on the other four inputs exactly as the old key did, and a later tick that
   # reads the SAME version stays quiet instead of rebuilding twice for one blip. It never claims a version it did not read: the STAMP gets INDEX_AS_OF, which is
   # empty when unknown (build_once), and a script that has never read one (an office without the header) keeps the old key byte for byte.
   INDEX_AS_OF="$(index_as_of)"
+  # POS-1522: with the switch on, an index behind the town is brought level here, before the key is made (level_index, above); off, nothing is called.
+  [ "$LEVEL_INDEX" != 1 ] || level_index
   [ -z "$INDEX_AS_OF" ] || INDEX_KEYED="$INDEX_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${INDEX_KEYED:+ index:$INDEX_KEYED}"
+  # POS-1522: the office's baked-store token, when it can be read, by the index's own rule: unreadable keeps the token the key last carried (STORE_KEYED), and an
+  # office that has never stated one adds nothing to the key. It is asked AFTER the index is read and levelled, so the key names the store as the pass will find it.
+  STORE_AS_OF=""
+  [ "$STORE_KEY" = 0 ] || STORE_AS_OF="$(store_as_of)"
+  [ -z "$STORE_AS_OF" ] || STORE_KEYED="$STORE_AS_OF"
+  # POS-1654: the events' change marker, by the index's own rule: UNREADABLE keeps what the key last carried (EVENTS_KEYED), so a blip is
+  # neither a moved input nor a false empty marker, and a script that has never read one keeps the key without it, byte for byte
+  EVENTS_AS_OF="$(events_as_of)"
+  [ -z "$EVENTS_AS_OF" ] || EVENTS_KEYED="$EVENTS_AS_OF"
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}"
 }
 
 survey
+# A SURVEY THE NETWORK COULD NOT READ, BEFORE ANY BUILD (POS-1717): one WARN line naming the read, and exit 0. Nothing is built and no
+# report is written, so the board keeps the last real survey's stamp and the sentinel's age check is what turns a lasting failure
+# STALE; a `quiet` here would claim a survey that did not happen. The pokes this survey took are spent (the header says why).
+if [ -n "$SURVEY_MISSED" ]; then
+  say "WARN: the survey could not read $SURVEY_MISSED, tried twice; this tick is skipped: nothing is built and no report is written, so the board keeps the last survey's stamp${POKED:+; the pokes it took ($POKED) are spent,} and the next tick surveys again"
+  exit 0
+fi
 if [ -z "$TAG" ]; then
   report quiet "no release/* tag exists yet — the release lane sleeps until the first one"
   say "no release/* tag — nothing to build from (deploy.yml sleeps here too)"
@@ -465,9 +958,16 @@ fi
 LAST="$( [ -f "$STATE" ] && sed -n 's/.*"key": "\(.*\)".*/\1/p' "$STATE" || true )"
 if [ "$KEY" = "$LAST" ]; then
   report quiet "nothing moved since the last build (town $(echo "$TOWN_SHA" | cut -c1-8), $TAG)"
-  say "quiet: town, site main, $TAG, the settlement tags and the office index are all where the last build left them"
+  # The store is named only for what this tick knows of it (POS-1522): read and unmoved; not readable, so taken as unmoved; or, when
+  # the key carries no token (an office that never stated one, or SITE_REFRESH_STORE_KEY=0), not named at all: the line it always was.
+  STORE_SAID=""
+  if [ -n "$STORE_AS_OF" ]; then STORE_SAID="; so is the office's baked store"
+  elif [ -n "$STORE_KEYED" ]; then STORE_SAID="; the office's baked store could not be read this tick and is taken as unmoved"; fi
+  say "quiet: town, site main, $TAG, the settlement tags, the office index and the events are all where the last build left them$STORE_SAID"
   exit 0
 fi
+# Which inputs started this build, by name (moved_terms, above). A box with no earlier build has no key to compare with.
+if [ -n "$LAST" ]; then moved_terms "$LAST" "$KEY"; say "moved since the last build: $MOVED"; else say "no earlier build's key on this box: every input is new"; fi
 
 # ── dependencies, installed only when the lockfile actually changed ─────────
 # npm ci is a minute we do not want on every build, and the lockfile is the only
@@ -512,6 +1012,40 @@ world_sha_of() { # lockfile-path
       if (m) process.stdout.write(m[1]);
     } catch {}
   ' "$1" 2>/dev/null || true
+}
+
+# ── what a killed world install left in a tree, cleared (POS-1897) ─────────
+# To replace the World, npm renames node_modules/postmark-world to .postmark-world-<8 characters of a hash of its own
+# path>, unpacks the new one, then removes the renamed one. Killed in between (the unit's 45 minutes), it leaves that
+# folder, and since the name never changes, the next install's rename lands on it and stops with ENOTEMPTY, on every tick
+# after it (23 and 26 December 2026).
+#
+# THE WORLD BESIDE IT GOES TOO, because the kill can leave that half there, and npm can keep a half World: when
+# package-lock.json (the release's own copy) already names the commit asked for, npm finds a package.json at the right
+# version, changes nothing, exits 0 and writes its record naming that commit. The verify after the install reads that
+# record, not the files, so it passes. With the folder gone, npm always unpacks the World whole.
+#
+# NPM'S RECORD GOES FIRST (node_modules/.package-lock.json), then the World, then the leftover. If the install after this
+# fails, a record still naming the World wanted would have the next tick install nothing, over no World at all; npm writes
+# a new one when an install finishes. The leftover goes last, so a stop in the middle still leaves it for the next tick to find.
+#
+# REMOVED, NOT MOVED ASIDE: it is a derived copy of a public repository, about 0.5 GB, on a disk over 80% full, and one
+# kept per kill would add up. NO OTHER INSTALL CAN BE RUNNING HERE: only this script installs in this tree, it holds
+# $LOCK from before its first fetch, and npm inherits the lock's descriptor, so even an npm that outlived a killed
+# refresh still holds the lock and this run would have stood down.
+#
+# True when there was a leftover. The name must be npm's exactly: another package's leftover (.postmark-world-<more>-<hash>)
+# and every other dot-folder stay.
+clear_killed_install() { # tree
+  local nm="$1/node_modules" left name found=""
+  for left in "$nm"/.postmark-world-*; do
+    name="${left##*/}"
+    [[ "$name" =~ ^\.postmark-world-[A-Za-z0-9]{8}$ ]] && [ -e "$left" ] || continue
+    say "world: a killed install left node_modules/$name; removing it, the World beside it and npm's record, so this install starts clean"
+    rm -f "$nm/.package-lock.json" && rm -rf "$nm/postmark-world" && rm -rf "$left" || die "could not clear what a killed install left ($left)"
+    found=1
+  done
+  [ -n "$found" ]
 }
 
 # ── the crossing this build reflects ────────────────────────────────────────
@@ -586,6 +1120,8 @@ seed_events_archive() {
 # ── one build pass ──────────────────────────────────────────────────────────
 build_once() {
   PASSES=$((PASSES + 1))
+  # POS-1522: the trigger's gap is counted from the last pass, begun or ended, so a pass that fails is not tried again on every poke.
+  [ -z "$POKE_DIR" ] || touch "$PASS_STAMP" 2>/dev/null || true
   # THE INDEX VERSION THIS PASS SURVEYED (POS-1034): taken here, before anything in the pass runs, so the stamp names what the pass saw first and never a later look.
   local index_seen="$INDEX_AS_OF"
   say "pass $PASSES — town $(echo "$TOWN_SHA" | cut -c1-8) · site main $(echo "$SITE_MAIN" | cut -c1-8) · code $TAG"
@@ -731,7 +1267,8 @@ build_once() {
   # `have` is read from node_modules/.package-lock.json, npm's record of WHAT IS
   # INSTALLED, never from package-lock.json, which only says what was asked for.
   # The install is a no-op exactly when the two already agree, so a steady tick
-  # costs one file read — and a hold now means something on disk.
+  # costs one file read — and a hold now means something on disk. (One exception:
+  # a killed install's leftover, below, always installs, whatever the record says.)
   local pin decision sha settlement want have
   # The settlement tag the build tree's world sits at, when the resolver just
   # put it there. Stays EMPTY on hold: the floor sha is whatever site main's
@@ -755,6 +1292,9 @@ build_once() {
     fi
 
     have="$(world_sha_of "$BUILD/node_modules/.package-lock.json")"
+    # A LEFTOVER MEANS THE LAST INSTALL WAS KILLED (POS-1897), so npm's record is not believed: the record, the
+    # World and the leftover are cleared, and the install below puts the World in whole (clear_killed_install says why all three).
+    if [ -n "$want" ] && clear_killed_install "$BUILD"; then have=""; fi
     # THE ADVANCE RE-LOCKS EVERY TICK (reviewer, 2026-09-11 § 3). `npm install
     # pkg@github:…#sha` is what rewrites the build tree's package-lock.json, and
     # build-stamp.mjs reads THAT file first. Guarded on want != have alone, the
@@ -967,6 +1507,7 @@ build_once() {
     [ -e "$m" ] || continue
     [ -d "$RELEASES/$(basename "$m" .json)" ] || rm -f "$m"
   done
+  [ -z "$POKE_DIR" ] || touch "$PASS_STAMP" 2>/dev/null || true   # the pass ended (POS-1522: the trigger's gap counts from here)
 
   # THE LIVE LINE, LAST (POS-1412): after the manifest move, the state write and the prune, so a
   # TERM inside its up-to-2×300 s leaves this pass's state whole; the line itself is idempotent.
@@ -989,25 +1530,41 @@ while :; do
   build_once
   PASS_SECS=$(( $(date -u +%s) - PASS_START ))
   survey
+  # A RE-SURVEY THE NETWORK COULD NOT READ (POS-1717): what this pass built is published and serving, so the run says `published`,
+  # names the read it could not make, and ends; survey() changed no input, so the board names the town this pass built.
+  if [ -n "$SURVEY_MISSED" ]; then
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8) after $PASSES pass(es); the re-survey could not read $SURVEY_MISSED — the next tick takes the rest"
+    say "WARN: published, but the re-survey could not read $SURVEY_MISSED, tried twice — the next tick takes the rest"
+    break
+  fi
   if [ "$KEY" = "$BUILT_KEY" ]; then
     report published "converged after $PASSES pass(es) at town $(echo "$BUILT_TOWN" | cut -c1-8)"
     say "converged: nothing moved during the build"
     break
   fi
+  # WHAT MOVED, SAID AS WHAT IT WAS (POS-1522). These lines said "the town moved" for any moved input. They still do when the town
+  # is among what moved; when it is not (the office's store, the index, a tag), they name the inputs that did.
+  moved_terms "$BUILT_KEY" "$KEY"
+  say "moved during the build: $MOVED"
+  case ", $MOVED," in *", town,"*) WHAT="the town";; *) WHAT="an input other than the town ($MOVED)";; esac
   if [ "$PASSES" -ge "$MAX_PASSES" ]; then
-    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); the town moved again mid-build and $MAX_PASSES passes are spent — the next tick takes it"
-    say "the town moved again and the pass budget is spent — the next tick converges"
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); $WHAT moved again mid-build and $MAX_PASSES passes are spent — the next tick takes it"
+    say "$WHAT moved again and the pass budget is spent — the next tick converges"
     break
   fi
   # The time budget (STAR-135): a pass that would end past it is not started,
   # so the run ends on its own report rather than on the unit's kill.
   RUN_SECS=$(( $(date -u +%s) - RUN_START ))
   if [ $(( RUN_SECS + PASS_SECS )) -gt $(( MAX_MINUTES * 60 )) ]; then
-    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); the town moved again mid-build and the run's time is spent ($((RUN_SECS / 60)) min gone, the last pass took $((PASS_SECS / 60)), the budget is $MAX_MINUTES) — the next tick takes it"
-    say "the town moved again and the time budget is spent — the next tick converges"
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8); $WHAT moved again mid-build and the run's time is spent ($((RUN_SECS / 60)) min gone, the last pass took $((PASS_SECS / 60)), the budget is $MAX_MINUTES) — the next tick takes it"
+    say "$WHAT moved again and the time budget is spent — the next tick converges"
     break
   fi
-  say "the town moved during the build ($(echo "$BUILT_TOWN" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8)) — building once more"
+  if [ "$WHAT" = "the town" ]; then
+    say "the town moved during the build ($(echo "$BUILT_TOWN" | cut -c1-8) -> $(echo "$TOWN_SHA" | cut -c1-8)) — building once more"
+  else
+    say "$WHAT moved during the build — building once more"
+  fi
 done
 
 exit 0

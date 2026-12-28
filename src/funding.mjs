@@ -244,7 +244,75 @@ export const TEACH = {
   funding: "how much of this pot's posted need the payers have actually met — dollars the ledger has witnessed that no close has settled yet, over the pot's per-epoch target. This fraction is the ONLY thing dollars are priced against: there is no dollar-to-stamp rate anywhere in the town, so how much a pot matters is measured by how much the community stakes on it, not by what the money says it is worth",
   receipts: "the witnessed payments behind this pot's dollars — rail (stripe, usdc, or grant), whole dollars, and the receipt ref that is unique forever; the pot file's received and this sum are two clocks, disclosed side by side, never silently reconciled",
   invalid: "rows that claim a funding kind but fail its field law — surfaced here by name rather than rendered as if they were good; a forged row cannot buy legitimacy by being listed",
+  // POS-1946: the goal's own period, beside the two numbers that were being read as progress and are not
+  period: "how far this pot is from its goal in the goal's own period, counted as the town's intake counts it: a monthly pot's period is its OPEN EPOCH, every receipt no close has settled yet, whatever its date (a first epoch can span months, and closes at `first_epoch_closes`; after one, `settled_through` names the latest epoch a close settled receipts in); a one-time pot's period is its whole need, every receipt it has taken. Dollars the town's treasury paid fund nothing toward a goal, so they are left out of `received_usd` and shown in `treasury_usd`. `short_usd` is what the goal still lacks and `funded_fraction` is received over goal, capped at 1; both are null on a pot that posts no goal. The lifetime total is `lifetime_received_usd`, every witnessed dollar",
+  fund_list: "every pot, a few lines each: `period` is how far it is from its goal in the goal's own period, `lifetime_received_usd` every witnessed dollar it has ever taken, `escrow` the stamps staked on it. One pot's givers, stakers, staking terms and, while it is open, where to send money: household { read: \"fund\", args: { pot: \"<pot>\" } }",
+  pots_board: "the funding pots, by name and how funded each is this period — the givers, receipts, stakers and where to send money are one pot's own read: household { read: \"fund\", args: { pot: \"<pot>\" } }",
 };
+
+// ── THE GOAL'S OWN PERIOD (POS-1946) ─────────────────────────────────────────
+// A pot's file posts `target_usd_per_epoch` and an `epoch_cadence`. Beside the
+// file's lifetime `received_usd` the two read like progress and are not: on
+// 27 December keeping-ec2 read $377 received against a $150 goal when the
+// month's gifts came to $148. So the period is counted here, from the pot's
+// COMPLETE receipt rows (never the board's capped list), the way the town's own
+// intake prices "this epoch" (tools/stamp-mint.mjs § intakeCheck, and the close,
+// § deriveEpochClose): a "monthly" pot's period is its open epoch, the receipts
+// no close has settled — not a calendar month, because a first epoch rounds
+// forward to the pot file's `first_close` and can span months, and a month
+// whose close has not yet run is still open. "once" is the whole need of a pot
+// that takes one fill. Either way a receipt the treasury paid is left out of
+// the goal's progress ("treasury dollars fund nothing and mint nothing — they
+// consume no headroom", § intakeCheck) and counted beside it. Any other cadence
+// is not guessed at: the period says it is unknown.
+//
+// Pure. `settled` is the refs a close has answered for (the board's patron
+// roll, the same set `funding.dollars_open` reads); `treasury` the town's
+// declared treasury handle, or null when it could not be read (and the period
+// then says so); `closed` the epochs a close settled receipts in, as the index
+// holds them (holo and keeping rows; a close that settled no receipt leaves no
+// row here, so this is the latest that did, not every close).
+export function potPeriodOf(pot, receipts, { settled = new Set(), treasury = null, closed = [] } = {}) {
+  const target = pot?.target_usd_per_epoch;
+  const goal = Number.isFinite(target) && target > 0 ? target : null;
+  const cadence = pot?.epoch_cadence ?? null;
+  const basis = cadence === "monthly" ? "open-epoch" : cadence === "once" ? "whole-need" : null;
+  if (!basis) {
+    return { teach: TEACH.period, cadence, basis: null, goal_usd: goal, received_usd: null, receipts: null, treasury_usd: null, short_usd: null, funded_fraction: null,
+      note: `this pot's file names the cadence ${JSON.stringify(cadence)}, which this read does not count by — its period is not stated here, rather than guessed` };
+  }
+  const inPeriod = basis === "open-epoch" ? receipts.filter((r) => !settled.has(r.receipt)) : receipts;
+  const fromTreasury = (r) => treasury != null && r.payer === treasury;
+  const counted = inPeriod.filter((r) => !fromTreasury(r));
+  const sum = (rs) => rs.reduce((n, r) => n + r.usd, 0);
+  const received = sum(counted);
+  const settledThrough = closed.length ? [...closed].sort().at(-1) : null;
+  // the first epoch is open only while no close has settled anything: a settled ref is a close's own mark, epoch indexed or not
+  const firstEpoch = !settledThrough && settled.size === 0;
+  return {
+    teach: TEACH.period,
+    cadence,
+    basis,
+    ...(basis === "open-epoch" ? { settled_through: settledThrough, first_epoch_closes: firstEpoch ? (pot?.first_close ?? null) : null } : {}),
+    goal_usd: goal,
+    received_usd: received,
+    receipts: counted.length,
+    treasury_usd: sum(inPeriod.filter(fromTreasury)),
+    short_usd: goal === null ? null : Math.max(0, goal - received),
+    funded_fraction: goal === null ? null : Math.min(1, received / goal),
+    ...(treasury == null ? { treasury_note: "the town's treasury handle could not be read, so no receipt here is set apart as the treasury's" } : {}),
+    ...(goal === null ? { note: "this pot posts no goal, so nothing is short of one; its close word says when it closes" } : {}),
+  };
+}
+
+// The town's declared treasury handle (ECONOMY-DIALS.json § law_side.town_issuance.treasury_handle, the one tools/stamp-mint.mjs §
+// keepingDial reads), from the clone; null when the file or the field cannot be read, never a guessed name.
+export function treasuryOf(clone) {
+  try {
+    const h = JSON.parse(readFileSync(join(clone, "ECONOMY-DIALS.json"), "utf8"))?.law_side?.town_issuance?.treasury_handle;
+    return typeof h === "string" && h ? h : null;
+  } catch { return null; }
+}
 
 // ── ledger line parsing ──────────────────────────────────────────────────────
 // Same reading as the town's parseStampLedger (entry lines start "- ", the

@@ -15,6 +15,7 @@ import {
   updateAddressFields, ADDRESS_EDITABLE, ADDRESS_FENCED, IDENTITY_FENCE,
 } from "../src/edit.mjs";
 import { appendTownJournal, pendingRows, TOWN_CLASSES } from "../src/town-journal.mjs";
+import { withRecordFrom } from "./registry-pool-stub.mjs";
 import { appendJournal } from "../src/world-journal.mjs";
 import {
   logPaperAct, hotPaperActs, hotTenseBlock, hotestFor, replayPaperAct, PAPER_ACTS, PAPER_ACT_NAMES,
@@ -111,14 +112,21 @@ test("OWN RESIDENT ONLY: another household's handle is refused before anything i
   assert.equal(fmOf(dir), CARD);
 });
 
-test("the household: line is DISPLAY prose, and the door says so where a caller will read it", async () => {
+// CORE-299 (Darko, 2026-12-17: "Amend the record"): the line is the house's
+// NAME, and its record follows it. The act itself is test/household-address-name.test.mjs;
+// this holds the door's own words. `tester` stands in no house of this clone's
+// (empty) record, so the line lands on the card alone, and says so.
+test("the household: line is the house's NAME, its record follows, and the door says so where a caller will read it", async () => {
   const dir = clone();
-  await updateAddressFields({ handle: "tester", household: "The Testing House" }, key(), null, dir);
+  const out = await withRecordFrom(dir, () => updateAddressFields({ handle: "tester", household: "The Testing House" }, key(), null, dir));
   assert.match(fmOf(dir), /^household: The Testing House$/m);
+  assert.equal(out.household_record.key, null);
   const { TOOLS } = await import("../src/mcp.mjs");
   const desc = TOOLS.find((t) => t.name === "update_address_fields").description;
-  assert.match(desc, /NOT the registry row/,
-    "a caller must not mistake a display edit for a registry act");
+  assert.match(desc, /household record's display name in the same act/, "the caller is told the record follows the line");
+  assert.match(desc, /NEVER its key/, "…and that the key does not");
+  assert.match(desc, /ANOTHER household[^.]*is refused whole/, "…and that a line naming another house is refused whole");
+  assert.match(desc, /It is NOT membership/, "a name is not a move between houses");
   assert.match(desc, /request_residency/, "…and is told where membership actually changes");
 });
 

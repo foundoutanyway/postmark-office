@@ -62,12 +62,54 @@ const DIALS = {
 export const MARK_DATE_RE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/;
 export const isValidMarkDate = (s) => MARK_DATE_RE.test(String(s ?? ""));
 
+// ---------- a quoted text, read whole (WLD-281; decided by Platform, Jetto with Bevel, 2026-12-18) ----------
+// A text one bare line cannot carry is written as one JSON string, and read
+// back whole:
+//   recounting: "First paragraph.\n\nSecond, see https://example.org/x#y"
+// It is decoded ONLY when its decoded text needs it, which is either:
+//   1. it holds a line break (CR, LF, or U+2028/U+2029, which the bare line
+//      matcher below does not read across), a `#` or spaces at an edge; or
+//   2. it would itself be decoded if written bare: it is, whole, a quoted
+//      JSON string this rule decodes. So the six characters "a\nb" (quotes and
+//      a real backslash) are written wrapped once more, "\"a\\nb\"", and read
+//      back exactly.
+// Every other value reads exactly as it always did, a quoted one with its
+// quotes and escapes kept (the town already holds whole JSON strings that read
+// that way, in `derived_from:` lines). So two values that look alike in a file
+// can read differently, by what is inside the quotes: that is the cost of
+// adding no marker. The writer's side chooses a TEXT's encoding in one line:
+// write JSON.stringify(text) when needsQuoting(text), else the text bare. That
+// is all it promises: a bare text still meets the rules below (a number-shaped
+// text reads as a number, a `{`/`[`-led one as a structure), and the writer's
+// own refusals for those, and for numbers, booleans and structures, still
+// apply. It is not a codec for every value. A `#` after the closing quote is
+// the grammar's comment, as anywhere else. Returns undefined when the value is
+// not such a text, and the line reads by the rules below.
+const LS = String.fromCharCode(0x2028), PS = String.fromCharCode(0x2029);
+export const needsQuoting = (s) => /[\r\n#]/.test(s) || s.includes(LS) || s.includes(PS) || s !== s.trim() || quotedText(s) !== undefined;
+function quotedText(valRaw) {
+  const v = valRaw.trim();
+  if (!v.startsWith('"')) return undefined;
+  let end = -1;
+  for (let i = 1; i < v.length; i++) {
+    if (v[i] === "\\") { i++; continue; }
+    if (v[i] === '"') { end = i + 1; break; }
+  }
+  if (end < 0 || !/^\s*(#.*)?$/.test(v.slice(end))) return undefined; // unclosed, or text after it: not one string
+  let s;
+  try { s = JSON.parse(v.slice(0, end)); } catch { return undefined; } // not a valid JSON string (a bad escape)
+  return needsQuoting(s) ? s : undefined; // clause 2 recurses on a shorter text, so it ends
+}
+
 // ---------- tiny frontmatter parser (records are simple; keep it dependency-free) ----------
 export function parseRecord(text, file) {
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!m) throw new Error(`${file}: no frontmatter block`);
   const fm = {}; const body = m[2].trim();
   for (const raw of m[1].split(/\r?\n/)) {
+    const quoted = raw.match(/^([A-Za-z_][\w-]*):\s*(".*)$/s); // `s`: U+2028/U+2029 are text inside a JSON string
+    const text = quoted ? quotedText(quoted[2]) : undefined;
+    if (text !== undefined) { fm[quoted[1]] = text; continue; } // a quoted text, whole and as written: never trimmed or made a number
     const line = raw.replace(/#.*$/, "").trimEnd();
     if (!line.trim()) continue;
     const kv = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
@@ -111,7 +153,9 @@ export function parseRecord(text, file) {
 // Two spellings lose words that way, and both read back as if nothing happened:
 //   - a `{…}` that is not strict JSON goes to the number scan, which keeps only
 //     `word: number` pairs: `dials: { stolen: true, clue: "…" }` reads as {}.
-//   - a `#` cuts the line as a comment, even inside a quoted value.
+//   - a `#` cuts the line as a comment, even inside a quoted value (unless
+//     the value is a quoted text read whole, § a quoted text: then nothing is
+//     lost, and this names nothing).
 // This names each one from the raw text, for the lint. It is a guard, not a
 // grammar change: parseRecord reads exactly as it did, and every caller of it
 // is untouched. The rule reads the raw file because the parsed record has
@@ -149,6 +193,7 @@ export function lossyValues(text) {
     const kv = raw.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
     if (!kv) continue;
     const [, key, valRaw] = kv;
+    if (quotedText(valRaw) !== undefined) continue; // parseRecord reads it whole (WLD-281)
     const value = valRaw.trim();
     const hashAt = quotedHashAt(value);
     if (hashAt >= 0) { out.push({ key, value, why: "hash", kept: value.slice(0, hashAt).trimEnd() }); continue; }

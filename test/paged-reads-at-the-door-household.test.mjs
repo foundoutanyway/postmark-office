@@ -46,8 +46,21 @@ function town() {
     putValues(t, "letters", [id, from, "r000", day(NOW), null, "inbox", "r000", `WHITE_PAGES/r000/inbox/${id}.md`,
       JSON.stringify({ id, from, to: "r000", body: `# letter ${i}` }), iso(NOW - (i + 1) * 3_600_000)]);
   });
+  // POS-1947 (6): a second invented house, of one keeper, written to by many correspondents with long names, so a large page of its
+  // closer/correspondents rows is held under the byte cap (page-rows.mjs § pageWindow) and fits fewer than asked
+  putValues(t, "residents", [BIG_KEEPER, JSON.stringify({ handle: BIG_KEEPER, is_office: false, address: { data: { since: "2026-01-01", joined: "2026-06-10" } } })]);
+  BIG_WRITERS.forEach((from, i) => {
+    putValues(t, "residents", [from, JSON.stringify({ handle: from, is_office: false, address: { data: { since: "2026-01-01", joined: "2026-06-10" } } })]);
+    const id = `${from}-${day(NOW)}-to-${BIG_KEEPER}-n${i}`;
+    putValues(t, "letters", [id, from, BIG_KEEPER, day(NOW), null, "inbox", BIG_KEEPER, `WHITE_PAGES/${BIG_KEEPER}/inbox/${id}.md`,
+      JSON.stringify({ id, from, to: BIG_KEEPER, body: `# letter ${i}` }), iso(NOW - (i + 1) * 60_000)]);
+  });
   return t;
 }
+const BIG_HOUSE = "door-house-of-many-letters";
+const BIG_KEEPER = "a-keeper-of-many-letters";
+const BIG_WRITERS = Array.from({ length: 120 }, (_, i) => `a-correspondent-with-a-rather-long-town-name-number-${String(i).padStart(3, "0")}`);
+const BIG_KEY = { household: BIG_HOUSE, handles: new Set([BIG_KEEPER]) };
 
 let IX = null, restore = null, skip = false, owner = null;
 const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
@@ -61,6 +74,7 @@ before(async () => {
   owner = await IX.store.connect("world2_owner");
   await owner.query("TRUNCATE households, household_pins CASCADE");
   await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, 0, 'Door House', $2::text[], '2026-08-01', 'r000')", [HOUSE, MEMBERS]);
+  await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, 1, 'Door House of Many Letters', $2::text[], '2026-08-01', $3)", [BIG_HOUSE, [BIG_KEEPER], BIG_KEEPER]);
   ({ householdApex } = await import("../src/household-apex.mjs"));
 });
 after(async () => {
@@ -150,6 +164,24 @@ for (const read of ["closer", "correspondents"])
     onePage(read, await door({ read, args: { limit: 1 } }), (x) => x.rows, { total: 3 });
   });
 
+// POS-1947 (6), Jetto's finding on #1729: the house's page helper (household-apex.mjs § page) picked the pager's fields out by name
+// and left `limit_note` behind, so a page the byte hold cut said the smaller limit with no word why. At the door, for both selectors:
+// asked for 100, held to fewer, the producer's own sentence rides; asked for 2, an uncut page the caller sized, it does not.
+// FLIP: the helper without `limit_note` → the held pages red with no note.
+for (const read of ["closer", "correspondents"])
+  test(`POS-1947 · household { read: "${read}" }: a page held to fewer rows than asked says it was full; a page the caller sized does not`, { skip }, async (t) => {
+    if (skip) return t.skip(skip);
+    const held = await householdApex({ read, args: { limit: 100 } }, BIG_KEY, ctx());
+    assert.ok(held && !held.error, JSON.stringify(held).slice(0, 300));
+    t.diagnostic(`${read}: total ${held.total}, limit ${held.limit}, shown ${held.shown}, limit_note ${JSON.stringify(held.limit_note ?? null)}`);
+    assert.equal(held.total, BIG_WRITERS.length, "every correspondent is a row");
+    assert.ok(held.shown < 100 && held.limit === held.shown, `the byte hold cut the page: limit ${held.limit}, shown ${held.shown}`);
+    assert.equal(held.limit_note, `the page was full at ${held.shown} rows of the 100 asked for: an answer is held under 9000 bytes, so limit is how many fit; next_offset goes on from there`);
+    assert.equal(held.next_offset, held.shown, "the walk goes on where the page stopped");
+    const sized = await householdApex({ read, args: { limit: 2 } }, BIG_KEY, ctx());
+    assert.deepEqual([sized.limit, sized.shown, "limit_note" in sized], [2, 2, false], "a page the caller sized is theirs, and is not called full");
+  });
+
 test('household { read: "fund" }: the door pages the pots', { skip }, async (t) => {
   if (skip) return t.skip(skip);
   onePage("fund", await door({ read: "fund", args: { limit: 1 } }), (x) => x.pots, { total: 3 });
@@ -216,7 +248,8 @@ test('household { read: "marks" }: the door pages each list', { skip }, async (t
       liveDocket: async () => ({ readable: true, rows: [] }),
       liveDocketFor: async () => ({ readable: true, rows: [] }),
       liveDraftsFor: async (h) => ({ readable: true, rows: h === "r000" ? [0, 1, 2].map((i) => row(h, i, "draft")) : [] }),
-      publishedMarksOf: () => [],
+      publishedMarksOf: async () => ({ rows: [], made: [] }),
+      MADE_UNREADABLE: "could not look",
     },
     claimEffects: async () => ({ readable: true, events: [] }),
     stakesFor: async () => ({ next_settlement: null, rows: [] }),
@@ -224,6 +257,20 @@ test('household { read: "marks" }: the door pages each list', { skip }, async (t
   const a = await householdApex({ read: "marks", args: { limit: 1 } }, KEY, ctx({ readers }));
   assert.ok(a && !a.error, JSON.stringify(a).slice(0, 300));
   onePage("marks (drafts)", a.drafts, (x) => x.rows, { total: 3 });
+  // POS-688: your own standing marks are placed as every read places them, so a thing in hands says whose
+  const lamp = (h) => (h === "r000" ? [{ ...row("r000", 0, "lamp"), held_by: "r001" }] : []);
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: [] });
+  const b = await householdApex({ read: "marks", args: { state: "standing" } }, KEY, ctx({ readers }));
+  assert.deepEqual(b.standing.rows.map((r) => [r.id, r.at, r.held_by]), [["r000/lamp-0", null, "r001"]]);
+  // POS-766: what you made in hand is a list of its own, paged like the rest; a record nobody could read is said, never "none"
+  const { by: _by, at: _at, tier: _tier, ...ticket } = row("r000", 0, "ticket");
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: h === "r000" ? [0, 1, 2].map((i) => ({ ...ticket, id: `r000/ticket-${i}`, held_by: "r001" })) : [] });
+  const c = await householdApex({ read: "marks", args: { state: "made_in_hand", limit: 1 } }, KEY, ctx({ readers }));
+  onePage("marks (made in hand)", c.made_in_hand, (x) => x.rows, { total: 3 });
+  assert.deepEqual([c.made_in_hand.rows[0].by, c.made_in_hand.rows[0].held_by, "standing" in c], ["r000", "r001", false]);
+  assert.equal((await householdApex({ read: "marks", args: {} }, KEY, ctx({ readers }))).standing.total, 1, "the printed ones keep their own count");
+  readers.marks.publishedMarksOf = async (h) => ({ rows: lamp(h), made: null });
+  assert.equal((await householdApex({ read: "marks", args: {} }, KEY, ctx({ readers }))).unread.made_in_hand, "could not look");
 });
 
 test('household { read: "outcomes" }: the household door pages the window\'s events', { skip }, async (t) => {

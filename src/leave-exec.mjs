@@ -29,6 +29,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync
 import { join, resolve, dirname, relative } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
+import { gitNet } from "./git-net.mjs";
 import { penCommit } from "./write.mjs";
 import { markRecord, recordKindOf } from "./mark-record.mjs";
 import { keptDoorFields } from "./door-class.mjs"; // POS-1238: an amend keeps the entry and door fields it does not send
@@ -166,7 +167,7 @@ async function main() {
   // withdrawals yet), escrow zero (the door checked the ledger before us).
   if (p.op === "withdraw") {
     const rec = byId.get(id);
-    if (!rec) return err(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts and your published marks; check world_my_marks");
+    if (!rec) return err(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts and your published marks; check world { read: \"leave-mark\" }");
     // A SET-DOWN UNIT'S MARK IS NOT WITHDRAWN ON THIS LANE (Wright, AUTHORITY
     // 2026-10-13T07:52:24.868Z; Bevel's revised first review of #503, R3). Asked
     // HERE, of the very record this withdrawal would delete — the household's
@@ -176,7 +177,7 @@ async function main() {
     // refuses by name before anything is deleted or committed.
     if (isDroppedUnitMark(rec) || /^act:[1-9][0-9]*$/.test(String(rec.dropped ?? "")))
       return err(409, `"${id}" is a set-down unit's mark, and it is withdrawn only on the store's path (dropped-unit-withdraw-store-only)`,
-        `its record names the set-down it is (${rec.dropped}). Withdrawing it returns the unit to its dropper, and only the single-log store path (WORLD_SINGLE_LOG=1) makes that return; this office writes marks on the git lane, so nothing was written. Once it is published it is taken back instead: world_hold { thing: "${id}" }.`,
+        `its record names the set-down it is (${rec.dropped}). Withdrawing it returns the unit to its dropper, and only the single-log store path (WORLD_SINGLE_LOG=1) makes that return; this office writes marks on the git lane, so nothing was written. Once it is published it is taken back instead: world { do: "take", args: { thing: "${id}" } }.`,
         { reason: "dropped-unit-withdraw-store-only" });
     const dir0 = rec._dir;
     if (holdsChildren(dir0, id)) return err(409, `"${id}" still holds marks inside it`,
@@ -196,7 +197,7 @@ async function main() {
     finally { if (savedW !== undefined) process.env.TOWN_PUSH = savedW; }
     let pushedW = false, pushErrW;
     if (pushReqW && commitW) {
-      try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushedW = true; }
+      try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushedW = true; }
       catch (e) { pushErrW = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); }
     }
     return answer({ id, withdrawn: true, was_published: wasPublished,
@@ -490,7 +491,7 @@ async function main() {
 
   let pushed = false, push_error;
   if (pushRequested && commit) {
-    try { timed("push", () => execFileSync("git", ["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" })); pushed = true; }
+    try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushed = true; }
     catch (e) { push_error = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); console.error(`[leave-exec] push pending for ${id}: ${push_error}`); }
   }
 

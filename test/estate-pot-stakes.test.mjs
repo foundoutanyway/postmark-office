@@ -35,7 +35,7 @@ import { townClone } from "./fixture-paths.mjs";
 import { fundingRows } from "../src/town-index.mjs";
 import { foldFunding, parseLedgerText } from "../src/funding.mjs";
 import * as store from "../src/town-index-store.mjs";
-import { estateRead } from "../src/household-stamps.mjs";
+import { estateRead, escrowDetail, ESCROW_NOTE, BOOKS_SETTLING } from "../src/household-stamps.mjs";
 
 const TOWN = townClone();
 const LEDGER = TOWN ? join(TOWN, "WHITE_PAGES", "stamp-ledger.md") : null;
@@ -80,6 +80,32 @@ test("the estate's escrow split from the index is the whole-ledger fold's, byte 
   const split = fromStore.residents.filter((r) => r.escrow.by_pot.length);
   assert.ok(split.length >= 2, "positive control: residents with open pot stakes show them");
   assert.deepEqual(split.map((r) => r.handle).sort(), stakers, "every staker in the index is shown, and nobody else");
+});
+
+// POS-1659: an event's hosting stake is escrow too, outside every pot, so it is in `elsewhere`. The note names it; the arithmetic is unchanged
+// (total stays the index's; by_pot is the pots; elsewhere is the rest, never split here), and the estate says its books may still be settling.
+test("POS-1659 · elsewhere names an event's hosting stake, with the same arithmetic; the estate says a recent act may still be settling", async () => {
+  const none = new Map();
+  // the Maddox report's checkpoint: 20 staked on an event, nothing in a pot
+  assert.deepEqual(escrowDetail({ total: 20, byHandle: none, handle: "elijah" }), { total: 20, by_pot: [], elsewhere: 20, note: ESCROW_NOTE });
+  // beside a pot stake: by_pot is the pot's, elsewhere the rest, total untouched
+  const pots = new Map([["elijah", new Map([["the-lamp", 5], ["gone", 0]])]]);
+  assert.deepEqual(escrowDetail({ total: 25, byHandle: pots, handle: "elijah" }), { total: 25, by_pot: [{ pot: "the-lamp", staked: 5 }], elsewhere: 20, note: ESCROW_NOTE });
+  assert.equal(escrowDetail({ total: 3, byHandle: pots, handle: "elijah" }).elsewhere, 0, "never below zero, as before");
+  assert.match(ESCROW_NOTE, /`elsewhere` is the rest, not split here: ballots, world marks and posts — an event's hosting stake and a stake on an idea\. /);
+  assert.doesNotMatch(ESCROW_NOTE, /until the event ends|ends or is cancelled/, "the clock's end is not when a hosting stake comes home: a completion can hold after it");
+  assert.match(ESCROW_NOTE, /household \{ read: "stakes" \} lists every open stake of the house, an event's hosting stake as kind: post/);
+  // the books say what they are, and claim no delay or as-of they cannot know
+  const books = await estateRead({ household: "maddox", handles: new Set(["elijah"]) }, { ix: {
+    potStakes: async () => none,
+    stampsDetail: async () => ({ tenses: { minted: 31, liquid: 31, staked: 0, holo: 0 }, ownership: null, holo: 0, keeping_mint: null, moved: null, staked: 0 }),
+    questBoard: async () => ({ quests: [] }),
+  } });
+  assert.equal(books.settling, BOOKS_SETTLING);
+  assert.match(BOOKS_SETTLING, /the town index's copy of the stamp ledger, updated when the index next folds the ledger, not by the act that moved the stamps/);
+  assert.match(BOOKS_SETTLING, /an event hosted \(its hosting stake\) or cancelled \(its stake coming home\) — may still be settling here/);
+  assert.match(BOOKS_SETTLING, /The act's own receipt is its confirmation/);
+  assert.doesNotMatch(BOOKS_SETTLING, /\d+ (seconds?|minutes?|hours?)|as of|is fresh|pending: true/i, "no measured delay, no fresh-as-of, no pending flag");
 });
 
 test("the pooled index (the door's) answers each staker's stakes as the fold does", async (t) => {

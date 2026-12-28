@@ -15,12 +15,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { glanceV2, sinceV2, needsBlock, needGroups, groupAct, unansweredOf, firstSteps, canBlock, memberLine, gapWord, humanPhrase, actFields, CAN_GROUPS, NEEDS_FIRST, questLines, stampsBlock,
-  closerRows, mintsByLetter, wentRows, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
+  closerRows, milestonesBy, mintsByLetter, wentRows, wentKind, WENT_RETURNS_NOTE, happenedRow, happenedLine, closerGlance, dayBefore, CLOSER_SHOWN, ARRIVED_LINE, isNewHouse, houseSince, marksBlock, postsBlock, MARKS_KEY, POSTS_KEY, GLANCE_BLOCK_READS, FIRST_STEPS_NOTE, FIRST_STEPS_NAMING_NOTE } from "../src/household-read-v2.mjs";
 import { DOC_NAMES } from "../src/town-index.mjs";
+import { standingJoin } from "../src/queries.mjs";
 import { memberRow } from "../src/house-bundle.mjs";
 import { HOUSEHOLD_LINES, lineFields } from "../src/door-read-shape.mjs";
 import { unexplained, explainAnswer, decodeCursor, encodeCursor } from "../src/read-grammar.mjs";
 import { householdApex } from "../src/household-apex.mjs";
+import { entityKindOf } from "../src/world-investigate-entity.mjs";
 
 const NOW = Date.parse("2026-10-20T02:00:00Z");
 const served = (x) => JSON.stringify(x, null, 1).length; // the MCP's own serialization (mcp.mjs)
@@ -153,15 +155,28 @@ test("needs grouped (Darko 2026-10-20): 60 of one author's marks over one spot a
   assert.equal(groupAct({ by: "a", over: null, count: 2 }, ["a/x", "a/y"]), 'declare-stance-on { on: ["a/x", "a/y"], stance: welcomed | neutral | opposed }');
 });
 
-test("waiting.count is what its key says (marks + set_downs + marks_at_risk + key_asks), never the page's length; a bounce is mail", () => {
+test("waiting.count is what its key says (marks+set_downs+takes+marks_at_risk+key_asks), never the page's length; a bounce is mail", () => {
   const g = glanceV2(partsFor(STARFORGE, { waiting: 61, page: 20 }), { nowMs: NOW });
   assert.equal(g.waiting.count, 62, "61 marks and the house's one at-risk mark");
   assert.equal(g.waiting.marks, 61);
   assert.ok(!("bounced" in g.waiting) && !("needs" in g), "\"needs\" said two things: what waits is `waiting`");
   assert.equal(g.mail.bounced, 1, "a letter that never arrived is mail");
-  assert.match(g.waiting.key, /^count = marks \+ set_downs \+ marks_at_risk \+ key_asks · marks_at_risk: yours, named in marks/);
+  assert.match(g.waiting.key, /^count = marks\+set_downs\+takes\+marks_at_risk\+key_asks · marks_at_risk: yours, named in marks/);
   assert.ok(!("at_risk" in g.waiting), "round 4: one at_risk name in the glance, on marks; waiting's says whose");
   assert.equal(needsBlock({ stances: { stances_awaiting: 0, awaiting: [] }, needs: null }).count, 0);
+});
+
+// A take waits on the owner's word as a set-down does (POS-688). needs-you and the doorstep said so; the glance did not (postmark#5877).
+test("a thing of the house's that someone took is said and counted, and a house with only takes waiting is not told 0", () => {
+  const taken = (n) => ({ rows: Array.from({ length: n }, (_, i) => ({ thing: `wright/cup-${i}`, act: "take", by: "sol" })) });
+  const none = { stances_awaiting: 0, awaiting: [] };
+  const only = needsBlock({ stances: none, needs: { takes_awaiting: taken(2) } });
+  assert.deepEqual([only.count, only.takes, only.marks], [2, 2, 0]);
+  const both = needsBlock({ stances: { stances_awaiting: 4, awaiting: [] }, needs: { takes_awaiting: taken(2), set_downs_awaiting: { rows: [{ thing: "wright/lamp" }] } } });
+  assert.deepEqual([both.count, both.takes, both.set_downs], [7, 2, 1], "beside the marks and the set-downs, each its own count");
+  assert.ok(!("takes" in needsBlock({ stances: none, needs: { takes_awaiting: { rows: [] } } })), "a zero is left out, as set_downs' is");
+  // whatever the glance says waits, its key adds up
+  for (const k of Object.keys(both).filter((k) => ["set_downs", "takes", "marks_at_risk", "key_asks"].includes(k))) assert.ok(both.key.includes(k), `the key names ${k}`);
 });
 
 test("D1 · each member is one string: handle · where · last act · what the papers need", () => {
@@ -174,7 +189,7 @@ test("D1 · each member is one string: handle · where · last act · what the p
   // eval round 2: parcels publish free (RULED 09-27), so no stake step; a literal place
   const parcel = firstSteps({ newbie: ["parcel", "window", "home"] });
   assert.deepEqual(parcel.map((s) => s.split(":")[0]), ["home", "window", "parcel"]);
-  assert.match(parcel[2], /world \{ do: "leave-mark", args: \{ kind: "parcel", slug: "my-home", at: <open ground from world \{ read_shape: "v2" \}>/);
+  assert.match(parcel[2], /world \{ do: "leave-mark", args: \{ kind: "parcel", slug: "my-home", at: <open ground from world \{ \}>, body: "…", stamps: 0 \} \}: free$/, "stamps: 0 is what puts it forward; without it the parcel stays a draft (postmark#5837)");
   assert.match(parcel[2], /free/);
   assert.doesNotMatch(parcel[2], /stake/);
   assert.equal(firstSteps({ a: [] }), null);
@@ -241,8 +256,16 @@ test("stamps: residents_total is the residents' sum (each spends their own), ear
   // eval round 3: the reader's own balance, and the key reconciles the numbers in plain words
   assert.equal(s.yours, undefined, "no reader named, no yours");
   assert.equal(stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: { liquid: 7, staked: 0, minted: 3 } }], { you: "b" }).yours, 7);
-  assert.match(s.key, /yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever/,
+  // POS-1947 (3): with no reader named there is no yours, so the key does not explain one: it says how to have it
+  assert.match(s.key, /^residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever · name your resident with handle: to see yours$/,
     "after round 4: residents_total is the house's residents, never the town");
+  assert.doesNotMatch(s.key, /yours: you can spend/, "no yours on the page, none in its key");
+  const named = stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: { liquid: 7, staked: 0, minted: 3 } }], { you: "b" });
+  assert.match(named.key, /^yours: you can spend · residents_total: your residents' stamps, summed · staked: in stakes · earned_total: ever$/, "a named reader: yours, and its line in the key");
+  const unreadYou = stampsBlock([{ handle: "a", tenses: { liquid: 5, staked: 1, minted: 9 } }, { handle: "b", tenses: null }], { you: "b" });
+  assert.equal(unreadYou.yours, undefined, "the named reader's stamps could not be read: no yours");
+  assert.deepEqual(unreadYou.unread, ["b"]);
+  assert.doesNotMatch(unreadYou.key, /yours/, "and the key neither explains it nor asks for a handle that was given");
   assert.equal(s.staked, 3);
   assert.equal(s.earned_total, 25);
   assert.deepEqual(questLines({ quests: [{ cadence: "daily", title: "Reach out", household: { total: 2 }, target: 5 },
@@ -323,6 +346,21 @@ test("closer · pairs with everyone outside the house, a multi-recipient letter 
   assert.equal(dayBefore(Date.parse("2026-10-20T02:00:00Z"), 14), "2026-10-06");
 });
 
+// The board is made by the quest board's own function, so the two cannot name a rung's number and day differently again.
+test("closer · a friendship milestone keeps its number and its day, as the quest board has them, oldest first", () => {
+  const board = (friends) => ({ quests: [{ id: "correspond-send" }, { id: "correspond-depth", ...standingJoin({ id: "correspond-depth", target: 5 }, { depth: { eachWay: 12, best: 10, since: "2026-10-15", friends } }) }] });
+  const boards = [
+    ["wright", board([{ with: "damaris", threshold: 10, date: "2026-11-12" }, { with: "damaris", threshold: 5, date: "2026-10-15" }])],
+    ["rei", board([{ with: "damaris", threshold: 5, date: "2026-10-20" }, { with: "kai", threshold: 5, date: "2026-10-01" }])],
+    ["mari", null], // a board that could not be read
+  ];
+  const by = milestonesBy(boards);
+  assert.deepEqual(by.get("damaris"), [{ by: "wright", rung: 5, day: "2026-10-15" }, { by: "rei", rung: 5, day: "2026-10-20" }, { by: "wright", rung: 10, day: "2026-11-12" }]);
+  const rows = closerRows([{ id: "l1", from_h: "wright", to_h: "damaris", delivered_at: "2026-11-13T00:06:00.000Z" }], { mine: HOUSE9, milestones: by });
+  assert.deepEqual(rows[0].milestones, by.get("damaris"), "the row carries them whole");
+  assert.equal(milestonesBy([]).size, 0);
+});
+
 test("went and mints · read by the ledger's own grammar: a giver of ours is went, a MINT to ours is a mint", () => {
   const lines = [
     { canonical: "- 2026-10-19 · rei → stake:world-mark/damaris/the-spring · 1 · via: api", written_at: "2026-10-19T20:00:00Z" },
@@ -336,6 +374,52 @@ test("went and mints · read by the ledger's own grammar: a giver of ours is wen
     { at: "2026-10-15T09:00:00.000Z", date: "2026-10-15", from: "wright", to: "BURN", stamps: 10, kind: "burn", for: "correction:abc" },
   ]);
   assert.deepEqual([...mintsByLetter(lines, HOUSE9)], [["augie-2026-10-19-to-mari-the-view", 1]]);
+});
+
+// POS-1659: an event's hosting stake is a `stake:post/` line like an idea's; the posts table's class tells them apart. A stake coming home is
+// never a went row, and the answer says where the return is confirmed.
+test("POS-1659 · went: an event's hosting stake is kind event by the post's class, an idea's stays idea, and its return home is no row", () => {
+  const EV = "rei/the-bug-hunters-tea", IDEA = "wright/a-lantern-path", OTHER = "mari/an-old-post";
+  const lines = [
+    { canonical: `- 2026-12-15 · rei → stake:post/${EV} · 20 · side: for · via: api`, written_at: "2026-12-15T18:00:00Z" },           // the hosting stake
+    { canonical: `- 2026-12-15 · stake:post/${EV} → rei · 20 · for: post-return`, written_at: "2026-12-15T18:30:00Z" },               // its return at cancellation
+    { canonical: `- 2026-12-15 · wright → stake:post/${IDEA} · 2 · side: for · via: web`, written_at: "2026-12-15T17:00:00Z" },        // a stake on an idea
+    { canonical: `- 2026-12-15 · mari → stake:post/${OTHER} · 1 · side: for · via: web`, written_at: "2026-12-15T16:00:00Z" },         // a post the table does not hold
+    { canonical: "- 2026-12-15 · rei → stake:world-mark/damaris/the-spring · 1 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → stake:vote/ballot-x/a · 1 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → stake:pot/the-lamp · 3 · via: api", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · rei → damaris · 2 · for: gift", written_at: "2026-12-15T15:00:00Z" },
+    { canonical: "- 2026-12-15 · wright → BURN · 1 · for: correction:abc · by: wright", written_at: "2026-12-15T15:00:00Z" },
+  ];
+  const postClasses = new Map([[EV, "event"], [IDEA, "idea"]]);
+  const rows = wentRows(lines, HOUSE9, { postClasses });
+  const kinds = rows.map((r) => [r.to, r.kind]);
+  assert.deepEqual(kinds, [
+    [`stake:post/${EV}`, "event"], [`stake:post/${IDEA}`, "idea"], [`stake:post/${OTHER}`, "idea"],
+    ["stake:world-mark/damaris/the-spring", "mark"], ["stake:vote/ballot-x/a", "ballot"], ["stake:pot/the-lamp", "pot"], ["damaris", "gift"], ["BURN", "burn"],
+  ], "the hosting stake is an event's; every other kind is as it was (a post the table does not name stays idea)");
+  assert.deepEqual(rows[0], { at: "2026-12-15T18:00:00.000Z", date: "2026-12-15", from: "rei", to: `stake:post/${EV}`, stamps: 20, kind: "event", via: "api" }, "the row keeps every field it had");
+  assert.ok(!rows.some((r) => r.from.startsWith("stake:") || r.for === "post-return"), "the return coming home is not a row: went is outgoing only");
+  // without the posts' classes (unread), nothing is guessed: every post stake stays idea, exactly as before POS-1659
+  assert.deepEqual(wentRows(lines, HOUSE9).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.kind), ["idea", "idea", "idea"]);
+  assert.equal(wentKind(`stake:post/${EV}`, null, null, postClasses), "event");
+  assert.equal(wentKind(`stake:post/${EV}`, null, null, null), "idea");
+  // the explanation the answer carries: outgoing only, the return's real confirmation, and no promise the window cannot keep
+  assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
+  // POS-1683: the rows are what the store records, and the receipt is the authority. The store path is on since 22 December (POS-1309), so the
+  // note no longer says that the store runs behind or that a catch-up may crowd the window (postmark#5857)
+  assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);
+  assert.match(WENT_RETURNS_NOTE, /an event's hosting stake reads as kind: event when the store holds its line/);
+  assert.match(WENT_RETURNS_NOTE, /Each act's own receipt is the authority for what it moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /runs? behind|store path|switched on|catch(es)? up|may not be here/i, "the store keeps up with the ledger, so the note doesn't say it lags");
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /original (time|date)|when (it|they) (left|happened)|dated by when (it|the stamp) (left|moved)/i, "no original event time is promised");
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /among them, kind: event|(will|always|does) (appear|show)|appears? as kind|nothing (moved|went)|complete history/i, "no event row promised, no completeness, no empty-means-nothing-moved");
+  assert.match(WENT_RETURNS_NOTE, /Stamps coming home are never rows here — an event's hosting stake returned when it is cancelled/);
+  assert.match(WENT_RETURNS_NOTE, /confirmed by the cancellation's own receipt, `stake: \{ returned, to \}` \(household \{ do: "cancel-event" \} or town \{ do: "close" \}\)/);
+  // the window selects by written_at (the row's `at`), while `date` stays the signed line's ledger day: the note says which, and never that rows are dated by recording
+  assert.match(WENT_RETURNS_NOTE, /This window is selected by when the store recorded each line: an empty window is not proof that no stamps moved/);
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /(each|every)? ?rows? (is|are) dated by when the store recorded/i, "a row's date is its ledger day, not when the store recorded it");
+  assert.doesNotMatch(WENT_RETURNS_NOTE, /\d+ (seconds?|minutes?|hours?)|as of|history view/i, "no measured delay, no as-of, no history view promised");
 });
 
 test("happened · D4: hand and for from what the record knows; a route never recorded is absent, never the word unknown", () => {
@@ -620,6 +704,16 @@ test("the group act's read is a call the MCP door's schema accepts, its fields i
 /** The round 4 keys end on their block's own read (Darko 15:46), so they run past 100 characters; bounded here by name. */
 const ROUND4_KEY = 208; // after round 4: the posts key carries the read for a new response, since no act answers one
 
+// The world door sorts what it is asked to look at (entityKindOf) and refuses a mark under investigate:, which is for the living (postmark#5876).
+test("one mark whole: the glance's key and the explainer name the field the world door takes for a mark", () => {
+  const field = entityKindOf("mari/a-small-shrine").kind;
+  assert.equal(field, "mark");
+  for (const [where, text] of [["the marks key", MARKS_KEY], ["explain: \"marks\"", explainAnswer("household", "marks").detail]]) {
+    assert.ok(text.includes(`world { ${field}: "<id>" }`), `${where} names the close look at a mark: ${text}`);
+    assert.doesNotMatch(text, /investigate: "<id>"/, `${where} does not send a mark to investigate:`);
+  }
+});
+
 test("marks: the house's building in counts and two rows; the last crossing is the house's own; zeros and empties are left out", () => {
   const m = marksBlock(MARKS_MIX);
   assert.deepEqual([m.drafts, m.pending, m.standing], [3, 1, 42]);
@@ -636,7 +730,6 @@ test("marks: the house's building in counts and two rows; the last crossing is t
   assert.equal(m.key, MARKS_KEY);
   assert.ok(MARKS_KEY.length <= ROUND4_KEY, `a round 4 key: ${MARKS_KEY.length}`);
   assert.match(MARKS_KEY, /more: read "marks"$/);
-  assert.match(MARKS_KEY, /world \{ investigate: "<id>" \}/);
   // zeros out, an empty block out
   const quiet = marksBlock({ counts: { drafts: 0, pending: 0, standing: 5 }, published: [], effects: [], atRisk: [] });
   assert.deepEqual(Object.keys(quiet), ["standing", "key"]);
@@ -869,4 +962,82 @@ test("POS-1576 · two signed-in visitors, freshly resolved (never a house; a hou
     await unrecord();
     await store.stop();
   }
+});
+
+// ── POS-1947/3 and /4 · the glance at the connector: the stamps key and the house's day ─────────────────────────────────────────────────────────────
+//
+// WHY (POS-1947, the agent run of 27 December): the stamps key opened "yours: you can spend" on a glance that carried no `yours`, and a house
+// harvested into the registry on 2026-08-08 said `since: 2026-08-08` beside a letter twelve days older. TRUE INSTEAD: the key names only the numbers
+// on the page, and the house's day is said only when it is its own. The registry rows are seeded through the office's own seedRegistry into an
+// embedded store, the sign-ins are keys holding invented handles, and the answer is mcp.mjs § callTool("household", { read_shape: "v2" }, { door: "mcp" }).
+// FLIP: household-read-v2.mjs § glanceV2 back to `since: house.since ?? null` → the harvested house reds with the harvest's day.
+test("POS-1947/3,4 · at the connector, the glance's stamps key names only what is there, and a harvest's day is not said as the house's", async (t) => {
+  const { fixtureTown, put } = await import("./fixture.mjs");
+  const { indexStore, seedRegistry, recordInProcess } = await import("./helpers/office-under-test.mjs");
+  const { callTool } = await import("../src/mcp.mjs");
+  // the town: the fixture's, plus the invented residents ashore, with stamps of their own
+  const town = fixtureTown();
+  const card = (handle) => JSON.stringify({ handle, is_office: false, last_active: "2026-11-10T09:00:00.000Z", address: { data: { since: "2026-06-01" }, body: `# ${handle}` } });
+  for (const [h, bal] of [["p47-dee", 3], ["p47-hal", 7], ["p47-hob", 2], ["p47-ola", 1]]) {
+    put(town, "residents", { handle: h, json: card(h) });
+    put(town, "stamps", { handle: h, balance: bal, mint_count: bal, staked: 0 });
+  }
+  const ix = await indexStore(town, { db: "pos1947_glance" });
+  if (ix.store.skip) { t.skip(ix.store.skip); return; }
+  const store = ix.store;
+  const unrecord = await recordInProcess(store);
+  const unindex = await ix.useInProcess();
+  try {
+    // Invented houses: one the declaration door minted (its day is its own), one a consolidation harvest gave the harvest's day, and one the
+    // same harvest took in that kept an earlier day of its own.
+    await seedRegistry(store, { schema_version: 1, note: "invented for POS-1947", households: {
+      "pos1947-declared": { since: "2026-11-03", declared_by: "declaration of pos1947-declared through the office door (2026-11-03)", residents: ["p47-dee"] },
+      "pos1947-harvested": { since: "2026-08-21", declared_by: "2026-08-21 consolidation backfill harvest of the members' own ADDRESS household: lines (invented)", residents: ["p47-hal", "p47-hob"] },
+      "pos1947-older": { since: "2026-07-15", declared_by: "2026-08-21 consolidation backfill harvest of the members' own ADDRESS household: lines (invented)", residents: ["p47-ola"] },
+    } }, {});
+    const glance = (handles, args = {}) => callTool("household", { read_shape: "v2", ...args }, { key: { household: "pos1947", handles: new Set(handles) }, door: "mcp", clone: null, canWrite: false });
+    const said = (r) => JSON.stringify(r).slice(0, 400);
+    const declared = await glance(["p47-dee"]);
+    const harvested = await glance(["p47-hal", "p47-hob"]);
+    const older = await glance(["p47-ola"]);
+    assert.equal(declared.house?.slug, "pos1947-declared", said(declared));
+    assert.equal(declared.house.since, "2026-11-03", "the door's own day is said");
+    assert.equal(harvested.house?.slug, "pos1947-harvested", said(harvested));
+    assert.ok(!("since" in harvested.house), `the harvest's day is not the house's: ${said(harvested.house)}`);
+    assert.equal(older.house.since, "2026-07-15", "a harvested house that kept its own earlier day keeps it");
+
+    // the stamps key, three ways: nobody named, a named resident, a name the key does not hold
+    const named = await glance(["p47-hal", "p47-hob"], { handle: "p47-hal" });
+    const stranger = await glance(["p47-hal", "p47-hob"], { handle: "not-held" });
+    for (const [who, r] of [["unnamed", harvested], ["named", named], ["a name the key does not hold", stranger]]) {
+      const s = r.stamps;
+      assert.ok(s && typeof s.key === "string", `${who}: ${said(r)}`);
+      t.diagnostic(`${who}: yours ${"yours" in s ? s.yours : "absent"} · key ${s.key}`);
+      assert.equal(/^yours: /.test(s.key), "yours" in s, `${who}: the key says yours exactly when yours is there: ${s.key}`);
+      assert.equal(/name your resident with handle:/.test(s.key), !r.house.you, `${who}: the advice to name a resident only when none was named: ${s.key}`);
+    }
+    assert.equal(named.house.you, "p47-hal");
+    // both branches were really answered: the named resident's own stamps are there, the unnamed glance has none to name
+    assert.equal(named.stamps.yours, 7, said(named.stamps));
+    assert.ok(!("yours" in harvested.stamps));
+  } finally {
+    await unindex();
+    await unrecord();
+    await ix.stop();
+  }
+});
+
+test("POS-1947/4 · houseSince: a harvest's own day is unknown, every other day is the house's", () => {
+  const H08 = "2026-08-08 consolidation harvest of the members' own ADDRESS household: lines (founder act, Keemin-blessed 2026-08-07); amend at your house's word.";
+  assert.equal(houseSince({ since: "2026-08-08", declared_by: H08 }), null);
+  assert.equal(houseSince({ since: "2026-08-08T00:00:00Z", declared_by: H08 }), null);
+  assert.equal(houseSince({ since: "2026-07-02", declared_by: H08.replace("2026-08-08 consolidation", "2026-08-21 consolidation backfill") }), "2026-07-02");
+  assert.equal(houseSince({ since: "2026-08-24", declared_by: "founder backfill 2026-09-14 (postmark#2791): the door's house-of-one rule" }), "2026-08-24");
+  assert.equal(houseSince({ since: "2026-08-08" }), "2026-08-08", "no record of a harvest: the registry's day stands");
+  assert.equal(houseSince({ since: "" }), null);
+  assert.equal(houseSince({}), null);
+  // the glance leaves `since` out, rather than null, when it is unknown; isNewHouse still reads the registry's raw day
+  const g = glanceV2({ ...partsFor(["kai"], { waiting: 0 }), house: { name: "Kai's", slug: "kais", since: "2026-08-08", declared_by: H08 } }, { nowMs: NOW });
+  assert.ok(!("since" in g.house));
+  assert.equal(g.house.arrived, undefined, "an old harvested house is not new");
 });

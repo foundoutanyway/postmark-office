@@ -101,6 +101,10 @@ test("COULD NOT TELL · the answer says the office could not read the ground and
   assert.equal(a.ground, null);
   assert.match(a.effect, /could not read its ground just now, so the crossing judges it/);
   assert.doesNotMatch(a.effect, OWN_GROUND);
+  // POS-1947 (FIX 3): no home-ground lock is promised; the true commons-at-zero forecast stays, and the docket says the candle's three
+  // rulings and the carriage. FLIP: the old "on home ground it locks, and on the commons it is refused by name" reds here.
+  assert.doesNotMatch(a.effect, /on home ground it locks|it locks,? and/);
+  assert.match(a.effect, /so the crossing judges it: on the commons it is refused by name\. It is on the public docket now: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\.$/);
 });
 
 test("THE PREVIEW'S REASON · names the ground the walk found; the two-case sentence only when it could not tell", () => {

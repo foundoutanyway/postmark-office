@@ -191,8 +191,9 @@ export function zeroStakeAnswer({ mark, ground }) {
   const docket = `It is on the public docket now: ${DOCKET_RULING}.`;
   if (!ground?.known)
     return { ground: null,
+      // POS-1947 FIX 3: no home-ground lock is promised (this door has not seen the clearing's earlier gates); the commons forecast stands
       effect: "put forward with no escrow. The office could not read its ground just now, so the crossing judges it: " +
-        "on home ground it locks, and on the commons it is refused by name. It is on the public docket now." };
+        `on the commons it is refused by name. ${docket}` };
   if (ground.ground === "commons")
     return { ground: "commons", effect: `put forward with no escrow. ${docket}`, warning: commonsAtZero(mark) };
   return { ground: ground.ground, effect: `put forward with no escrow — ${homeWords(ground.tier)}. ${docket}` };

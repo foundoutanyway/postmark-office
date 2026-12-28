@@ -755,6 +755,33 @@ test("R8 · RESUMABLE: a push that cannot land leaves the store renamed; the nex
   await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
 });
 
+test("R8b · what the resident has done under the new name since never keeps a half-finished rename from being finished, and stays as it is", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER,
+    commit: () => { throw notLandedError("invented: the remote is unreachable"); } })), (e) => e.code === 503 && /the store is renamed and the town is not/.test(e.detail));
+  git(t.dir, "checkout", "-q", "--", ".");
+  git(t.dir, "clean", "-qfd", "WHITE_PAGES");
+  __clearHouseCache();
+  // the resident goes on living under the new name: a draft, a mark put forward, a letter opened, a word spoken
+  await withPen(async (mark) => { await mark(NEW, "leave-mark", "a-private-note"); await mark(NEW, "leave-mark", "put-forward", { put_forward: true, stamps: 1 }); });
+  await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ($1, 'zed-2026-12-25-to-wanderer-later', 'hh:inkwell', now(), 'read')", [NEW]);
+  await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [NEW]);
+  const theirs = async () => [await claimsNow(), await owned("SELECT handle, letter, how FROM letter_opens"), await owned("SELECT action FROM acts WHERE actor = $1 ORDER BY id", [NEW])];
+  const before = await theirs();
+  assert.deepEqual([before[0].length, before[1].length, before[2].length], [2, 1, 2], "control: all of it stands under the new name");
+  const { plan: rest } = await dryRun(t);
+  assert.equal(rest.resume, true);
+  const out = await withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: "2026-12-28", dryRun: false, planId: rest.id, reader: READER, owner: NEVER("the owner"), write: NEVER("the store") }));
+  assert.match(String(out.commit), /^[0-9a-f]{40}$/);
+  assert.ok(existsSync(join(t.dir, "WHITE_PAGES", NEW)) && !existsSync(join(t.dir, "WHITE_PAGES", OLD)), "the town is finished");
+  assert.deepEqual(await theirs(), before);
+  // CONTROL: the same things under a new name nobody has renamed to yet still say it is taken
+  const fresh = await town();
+  await withPen((mark) => mark(NEW, "leave-mark", "a-private-note"));
+  await assert.rejects(() => dryRun(fresh), (e) => refusedBy(RENAME_REFUSALS.TAKEN)(e) && e.detail === "for you alone, not for a letter: wanderer already holds claims.draft: 1");
+});
+
 // ── R9 the command ──────────────────────────────────────────────────────────
 
 test("R9 · the command: --json carries the plan and its id; --apply needs --plan; a refusal exits 1 with its defect", { skip: SKIP }, async () => {

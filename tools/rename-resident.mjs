@@ -346,13 +346,12 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const storeDone = src.renamed_to === to && pins.has(to) && holding(to).length === 1 && !holding(from).length;
   if ((src.retired != null || src.renamed_to != null) && !storeDone) throw refuse(RENAME_REFUSALS.RENAMED_ELSEWHERE, `${from}: retired ${src.retired ?? "-"}, renamed_to ${src.renamed_to ?? "-"}`);
 
-  // THE NEW HANDLE IS FREE: no pin, no household, no record of any kind, no page in the town (or, resuming, only the new pin and the house the store wrote).
+  // THE NEW HANDLE IS FREE: no pin, no household, no record of any kind, no page in the town. RESUMING, the new name is already
+  // the resident's own, so whatever they have done under it since is where it belongs and never keeps the town from being finished.
   if (!storeDone) {
     if (pins.has(to)) throw refuse(RENAME_REFUSALS.TAKEN, `a pin stands at ${to}`);
     if (holding(to).length) throw refuse(RENAME_REFUSALS.TAKEN, `${to} is listed in ${holding(to).map((r) => r.slug).join(", ")}`);
     if (!empty(footprintTo)) throw refuse(RENAME_REFUSALS.TAKEN, forYou(`${to} already holds ${listed({ ...footprintTo.kept, ...footprintTo.refused })}`));
-  } else if (Object.keys(footprintTo.refused).length) {
-    throw refuse(RENAME_REFUSALS.UNSUPPORTED, forYou(`${to} now holds ${listed(footprintTo.refused)}`));
   }
   for (const rel of [`HARBOR/berths/${to}.md`]) if (existsSync(join(clone, rel))) throw refuse(RENAME_REFUSALS.TAKEN, `the town has ${rel}`);
 

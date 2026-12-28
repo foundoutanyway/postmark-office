@@ -17,6 +17,10 @@
 //      a different sha is refused; an older settlement printed late is refused before it is rendered
 //
 //   node --test test/settlement-printout.test.mjs
+//
+// Minutes by design since CORE-311 pinned the World at 9c7be1ce: every printing test takes about twice as long over it
+// as over 9ae5cf39 (86 s for the file before, 171 s and over 180 s after, on CI, 28 December 2026).
+// suite-file-timeout: 600000
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";

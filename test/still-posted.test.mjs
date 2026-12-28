@@ -38,11 +38,14 @@ test("posted at home, moved to the commons with no stamp: the answer, the previe
   const moved = await journalLeaveMark(bench({ at: away, amend: true }));
   assert.equal(moved.put_forward, false, "control: a private change");
   assert.equal(moved.still_posted, `${STILL_POSTED}. Put this change forward and it replaces the posted one.`);
+  assert.doesNotMatch(moved.superseded, /canon shows the latest/, "no settlement shows a private change");
   const first = await journalWithdraw({ by: "ana", slug: "a-bench", household: "ana" });
   assert.equal(first.still_posted, `${STILL_POSTED}. Withdraw again to take it off.`);
   assert.deepEqual((await c.query("SELECT status FROM claims")).rows.map((r) => r.status), ["pending"], "and it is");
   assert.equal((await journalWithdraw({ by: "ana", slug: "a-bench", household: "ana" })).still_posted, undefined);
   assert.deepEqual((await c.query("SELECT status FROM claims")).rows.map((r) => r.status), ["retracted"]);
+  await journalLeaveMark(bench({ at: { ...home.at }, stamps: 0 }));
+  assert.match((await journalLeaveMark(bench({ at: { ...home.at }, stamps: 0, amend: true, body: "A bench, oiled." }))).superseded, /canon shows the latest/, "control: a change put forward");
   await c.end();
 });
 

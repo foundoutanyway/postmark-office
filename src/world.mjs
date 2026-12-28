@@ -5751,7 +5751,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // POS-441: what this move will carry, and what of other households' stays.
       ...(carries ? { carries } : {}),
       ...(amending ? { amended: true, moved: false,
-        superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement",
+        superseded: putForward ? "the prior declaration — every version stays in the log; canon shows the latest at the next settlement"
+          : "an earlier draft of yours, if there was one. This change is private, and no settlement shows it until you put it forward",
         // INTERNAL, and stripped before the answer leaves the door
         // (§ disclosePublishing): THE VERDICT ITSELF, handed forward so the
         // sentence is derived from the same object that set the status rather

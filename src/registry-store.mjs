@@ -72,6 +72,20 @@ const PINS_SQL = `
     FROM household_pins
    ORDER BY handle`;
 
+// WHICH HOUSE EACH HANDLE IS OF, AS ONE SHORT PRINT (POS-1977): the columns `resolveHouse` walks for a handle and no other, so it moves
+// when somebody joins, leaves or moves, and stays when a house changes its picture. One statement, so one moment of both tables. A
+// reader that keeps the map asks this first and reads the map again only when the print has moved.
+const HOUSES_PRINT_SQL = `
+  SELECT md5((SELECT coalesce(string_agg(jsonb_build_array(ord, slug, accounts, residents, formerly)::text, E'\\n' ORDER BY ord), '') FROM households)
+             || E'\\n\\n' ||
+             (SELECT coalesce(string_agg(jsonb_build_array(handle, gh_id, login)::text, E'\\n' ORDER BY handle), '') FROM household_pins)) AS print`;
+
+/** That print now, or null when this office reads no store. Rejects when the store does not answer. */
+export async function housesPrint(env = process.env) {
+  const rows = await actsQuery(HOUSES_PRINT_SQL, [], env);
+  return rows === null ? null : String(rows[0]?.print ?? "none");
+}
+
 // ── THE FILE'S TOP-LEVEL KEY ORDER, WRITTEN ONCE ────────────────────────────
 //
 // `tools/households.json` opens `schema_version`, then `note`, then

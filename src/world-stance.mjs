@@ -1549,7 +1549,7 @@ export async function ownershipFor(thing, deps = {}) {
 /** The household map the word is judged by: the store's registry (POS-342), or null when it cannot be read. */
 async function householdsForWords(deps = {}) {
   if (deps.householdOf !== undefined) return deps.householdOf;
-  try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; }
+  return await (await import("./world-kinds.mjs")).housesNow().catch(() => null);
 }
 
 /**
@@ -1959,12 +1959,16 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   // ── THE OWNER'S WORD (POS-688): on a thing of your house's that someone outside it holds or set down ─
   //
   // Asked BEFORE the ground's-holder arm, because it is the one case where a
-  // house speaks about its own thing, which the ground arm refuses by name. An
-  // unreadable holding record opens no arm and closes none: the door goes on to
-  // the answer it has always given, and says the owner could not be checked.
+  // house speaks about its own thing, which the ground arm refuses by name. Which
+  // arm a word belongs to rests on whose the thing is: when that, or whose house
+  // the speaker is of, can't be read, the word waits like every other act that
+  // rests on it, and nothing is written (POS-1977).
   const own = await ownershipFor(on, { ...setDownDeps, decides: true });
+  const { ownerUnread } = await import("./world-kinds.mjs");
+  if (own?.unreadable) throw ownerUnread(on);
   if (own?.outing) {
     const householdOf = await householdsForWords(setDownDeps);
+    if (!householdOf && own.owner !== String(by)) throw ownerUnread(on);
     const hold = await import("./world-hold.mjs");
     if (hold.sameHousehold(own.owner, String(by), householdOf).same)
       return await answerWord({ on, stance, by, key, own, dbPath, witnessStamp, crossing, accept, handle: handles.length > 1 ? by : null });
@@ -1972,21 +1976,20 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   // past the owner's arm nothing is given: a word on ground, or a refusal below (POS-1295)
   if (accept) throw refuseAccept(own?.outing
     ? `${on} is out of ${own.owner}'s house, and only ${own.owner}'s house gives it`
-    : `${on} is not a thing of your house's that another household took${own?.unreadable ? " (or that could not be checked: the holding record did not answer)" : ""}`);
+    : `${on} is not a thing of your house's that another household took`);
 
   // WHOSE THING IT IS NOW, NOT WHO MADE IT (POS-1316; WLD-268 read, Bevel 2026-12-01: "the ground arm uses the effective owner household
   // for the self-house exclusion, not the maker"). A house never speaks as the ground of its own thing, and its own thing is the one it
   // OWNS. So a maker who gave a thing away is just another household to it: it may speak as the holder of the ground the thing stands
   // on, and the owner's answer (the arm above) stays the owner's house alone. Authorship (the maker's amend and withdraw) is not read
-  // here and is untouched. A holding record that could not be read leaves the maker as the owner, as today.
+  // here and is untouched.
   const ownerNow = own?.owner ?? target.by;
   const gaveAway = ownerNow !== target.by;
   const householdOf = world.householdOf ?? ((h) => h);
   const myHouses = new Set([...key.handles].map((h) => houseOf(householdOf, h)));
   if (myHouses.has(houseOf(householdOf, ownerNow))) {
     if (ownerNow === by) throw bounce(422, "a mark is never its own ground",
-      "you do not consent to your own declaration — a stance is the word of the ground it landed on"
-      + (own?.unreadable ? ` (whether someone outside your house holds it or set it down, which is the one thing its owner's house answers here, could not be checked: the holding record did not answer)` : ""));
+      "you do not consent to your own declaration — a stance is the word of the ground it landed on");
     throw bounce(422, "a mark is never its own household's ground",
       `${ownerNow} is of your own household, and a house does not consent to its own declaration — a stance is the word of the ground it landed on`);
   }

@@ -163,6 +163,7 @@ async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
     throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
   }
   const same = sameHousehold(owner, actor, deps.householdOf);
+  if (!same.same && !deps.householdOf) throw ownerUnread(id); // whose house the taker is of can't be read: not a no
   if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
 }
 
@@ -456,8 +457,8 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
   });
 }
 
-/** The two reads a take's title rests on, each null when unread. */
-export const titleNow = async () => { const [rec, look] = await Promise.all([holdRecordNow({ decides: true }).catch(() => null), housesNow().catch(() => null)]); return { rec, look }; };
+/** What a take's title rests on: the record as it stands, and the household map it was folded by; null when either is unread. */
+export const titleNow = async () => { const rec = await holdRecordNow({ decides: true }).catch(() => null); return rec?.owners ? { owners: rec.owners, look: rec.houses.look } : null; };
 
 /**
  * Does this take out of `from` pass ownership (POS-688)? The holder open, and the
@@ -470,11 +471,11 @@ async function takeOwnsNow(thing, from, actor, law, read = titleNow) {
   if (law?.open === false) return false; // shut: nothing taken out of it changes hands, whoever owns it
   const [{ ownershipOf, takeOwns }, { world2Enabled }] = await Promise.all([import("./ownership.mjs"), import("./world2-acts.mjs")]);
   if (!world2Enabled()) return false; // this office keeps no hold record
-  const { rec, look } = await read();
-  if (!rec?.owners || !look) throw ownerUnread(thing);
-  const st = rec.owners.get(String(thing));
+  const now = await read();
+  if (!now) throw ownerUnread(thing);
+  const st = now.owners.get(String(thing));
   if (!st) return false;
-  return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look(h)?.key ?? `solo:${h}` });
+  return takeOwns({ ...ownershipOf(now.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => now.look(h)?.key ?? `solo:${h}` });
 }
 
 /** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open, the carry. */
@@ -790,7 +791,7 @@ async function keeper() {
   const [guards, { actsQuery }, journal, world, { holdRecordKeeper, HOLD_TOP_SQL }] = await Promise.all([
     import("./world2-guards.mjs"), import("./world2-acts.mjs"), import("./world-journal.mjs"), import("./world.mjs"), import("./hold-record.mjs"),
   ]);
-  const { OWNER_WORDS_SQL, KEEPER_TOP_SQL } = await import("./hold-record.mjs");
+  const [{ OWNER_WORDS_SQL, KEEPER_TOP_SQL }, { housesPrint }] = await Promise.all([import("./hold-record.mjs"), import("./registry-store.mjs")]);
   _keeper = holdRecordKeeper({
     readTop: async () => (await actsQuery(KEEPER_TOP_SQL, []).catch(() => null))?.[0]?.top ?? null,
     // the settlement window the office counts by: one full read per settlement (hold-record § ONE FULL READ PER SETTLEMENT)
@@ -800,7 +801,9 @@ async function keeper() {
     // the owner's words (POS-688), and the household map they are folded by
     // (unread is said as unread: hold-record § WHO OWNS WHAT, OR UNREAD)
     readWords: ({ afterId = null } = {}) => actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]),
-    houses: async () => { const look = await housesNow(); return look && ((h) => look(h)?.key ?? `solo:${h}`); },
+    // the print first: a map that moves between the two reads differs from its print, and is read again next time
+    houses: async () => { const print = await housesPrint(), look = await housesNow(); return look && Object.assign((h) => look(h)?.key ?? `solo:${h}`, { look, print }); },
+    housesPrint,
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();

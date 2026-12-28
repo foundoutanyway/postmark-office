@@ -3,7 +3,7 @@
 // Through the real hold door (callHoldTool), the real hold record and a real store, over a small published world. While one of the reads
 // the owner rests on does not answer, a take or a set-down that turns on whose a thing is refuses and says to try again, writing nothing,
 // and the next one is judged on the record; every ordinary read of the World still answers. Every household and thing is invented; everyone stands at
-// the Origin.
+// the Origin unless HOMES puts them elsewhere.
 //
 //   node --test test/a-take-waits.test.mjs
 
@@ -22,7 +22,7 @@ const store = await startStore({ db: "a_take_waits" });
 const skip = store.skip ?? ((!WORLD && NO_WORLD) || false);
 const repo = tempDir("a-take-waits-");
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
-const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE"];
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "WORLD2_STANCE_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
 
 const SHA = "e".repeat(40);
@@ -39,15 +39,21 @@ const LAW = [
 // gus made two cabinets that are shut and a dish that is open; eve made the lamps and stools
 const at = (x) => ({ at: { x, y: 0 }, extent: { w: 1, h: 1 } });
 const thing = (id, more) => ({ id, by: id.split("/")[0], slug: id.split("/")[1], kind: "sited", class: "thing", ...more });
-const CABINET = "sbx-gus/a-cabinet", CABINET2 = "sbx-gus/a-second-cabinet", DISH = "sbx-gus/an-open-dish", LAMP = "sbx-eve/a-lamp", LAMP2 = "sbx-eve/a-second-lamp", LAMP3 = "sbx-eve/a-third-lamp", LAMP4 = "sbx-eve/a-fourth-lamp", STOOL = "sbx-eve/a-stool", STOOL2 = "sbx-eve/a-second-stool", STOOL3 = "sbx-eve/a-third-stool";
+const CABINET = "sbx-gus/a-cabinet", CABINET2 = "sbx-gus/a-second-cabinet", DISH = "sbx-gus/an-open-dish", LAMP = "sbx-eve/a-lamp", LAMP2 = "sbx-eve/a-second-lamp", LAMP3 = "sbx-eve/a-third-lamp", LAMP4 = "sbx-eve/a-fourth-lamp", STOOL = "sbx-eve/a-stool", STOOL2 = "sbx-eve/a-second-stool", STOOL3 = "sbx-eve/a-third-stool", LAMP5 = "sbx-eve/a-fifth-lamp", LAMP6 = "sbx-eve/a-sixth-lamp", CABINET3 = "sbx-gus/a-third-cabinet", YARD = "sbx-ivy/the-yard";
+const HOMES = globalThis.__sbxHomes = {}, YARD_AT = { x: 1000, y: 1000 };
 const MARKS = [thing(CABINET, { holder: true, open: false, ...at(2) }), thing(CABINET2, { holder: true, open: false, ...at(3) }), thing(DISH, { holder: true, ...at(4) }),
-  thing(LAMP, at(5)), thing(LAMP2, at(6)), thing(LAMP3, at(7)), thing(LAMP4, at(8)), thing(STOOL, at(9)), thing(STOOL2, at(10)), thing(STOOL3, at(11))];
+  thing(LAMP, at(5)), thing(LAMP2, at(6)), thing(LAMP3, at(7)), thing(LAMP4, at(8)), thing(STOOL, at(9)), thing(STOOL2, at(10)), thing(STOOL3, at(11)), thing(LAMP5, at(12)), thing(LAMP6, at(13)), thing(CABINET3, { holder: true, open: false, ...at(14) }),
+  { id: YARD, by: "sbx-ivy", slug: "the-yard", kind: "parcel", at: YARD_AT, extent: { w: 60, h: 60 } }].map((m) => ({ date: "2026-09-01T00:00:00.000Z", ...m }));
 const HOUSES = { "sbx-eve-house": ["sbx-eve", "sbx-eve-jr"], "sbx-gus-house": ["sbx-gus"], "sbx-ivy-house": ["sbx-ivy", "sbx-ivy-jr"], "sbx-hal-house": ["sbx-hal"] };
 
 let pool, owner, acts, callHoldTool, resetLawSnapshot, OWNER_WORDS_SQL;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
   for (const f of readdirSync(join(WORLD, "tools")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))) copyFileSync(join(WORLD, "tools", f), join(repo, "tools", f));
+  // the world's own where-is, with the few residents in HOMES stood where a test puts them
+  copyFileSync(join(WORLD, "tools", "where-is.mjs"), join(repo, "tools", "where-is-pinned.mjs"));
+  put("tools/where-is.mjs", ['import * as pinned from "./where-is-pinned.mjs";', 'export * from "./where-is-pinned.mjs";', "export function whereIs(handle, opts) {",
+    "  const at = (globalThis.__sbxHomes ?? {})[handle];", '  return at ? { ...at, placed: true, source: "home", mark_id: null } : pinned.whereIs(handle, opts);', "}", ""].join("\n"));
   const root = { id: "the-town/let-there-be-light", by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 } };
   put("WORLD/marks/let-there-be-light/mark.md", markRecord(root, "Synthetic world frame."));
   put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: [root, ...MARKS] }));
@@ -172,9 +178,9 @@ test("a set-down waits while its owner, or whose house that is, can't be read, w
   assert.equal(terms.recorded, false); assert.match(JSON.stringify(terms), /sbx-ivy's ground/); assert.doesNotMatch(JSON.stringify(terms), /sbx-eve's ground/);
   const down = await hold("sbx-ivy", { thing: STOOL, accept: true }, "drop");
   assert.deepEqual([down.did, down.set_down.owner, down.set_down.made_by, down.set_down.whose], ["drop", "sbx-ivy", "sbx-eve", "your house's"]);
-  // the maker's own thing, dropped by the maker: the record holding nothing on it is an answer, and the map is not needed
+  // the record holding nothing on a thing is an answer: it is its maker's
   await hold("sbx-eve", { thing: STOOL2 });
-  await unread("households", async () => { await something(); assert.equal((await hold("sbx-eve", { thing: STOOL2, accept: true }, "drop")).set_down.owner, "sbx-eve"); await import("../src/households.mjs").then((h) => h.householdLookup()); });
+  assert.equal((await hold("sbx-eve", { thing: STOOL2, accept: true }, "drop")).set_down.owner, "sbx-eve");
 });
 
 test("a thing made in hand, set down by its maker, never waits", { skip }, async () => {
@@ -208,12 +214,11 @@ test("each reader that needs the owner says it could not look, and has the answe
 
 test("a door decides on the record as it stands when it is asked, though an older read of it is still under way", { skip }, async () => {
   const { holdRecordNow } = await import("../src/world-kinds.mjs");
-  const { ownershipFor } = await import("../src/world-stance.mjs");
   const deps = await (await import("../src/world-units.mjs")).liveUnitDeps();
   const handOn = (action, actor, id, holder, previous) => owner.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload, household) VALUES (now(), 300, $1, $2, $3, 'holding', $4, $5)",
     [actor, action, id, JSON.stringify({ thing: id, holder, previous_holder: previous, made_by: id.split("/")[0], policy: "cascade" }), "hh:" + actor + "-house"]);
   /** An older read is held open over its rows; "then" happens; the door is asked; the older read is let go. */
-  const across = async (then, ask) => {
+  const across = async (then, ask, letGo = 150) => {
     await something();
     let open, begun; const gate = new Promise((r) => { open = r; }), started = new Promise((r) => { begun = r; });
     let first = true;
@@ -222,16 +227,116 @@ test("a door decides on the record as it stands when it is asked, though an olde
       await handOn("take", "sbx-passer-" + n, "sbx-passer-" + n + "/a-pebble", "sbx-passer-" + n, null); // the record has moved
       const older = holdRecordNow(); await started; await new Promise((r) => setTimeout(r, 150));
       await then();
-      const answer = ask(); answer.catch(() => {}); await new Promise((r) => setTimeout(r, 150)); open(); await older;
+      const answer = ask(); answer.catch(() => {}); await Promise.race([answer.catch(() => {}), new Promise((r) => setTimeout(r, letGo))]); open(); await older;
       return await answer;
     } finally { open(); acts.__setPoolForTest(pool); }
   };
-  const { ownerNow } = await import("../src/world-hold.mjs");
+  const { ownerAndHouses } = await import("../src/world-hold.mjs");
   const { titleNow } = await import("../src/world-kinds.mjs");
-  const [a, b, c, d] = await Promise.all([1, 2, 3, 4].map((i) => make("sbx-eve", "a-ring-" + i)));
+  const [a, c, d] = await Promise.all([1, 2, 3].map((i) => make("sbx-eve", "a-ring-" + i)));
   const given = (id) => () => handOn("give", "sbx-eve", id, "sbx-ivy", "sbx-eve");
   assert.equal(await across(given(a), () => deps.ownerOf(a)), "sbx-ivy", "a shut box's door");
-  assert.equal((await across(given(b), () => ownershipFor(b, { decides: true }))).owner, "sbx-ivy", "the owner's word");
-  assert.equal(await across(given(c), () => ownerNow(c)), "sbx-ivy", "a set-down");
-  assert.equal((await across(given(d), () => titleNow())).rec.owners.get(d).owner, "sbx-ivy", "a take out of an open box");
+  await madeIvys(LAMP6); await setDown("sbx-ivy", LAMP6);
+  const word = await wordsOpen(() => across(() => handOn("take", "sbx-hal", LAMP6, "sbx-hal", null), () => speak("sbx-ivy", LAMP6, "neutral"), 3000)); // the word door reads the world and its geometry before it asks
+  assert.deepEqual([word.answers, word.act?.by], ["take", "sbx-hal"], "the owner's word answers the take that landed before it was spoken");
+  assert.equal((await across(given(c), () => ownerAndHouses(c))).owner, "sbx-ivy", "a set-down");
+  assert.equal((await across(given(d), () => titleNow())).owners.get(d).owner, "sbx-ivy", "a take out of an open box");
+});
+
+/** The owner's word through its own door (world-stance.mjs § declareStanceViaOffice), with the pens prod has for it. */
+const speak = async (who, on, stance, extra = {}) => (await import("../src/world-stance.mjs")).declareStanceViaOffice(repo, { on, stance, handle: who, ...extra }, as(who), { crossing: (await import("../src/crossings.mjs")).currentCrossing() });
+async function wordsOpen(fn) {
+  const was = [process.env.WORLD_SINGLE_LOG, process.env.W2_PEN];
+  Object.assign(process.env, { WORLD_SINGLE_LOG: "1", W2_PEN: "hold,stance", WORLD2_STANCE_URL: store.url("stance_reader") });
+  try { return await fn(); } finally { [process.env.WORLD_SINGLE_LOG, process.env.W2_PEN] = was; }
+}
+after(() => acts?.__setStancePoolForTest?.(null));
+const HOUSE_OF = { "sbx-eve": "sbx-eve-house", "sbx-gus": "sbx-gus-house", "sbx-ivy": "sbx-ivy-house" };
+let pins = 9900;
+/** Somebody joins a household, as the town's register writes it. */
+const joins = async (who, housemate) => {
+  await owner.query("UPDATE households SET residents = array_append(residents, $1) WHERE slug = $2", [who, HOUSE_OF[housemate]]);
+  await owner.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, $2, '2026-12-01')", [who, pins++]);
+};
+
+test("a household is everybody who is of it now, at every door, and every reader says the same", { skip }, async () => {
+  const { holdRecordNow, holdRecordStats } = await import("../src/world-kinds.mjs");
+  await holdRecordNow({ decides: true });
+  await joins("sbx-gus-new", "sbx-gus"); await joins("sbx-eve-new", "sbx-eve");
+  const says = async (id, who, note) => {
+    assert.equal((await holdRecordNow({ decides: true })).owners.get(id)?.owner, who, note + ": this office");
+    assert.equal((await (await import("../src/world-kinds.mjs?started-" + note.replace(/\W/g, "-"))).holdRecordNow()).owners.get(id)?.owner, who, note + ": an office just started");
+    assert.equal((await holdRecordNow()).owners.get(id)?.owner, who, note + ": an ordinary read");
+  };
+  // a shut box
+  await hold("sbx-ivy", { thing: CABINET3 });
+  const gave = await wordsOpen(async () => speak("sbx-gus-new", CABINET3, "welcomed", { accept: { to: "sbx-ivy", act: String((await lastOn(CABINET3)).id) } }));
+  assert.equal(gave.answers, "take", JSON.stringify(gave).slice(0, 200));
+  await says(CABINET3, "sbx-ivy", "the box");
+  const coin = await make("sbx-ivy", "a-coin-for-it"), spoon = await make("sbx-gus", "a-spoon-for-it");
+  assert.equal((await hold("sbx-ivy", { thing: coin, to: CABINET3 })).did, "give", "it opens to her");
+  await setDown("sbx-ivy", CABINET3);
+  await assert.rejects(hold("sbx-gus", { thing: spoon, to: CABINET3 }), (e) => e.code === 403 && /only its owner's household \(sbx-ivy's\)/.test(e.hint), "and to her household alone");
+  // a lamp in an open dish
+  await hold("sbx-ivy", { thing: LAMP5 });
+  await wordsOpen(async () => speak("sbx-eve-new", LAMP5, "welcomed", { accept: { to: "sbx-ivy", act: String((await lastOn(LAMP5)).id) } }));
+  await hold("sbx-ivy", { thing: LAMP5, to: DISH }); await hold("sbx-hal", { thing: LAMP5, from: DISH });
+  assert.equal((await lastOn(LAMP5)).payload.owns, true, "the act says it changed hands");
+  await says(LAMP5, "sbx-hal", "the lamp");
+  // coming and going
+  await joins("sbx-ivy-new", "sbx-ivy");
+  assert.equal((await hold("sbx-ivy-new", { thing: coin, from: CABINET3 })).did, "take", "of the household now");
+  await owner.query("UPDATE households SET residents = array_remove(residents, 'sbx-ivy-new') WHERE slug = 'sbx-ivy-house'");
+  await assert.rejects(hold("sbx-ivy-new", { thing: coin, to: CABINET3 }), (e) => e.code === 403, "and no longer");
+  // a household that changes its name or picture, and nobody's house: the whole record is not read again for it
+  await holdRecordNow({ decides: true }); const full = (await holdRecordStats()).fullReads;
+  await owner.query("UPDATE households SET name = 'Another name' WHERE slug = 'sbx-hal-house'");
+  await holdRecordNow({ decides: true }); assert.equal((await holdRecordStats()).fullReads, full);
+});
+
+test("a word on a thing waits while whose it is can't be read, and nothing is written; then it is the owner's word", { skip }, async () => {
+  HOMES["sbx-ivy"] = HOMES["sbx-hal"] = HOMES["sbx-ivy-jr"] = HOMES["sbx-eve"] = YARD_AT;
+  try {
+    // ivy's stool, set down by hal on ivy's yard
+    const down = (await lastOn(STOOL)).actor; assert.equal(down, "sbx-ivy");
+    HOMES["sbx-hal"] = { x: 0, y: 0 }; await hold("sbx-hal", { thing: STOOL }); HOMES["sbx-hal"] = YARD_AT; await setDown("sbx-hal", STOOL);
+    await wordsOpen(async () => {
+      for (const which of ["words", "households", "empty"]) await unread(which, async () => {
+        await something();
+        for (const who of ["sbx-ivy", "sbx-ivy-jr", "sbx-eve"]) for (const stance of ["neutral", "opposed"]) await actWaits(() => speak(who, STOOL, stance), STOOL, which + " · " + who + " " + stance);
+      });
+      const r = await speak("sbx-ivy-jr", STOOL, "opposed");
+      assert.deepEqual([r.answers, r.act.by], ["set-down", "sbx-hal"], "her household's word on its own thing");
+      assert.equal((await lastOn(STOOL)).payload.answers, "set-down");
+    });
+  } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
+});
+
+test("one act rests on one reading of the household map, and waits when that can't be read", { skip }, async () => {
+  /** The nth read of the household map (its print or the map itself) inside fn does not answer. */
+  const nth = async (k, fn) => { let i = 0;
+    acts.__setPoolForTest({ query: (sql, params) => (HOUSES_SQL(String(sql?.text ?? sql)) && ++i === k ? Promise.reject(new Error("no answer (test)")) : pool.query(sql, params)) });
+    try { return { ...(await fn().then((ok) => ({ ok }), (err) => ({ err }))), reads: i }; } finally { acts.__setPoolForTest(pool); } };
+  HOMES["sbx-ivy"] = HOMES["sbx-ivy-jr"] = YARD_AT;
+  try {
+    await something(); HOMES["sbx-ivy-jr"] = { x: 0, y: 0 }; await hold("sbx-ivy-jr", { thing: STOOL2 }); await keepIt("sbx-eve", STOOL2); HOMES["sbx-ivy-jr"] = YARD_AT;
+    let k = 0, waited = 0;
+    for (;;) { // each read in turn, until there is none left to fail
+      const before = await count(), r = await nth(++k, () => hold("sbx-ivy-jr", { thing: STOOL2, accept: true }, "drop"));
+      if (r.err) { waits(STOOL2)(r.err); assert.equal(await count(), before, "read " + k + ": nothing written"); waited++; continue; }
+      assert.deepEqual([r.ok.did, r.ok.staked, r.ok.stake_bounce, r.ok.set_down.owner], ["drop", undefined, undefined, "sbx-ivy-jr"], "read " + k + ": on her own household's ground, free");
+      if (r.reads < k) break;
+      await hold("sbx-ivy-jr", { thing: STOOL2 });
+    }
+    assert.ok(waited > 0, "some read of the map decides it");
+    delete HOMES["sbx-ivy-jr"]; delete HOMES["sbx-ivy"];
+    const spoon = await make("sbx-ivy-jr", "a-spoon-for-the-box"); k = 0; waited = 0;
+    for (;;) {
+      const r = await nth(++k, () => hold("sbx-ivy-jr", { thing: spoon, to: CABINET3 }));
+      if (r.err) { waits(CABINET3)(r.err); waited++; continue; }
+      assert.equal(r.ok.did, "give"); if (r.reads < k) break;
+      await hold("sbx-ivy-jr", { thing: spoon, from: CABINET3 });
+    }
+    assert.ok(waited > 0);
+  } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
 });

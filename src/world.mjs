@@ -4681,7 +4681,7 @@ async function ringHonest(mark) {
  * commons, so the failure mode is "your mark stayed private", never "your
  * mark published for free on someone else's land".
  */
-async function groundMinimumStake(clean, canon) {
+async function groundMinimumStake(clean, canon, { householdOf = null } = {}) {
   const commons = { min: 1, ground: null };
   // A PARCEL IS ITS OWN GROUND, AND PUBLISHES FREE (Keemin, 2026-09-27, POS-233):
   // "a parcel's lawful minimum stake is 0, for EVERYONE (otherwise they just
@@ -4706,7 +4706,8 @@ async function groundMinimumStake(clean, canon) {
   // by one answer and judged there by another. `householdLookup` is the resolver
   // `disclosePublishing` already reads; a store the office cannot ask (null) is
   // the solo grain, as a missing registry always was.
-  const houses = await householdLookup();
+  // `householdOf`: the map the door asking has already read and judged by (POS-1977), so one act never rests on two.
+  const houses = householdOf ?? await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
   // `own`: the household's parcels this verdict was judged against, so the
@@ -4754,8 +4755,8 @@ export const __groundMinimumStakeForTest = (clean, canon) => groundMinimumStake(
  * The thing keeps its maker, so the ground is judged for the maker, which is
  * the answer the settlement gives too: it walks a mark's ground by its author.
  */
-export async function dropStakeVerdict({ thing, by, at, extent = null }) {
-  const ground = await groundMinimumStake({ by, kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards());
+export async function dropStakeVerdict({ thing, by, at, extent = null, householdOf = null }) {
+  const ground = await groundMinimumStake({ by, kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { householdOf });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });

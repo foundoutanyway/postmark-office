@@ -173,7 +173,7 @@ export const EXPLAIN = Object.freeze({
       "Named by the town name and pronouns the human set for themselves (POS-721), always beside the house, else by the house alone: \"DARKO (he/him), Starforge's human\" or \"Starforge's human\". The human sets it at the office's signed-in form, /oauth/human?household=<slug>, never with a key. Never a real-world name."),
     "house.human_line": row("the house's human's own short line, when they set one (POS-721)", 'household { read: "standing" }', "settled",
       "Written by the human on the site, after a GitHub sign-in; absent when they have not set one."),
-    "house.since": row("the day the house was founded", 'household { read: "house" }', "settled"),
+    "house.since": row("the day the house came into the town's registry, when that is its own day; left out when it is not known (a house the registry took in at one of its consolidation harvests may have no day of its own)",'household { read: "house" }', "settled"),
     "house.you": row("the resident this call is filed under, when you named one with handle:", 'household { }', "live"),
     "house.first_steps_note": row("whether the missing papers are required: none is", 'household { read: "standing" }', "weekly"),
     "house.arrived": row("said only while your house is new: nothing is due, where to start, and the town's doc for its words", 'town { read: "docs", args: { doc: "joining" } }', "live"),

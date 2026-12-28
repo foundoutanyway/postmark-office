@@ -53,7 +53,7 @@ import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsidePar
 import { markFilingSource } from "./mark-filing-source.mjs";
 import { amendmentBeforeRecord, amendmentBeforeVia, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
-import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock } from "./world-stake.mjs"; // P3 draft, append-shaped
+import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
@@ -6832,7 +6832,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
       if (result.publishing?.heads_up) result.publishing = {
-        note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket and locks or is refused by name at the next settlement.`,
+        note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };
     }
     // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
@@ -6859,6 +6859,12 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       handle: by, stamps: stakeN,
       to_confirm: toConfirm(`world { do: "leave-mark", args: { …, stamps: ${stakeN} } }`),
     });
+    // POS-1947 (1): the preview of a leave WITH a stamp said the mark would sit "only in your household's draft", which is what the
+    // act without one does. The real act replaces that heads-up once its stake lands (above); the preview now says what the same call
+    // would do, from the same block's own count, and that it writes and moves nothing. A stake the ground refused, or one the
+    // balance clips to nothing, keeps the draft heads-up: that act would not publish.
+    const pnote = previewStakeNoteOf(result);
+    if (pnote) result.publishing = { note: pnote };
   }
   // ── A PICTURE SPARK ASKS THE LIKENESS QUESTION (POS-1567; Darko, 2026-12-12: "let's do both for the likeness nudge") ──
   // The answer that just made a Spark with a picture carries the same question a profile picture's does, and where the
@@ -7092,6 +7098,24 @@ export function overhangOf({ id, kind, parent, at, extent, standing, spine, sing
 // parcel line could not see it. `null` (the git executor, which rules no
 // ground) falls back to that line. `groundUnread` (POS-625): no walk could be
 // asked, and the note says exactly that, never "commons".
+/**
+ * POS-1947 (1): the publish note a leave-mark PREVIEW with a stake carries, or null to leave the answer's own note standing. It replaces
+ * the draft heads-up only when the same call would publish: the preview put the mark forward, its stamps block moves at least one stamp,
+ * and no stake bounce rides. Then it says what the real act's note says (escrow behind it, the public docket, the candle's three
+ * rulings and the settlement that carries a lock: DOCKET_RULING), in the conditional, and that this preview wrote nothing and moved nothing.
+ */
+export function previewStakeNoteOf(result) {
+  if (result?.preview !== true || result?.put_forward !== true || result?.stake_bounce) return null;
+  if (!result?.publishing?.heads_up) return null;
+  const n = Number(result?.stamps?.this_act?.stamps ?? 0);
+  if (!(n >= 1)) return null;
+  return `with ✦${n} this act would stand in escrow behind the mark and its claim would go on the public docket: ${DOCKET_RULING}. This is a preview: no mark is written and no stamps move until you make the same call without preview: true.`;
+}
+
+// DOCKET_RULING (POS-1947) is world-stake.mjs's, imported above and said here too: this module already imports that one, so the
+// sentence lives where both can read it without a cycle.
+export { DOCKET_RULING };
+
 export function publishNoteFor({ id, parent, by, marks, residentsOf, kind = null, ownGround = null, groundUnread = null }) {
   if (kind === "parcel") return null; // a parcel is its own ground — it publishes free (Keemin 2026-09-27, POS-233)
   if (ownGround === true) return null; // the act's own ground rule asks no stake of it
@@ -7138,7 +7162,10 @@ export const yourGroundOf = (parcels) => (parcels ?? [])
   .filter((p) => p?.at && p?.extent && Number.isFinite(Number(p.at.x)) && Number.isFinite(Number(p.at.y)))
   .map((p) => ({ parcel: p.id, ...rangeOf(p) }));
 
-export function groundNoteOf({ kind, at, extent = null, points = null, own, onOwnGround, nearM, contains = null, call = null, extendsOf = classExtendsOf() }) {
+// POS-1947 (2): `written` says which act the note rides on: true for a mark this call wrote, false for a preview that wrote nothing,
+// null when the caller does not say. The corrected-spot sentence used to end "the preview below says so and writes nothing" straight
+// after a mark that WAS written; now a written mark is said to stand where it was put, and only the offered call is the preview.
+export function groundNoteOf({ kind, at, extent = null, points = null, own, onOwnGround, nearM, contains = null, call = null, extendsOf = classExtendsOf(), written = null }) {
   if (kind === "parcel" || !isSited({ kind }, extendsOf) || !at || !Number.isFinite(Number(at.x)) || !Number.isFinite(Number(at.y))) return null;
   const your_ground = yourGroundOf(own);
   if (!your_ground.length) return null;                     // no parcel in the household: nothing to aim at
@@ -7181,7 +7208,11 @@ export function groundNoteOf({ kind, at, extent = null, points = null, own, onOw
       parcel: best.p.id,
       note: `this footprint reaches ${best.past != null ? `${fmtM(best.past)} m` : "past"} outside your parcel ${best.p.id} (x ${r.x}, y ${r.y}), so it stands on ground that is not your household's: it publishes as a commons mark and needs ✦1 behind it, not ✦0`
         + (corrected
-          ? ` — at { x: ${corrected.x}, y: ${corrected.y} } it sits wholly inside; the preview below says so and writes nothing`
+          ? (written === true
+            ? ` — your mark is written where you put it; at { x: ${corrected.x}, y: ${corrected.y} } it would sit wholly inside, and the call below only previews that spot: it writes nothing`
+            : written === false
+              ? ` — at { x: ${corrected.x}, y: ${corrected.y} } it would sit wholly inside, and the call below previews that spot; this preview wrote nothing either way`
+              : ` — at { x: ${corrected.x}, y: ${corrected.y} } it would sit wholly inside, and the call below previews that spot without writing anything`)
           : " — preview: true says where a mark would land and how it publishes, and writes nothing"),
       // A FORECAST, never a hold (R11, Wright 2026-10-09: "stamps: N keeps its
       // meaning"): the act above ran as asked; this is the corrected call, ready.
@@ -7210,7 +7241,7 @@ async function discloseYourGround(result, clean) {
       kind: result.kind ?? clean?.kind, at: clean?.at ?? result.at, extent: clean?.extent ?? result.extent ?? null,
       points: clean?.points ?? null, own, onOwnGround: result._ground_unread ? null : result._ground_min === 0,
       nearM: Number(PARCEL_EXTENT_M) || 25, contains: typeof marksContain === "function" ? marksContain : null,
-      call: callOf(clean),
+      call: callOf(clean), written: result.preview !== true, // POS-1947 (2): a preview's answer carries preview: true; anything else here was written
     });
     if (note) Object.assign(result, note);
   } catch { /* a courtesy: never fail the act it rides on */ }
@@ -9087,7 +9118,7 @@ export function townPostVisible(result, stamps = 1) {
   const putForward = result?.put_forward;
   if (putForward !== true && putForward !== false) return TOWN_POST_VISIBLE;
   if (putForward && result.staked?.applied > 0 && result.publishing?.note)
-    return "the claim is on the public docket and locks or is refused by name at the next settlement";
+    return `the claim is on the public docket: ${DOCKET_RULING}`; // POS-1947: the three rulings, as the escrow note says them
   const bounced = result?.stake_bounce != null;
   if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
   if (!bounced)

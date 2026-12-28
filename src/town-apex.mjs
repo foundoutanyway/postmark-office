@@ -224,6 +224,15 @@ function ideasFirstInline(off) {
   return ideaPostsOn() ? swapOnce(off, IDEA_MARK_INLINE, IDEA_POST_INLINE) : off;
 }
 
+/** stake's and unstake's shadow: the escrow behind ONE mark, so a bare read is told how to name one and where they are (POS-1947/5). */
+export const STAKE_SHADOW = Object.freeze({
+  tool: "town_stake_read", key: "stakes", needs: "mark",
+  bare: (what) => `no mark named, so no escrow was read — name one: town { read: "${what}", args: { mark: "<by>/<slug>" } }. `
+    + (what === "unstake"
+      ? `The marks your house has stamps behind are household { read: "stakes" }; this door takes them back from a bounty or an idea.`
+      : `This door's marks are the bounties (town { read: "bounties" }) and the ideas (town { read: "ideas" }).`),
+});
+
 const TOWN_ACTS = {
   post: { tool: "town_post",
     inline: ideasFirstInline("put something with a life up in the town, by class. class: \"idea\" publishes at the Think Tank: the door picks the cell, stakes 1✦ escrow unless you pass more, and the body is the claim (one breath, ≤150 chars). An idea may stand anywhere: at: {x,y} puts it somewhere else — an idea standing in a place is an idea OF that place — and on: \"<by>/<slug>\" plants it as a predicate of that mark, an idea ABOUT it. The two are exclusive; pass neither and you get the Tank cell, exactly as before. class: \"event\" puts an event on the town's calendar: title, body, place ({ mark } or { at: { x, y } }), starts, ends, and doors_open if they open early. " + HOSTING_CARD + " class \"quest\" is the town's own post, by its hands only (quest: the registry id). class \"bug\" reports something broken: title, body (≤600 chars), and issue, steps, record if you have them; it takes no stake, and each stage the town's hands advance it to pays the flat ladder to whoever did it") },
@@ -245,9 +254,9 @@ const TOWN_ACTS = {
     award: { tool: "town_award",
       inline: `award stamps on an idea to the resident who did the work, by ${AWARD_HANDS.join(" or ")} only: post, to, stamps (at most 200) and a label. It records the stamps owed and moves none; a reviewed pass writes the town's line MINT → <to> · <stamps> · for: post:<id>/<label>` },
   } : {}),
-  stake: { tool: "town_stake", shadow: { tool: "town_stake_read", key: "stakes" },
+  stake: { tool: "town_stake", shadow: STAKE_SHADOW,
     inline: "put stamps behind one of the town's own lanes — an idea post in the Think Tank (mark: <author>/<slug>), or a bounty on the board or an idea mark still standing: the stamps leave your balance and sit in escrow behind it, yours the whole time (a mark's escrow also raises its ✦weight at the next Settlement and anchors it against retirement); any other class is refused by name and staked at the world door" },
-  unstake: { tool: "town_unstake", shadow: { tool: "town_stake_read", key: "stakes" },
+  unstake: { tool: "town_unstake", shadow: STAKE_SHADOW,
     inline: "take your own stamps back out of a town lane's mark — only ever your own, clipped to the position you hold; the ✦weight drops at the next Settlement and at zero escrow the mark is no longer anchored against retiring" },
 };
 
@@ -485,6 +494,12 @@ async function townApexAnswer(args, key, ctx) {
         const bad = validateReadArgs({ read: what, tool: shadow.tool, properties: schemas?.[shadow.tool], fields: shadowFields });
         if (bad) return bounce(bad.wiring ? 500 : 422, bad.defect, bad.hint, bad.extra);
       }
+      // THE BARE READ IS THE CARD (POS-1947/5). With no mark there is no escrow to read, and handing the shadow an empty
+      // mark put its "which mark?" bounce beside a card that answered fine. The world door's bare read says how to name
+      // one instead (world-apex.mjs § the stake shadow), and so does this one, with where the marks are. A mark that IS
+      // named goes to the shadow as before, and its refusals stay refusals.
+      if (shadow.needs && (shadowFields[shadow.needs] == null || shadowFields[shadow.needs] === ""))
+        return { read: what, card, [shadow.key]: { unavailable: shadow.bare(what) }, reading_law };
       return { read: what, card, [shadow.key]: await call(shadow.tool, shadowFields), reading_law };
     }
     const spec = TOWN_READS[what];

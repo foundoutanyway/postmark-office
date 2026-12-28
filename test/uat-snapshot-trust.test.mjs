@@ -143,7 +143,8 @@ async function verifyIn(t, { uat = false, trust = null, trustAt = null, env = {}
 }
 
 // CI's Linux always runs these. On Windows the system's own tar does too; Git Bash's reads "G:" as a host.
-const noTar = spawnSync("tar", ["-c", "-f", "-", "-C", scratch, "."], { stdio: "ignore" }).status === 0 ? false : "the snapshot is unpacked by tar, and this one can't take a drive path (run from PowerShell)";
+const probe = spawnSync("tar", ["-c", "-f", "-", "-C", fresh("tar-from"), "."]);
+const noTar = spawnSync("tar", ["-x", "-f", "-", "-C", fresh("tar-to")], { input: probe.stdout }).status === 0 ? false : "the snapshot is unpacked by tar, and this one can't take a drive path (run from PowerShell)";
 const trustOf = (t, pubkeyPem = UAT.pub) => ({ pubkeyPem, afterSeal: t.afterSeal });
 const GREEN = (n) => new RegExp(`^✓ stamp-ledger verifies — ${n} line\\(s\\)`);
 

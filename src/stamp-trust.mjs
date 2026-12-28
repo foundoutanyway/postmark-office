@@ -40,9 +40,10 @@ import { isAbsolute, relative, sep } from "node:path";
 export const UAT_TRUST_ENV = "STAMP_UAT_TRUST";
 
 /**
- * Where the UAT drop-in binds the trust file, read-only, for the town-tool
- * sandbox (deploy/postmark-town-tool@.service-dropin-uat-stamp-trust.conf). The
- * sandbox passes its verifier this path and no other (tools/town-tool-sandbox.mjs).
+ * Where the UAT drop-ins bind the trust file, read-only, for the town-tool
+ * sandbox (deploy/postmark-town-tool@.service-dropin-uat-stamp-trust.conf, and
+ * deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf for its snapshot
+ * profile). The sandbox passes its verifier this path and no other (tools/town-tool-sandbox.mjs).
  */
 export const UAT_TRUST_PATH = "/etc/postmark-uat/stamp-trust.json";
 

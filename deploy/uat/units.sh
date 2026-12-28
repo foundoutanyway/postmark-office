@@ -2,7 +2,8 @@
 # deploy/uat/units.sh — UAT runs prod's own unit files, on prod's clock, as `uat`, inside uat.slice, minus what
 # reaches real people or money, or the meeps (CORE-160, CORE-165).
 #
-#   sudo bash deploy/uat/units.sh            install, override, mask, enable (starts nothing that isn't already running)
+#   sudo bash deploy/uat/units.sh            install, override, mask, enable (starts nothing that isn't already running,
+#                                            but the crossing's snapshot socket: below)
 #   sudo bash deploy/uat/units.sh --start    the same, then start the enabled set
 #
 # The unit files come from the office tree the frozen release was carried into (/srv/postmark-office/deploy), byte
@@ -80,9 +81,12 @@ for f in "$SRC"/postmark-*.service "$SRC"/postmark-*.socket; do
       } > "$d/uat.conf" ;;
   esac
 done
-# The ferry keeps prod's INSTALLED single-hold chain, not the unit file's deploy/ferry-crossing.sh (POS-1320), until prod's
-# hand install: the file's header says why, and when it goes. The loop above made the ferry's drop-in directory.
-install -m 0644 "$HERE/postmark-ferry-single-hold.conf" /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
+# The ferry runs the live town's crossing, the unit file's own deploy/ferry-crossing.sh, whose verifies run in the snapshot
+# profile (POS-1320). UAT's ledger holds lines signed with UAT's own key, so that profile gets UAT's stamp trust (POS-1516;
+# the file's header). The loop above made its drop-in directory.
+install -m 0644 "$HERE/postmark-town-verify-snapshot-stamp-trust.conf" "/etc/systemd/system/postmark-town-verify-snapshot@.service.d/uat-stamp-trust.conf"
+# A box set up before POS-1516 still holds the drop-in that kept its ferry on the old chain. Left there, it would win.
+rm -f /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
 systemctl daemon-reload
 
 # The last guard: no unit this kit installed may still resolve to meepo.
@@ -107,6 +111,9 @@ systemctl daemon-reload
 
 uat_say "enable the UAT set"
 systemctl enable --quiet "${ENABLE[@]}"
+# Enabled is not listening. The ferry installed above stops at its first verify when nothing listens here, and its timer may
+# already be running, so this one socket is started now. A socket runs nothing until the crossing connects to it.
+systemctl start postmark-town-verify-snapshot.socket
 for u in "${ASK[@]}"; do uat_say "left off for a person to decide: $u"; done
 
 if [ "${1:-}" = "--start" ]; then

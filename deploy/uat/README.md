@@ -50,6 +50,9 @@ sudo bash deploy/uat/stubs.sh main settlement/S<N>     # bare stubs for town, wo
 #   ed25519; uat:uat 0600), never prod's
 sudo bash deploy/uat/witness-anchor.sh                # UAT's own witness chain: anchor = UAT's witness key, prod's copied chain archived (POS-1215)
 sudo bash deploy/uat/store-restore-scrub.sh            # last night's dump -> world2_uat: owners, grants, the release's missing migrations, scrubbed (needs REVIEWED, and no AWAITING)
+#   UAT's stamp trust, once UAT has a stamp key of its own: the file and the by-hand drop-ins, DEPLOY.md § "UAT only: the
+#   stamp trust binding". units.sh installs the crossing's snapshot verify with its trust drop-in, so with no
+#   trust file every crossing stops at its first verify
 sudo bash deploy/uat/units.sh --start                  # prod's units as uat in uat.slice, minus the masked set
 sudo bash deploy/uat/nginx-uat.sh                      # the vhost, generated from prod's, on 127.0.0.1:8480 behind the gate
 sudo bash deploy/uat/tunnel.sh <the tunnel-token file> # the connector; the token never reaches a command line
@@ -70,7 +73,7 @@ At each freeze: carry the frozen release, run `store-restore-scrub.sh` (a fresh 
    for d in <each top-level directory of the stage, less those three>; do sudo -u uat rsync -a --delete <stage>/$d/ /srv/postmark-office/$d/; done
    ```
    If `package-lock.json` changed since the last carry, run `npm ci --omit=dev` as `uat`, with `PATH=/usr/bin:/bin`.
-3. **Units:** rerun `sudo bash deploy/uat/units.sh` (without `--start`) whenever the release changed a file under `deploy/`.
+3. **Units:** rerun `sudo bash deploy/uat/units.sh` (without `--start`) whenever the release changed a file under `deploy/`. On the first carry that brings POS-1516, § Switching the ferry over comes first: this step moves the ferry.
 
    On an existing Testing box, add or update `POSTMARK_SITE_BASE=https://uat.postmark.town` in its `/etc/postmark-office.env` before restarting. Syncing the template does not update that file. Keep `PUBLIC_BASE=https://uat.postmark.town/api` for the OAuth callback and API. After restart, an authorized tester can verify that a successful co-sign links to the Testing resident page, then open the page after the indicated Site rebuild.
 4. **Restart and read back:** `sudo systemctl restart postmark-office`, then confirm that `/release` names the tag and the full sha with target `uat`, that the service's start time moved, that `/town` answers 200, that the journal has no warnings, and that the next keep tick succeeds.
@@ -80,6 +83,79 @@ A migration the release brings that UAT's store lacks goes in before step 4, by 
 **On a box set up before CORE-165's ingest fix (2026-11-28), run `stubs.sh` once before `units.sh`.** `units.sh` alone points the blessed tag lookup at the stub while an existing ingest checkout still fetches its GitHub origin, and nothing refuses that pair; `stubs.sh` repoints the checkouts first.
 
 **The notary is masked on UAT, on purpose.** Its job is to push a certified snapshot off-box, and nothing from UAT pushes off-box (Wright, CORE-165, 2026-11-24). Its first runs failed only because UAT had no notary checkout, and the fix is not to give it one. Leave it masked.
+
+## Switching the ferry over, once (POS-1516)
+
+**What changes.** Until POS-1516 this box's ferry ran an older chain, held there by a drop-in (`uat-single-hold.conf`), because the crossing's snapshot verify (POS-1320) could not read UAT's stamp trust. It can now, so the box runs the live town's crossing, `deploy/ferry-crossing.sh`. A box set up after POS-1516 has nothing to switch: `units.sh` installs it this way.
+
+**When.** After a release carrying POS-1516 is on the box (§ Carrying a release after the first time, steps 1 and 2), **before that carry's `units.sh`**, since `units.sh` moves the ferry. Away from a crossing: not 23:50–00:40 or 11:50–12:40 UTC.
+
+**1. Check the start.** Stop on anything else.
+```sh
+ls /srv/postmark-office/deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf      # the release carries POS-1516
+systemctl is-active postmark-ferry.service postmark-office-keep.service                 # inactive, inactive
+sudo -u uat test -r /etc/postmark-uat/stamp-trust.json && echo readable                 # readable
+grep STAMP_UAT_TRUST /etc/systemd/system/postmark-ferry.service.d/uat-stamp-trust.conf  # the ferry's own (its mint and ballots): it stays
+ls /etc/systemd/system/postmark-town-verify-snapshot.socket.d/uat.conf /etc/systemd/system/postmark-town-verify-snapshot@.service.d/uat.conf
+```
+
+**2. Keep the way back.**
+```sh
+sudo install -d -m 0700 /root/uat-carry/pre-pos1516
+sudo cp -a /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf /root/uat-carry/pre-pos1516/
+```
+
+**3. The snapshot profile, with its trust.** The ferry isn't touched yet.
+```sh
+sudo install -m 0644 /srv/postmark-office/deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf /etc/systemd/system/postmark-town-verify-snapshot@.service.d/uat-stamp-trust.conf
+sudo systemctl daemon-reload
+sudo systemctl start postmark-town-verify-snapshot.socket
+systemctl is-active postmark-town-verify-snapshot.socket                 # active
+stat -c '%U %a' /run/postmark-town-verify-snapshot.sock                  # uat 600
+```
+
+**4. A real verify through it,** on a snapshot of the clean head cut under the lock, as the crossing cuts it. Nothing is written in the town clone.
+```sh
+sudo -u uat env PATH=/usr/bin:/bin flock -w 300 /srv/postmark-office/town.lock sh -c '
+  c=/srv/postmark-office/town-clone
+  [ -z "$(git -C "$c" status --porcelain --untracked-files=no)" ] || { echo "the clone is not clean: stop"; exit 1; }
+  node /srv/postmark-office/tools/ferry-snapshot.mjs --clone "$c" --commit "$(git -C "$c" rev-parse HEAD)" --dest /srv/postmark-office/crossing-snapshot/tree'
+sudo -u uat env PATH=/usr/bin:/bin node /srv/postmark-office/tools/town-tool-sandbox.mjs verify-snapshot --snapshot /srv/postmark-office/crossing-snapshot/tree; echo "exit $?"
+```
+It must say `✓ stamp-ledger verifies`, then `! handoff: lines 1–… verified under the base key …, lines …–… under the handoff key`, and `exit 0`. If its only complaint is `mints owed … (not a tamper)`, the ledger is behind the mail: let the next keep tick pay it, and do this step again. On anything else, stop and take the first way back. Then clear the snapshot, by name:
+```sh
+sudo -u uat rm -r /srv/postmark-office/crossing-snapshot/tree
+sudo -u uat rm /srv/postmark-office/crossing-snapshot/commit
+```
+
+**5. The ferry.**
+```sh
+sudo bash /srv/postmark-office/deploy/uat/units.sh
+systemctl show postmark-ferry.service -p ExecStart -p DropInPaths        # ferry-crossing.sh; no uat-single-hold.conf
+systemctl is-enabled postmark-town-verify-snapshot.socket                # enabled
+systemctl is-active postmark-town-verify-snapshot.socket                 # active
+```
+
+**6. The next crossing is the proof.** Have a letter waiting for it, so that it has a mint to sign with UAT's key. Afterwards:
+- `systemctl show postmark-ferry.service -p Result` says `success`;
+- `journalctl -u postmark-ferry` has a `[ferry] town lock held … ms` line for `delivery`, for `landing 1.0` and for `quests-seal`, and its `✓ stamp-ledger verifies` is followed by the `handoff:` line, with the new line inside the handoff key's range;
+- `journalctl -u 'postmark-town-verify-snapshot@*'` says `[town-tool] verify-snapshot: exit 0`;
+- the next keep tick is green.
+
+**The way back, before step 5.** The ferry never moved.
+```sh
+sudo systemctl stop postmark-town-verify-snapshot.socket
+sudo rm /etc/systemd/system/postmark-town-verify-snapshot@.service.d/uat-stamp-trust.conf
+sudo systemctl daemon-reload
+```
+
+**The way back, after step 5.** The old chain verifies in the clone profile, whose own trust was never touched. The snapshot socket can stay.
+```sh
+sudo install -m 0644 /root/uat-carry/pre-pos1516/uat-single-hold.conf /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
+sudo systemctl daemon-reload
+systemctl show postmark-ferry.service -p ExecStart                       # /usr/bin/flock -w 300 … again
+```
+`units.sh` takes that drop-in away each time it runs, so put it back after any carry until the fault is fixed. A crossing that stopped at its verify has already delivered its mail; the keep tick pays its mints, and the next crossing reads its ballots.
 
 ## Detaching one household (POS-1330)
 
@@ -146,7 +222,6 @@ Never guess an id from `abs(id)`, never import saved rows wholesale, never waive
 - **The gate does not verify the Access JWT.** `nginx-uat.sh` admits any request to `127.0.0.1:8480` with a non-empty `Cf-Access-Jwt-Assertion`; from the internet that is Cloudflare Access's doing, from the box itself (the meeps share it) there is no gate. Verifying the JWT would need an nginx module.
 - **Cores 12–15 are not reserved.** `CPUWeight=25` makes UAT yield to the meeps (CORE-72), so a load run on a busy box can read slower than prod would; a reservation is `AllowedCPUs=0-11` on `system.slice` and `user.slice`, which changes the box's other tenants.
 - **The sentinel.** It posts to a Discord webhook. Give UAT its own channel, or leave it off (`units.sh` leaves it off).
-- **POS-1320's snapshot profile** (`postmark-town-verify-snapshot.socket` and its `@.service`). It is left off, and UAT's ferry keeps prod's installed single-hold chain through `postmark-ferry-single-hold.conf`, whose header says why and when it goes. It waits for prod's hand install (Darko's go) and for UAT's stamp trust reaching the snapshot profile, which it doesn't yet.
 - **`TOWN_PUSH`, `POSTMARK_TOWN_REPO` and the human tokens** are marked CHECK in `env/office.env.template`.
 - **The site refresh's `POSTMARK_API`** (prod's unit points at a read pool on :4390). Point it at UAT's office, or bring the read pool too.
 - **UAT's own roll-call row and sentinel probe,** so it can't drift unseen.

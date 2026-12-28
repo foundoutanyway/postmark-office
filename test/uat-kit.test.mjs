@@ -532,6 +532,7 @@ function runUnits({ host = "town-rig", marker = true, old = true, trust = TRUST_
   for (const d of ["srv/postmark-office/town-clone", "srv/world2-lab/ops", "etc/systemd/system", "run"]) mkdirSync(join(box, d), { recursive: true });
   if (marker) put("etc/postmark-uat/marker", "UAT\n");
   if (trust !== null) put("etc/postmark-uat/stamp-trust.json", trust);
+  put("srv/postmark-office/uat-store.json", "{}\n");
   if (old) put(OLD_AT, OLD_CHAIN);
   const stub = (name, body) => { put(`bin/${name}`, `#!/bin/sh\n${body}\n`); chmodSync(join(box, "bin", name), 0o755); };
   stub("id", 'case "$1" in -u) echo 0 ;; esac');
@@ -589,22 +590,23 @@ bashTest("units.sh leaves the ferry on the older chain, says so in one line and 
   const faults = {
     "a mask that does not take": [/postmark-earpiece\.service is not masked/],
     "a unit still on meepo": [/still run as meepo: postmark-office-keep\.service/],
-    "an enable that fails": [/./],
+    "an enable that fails": [/^enable --quiet postmark-office\.service /, { silent: true }],
     "no trust file": [/stamp trust is not usable: .*can't be read \(ENOENT\)/, { trust: null }],
     "a trust file that can't be used": [/stamp trust is not usable: .*afterSeal is not a seal/, bad],
     "the snapshot unit on meepo": [/the snapshot unit does not run as uat/],
     "the trust drop-in unread": [/has not read the snapshot unit's trust drop-in/],
     "a socket that does not listen": [/postmark-town-verify-snapshot\.socket is not listening/],
     "a socket uat can't reach": [/uat can't connect to/],
-    "a start that fails": [/./, { args: "--start" }],
+    "a start that fails": [/^start postmark-office\.service /, { silent: true, args: "--start" }],
     "no saved copy": [/there would be no way back/],
     "a last reload that fails": [/the older chain's drop-in is back/],
     "the ferry's move not taken": [/the older chain's drop-in is back/],
   };
-  for (const [fault, [says, opts = {}]] of Object.entries(faults)) {
+  for (const [fault, [says, { silent = false, ...opts } = {}]] of Object.entries(faults)) {
     const r = runUnits({ fault, ...opts });
     assert.equal(r.status, 1, `${fault}: ${r.said}`);
-    assert.match(r.said, says, fault);
+    // where it stopped: its own words, or, where systemctl's are the only ones (`silent`), the last thing asked of systemd
+    assert.match(silent ? r.log.filter(Boolean).at(-1) : r.said, says, fault);
     assert.equal(r.at(OLD_AT), OLD_CHAIN, `${fault}: the ferry's old drop-in stands`);
     assert.equal(ferryLines(r).length, 1, `${fault}: ${r.said}`);
     assert.match(ferryLines(r)[0], /^\[uat\] THE FERRY DID NOT MOVE: it still runs the older chain\./, fault);

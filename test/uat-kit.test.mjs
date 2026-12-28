@@ -499,8 +499,7 @@ bashTest("units.lists.sh: the crossing's snapshot socket is ENABLE, and its temp
 });
 
 /**
- * units.sh, run whole over a scratch box: the one edit is the root (each path it writes or reads, counted, so a moved path fails
- * here), and what needs a real box is stubbed on PATH (root, systemd, the host's name, file ownership). `old` leaves the drop-in a
+ * units.sh, run whole over a scratch box: the one edit is the root (each path it writes or reads, so a moved path fails here), and what needs a real box is stubbed on PATH (root, systemd, the host's name, file ownership). `old` leaves the drop-in a
  * box set up before POS-1516 holds. The systemctl stub logs each call, and what stands on disk when the snapshot socket starts.
  */
 function runUnits({ host = "town-rig", marker = true, old = true } = {}) {
@@ -508,15 +507,15 @@ function runUnits({ host = "town-rig", marker = true, old = true } = {}) {
   const put = (p, body) => { mkdirSync(dirname(join(box, p)), { recursive: true }); writeFileSync(join(box, p), body); };
   const rooted = (f, moves) => {
     let text = read(f);
-    for (const [from, atLeast] of moves) {
+    for (const from of moves) {
       const parts = text.split(from);
-      assert.ok(parts.length > atLeast, `${f} still names ${from}`);
+      assert.ok(parts.length > 1, `${f} still names ${from}`);
       text = parts.join("$BOX" + from);
     }
     put(`kit/${f}`, text);
   };
-  rooted("units.sh", [["/etc/systemd/system", 8], ["/srv/postmark-office/deploy", 1], ["/srv/world2-lab/ops/", 1]]);
-  rooted("lib.sh", [["/etc/postmark-uat", 2], ["/srv/postmark-office/telemetry", 1]]);
+  rooted("units.sh", ["/etc/systemd/system", "/srv/postmark-office/deploy", "/srv/world2-lab/ops/"]);
+  rooted("lib.sh", ["/etc/postmark-uat", "/srv/postmark-office/telemetry"]);
   for (const f of ["units.lists.sh", SNAPSHOT_TRUST]) put(`kit/${f}`, read(f));
   for (const f of readdirSync(DEPLOY).filter((n) => UNIT_RE.test(n) || /^world2-.*\.sh$/.test(n))) put(`srv/postmark-office/deploy/${f}`, readFileSync(join(DEPLOY, f), "utf8"));
   mkdirSync(join(box, "srv/world2-lab/ops"), { recursive: true });

@@ -4255,3 +4255,26 @@ Box steps (Jetto's hand, never a lane's):
 3. **Rollback** needs no store step, and 105 is not undone: the column is nullable, and older code neither reads nor writes it. A redeploy of the previous release leaves the column in place, unread.
 
 **Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), on the condition that a new-house co-sign is walked on the Testing site first; that walk had not happened when this was written.
+
+## 108: the draft a settlement wrote back is set aside once its mark stands again (POS-1776)
+
+A stamp that lands just after a settlement has read the ledger counts at the next settlement that can read it, and the mark goes back where it stood (Darko, 2026-12-22, POS-1776/a). The settlement that took the mark had also written it back to its household as a private draft (076). **108** lets the clearing that brings the mark back set that copy aside: a new status, `set_aside`, as private as a draft, with a cause and a date. The row stays where it is. The trigger lets the clearing do it only to the copy a settlement wrote itself, named on that window's receipt and exactly as it was written; a draft its author has edited stays. It also keeps every other pen from writing the marker (`data._returned`) such a copy carries. No grant changes, no row changes when it is applied, and it is idempotent.
+
+Box steps (Jetto's hand, never a lane's):
+
+1. **Apply and prove 108 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship, the Testing site's (`world2_uat`) before a carry to it, and the dev office's store before the open train carries the code to dev. Not in the minutes around a clearing (05:45:40 / 17:45:40Z) or its settlement (06:00 / 18:00Z).
+   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts and the window's receipt says `kept` for good, since only the clearing that brings a mark back looks at its draft.
+   - **It waits at most 5 s for its locks,** in its own transaction. A blocked apply fails whole and is run again.
+   - The pipe is 105's above, with `108_returned_draft_set_aside.sql` and the reviewed commit as `REF`.
+
+   Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 108 asks these and the insert trigger's older arms):
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT pg_get_constraintdef(oid) LIKE '%set_aside%' FROM pg_constraint WHERE conname = 'claims_status_check'"   # t
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_policies WHERE tablename = 'claims' AND concat(qual, with_check) LIKE '%set_aside%'"   # 4
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_proc WHERE proname IN ('claims_update_guard', 'claims_insert_carry_only') AND prosrc LIKE '%set_aside%'"   # 2
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('clearing_job', 'claims', 'DELETE')"   # f
+   ```
+2. **Deploy the code only once step 1's proof reads as above.**
+3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, the stamps counted, and `draft` (`set_aside`, or `kept` when the household still holds a draft of it). `unchecked` names a mark still waiting because that settlement couldn't read the stamps.
+4. **Rollback** needs no store step: older code never writes `set_aside`, and the rows that carry it stay private.

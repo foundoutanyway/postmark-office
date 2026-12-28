@@ -238,11 +238,12 @@ test("THE ROAD: the late stamp saves nothing at A, and at B it brings back exact
   assert.deepEqual([back.id, back.body, back.geometry, back.owner, back.household], [born.id, born.body, born.geometry, born.owner, born.household], "the same mark, where it stood");
   assert.equal(readFileSync(fileOf(MARKS.kept), "utf8"), bytes, "the same file, byte for byte");
   assert.deepEqual(printed.written.map((w) => w.id).sort(), [NEWCOMER, MARKS.kept, MARKS.nested].sort(), "the printout writes the two marks that came back and the new claim, nothing else");
+  assert.deepEqual((await read("SELECT slug FROM claims WHERE status = 'draft' ORDER BY slug")).map((r) => r.slug), [MARKS.gone, MARKS.never].sort(), "the drafts A returned: only the marks still out keep theirs");
   assert.deepEqual(folded()(NESTED.slug), NESTED.at, "a mark of the old filing stands where it stood, not at its old folder's offset");
   const { late_stamp } = (await read("SELECT receipts FROM windows WHERE id = $1", [B]))[0].receipts;
   const [{ town_sha: pinA }] = await read("SELECT town_sha FROM windows WHERE id = $1", [A]);
   assert.deepEqual(late_stamp, { town_sha: pinB, not_restored: [], unchecked: [], restored: await Promise.all([MARKS.kept, MARKS.nested].map(async (slug) => (
-    { slug, id: (await markOf(slug)).id, left_window: A, left_town_sha: pinA, stamps: 1 }))) }, "the receipt names each mark, the window that took it, and both ledger commits");
+    { slug, id: (await markOf(slug)).id, left_window: A, left_town_sha: pinA, stamps: 1, draft: "set_aside" }))) }, "the receipt names each mark, the window that took it, and both ledger commits");
   assert.deepEqual((await alerts(["sable", "rei"])).alerts.map((a) => [a.kind, a.about.mark, a.message.includes(LATE_STAMP_WORDS)]).sort(),
     [["mark-taken", MARKS.gone, false], ["mark-taken", MARKS.never, false]], "a mark that is back is no longer said to have left, and the marks still out are promised nothing");
 });

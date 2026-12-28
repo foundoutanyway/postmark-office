@@ -1264,8 +1264,8 @@ export async function claimRowsForSlug(slug, { key = null, env = process.env, p:
   const p = injected ?? await pool(env);
   const sql = `SELECT id, slug, class, claimant, household, status, window_id,
                       submitted_at, decided_at, refusal_check, stake, supersedes
-                 FROM claims WHERE slug = $1
-                ORDER BY submitted_at DESC, id DESC`;
+                 FROM claims WHERE slug = $1 AND status <> 'set_aside'
+                ORDER BY submitted_at DESC, id DESC`;   // 108: a returned copy set aside says nothing about its mark
   if (!key) return (await p.query(sql, [slug])).rows;
   const household = await householdKeyForKey(p, key);
   if (!household) return (await p.query(sql, [slug])).rows;

@@ -649,6 +649,35 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
   return { retired, already_retired: alreadyRetired, absent, window: windowId, cause };
 }
 
+export const SET_ASIDE_CAUSE = "set-aside: the mark this copy was returned for stands again";
+
+/** The settlement's own copy of `m`, returned at `m.left_window`, set aside (108): "set_aside", "kept" (a draft of it is still there), or null (there is none). */
+async function setReturnedDraftAside(q, m) {
+  const keys = await sessionKeysVia(queryableFor(q), m.household);
+  if (!keys.includes(m.household)) keys.unshift(m.household);
+  await q("SELECT set_config('app.household_keys', $1, true)", [keys.join(",")]);
+  try {
+    await q("SAVEPOINT set_one_draft_aside");
+    try {
+      const { rowCount } = await q(
+        `UPDATE claims SET status = 'set_aside', refusal_check = $5, decided_at = now()
+          WHERE status = 'draft' AND slug = $1 AND claimant = $2
+            AND data->'_returned'->>'mark' = $3 AND data->'_returned'->>'window' = $4`,
+        [m.slug, m.owner, m.id, String(m.left_window), SET_ASIDE_CAUSE]);
+      await q("RELEASE SAVEPOINT set_one_draft_aside");
+      if (rowCount) return "set_aside";
+    } catch (err) {
+      await q("ROLLBACK TO SAVEPOINT set_one_draft_aside");
+      await q("RELEASE SAVEPOINT set_one_draft_aside");
+      if (!["P0001", "42501", "23514"].includes(err?.code)) throw err;   // the trigger's no, the row policy's, the status check's: this draft stays
+    }
+    const { rows: [theirs] } = await q("SELECT 1 FROM claims WHERE status = 'draft' AND slug = $1 AND claimant = $2 AND household = ANY($3) LIMIT 1", [m.slug, m.owner, keys]);
+    return theirs ? "kept" : null;
+  } finally {
+    await q("SELECT set_config('app.household_keys', '', true)");
+  }
+}
+
 /**
  * A LATE STAMP BRINGS A STANDING MARK BACK AT THE NEXT SETTLEMENT (POS-1776).
  *
@@ -665,10 +694,17 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * clearing counts the stamps at its own.
  *
  * WHICH REMOVAL IT UNDOES, AND NO OTHER. The row left by the commons rule
- * (`retired_cause`), at the window cleared just before this one (`retired_window`),
- * and that window's own receipt lists it as unpublished. The commons rule takes a
- * mark only at zero stamps on that window's pin, so any stamp counted here landed
- * after it was read. A withdrawal, a town's return and an older take are not read.
+ * (`retired_cause`), listed as unpublished on the receipt of the window that took it
+ * (`retired_window`). The commons rule takes a mark only at zero stamps on that
+ * window's pin, so any stamp counted here landed after it was read. A withdrawal, a
+ * town's return and a take already judged are not read.
+ *
+ * ONE HEARING, AT THE FIRST SETTLEMENT THAT CAN READ THE LEDGER (Wright, 2026-12-28:
+ * "A settlement that couldn't read the ledger hasn't answered it"). That is the next
+ * one, or, when it can't read the stamps, the first after it that can. A window that
+ * can't names every mark still waiting in its receipt's `unchecked`, those carried to
+ * it included, so the last window's list is the whole unbroken line back to each take.
+ * A real reading ends it either way: with no stamp there, the mark is out for good.
  *
  * THE DOCKET DECIDES FIRST. Called after the window's claims have filed, so a mark its
  * author put forward again and that locked is standing already, as its author left it.
@@ -683,20 +719,29 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * while that parent is gone, so it is not restored, by name; a parent brought back
  * in this same step counts.
  *
+ * THE DRAFT THE TAKE WROTE BACK (WLD-51 G1) is set aside with it: status `set_aside`,
+ * the row left where it is and still private (108). Only the settlement's own copy,
+ * exactly as it was written; 108's trigger is the judge of that. A draft its author
+ * has edited, or one the store can't prove, stays as it is, and so does every draft
+ * on a store without 108: the mark is back either way, and the receipt says which.
+ *
  * NOTHING TWICE: the UPDATE carries the whole condition, so a row already standing,
  * or retired by anything else, is not touched.
  *
  * @returns `{ town_sha, restored, not_restored, unchecked }`: `restored` `{ slug, id,
- *   left_window, left_town_sha, stamps }`, `not_restored` `{ slug, stamps, why }`,
+ *   left_window, left_town_sha, stamps, draft? }` (`draft`: "set_aside", or "kept" when
+ *   the household still holds a draft of it), `not_restored` `{ slug, stamps, why }`,
  *   `unchecked` `{ slug, why }` (the stamps could not be read here: the mark stays out).
  */
 export async function restoreLateBacked(q, { windowId, townSha, cause = "settlement-unpublish" }) {
   const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] };
   const { rows: left } = await q(
-    `SELECT m.id::text, m.slug, m.kind, m.parent::text AS parent, m.data, w.id AS left_window, w.town_sha AS left_town_sha
-       FROM marks m JOIN windows w ON w.id = m.retired_window
+    `WITH last AS MATERIALIZED (
+       SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS unchecked FROM windows WHERE id < $1 ORDER BY id DESC LIMIT 1)
+     SELECT m.id::text, m.slug, m.kind, m.owner, m.household, m.parent::text AS parent, m.data, w.id AS left_window, w.town_sha AS left_town_sha
+       FROM marks m JOIN windows w ON w.id = m.retired_window CROSS JOIN last
       WHERE m.status = 'retired' AND m.retired_cause = $2
-        AND w.id = (SELECT max(id) FROM windows WHERE id < $1)
+        AND (w.id = last.id OR last.unchecked @> jsonb_build_array(jsonb_build_object('slug', m.slug)))
         AND w.receipts->'settlement'->'unpublished' ? m.slug
       ORDER BY m.slug`, [windowId, cause]);
   if (!left.length) return out;
@@ -723,7 +768,9 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
       const { rowCount } = await q(
         `UPDATE marks SET status = 'standing', retired_window = NULL, data = data - '_fileAt' - '_origin'
           WHERE id = $1 AND status = 'retired' AND retired_cause = $2 AND retired_window = $3`, [m.id, cause, m.left_window]);
-      if (rowCount) out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps });
+      if (!rowCount) continue;
+      const draft = m.household ? await setReturnedDraftAside(q, m) : null;   // before the standing is walked again: the row is still the one that was copied
+      out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps, ...(draft ? { draft } : {}) });
     }
     waiting = still;
   }

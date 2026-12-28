@@ -16,14 +16,18 @@ import { spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { readFileSync } from "node:fs";
 import { alertsFor } from "../src/alerts.mjs";
+import { claimEffectsFrom } from "../src/claim-effects.mjs";
+import { RETURN_DROPS, SET_ASIDE_CAUSE } from "../world2/tools/materialize.mjs";
+import { LANDED } from "../world2/tools/migrations-landed.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL = (name) => join(ROOT, "world2", "tools", name);
 const WORLD = process.env.WORLD_CLONE ?? join(ROOT, "world-clone");
 const LAW_SHA = execFileSync("git", ["-C", WORLD, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const A = 410, B = 411, C = 412;
-const PIN = { [A]: "a".repeat(40), [B]: "b".repeat(40), [C]: "c".repeat(40) };
+const A = 410, B = 411, C = 412, D = 413;
+const PIN = { [A]: "a".repeat(40), [B]: "b".repeat(40), [C]: "c".repeat(40), [D]: "d".repeat(40) };
 const OPENED = Date.UTC(2026, 10, 1, 5, 45, 40);
 const opens = (w) => new Date(OPENED + (w - A) * 12 * 3600e3).toISOString();
 
@@ -116,7 +120,7 @@ test("THE SAME MARK, BACK WHERE IT STOOD: one row, its own words and place, regi
   assert.deepEqual(await read(count), rows);
   assert.deepEqual(await registered(LAMP), [{ class: "commons", from_window: B }]);
   assert.ok((await sealed(B)).includes(LAMP) && !(await sealed(A)).includes(LAMP));
-  assert.deepEqual(await lateOf(B), { town_sha: PIN[B], restored: [{ slug: LAMP, id: before.id, left_window: A, left_town_sha: PIN[A], stamps: 2 }], not_restored: [], unchecked: [] });
+  assert.deepEqual(await lateOf(B), { town_sha: PIN[B], restored: [{ slug: LAMP, id: before.id, left_window: A, left_town_sha: PIN[A], stamps: 2, draft: "set_aside" }], not_restored: [], unchecked: [] });
   assert.match(out, /late stamp: sable\/the-lamp — back where it stood: 2✦ behind it at town bbbbbbbb, landed after window 410 read the ledger at aaaaaaaa/);
   assert.equal(await lateOf(A), null, "A's own record is untouched: it says what A read");
 });
@@ -164,14 +168,51 @@ test("ONLY THE LAST WINDOW'S COMMONS TAKE: a withdrawal, a file-side removal, a 
   assert.equal(await lateOf(C), null, "the next settlement had its say: a stamp that comes later is no late stamp");
 });
 
-test("WHAT B CANNOT READ, IT DOES NOT GUESS: with no ledger at B's pin the mark stays out, and the receipt names it", { skip }, async () => {
+// Wright, 2026-12-28 (POS-1776): "Yes, at the first settlement that can read it." "Once one settlement has read the ledger and found
+// no stamp, it is over for good."
+const unread = (w) => pin(w, {}, { anchor: 0 });   // no row at this window's pin: the store can't answer, which is not zero
+test("ONE HEARING, AT THE FIRST SETTLEMENT THAT CAN READ THE LEDGER: unread at B and at C, the mark waits, by name; read at D, a stamp brings it back and none ends it", { skip }, async () => {
+  await seed();
+  const before = await mark(LAMP);
+  await mark(CUP, { x: 9100 });
+  await takenAtA(LAMP, CUP);
+  for (const w of [B, C]) {
+    await unread(w);
+    clear(w);
+    assert.deepEqual(await lateOf(w), { town_sha: PIN[w], restored: [], not_restored: [], unchecked: [CUP, LAMP].map((slug) => ({ slug, why: `the stamps at town ${PIN[w].slice(0, 8)} could not be read` })) });
+    assert.equal((await rowOf(LAMP)).status, "retired", "what it can't read, it doesn't guess");
+  }
+  await pin(D, { [LAMP]: 1 });
+  clear(D);
+  assert.deepEqual((await lateOf(D)).restored, [{ slug: LAMP, id: before, left_window: A, left_town_sha: PIN[A], stamps: 1, draft: "set_aside" }], "the hearing it was owed since A");
+  assert.deepEqual([(await rowOf(LAMP)).status, (await rowOf(CUP)).status], ["standing", "retired"]);
+  assert.deepEqual((await lateOf(D)).unchecked, [], "the cup was read at D, and had none: nobody waits any more");
+});
+
+test("A REAL ZERO ENDS IT: unread at B, none at C, a stamp by D: gone for good; and read at B with none, an unread C reopens nothing", { skip }, async () => {
   await seed();
   await mark(LAMP);
   await takenAtA(LAMP);
-  await pin(B, {}, { anchor: 0 });
+  await unread(B);
   clear(B);
+  await pin(C);
+  clear(C);
+  assert.equal(await lateOf(C), null);
+  await pin(D, { [LAMP]: 1 });
+  clear(D);
   assert.equal((await rowOf(LAMP)).status, "retired");
-  assert.deepEqual(await lateOf(B), { town_sha: PIN[B], restored: [], not_restored: [], unchecked: [{ slug: LAMP, why: "the stamps at town bbbbbbbb could not be read" }] });
+
+  await seed();
+  await mark(LAMP);
+  await takenAtA(LAMP);
+  await pin(B);
+  clear(B);
+  await unread(C);
+  clear(C);
+  assert.equal(await lateOf(C), null, "it was judged at B, so nothing of it is unread at C");
+  await pin(D, { [LAMP]: 1 });
+  clear(D);
+  assert.equal((await rowOf(LAMP)).status, "retired");
 });
 
 test("THE DOCKET DECIDES FIRST: put forward again and locked, the mark stands where its author put it; refused, it goes back where it stood", { skip }, async () => {
@@ -242,6 +283,7 @@ test("ITS AUTHOR'S OWN DRAFT, WRITTEN WHILE IT WAS OUT, is a change to it once i
   await pin(B, { [LAMP]: 1 });
   clear(B);
   assert.equal((await rowOf(LAMP)).geometry.at.x, 9000, "B brings back the mark, not the draft");
+  assert.equal((await lateOf(B)).restored[0].draft, "kept");
   assert.deepEqual(await read("SELECT body FROM claims WHERE slug = $1 AND status = 'draft'", [LAMP]), [{ body: "The lamp, moved." }], "the edited draft stays its author's");
   // a draft of rei's under a name whose mark is sable's (a shape no door writes): the promotion must not adopt it
   await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES ($1, 'sited', 'rei', 'hh:rabbit', 'draft', 'Not mine.', '{}', 0, '{}', $2)`, [C, ANCHOR.replace("rei", "sable")]));
@@ -260,7 +302,7 @@ test("ITS AUTHOR'S OWN DRAFT, WRITTEN WHILE IT WAS OUT, is a change to it once i
   assert.deepEqual([lamp.id, lamp.status, lamp.body, lamp.geometry.at.x], [id, "standing", "The lamp, moved.", 7000]);
 });
 
-test("THE ALERTS: until B decides, the household hears that a late stamp counts at the next settlement; a mark that is back is said to have left nowhere", { skip }, async () => {
+test("THE ALERTS: until a settlement has read the ledger again, the household hears that a late stamp counts; a mark that is back is said to have left nowhere", { skip }, async () => {
   await seed();
   await mark(LAMP);
   await mark(CUP, { x: 9100 });
@@ -269,10 +311,174 @@ test("THE ALERTS: until B decides, the household hears that a late stamp counts 
     store: async () => ({ query: async (t, a) => ({ rows: await read(t, a) }) }) })).alerts.map((a) => [a.kind, a.about.mark, a.message]);
   const told = await ask();
   assert.deepEqual(told.map((a) => a.slice(0, 2)), [["mark-taken", CUP], ["mark-taken", LAMP]]);
-  for (const [, , words] of told) assert.ok(words.endsWith("If a stamp landed after that settlement had read the ledger, it counts at the next one: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything."), words);
-  await pin(B, { [LAMP]: 1 });
+  for (const [, , words] of told) assert.ok(words.endsWith("If a stamp landed after that settlement had read the ledger, it counts at the next settlement that can read it: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything."), words);
+  await unread(B);
   clear(B);
+  assert.deepEqual(await ask(), told, "and while a settlement couldn't read the ledger, it is still to come");
+  await pin(C, { [LAMP]: 1 });
+  clear(C);
   const [[kind, slug, words], ...more] = await ask();
   assert.deepEqual([kind, slug, more], ["mark-taken", CUP, []], "nothing about the lamp: not that it left, not that its stamps stand on nothing");
   assert.ok(words.endsWith("to bring it back."), "and the cup, still out, is promised nothing");
+});
+
+// ── THE DRAFT THE SETTLEMENT WROTE BACK (108) ───────────────────────────────
+//
+// Wright, 2026-12-28 (POS-1776): "only the untouched copy the settlement wrote itself may go, and a draft its author has edited always
+// stays." Bevel, the same day: untouched "must cover the full returned payload"; "geometry-only or data-only edits must not disappear."
+
+/** Every key returnToDrafts leaves behind, on the mark it returns, so the SQL's list and the writer's are held together. */
+const PLUMBING = Object.fromEntries(RETURN_DROPS.map((k) => [k, k === "_fileAt" || k === "_origin" ? { x: 1, y: 2 } : "7"]));
+const asPen = async (role, keys, fn) => {
+  const c = await store.connect(role);
+  try {
+    await c.query("BEGIN");
+    if (keys) await c.query("SELECT set_config('app.household_keys', $1, true)", [keys]);
+    const out = await fn(c);
+    await c.query("COMMIT");
+    return out;
+  } catch (e) { await c.query("ROLLBACK").catch(() => {}); throw e; } finally { await c.end(); }
+};
+const copiesOf = (slug) => read("SELECT id::text, status, refusal_check, decided_at IS NOT NULL AS dated, window_id FROM claims WHERE slug = $1 AND jsonb_typeof(data->'_returned') = 'object' ORDER BY window_id", [slug]);
+/** A write no pen can make: the owner's, with the table's triggers off, so what stands behind them can be tried. */
+const planted = (sql, args) => owner(async (c) => {
+  await c.query("ALTER TABLE claims DISABLE TRIGGER USER");
+  try { await c.query(sql, args); } finally { await c.query("ALTER TABLE claims ENABLE TRIGGER USER"); }
+});
+
+test("THE SETTLEMENT'S OWN COPY IS SET ASIDE: out of the drafts, its row kept and still private, and nothing the household is told mentions it; staked again, the mark is simply backed; taken again, it is returned again", { skip }, async () => {
+  const { readDraftClaims, claimRowsForSlug, promoteDraftOnStake, __setPoolForTest } = await import("../src/world2-claims.mjs");
+  const { default: pg } = await import("pg");
+  await seed();
+  await mark(LAMP, { data: { colour: "green", ...PLUMBING } });
+  await takenAtA(LAMP);
+  const [copy] = await copiesOf(LAMP);
+  assert.equal(copy.status, "draft");
+  await pin(B, { [LAMP]: 1 });
+  clear(B);
+  assert.deepEqual(await copiesOf(LAMP), [{ ...copy, status: "set_aside", refusal_check: SET_ASIDE_CAUSE, dated: true }], "the same row, its window and words as they were");
+  assert.equal((await lateOf(B)).restored[0].draft, "set_aside");
+  const seen = (role, keys) => asPen(role, keys, async (c) => (await c.query("SELECT status FROM claims WHERE id = $1", [copy.id])).rows.map((r) => r.status));
+  assert.deepEqual(await seen("office_api", "hh:rabbit"), ["set_aside"], "its own house may read it");
+  for (const [role, keys] of [["office_api", null], ["office_api", "hh:otter"], ["snapshot_reader", null], ["clearing_job", null]])
+    assert.deepEqual(await seen(role, keys), [], `${role}${keys ? ` for ${keys}` : ""}: as private as the draft it was`);
+  const pool = new pg.Pool({ connectionString: store.url("office_api"), max: 2 });
+  __setPoolForTest(pool);
+  try {
+    const on = { WORLD2_CANDLE: "1", WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") };
+    const key = { household: "rabbit", handles: new Set(["sable", "rei"]) };
+    assert.deepEqual((await readDraftClaims(key, on)).drafts, []);
+    const rows = await asPen("office_api", "hh:rabbit", (c) => claimRowsForSlug(LAMP, { p: c }));
+    assert.deepEqual(rows.map((r) => r.status), ["locked"], "the mark's receipt is drawn from its own claim");
+    assert.equal((await promoteDraftOnStake({ actor: "sable", householdName: "rabbit", slug: LAMP, stamps: 1 }, on)).promoted, false, "an ordinary stake on a standing mark");
+  } finally { __setPoolForTest(null); await pool.end(); }
+  const news = claimEffectsFrom({ rows: await read("SELECT * FROM claims WHERE slug = $1", [LAMP]), sinceCrossing: 0, nowCrossing: 1e9, mine: () => true });
+  assert.deepEqual([...new Set(news.map((e) => e.window))], [A - 1], "the household's news is the mark's own claim: the copy never went forward");
+  await pin(C);
+  clear(C);
+  assert.deepEqual((await copiesOf(LAMP)).map((r) => [r.window_id, r.status]), [[A, "set_aside"], [C, "draft"]]);
+});
+
+test("A DRAFT ITS AUTHOR EDITED STAYS, WHICHEVER PART THEY EDITED: composed again through the office's pen it loses the settlement's marker; and with the marker left on, one differing value is enough", { skip }, async () => {
+  await seed();
+  const other = await mark(CUP, { x: 9100 });
+  const EDITS = {
+    geometry: `geometry = jsonb_set(geometry, '{at,x}', '9001')`, data: `data = data || '{"colour":"blue"}'`, body: "body = 'The lamp, relit.'",
+    bbox: "bbox = '((0,0),(1,1))'::box", class: "class = 'thing'", stake: "stake = 1", parent: `parent = '${other}'`, supersedes: `supersedes = '${other}'`,
+  };
+  const names = Object.keys(EDITS), slugs = names.map((k) => `sable/lamp-${k}`), plain = "sable/lamp-as-written";
+  for (const [i, s] of [...slugs, plain].entries()) await mark(s, { x: 8000 + 20 * i });
+  await pin(A, { [CUP]: 1 });
+  clear(A);
+  // through the door's own pen, on two of them: the edit alone, and the marker goes with it
+  for (const k of ["geometry", "data"]) await asPen("office_api", "hh:rabbit", (c) => c.query(`UPDATE claims SET ${EDITS[k]} WHERE slug = $1 AND status = 'draft'`, [`sable/lamp-${k}`]));
+  for (const k of ["geometry", "data"]) assert.deepEqual(await copiesOf(`sable/lamp-${k}`), [], `${k}: composed again, it is its author's`);
+  // and with the marker planted back, or never taken off: the payload is what is judged
+  for (const k of names) await planted(`UPDATE claims SET ${k === "geometry" || k === "data" ? `data = data || jsonb_build_object('_returned', jsonb_build_object('mark', (SELECT m.id::text FROM marks m WHERE m.slug = $1), 'window', ${A}, 'cause', 'settlement-unpublish'))` : EDITS[k]} WHERE slug = $1 AND status = 'draft'`, [`sable/lamp-${k}`]);
+  const drafts = await read("SELECT slug, class, body, geometry, bbox::text AS bbox, data, parent::text AS parent, stake, supersedes::text AS supersedes FROM claims WHERE status = 'draft' AND slug <> $1 ORDER BY slug", [plain]);
+  assert.equal(drafts.length, names.length);
+  await pin(B, { [CUP]: 1, [plain]: 1, ...Object.fromEntries(slugs.map((s) => [s, 1])) });
+  clear(B);
+  assert.deepEqual(Object.fromEntries((await lateOf(B)).restored.map((r) => [r.slug, r.draft])), { [plain]: "set_aside", ...Object.fromEntries(slugs.map((s) => [s, "kept"])) }, "every mark is back; only the copy nobody touched is set aside");
+  assert.deepEqual(await read("SELECT slug, class, body, geometry, bbox::text AS bbox, data, parent::text AS parent, stake, supersedes::text AS supersedes FROM claims WHERE status = 'draft' ORDER BY slug"), drafts, "and each edited draft is exactly as its author left it");
+});
+
+test("NO DOOR CAN MAKE THE MARKER, AND THE MARKER ALONE PROVES NOTHING: a forged one is refused at the door; planted behind it, a copy no settlement's receipt names stays", { skip }, async () => {
+  await seed();
+  const id = await mark(LAMP);
+  await takenAtA(LAMP);
+  const [returned] = await read("SELECT * FROM claims WHERE slug = $1 AND status = 'draft'", [LAMP]);
+  const marker = JSON.stringify({ ...returned.data });
+  const door = (sql, args) => asPen("office_api", "hh:rabbit", (c) => c.query(sql, args));
+  const FORGED = /only the clearing writes data\._returned/;
+  const file = `INSERT INTO claims (window_id, slug, class, claimant, household, status, body, geometry, bbox, stake, data) VALUES ($1, $2, 'sited', 'sable', 'hh:rabbit', $3, $4, $5, $6::box, 0, $7)`;
+  const as = (slug, status) => [B, slug, status, returned.body, JSON.stringify(returned.geometry), "((8998,8998),(9002,9002))", marker];
+  for (const status of ["draft", "pending"]) await assert.rejects(door(file, as("sable/forged", status)), FORGED, `filed ${status}`);
+  await assert.rejects(door(file, as("sable/forged", "set_aside")), /never filed set_aside/);
+  await door(file.replace("$7)", "$7::jsonb - '_returned')"), as("sable/plain", "draft"));
+  await door("UPDATE claims SET data = data || $1::jsonb WHERE slug = 'sable/plain'", [marker]);
+  assert.deepEqual(await copiesOf("sable/plain"), [], "composed with the marker, the draft doesn't keep it");
+  await assert.rejects(door("UPDATE claims SET status = 'pending', data = data || $1::jsonb WHERE slug = 'sable/plain'", [marker]), FORGED);
+  await assert.rejects(door("UPDATE claims SET status = 'set_aside' WHERE slug = $1 AND status = 'draft'", [LAMP]), /only the clearing sets a returned draft aside/);
+  // a perfect copy of another mark, marker and all, that no settlement returned
+  const cup = await mark(CUP, { x: 9100, status: "retired", cause: "settlement-unpublish", window: A });
+  await owner((c) => c.query("UPDATE windows SET receipts = jsonb_set(receipts, '{settlement,unpublished}', receipts->'settlement'->'unpublished' || to_jsonb($2::text)) WHERE id = $1", [A, CUP]));
+  await planted(`INSERT INTO claims (window_id, slug, class, claimant, household, status, body, geometry, bbox, stake, data)
+    SELECT $2, slug, kind, owner, household, 'draft', body, jsonb_build_object('slug', slug) || geometry, bbox, 0, data || jsonb_build_object('_returned', jsonb_build_object('mark', id::text, 'window', $2::int, 'cause', 'settlement-unpublish')) FROM marks WHERE id = $1`, [cup, A]);
+  await pin(B, { [LAMP]: 1, [CUP]: 1 });
+  clear(B);
+  assert.deepEqual(Object.fromEntries((await lateOf(B)).restored.map((r) => [r.slug, r.draft])), { [CUP]: "kept", [LAMP]: "set_aside" });
+  assert.equal((await rowOf(LAMP)).id, id);
+});
+
+test("THE CLEARING'S OWN PEN IS NARROW: set aside only once the mark stands, with a cause, with nothing else changed, in a house it declared; and never undone or moved on", { skip }, async () => {
+  await seed();
+  const id = await mark(LAMP);
+  await takenAtA(LAMP);
+  const [{ id: copy }] = await copiesOf(LAMP);
+  const aside = "status = 'set_aside', refusal_check = 'why', decided_at = now()";
+  const tryIt = (set, keys = "hh:rabbit") => asPen("clearing_job", keys, async (c) => (await c.query(`UPDATE claims SET ${set} WHERE id = $1`, [copy])).rowCount);
+  const REFUSED = /may change a private row in one way/;
+  await assert.rejects(tryIt(aside), REFUSED, "its mark is still out");
+  await owner((c) => c.query("UPDATE marks SET status = 'standing', retired_window = NULL WHERE id = $1", [id]));
+  await assert.rejects(tryIt("status = 'set_aside', decided_at = now()"), REFUSED, "no cause");
+  for (const more of ["body = 'other'", "stake = 1", "window_id = window_id - 1", "submitted_at = now() - interval '1 day'"]) await assert.rejects(tryIt(`${aside}, ${more}`), REFUSED, more);
+  for (const status of ["pending", "locked", "retracted"]) await assert.rejects(tryIt(`status = '${status}'`), REFUSED, status);
+  assert.equal(await tryIt(aside, "hh:otter"), 0, "another house's");
+  assert.equal(await tryIt(aside, null), 0, "no house declared");
+  await assert.rejects(asPen("clearing_job", "hh:rabbit", (c) => c.query("DELETE FROM claims WHERE id = $1", [copy])), /permission denied/);
+  assert.equal(await tryIt(aside), 1, "the control: the lawful one");
+  assert.equal(await tryIt("status = 'locked'"), 0, "finished: the pen no longer reaches it");
+  await assert.rejects(asPen("office_api", "hh:rabbit", (c) => c.query("UPDATE claims SET status = 'draft' WHERE id = $1", [copy])), /nothing changes it after/);
+});
+
+test("THE CODE BEFORE THE MIGRATION: on a store without 108 the mark is back all the same, its draft stays, and the receipt says kept; 108's probe reads false, then true, and running it again changes nothing", { skip }, async () => {
+  const sql = (f) => readFileSync(join(ROOT, "world2", "schema", f), "utf8");
+  const fn = (f, name) => new RegExp(`CREATE OR REPLACE FUNCTION ${name}\\(\\)[\\s\\S]*?\\nEND \\$\\$;`).exec(sql(f))[0];
+  const probe = async () => (await read(`SELECT (${LANDED["108_returned_draft_set_aside.sql"].probe}) AS landed`))[0].landed;
+  await seed();
+  assert.equal(await probe(), true);
+  // the store as 107 leaves it: each object as the last file before 108 wrote it
+  await owner(async (c) => {
+    await c.query("ALTER TABLE claims DROP CONSTRAINT claims_status_check");
+    await c.query("ALTER TABLE claims ADD CONSTRAINT claims_status_check CHECK (status IN ('draft','pending','locked','refused','retracted','held_review'))");
+    for (const p of ["claims_read", "claims_insert", "claims_update_office"]) await c.query(new RegExp(`ALTER POLICY ${p} ON claims[\\s\\S]*?;`).exec(sql("024_household_spellings.sql"))[0]);
+    await c.query("ALTER POLICY claims_update_clearing ON claims USING (status <> 'draft') WITH CHECK (status <> 'draft')");
+    await c.query(fn("007_private_drafts.sql", "claims_update_guard"));
+    await c.query(fn("078_hold_printouts.sql", "claims_insert_carry_only"));
+  });
+  try {
+    assert.equal(await probe(), false);
+    await mark(LAMP);
+    await takenAtA(LAMP);
+    await pin(B, { [LAMP]: 1 });
+    clear(B);
+    assert.equal((await rowOf(LAMP)).status, "standing");
+    assert.equal((await lateOf(B)).restored[0].draft, "kept");
+    assert.deepEqual((await copiesOf(LAMP)).map((r) => r.status), ["draft"]);
+  } finally {
+    for (let i = 0; i < 2; i++) await owner((c) => c.query(sql("108_returned_draft_set_aside.sql")));
+  }
+  assert.equal(await probe(), true);
+  assert.equal((await read("SELECT count(*)::int AS n FROM regexp_matches((SELECT ruling FROM registry WHERE object = 'claims'), '108:', 'g')"))[0].n, 1);
 });

@@ -49,7 +49,7 @@ export const SEVERITIES = Object.freeze(["urgent", "act", "info"]);
 export const ALERT_KINDS = Object.freeze({
   "mark-taken": Object.freeze({
     severity: "act",
-    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. A stamp that landed after that settlement had read the ledger counts at the next one: if it's still there then, the mark goes back by itself. Shown for 14 settlements (7 days), or until it is put forward again.",
+    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. A stamp that landed after that settlement had read the ledger counts at the next settlement that can read it: if it's still there then, the mark goes back by itself. Shown for 14 settlements (7 days), or until it is put forward again.",
     ruled: "Darko, WLD-51 G1 and G3, 2026-10-15 12:59 and 13:00; an alert since 19:29",
   }),
   "escrow-on-missing-mark": Object.freeze({
@@ -113,16 +113,17 @@ export const markTakenMessage = (mark, by, when) =>
   `${mark} had no stamps behind it, so it left the world at the ${when} settlement. It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
 
 /**
- * Said beside it until the next settlement has decided (POS-1776; Darko, 2026-12-22: "the mark goes back where it stood, with
+ * Said beside it until a settlement has read the ledger again (POS-1776; Darko, 2026-12-22: "the mark goes back where it stood, with
  * nothing more asked"), and not after: by then a mark with a late stamp is back, and its alert is gone.
  */
-export const LATE_STAMP_WORDS = " If a stamp landed after that settlement had read the ledger, it counts at the next one: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything.";
+export const LATE_STAMP_WORDS = " If a stamp landed after that settlement had read the ledger, it counts at the next settlement that can read it: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything.";
 
 // A day of margin past the 14 settlements; `until` decides, in markTakenAlerts.
-// `next_decides`: the window that took it is the newest one cleared, so the next settlement is still to come.
+// `next_decides`: its hearing is still to come: the window that took it is the newest one cleared, or the newest couldn't read the stamps and says so.
 export const MARK_TAKEN_SQL = `
   SELECT m.slug, m.owner, m.body, w.opens_at,
-         m.retired_window = (SELECT max(id) FROM windows WHERE status = 'closed') AS next_decides
+         (SELECT l.id = m.retired_window OR COALESCE(l.receipts->'late_stamp'->'unchecked' @> jsonb_build_array(jsonb_build_object('slug', m.slug)), false)
+            FROM windows l WHERE l.status = 'closed' ORDER BY l.id DESC LIMIT 1) AS next_decides
     FROM marks m JOIN windows w ON w.id = m.retired_window
    WHERE m.status = 'retired' AND m.retired_cause = 'settlement-unpublish'
      AND m.owner = ANY($1)

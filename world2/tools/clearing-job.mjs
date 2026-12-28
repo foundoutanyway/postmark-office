@@ -696,17 +696,17 @@ try {
   }
   for (const u of unfiled) console.log(`  ⚑ refused alone: ${u.slug} — ${u.check}`);
 
-  // 6.15 · THE LATE STAMP (POS-1776; Darko, 2026-12-22: "yes, at the next settlement"). A mark the LAST window took for having
+  // 6.15 · THE LATE STAMP (POS-1776; Darko, 2026-12-22: "yes, at the next settlement"). A mark the last window took for having
   //     no stamps, with stamps behind it at THIS window's pin, goes back where it stood: they landed after that window had read
-  //     the ledger. materialize.mjs § restoreLateBacked carries the rule and what it never undoes.
+  //     the ledger. So does one whose hearing no window since could give, for want of the ledger. materialize.mjs § restoreLateBacked carries the rule and what it never undoes.
   //
   //     AFTER THE CLAIMS, because the docket decides its own marks first. BEFORE THE HOLD, THE STANDING AND STEP 7.5, so a mark
   //     that is back is judged by all of them as one that stands: a take made in the gap is printed, a withdrawal takes it, the
   //     limits count it, and the seal holds it.
   const late = await restoreLateBacked(q, { windowId, townSha });
-  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}`);
+  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${r.draft === "set_aside" ? "; its returned draft set aside" : r.draft === "kept" ? "; its household still holds a draft of it, left as it is" : ""}`);
   for (const r of late.not_restored) console.log(`  ⚑ late stamp: ${r.slug} NOT restored (${r.stamps}✦ behind it) — ${r.why}`);
-  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out — ${r.why}`);
+  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out until a settlement can read them — ${r.why}`);
 
   // 6.2 · THE HOLD WRITE-THROUGH (POS-688, Darko 2026-10-18 20:58; W1 a). A held
   //     thing is published but unplaced: printed with `held_by` and no at/extent,

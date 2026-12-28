@@ -160,6 +160,7 @@ export function claimEffectsFrom({ rows = [], sinceCrossing, nowCrossing, mine =
     // `test/slugless-claims.test.mjs`.
     const id = row.slug;
     if (!id) continue;
+    if (row.status === "set_aside") continue;   // 108: a returned draft put aside when its mark came back; it never went forward
     // WHOSE EFFECT IS IT. `yours` is about the mark's author; `on_your_ground`
     // is about the holder of the ground it stands on. A row that is neither is
     // not this resident's backlog and must not be in it.

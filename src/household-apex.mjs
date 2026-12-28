@@ -1569,7 +1569,7 @@ async function householdGlance(args, key, ctx) {
     isDefault: ctx.readShape === "v2", // POS-1094: the line on the default (HOUSEHOLD_READ_SHAPE=v2 at the MCP door)
     marks: ashore.length ? { counts, published, effects, atRisk: needs?.stakes_at_risk?.rows ?? null } : null,
     posts, postFinished: (r) => (POST_CLASSES[r.class]?.finished ?? ["ended", "cancelled"]).includes(r.state),
-    house: { name: house.rec.name ?? null, slug: house.slug, since: house.rec.since ?? null, human: house.rec.human_profile ?? null },
+    house: { name: house.rec.name ?? null, slug: house.slug, since: house.rec.since ?? null, declared_by: house.rec.declared_by ?? null, human: house.rec.human_profile ?? null },
     // THE NAMING (POS-947/c): offered in first_steps while the house's record (the store's registry, read above)
     // names no inviter, never for the town's own house, and not while the harbor gate would bounce the act; and
     // (Wright 19:56Z) only when some household could lawfully be named, by the act's own judge (anyLawfulInviter).

@@ -513,7 +513,9 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
   const postsOf = posts ? postsBlock(posts, { nowMs, finished: postFinished ?? undefined }) : null;
   return {
     house: {
-      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }), since: house.since ?? null,
+      name: house.name ?? null, slug: house.slug, human: humanPhrase(house.name, house.human, { houseSlug: house.slug }),
+      // POS-1947/4: the day the house came into the registry, only when that is the house's own day; left out when unknown
+      ...(houseSince(house) ? { since: houseSince(house) } : {}),
       // the human's own short line (POS-721), only when they set one
       ...(typeof house.human?.short_line === "string" && house.human.short_line ? { human_line: house.human.short_line } : {}),
       ...(you ? { you } : {}),
@@ -548,6 +550,21 @@ export function glanceV2(parts, { nowMs = Date.now() } = {}) {
 
 /** The newcomer's one line (eval round 3): said only while the house is new. The doc is town-index.mjs § DOC_NAMES "joining". */
 export const ARRIVED_LINE = `You've just arrived; nothing is due. Start with your home page. What the town is and its words (stamp, mark, crossing): town { read: "docs", args: { doc: "joining" } }`;
+/**
+ * The house's own day, or null (POS-1947/4). Every registry row has a `since`, but a house harvested in a consolidation
+ * (the 2026-08-08 harvest and the 2026-08-21 backfill harvest, named at the head of the row's own `declared_by`) was
+ * often given the harvest's day: that is the day the registry took it in, not the day it began, and its residents' acts
+ * can be older. So a `since` equal to the harvest's own day is not said; a harvested house that kept an earlier day of
+ * its own keeps it, and so does every house the declaration door minted (`since` is its declaration day).
+ */
+export const HARVEST_HEAD = /^(\d{4}-\d{2}-\d{2}) consolidation (?:backfill )?harvest\b/;
+export function houseSince(house = {}) {
+  const since = typeof house?.since === "string" && house.since ? house.since : null;
+  if (!since) return null;
+  const harvest = HARVEST_HEAD.exec(String(house?.declared_by ?? ""))?.[1];
+  return harvest && since.slice(0, 10) === harvest ? null : since;
+}
+
 /** How long a house is new: founded under three days ago, or (no founding date known) no member has acted yet. */
 export const NEW_HOUSE_MS = 3 * 86_400_000;
 export function isNewHouse(house = {}, rows = [], nowMs = Date.now()) {

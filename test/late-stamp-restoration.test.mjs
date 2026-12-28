@@ -465,13 +465,13 @@ test("THE CLEARING'S OWN PEN IS NARROW: set aside only once that very mark stand
   await assert.rejects(tryIt(aside), REFUSED, "its mark is still out");
   const back = "UPDATE marks SET status = 'standing', retired_window = NULL WHERE id = $1";
   // the receipt of the window that took it must say so in both places, each on its own
-  const receipt = (sql) => owner((c) => c.query(`UPDATE windows SET receipts = ${sql} WHERE id = $1`, [A]));
+  const receipt = (sql, value) => owner((c) => c.query(`UPDATE windows SET receipts = ${sql} WHERE id = $1`, [A, value]));
   await owner((c) => c.query(back, [id]));
   for (const [said, path] of [["that it took the mark", "{settlement,unpublished}"], ["that it returned the copy", "{settlement,drafts,returned}"]]) {
     const [{ receipts }] = await read("SELECT receipts FROM windows WHERE id = $1", [A]);
-    await receipt(`jsonb_set(receipts, '${path}', '[]')`);
+    await receipt("jsonb_set(receipts, $2::text[], '[]')", path);
     await assert.rejects(tryIt(aside), REFUSED, `a receipt that doesn't say ${said}`);
-    await receipt(`'${JSON.stringify(receipts)}'::jsonb`);
+    await receipt("$2::jsonb", JSON.stringify(receipts));
   }
   // the mark that stands must be the one the copy was made of: its name, its owner and its house, each on its own. (A row written at a
   // door carries its name in its geometry too, so the name is asked of the mark itself.)

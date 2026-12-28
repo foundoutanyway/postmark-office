@@ -782,11 +782,22 @@ test("read: \"waiting\" and read: \"marks\" answer through the store: needs-you 
   assert.ok("decided" in m && Array.isArray(m.at_risk.rows));
   assert.ok(m.note.endsWith(` at_risk: ${FRAME_LIMIT}`), `the marks read's note states the at_risk frame: ${m.note}`); // WLD-51
   assert.ok(m.note.startsWith("drafts are your residents' own; pending is on the public docket;"), "and the note's own words are as they were");
-  assert.ok(m.note.includes('One mark whole: world { mark: "<id>" }.'), `the close look it names is the one the world door takes for a mark: ${m.note}`);
+  assert.ok(m.note.includes('One mark whole: world { mark: "<id>" }, and a pending one by its row\'s `mark`.'), `the close look it names is the one the world door takes for a mark: ${m.note}`);
   const one = await householdApex({ read: "marks", args: { state: "standing" } }, key, ctx);
   assert.deepEqual(["drafts", "pending", "standing"].filter((k) => k in one), ["standing"], "state: narrows to one list");
   const bad = await householdApex({ read: "marks", args: { state: "retired" } }, key, ctx);
   assert.match(bad.defect ?? "", /state/, "a state the read does not list is refused by name");
+});
+
+test("read: \"marks\": a posted mark is pending and no draft, and its row names the mark and says its words", async () => {
+  const tm = await import("../src/town-marks.mjs");
+  const live = [{ id: "r000/a-note", by: "r000", body: "Not yet.", claim_status: "draft" }, { id: "r000/a-bench", by: "r000", body: "A bench.", claim_status: "pending" }];
+  const readers = { marks: { ...tm,
+    liveDocket: async () => ({ readable: true, rows: [{ id: "522d1309-c48f-44ca-ab06-bd573f0d14f0", claimant: "r000", geometry: { slug: "r000/a-bench" }, submitted_at: "2026-12-28T00:00:00.000Z" }] }),
+    liveDraftsFor: async (h) => ({ readable: true, ...tm.splitLive(live, h) }) } };
+  const m = await householdApex({ read: "marks" }, { household: "fixture", handles: new Set(["r000", "r001"]) }, { clone: scratch, asOf: AS_OF, odb: null, readers });
+  assert.deepEqual(m.drafts.rows.map((r) => r.id), ["r000/a-note"], JSON.stringify(m).slice(0, 300));
+  assert.deepEqual(m.pending.rows.map((r) => [r.mark, r.body]), [["r000/a-bench", "A bench."]]);
 });
 
 // POS-1311 (the office piece of UI-55): `doorstep: true` adds ONE `doorstep` field to the house read, from MCP args and from a GET's query string, on the page and on the whole

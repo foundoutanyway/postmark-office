@@ -1772,6 +1772,7 @@ export async function householdMarks(f, key, ctx) {
   const offset = Math.max(Number(f.offset) || 0, 0);
   const only = f.state == null || f.state === "" ? null : String(f.state);
   const tm = ctx.readers?.marks ?? await import("./town-marks.mjs");
+  const { withWords } = await import("./town-marks.mjs");
   const docket = ashore.length ? await tm.liveDocket() : null;
   const lists = { drafts: [], pending: [], standing: [] };
   const unread = {};
@@ -1779,7 +1780,7 @@ export async function householdMarks(f, key, ctx) {
     const d = await tm.liveDraftsFor(h, { key });
     if (d.readable) lists.drafts.push(...d.rows.map((r) => ({ ...r, by: h }))); else unread.drafts = d.reason;
     const p = await tm.liveDocketFor(h, { docket });
-    if (p.readable) lists.pending.push(...p.rows); else unread.pending = p.reason;
+    if (p.readable) lists.pending.push(...withWords(p.rows, d.pending)); else unread.pending = p.reason;
     try { lists.standing.push(...tm.publishedMarksOf(h).map((r) => ({ ...r, by: h }))); }
     catch { unread.standing = "the world checkout could not be read"; }
   }
@@ -1804,7 +1805,7 @@ export async function householdMarks(f, key, ctx) {
     at_risk: { next_settlement: stakes.next_settlement ?? null, rows: (stakes.rows ?? []).filter((r) => r.at_risk === true),
       ...(stakes.unavailable ? { unavailable: stakes.unavailable } : {}) },
     ...(Object.keys(unread).length ? { unread } : {}),
-    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { mark: \"<id>\" }. at_risk: " + SNAPSHOT_LIMIT,
+    note: "drafts are your residents' own; pending is on the public docket; standing is published on world main. One mark whole: world { mark: \"<id>\" }, and a pending one by its row's `mark`. at_risk: " + SNAPSHOT_LIMIT,
   }), limit);
 }
 

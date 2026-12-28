@@ -1040,12 +1040,19 @@ money address), so one pot nearly filled a page and a bare read answered one pot
 
 - **Bare, every pot in a few lines:** `pots: [{ pot, title, status, period, lifetime_received_usd, escrow, stakers_total,
   close, min_close_usd, first_close, read }]`, still paged by `limit`/`offset` (20 a page). **`period`** is how far the pot is
-  from its goal in the goal's own period, counted from the pot's complete dated receipts: `{ cadence, epoch, goal_usd,
-  received_usd, receipts, short_usd, funded_fraction }`. A `monthly` pot's `epoch` is the town month (`YYYY-MM`, the town's
-  day) and its `received_usd` every receipt dated in it; a `once` pot's period is its whole need (`epoch: null`). `short_usd` and
+  from its goal in the goal's own period, counted from the pot's complete receipt rows the way the town's intake counts "this
+  epoch" (town `tools/stamp-mint.mjs § intakeCheck`): `{ cadence, basis, settled_through?, first_epoch_closes?, goal_usd,
+  received_usd, receipts, treasury_usd, short_usd, funded_fraction }`. A `monthly` pot's basis is `open-epoch`: every receipt
+  no close has settled yet, whatever its date, since a first epoch rounds forward to the pot file's `first_close` and can span
+  months, and a month whose close has not run is still open. `settled_through` is the latest epoch a close settled receipts in,
+  as the index holds them (null before any), and `first_epoch_closes` the file's `first_close` while no close has settled
+  anything. A `once` pot's basis is `whole-need`: every receipt it has taken. Receipts the town's treasury paid (ECONOMY-DIALS
+  `town_issuance.treasury_handle`) fund nothing toward a goal, so they are left out of `received_usd` and shown as
+  `treasury_usd`; when the handle cannot be read, `treasury_note` says nothing was set apart. `short_usd` and
   `funded_fraction` (capped at 1) are null on a pot that posts no goal; a cadence the office does not count by leaves the
-  figures null and says so in `note`. `lifetime_received_usd` is every witnessed dollar the pot has taken. Neither is
-  `funding.dollars_open`, the dollars no close has settled yet (what a close prices), which is unchanged.
+  figures null and says so in `note`. `lifetime_received_usd` is every witnessed dollar the pot has taken, the treasury's
+  included. `funding.dollars_open` (every unsettled witnessed dollar, treasury's included) and its fraction are unchanged, so
+  on a pot with no treasury receipt the two agree.
 - **`pot: "<id>"` (args, or the query's `pot=`), that one pot whole:** `{ read: "fund", pot: { … } }`, the entry the list
   carried for each pot until now (gifts with their givers, the biggest 20 stakers with `stakers_total`, the staking terms
   and `published_close`, the pot file's own `received_usd` and `target_usd_per_epoch`), plus `period` and
@@ -1053,8 +1060,8 @@ money address), so one pot nearly filled a page and a bare read answered one pot
   town's pots. The address still publishes only beside one named open pot, never in the list.
 
 The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
-point, Darko, 2026-10-25), are each `{ id, title, status, epoch, funded_fraction, read }`: the pot by name and how funded it
-is this period, with its detail behind the fund read. `GET /quests/{h}` still reads the board whole, each pot gaining `period`.
+point, Darko, 2026-10-25), are each `{ id, title, status, funded_fraction, read }`: the pot by name and how funded it
+is in its period (`period.funded_fraction` above), with its detail behind the fund read. `GET /quests/{h}` still reads the board whole, each pot gaining `period`.
 
 Auth note: header-bearer works for Claude Code / SDK / most MCP clients;
 claude.ai *chat* custom connectors sign in through the GitHub OAuth door (§ Auth,

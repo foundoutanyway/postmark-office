@@ -2099,11 +2099,12 @@ export async function withGivers(board) {
   };
 }
 
-// The town's day, by the expression every dated derivation resolves through (tools/quest-progress.mjs § townDay; townClock above).
-const townToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
-
-/** The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source. `today` (POS-1946) is the town day each pot's `period` is counted on. */
-export function potBoardOf(rows, extraInvalid = [], { today = townToday() } = {}) {
+/**
+ * The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source.
+ * `treasury` (POS-1946) is the town's declared treasury handle (funding.mjs § treasuryOf), whose receipts each pot's `period` sets
+ * apart from its goal; null when it could not be read, and the period says so.
+ */
+export function potBoardOf(rows, extraInvalid = [], { treasury = null } = {}) {
   const pots = rows.pots.map((r) => {
     const d = JSON.parse(r.json);
     const { roll, receipts, staked } = r;
@@ -2171,9 +2172,10 @@ export function potBoardOf(rows, extraInvalid = [], { today = townToday() } = {}
           : {}),
         list: receipts.slice(-POT_ROWS),
       },
-      // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows
-      // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are
-      period: potPeriodOf(d, receipts, today),
+      // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows and the roll's settled refs
+      // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are. `closed` is the epochs a close settled
+      // receipts in (potBoardRows); a board built from rows that carry none reads as a pot no close has settled
+      period: potPeriodOf(d, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every

@@ -268,7 +268,6 @@ export function questBoardPots(board) {
       teach: TEACH.pots_board,
       list: list.map((p) => ({
         id: p.id, title: p.title, status: p.status,
-        epoch: p.period?.epoch ?? null,
         funded_fraction: p.period?.funded_fraction ?? null,
         read: `household { read: "fund", args: { pot: "${p.id}" } }`,
       })),

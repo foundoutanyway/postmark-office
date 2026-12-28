@@ -82,7 +82,7 @@ function town({ bugs = 40, events = 12, quests = 11, ballots = 1, ideaPosts = 0,
     return r;
   };
   const ctx = (extra = {}) => ({
-    schemas, schemaRequired, call, nowMs: NOW, readShape: "v2",
+    schemas, schemaRequired, call, posts: (fields) => call("read_posts", fields), nowMs: NOW, readShape: "v2",
     canon: async () => ({ as_of_settlement: "S175", next_attempt_at: "2026-11-17T06:00:00Z" }),
     registry: async () => ({ registry: { households: Object.fromEntries(Array.from({ length: 142 }, (_, i) => [`h${i}`, {}])) } }),
     ...extra,
@@ -155,6 +155,7 @@ test("the reads the glance asks for are the open states of each class, and the c
     assert.deepEqual(c.fields.state.split(","), OPEN(cls), `${cls}: only its open states`);
   }
   assert.equal(t.calls.find((x) => x.tool === "read_posts" && x.fields.class === "bug").fields.limit, 200, "the bug read pages by fifty unless asked");
+  assert.ok(t.calls.filter((x) => x.tool === "read_posts").every((x) => x.fields.sort === "recent" && x.fields.limit === 200), "every class is asked newest first, past any page");
 });
 
 // ── the 25 / 5 cut ──────────────────────────────────────────────────────────

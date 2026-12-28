@@ -262,12 +262,14 @@ test("A MARK THAT CONTINUES ANOTHER comes back only onto that other: with its pa
     const parent = await mark(LAMP);
     await mark(NAME, { kind: "naming", parent, data: { parent_id: LAMP } });
     await takenAtA(LAMP, NAME);
+    const drafts = "SELECT * FROM claims WHERE status = 'draft' ORDER BY slug", was = await read(drafts);
     await pin(B, { [NAME]: 1, ...(both ? { [LAMP]: 1 } : {}) });
     clear(B);
     assert.equal((await rowOf(NAME)).status, both ? "standing" : "retired");
     const late = await lateOf(B);
     assert.deepEqual(late.restored.map((r) => r.slug), both ? [LAMP, NAME] : []);
     assert.deepEqual(late.not_restored, both ? [] : [{ slug: NAME, stamps: 1, why: `it continues ${LAMP}, which isn't in the World` }]);
+    assert.deepEqual(await read(drafts), both ? [] : was, "a mark that stays out keeps its draft, untouched");
   }
 });
 
@@ -311,7 +313,8 @@ test("THE ALERTS: until a settlement has read the ledger again, the household he
     store: async () => ({ query: async (t, a) => ({ rows: await read(t, a) }) }) })).alerts.map((a) => [a.kind, a.about.mark, a.message]);
   const told = await ask();
   assert.deepEqual(told.map((a) => a.slice(0, 2)), [["mark-taken", CUP], ["mark-taken", LAMP]]);
-  for (const [, , words] of told) assert.ok(words.endsWith("If a stamp landed after that settlement had read the ledger, it counts at the next settlement that can read it: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything."), words);
+  // Wright's words, before the part that says to stake it; the rest as it was
+  for (const [, slug, words] of told) assert.match(words, new RegExp(`^${slug} had no stamps behind it, so it left the world at the .* settlement\\. If your stamp arrived just too late to be counted, you don't need to do anything\\. If it's still behind the mark at the next settlement that counts stamps, the mark goes back where it stood\\. It's back in your household's drafts, and its author, sable, can stake it, or leave it again with a stamp, to bring it back\\.$`));
   await unread(B);
   clear(B);
   assert.deepEqual(await ask(), told, "and while a settlement couldn't read the ledger, it is still to come");
@@ -319,7 +322,7 @@ test("THE ALERTS: until a settlement has read the ledger again, the household he
   clear(C);
   const [[kind, slug, words], ...more] = await ask();
   assert.deepEqual([kind, slug, more], ["mark-taken", CUP, []], "nothing about the lamp: not that it left, not that its stamps stand on nothing");
-  assert.ok(words.endsWith("to bring it back."), "and the cup, still out, is promised nothing");
+  assert.match(words, /settlement\. It's back in your household's drafts/, "and the cup, still out, is promised nothing");
 });
 
 // ── THE DRAFT THE SETTLEMENT WROTE BACK (108) ───────────────────────────────

@@ -715,8 +715,11 @@ async function setReturnedDraftAside(q, m) {
  * from the old folder's centre would print it somewhere it never stood.
  *
  * A mark that IS its parent continued (a predicate, a name) has nowhere to stand
- * while that parent is gone, so it is not restored, by name; a parent brought back
- * in this same step counts.
+ * while that parent is out, so it stays out, its draft untouched, and the receipt names
+ * the parent (Bevel, 2026-12-28). A parent brought back in this same step counts,
+ * whichever of the two comes first. One of the old filing knows its parent by its
+ * folder alone (`_parentMarkId`); its file left that folder, so the parent it had is
+ * named on the row (`parent_id`, never a line of the file), and it files under it again.
  *
  * THE DRAFT THE TAKE WROTE BACK (WLD-51 G1) is set aside with it: status `set_aside`,
  * the row left where it is and still private (108). Only the settlement's own copy,
@@ -749,26 +752,28 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
     out.unchecked = left.map((m) => ({ slug: m.slug, why: `the stamps at town ${String(townSha ?? "?").slice(0, 8)} could not be read` }));
     return out;
   }
-  const parentGone = async (m) => {
+  /** The mark `m` continues: `{ slug, out }`, or null for a mark that stands on its own. */
+  const parentOf = async (m) => {
     if (!["predicated", "predicate", "naming"].includes(m.kind)) return null;
     const { rows: [p] } = await q(
       "SELECT slug, status FROM marks WHERE id = $1::uuid OR ($1::uuid IS NULL AND slug = $2) LIMIT 1",
       [m.parent, m.data?.parent_id ?? m.data?._parentMarkId ?? null]);
-    return p && p.status !== "standing" ? p.slug : null;
+    return { slug: p?.slug ?? m.data?._parent_is_law ?? m.data?._explicitParent ?? m.data?._parentMarkId ?? null, out: !!p && p.status !== "standing" };
   };
   let waiting = left.map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
   for (let went = true; went && waiting.length;) {   // a parent restored in this step frees the marks that continue it
     went = false;
     const still = [];
     for (const m of waiting) {
-      const gone = await parentGone(m);
-      if (gone) { still.push({ ...m, gone }); continue; }
+      const parent = await parentOf(m);
+      if (parent?.out) { still.push({ ...m, gone: parent.slug }); continue; }
       went = true;
       const { rowCount } = await q(
         `UPDATE marks SET status = 'standing', retired_window = NULL, data = data - '_fileAt' - '_origin'
           WHERE id = $1 AND status = 'retired' AND retired_cause = $2 AND retired_window = $3`, [m.id, cause, m.left_window]);
       if (!rowCount) continue;
       const draft = m.household ? await setReturnedDraftAside(q, m) : null;   // before the standing is walked again: the row is still the one that was copied
+      if (parent?.slug && !m.data?.parent_id) await q("UPDATE marks SET data = data || jsonb_build_object('parent_id', $2::text) WHERE id = $1", [m.id, parent.slug]);
       out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps, ...(draft ? { draft } : {}) });
     }
     waiting = still;

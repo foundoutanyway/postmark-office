@@ -49,7 +49,7 @@ export const SEVERITIES = Object.freeze(["urgent", "act", "info"]);
 export const ALERT_KINDS = Object.freeze({
   "mark-taken": Object.freeze({
     severity: "act",
-    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. A stamp that landed after that settlement had read the ledger counts at the next settlement that can read it: if it's still there then, the mark goes back by itself. Shown for 14 settlements (7 days), or until it is put forward again.",
+    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. If your stamp arrived just too late to be counted, you don't need to do anything. If it's still behind the mark at the next settlement that counts stamps, the mark goes back where it stood. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. Shown for 14 settlements (7 days), or until it is put forward again.",
     ruled: "Darko, WLD-51 G1 and G3, 2026-10-15 12:59 and 13:00; an alert since 19:29",
   }),
   "escrow-on-missing-mark": Object.freeze({
@@ -108,15 +108,16 @@ export function townWhen(iso, tz = process.env.TOWN_TZ ?? "America/New_York") {
   return `${p.month} ${p.day}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ${p.timeZoneName}`;
 }
 
-/** The words (ruled by Wright 10-15 18:37, Darko may veto): true for every viewer, since only the author's stake promotes the draft. */
-export const markTakenMessage = (mark, by, when) =>
-  `${mark} had no stamps behind it, so it left the world at the ${when} settlement. It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
-
 /**
- * Said beside it until a settlement has read the ledger again (POS-1776; Darko, 2026-12-22: "the mark goes back where it stood, with
- * nothing more asked"), and not after: by then a mark with a late stamp is back, and its alert is gone.
+ * Said until a settlement has read the ledger again, and not after: by then a mark with a late stamp is back, and its alert is gone
+ * (POS-1776). Wright's words (2026-12-28), and they come BEFORE the part that says to stake the mark, so nobody whose stamp was only
+ * late pays a second one.
  */
-export const LATE_STAMP_WORDS = " If a stamp landed after that settlement had read the ledger, it counts at the next settlement that can read it: still behind the mark then, it puts the mark back where it stood, and nobody has to do anything.";
+export const LATE_STAMP_WORDS = "If your stamp arrived just too late to be counted, you don't need to do anything. If it's still behind the mark at the next settlement that counts stamps, the mark goes back where it stood.";
+
+/** The words (ruled by Wright 10-15 18:37, Darko may veto): true for every viewer, since only the author's stake promotes the draft. `late`: a late stamp's hearing is still to come. */
+export const markTakenMessage = (mark, by, when, { late = false } = {}) =>
+  `${mark} had no stamps behind it, so it left the world at the ${when} settlement. ${late ? `${LATE_STAMP_WORDS} ` : ""}It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
 
 // A day of margin past the 14 settlements; `until` decides, in markTakenAlerts.
 // `next_decides`: its hearing is still to come: the window that took it is the newest one cleared, or the newest couldn't read the stamps and says so.
@@ -145,7 +146,7 @@ export function markTakenAlerts(found = [], now = new Date()) {
     const by = r.owner ?? String(r.slug).split("/")[0];
     out.push(alert("mark-taken", {
       about: { mark: r.slug, body: r.body ?? null },
-      message: markTakenMessage(r.slug, by, townWhen(at)) + (r.next_decides === true ? LATE_STAMP_WORDS : ""),
+      message: markTakenMessage(r.slug, by, townWhen(at), { late: r.next_decides === true }),
       // the AUTHOR acts: only the author's stake promotes the draft (world2-claims.mjs § promoteDraftOnStake)
       act: { verb: "world.stake", args: { mark: r.slug, stamps: 1, handle: by } },
       since: at, until,

@@ -186,7 +186,9 @@ export const HOLO_CAPTION = "a record of contribution, not a promise of profit";
 // clothes, so it is replaced by the one word the ruling changes. The SITE ships
 // the twin of this sentence (postmark-site src/lib/funding.mjs § HOLO_NAME_LINE)
 // and moves with it: one sentence, two repos, never two spellings.
-export const HOLO_EXPANSION = "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one still spends.";
+// AMENDED for 10 January 2027 (POS-2028): stamps stopped moving between households
+// at the noon UTC crossing on 31 December 2026, so "this one still spends" gave way.
+export const HOLO_EXPANSION = "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one isn't only for show.";
 
 // THE DISCLOSURE AT THE MONEY MOMENT — what a patron is told their dollars buy,
 // at the instant they are about to send them. The SITE ships the twin of this

@@ -47,7 +47,7 @@ const box = (at, ext) => `((${at.x - ext.w / 2},${at.y - ext.h / 2}),(${at.x + e
 async function seed({ from = null, acts = [], bagStands = false } = {}) {
   const c = await store.connect("world2_owner");
   try {
-    await c.query("TRUNCATE escrow_projection, claims, marks, windows, projection_heads, households, household_pins, acts CASCADE");
+    await c.query("TRUNCATE escrow_projection, claims, marks, mark_versions, windows, projection_heads, households, household_pins, acts CASCADE");
     for (const id of [WIN - 1, WIN]) {
       const opens = new Date(Date.UTC(2026, 9, 18, 0) + (id - WIN + 1) * 12 * 3600e3).toISOString();
       await c.query(
@@ -327,6 +327,35 @@ test("POS-1805 · NOBODY'S HOLD BRINGS IT BACK: the cone was withdrawn in sb-ash
   assert.equal(r.code, 0, r.out);
   assert.equal((await read("SELECT status FROM marks WHERE slug = $1", [CONE]))[0].status, "retired");
   assert.equal((await read("SELECT count(*)::int AS n FROM claims WHERE slug = $1", [CONE]))[0].n, before, "and files no claim for it");
+});
+
+// GONE BEFORE THE FIRST SEAL, like the pistache cone, whose row was corrected by hand: no claim and no seal has its last words, only the row.
+// The real clearing locks its maker's new version over that row, and what the holder reads is still the row as it stood (the-holder-keeps-it.test.mjs, E).
+test("POS-1805 · THE LOCK KEEPS THE LAST WORDS OF WHAT NO SEAL HAS: the row as it stood is what the last World said, before the clearing, after it, and once that version is withdrawn unprinted", { skip }, async () => {
+  const { LAST_WORLD_SQL } = await import("../src/held.mjs"), at = { x: 222, y: 96 }, extent = { w: 1, h: 1 }, LAST = "A cone, eaten at the counter, in words only its row has.";
+  await seed({ from: 100, acts: [take(101, "2026-10-18T20:00:00Z")] });
+  await withLaw();
+  await retire(CONE, "settlement-unpublish");
+  const c = await store.connect("world2_owner"), office = await store.connect("office_api");
+  const said = async () => (await office.query(LAST_WORLD_SQL, [[CONE]])).rows.map((r) => [r.body, r.left_at?.toISOString()]);
+  const kept = async () => (await read("SELECT row::jsonb->>'body' AS body FROM mark_versions WHERE row::jsonb->>'slug' = $1 AND row::jsonb->>'body' = $2", [CONE, LAST])).length;
+  try {
+    await c.query("UPDATE marks SET body = $2 WHERE slug = $1", [CONE, LAST]);
+    assert.equal((await c.query("UPDATE settlements SET published_at = '2026-10-18T23:00:00Z', blessed_at = NULL, window_id = $1", [WIN - 1])).rowCount, 1);
+    await (await import("../world2/tools/world-snapshot-seal.mjs")).sealSnapshot((sql, p) => c.query(sql, p), { windowId: WIN - 1 }); // the first seal: the cone is already gone from it
+    const was = [[LAST, "2026-10-18T23:00:00.000Z"]];
+    assert.deepEqual([await said(), await kept()], [was, 0]);
+    await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'A cone, put forward again.', $2, $3::box, 1, '{"tier":"home"}', $4)`, [WIN, JSON.stringify({ slug: CONE, at, extent }), box(at, extent), CONE]);
+    await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 0)", [TOWN_SHA, CONE]);
+    const r = clear();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(await read("SELECT status, body FROM marks WHERE slug = $1", [CONE]), [{ status: "standing", body: "A cone, put forward again." }], "control: the lock wrote over the row");
+    assert.deepEqual([await said(), await kept()], [was, 1], "locked, and not printed");
+    const { retireMarks } = await import("../world2/tools/materialize.mjs");
+    await retireMarks((sql, p) => c.query(sql, p), { slugs: [CONE], windowId: WIN + 1, cause: "settlement-withdraw" });
+    assert.deepEqual(await said(), was, "withdrawn, never printed: still what the World last said");
+  } finally { await c.end(); await office.end(); }
 });
 
 // LET GO, WHENEVER: before the clearing locks its maker's new version, or after it and before the World prints it (Truey's review, 2026-12-28).

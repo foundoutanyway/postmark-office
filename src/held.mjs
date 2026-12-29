@@ -224,12 +224,24 @@ export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
  * neither: what stood there stays (settlement-printout.mjs § printedDelta). So the words and the names are the last that were
  * printed, whatever has been locked since, and `left_at` is when the settlement that took it down was published: null while none
  * has been. The walk back starts at the window the store let it go in, or locked it again in: no later World can have had it.
- * Before the seals began (POS-357), the retired row is what the store has.
+ *
+ * WHAT LEFT BY THE FIRST SEAL (POS-357) no seal lists. Its row is what the store has, while it is retired as it was then. Once its maker's new
+ * version is locked over it, the row the lock kept is (world-snapshot-seal.mjs § KEEP_UNSEALED_SQL: the one version of it on no list), and
+ * the window it left in is on the clearing's receipt (clearing-job.mjs § revived). A mark none of this finds was never in the World.
  */
+const goneBySeals = (x) => `(SELECT u.w AS left_in, CASE WHEN ${x}.status = 'retired' AND ${x}.retired_window = u.w
+        THEN jsonb_build_object('body', ${x}.body, 'data', ${x}.data)
+        ELSE (SELECT v.row::jsonb FROM mark_versions v WHERE had.number IS NULL AND u.w IS NOT NULL AND strpos(v.row, '"slug": ' || to_jsonb(${x}.slug)::text) > 0 AND v.row::jsonb->>'slug' = ${x}.slug
+                 AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks l WHERE l.slug = ${x}.slug AND l.digest = v.digest) LIMIT 1) END AS row
+      FROM (SELECT coalesce(CASE WHEN ${x}.status = 'retired' AND ${x}.retired_window <= f.w THEN ${x}.retired_window END,
+              (SELECT max((e->>'retired_window')::int) FROM windows r, jsonb_array_elements(r.receipts->'revived') e
+                WHERE had.number IS NULL AND ${x}.id IS NOT NULL AND r.receipts ? 'revived' AND e->>'slug' = ${x}.slug AND (e->>'retired_window')::int <= f.w)) AS w
+              FROM (SELECT coalesce(min(window_id), 2147483647) AS w FROM world_snapshots) f) u
+     WHERE had.number IS NULL AND u.w IS NOT NULL)`;
 export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_at,
-    CASE WHEN had.number IS NULL THEN m.body ELSE had.row::jsonb->>'body' END AS body,
+    CASE WHEN had.number IS NULL THEN old.row->>'body' ELSE had.row::jsonb->>'body' END AS body,
     CASE WHEN had.number IS NULL
-      THEN (SELECT array_agg(DISTINCT n.data->>'value') FROM marks n WHERE n.kind = 'naming' AND n.parent = m.id AND n.retired_window = m.retired_window)
+      THEN (SELECT array_agg(DISTINCT o.row->'data'->>'value') FROM marks n, LATERAL ${goneBySeals("n")} o WHERE n.kind = 'naming' AND n.parent = m.id AND o.left_in = old.left_in)
       ELSE (SELECT array_agg(DISTINCT nv.row::jsonb->'data'->>'value') FROM marks n
               JOIN world_snapshot_marks ns ON ns.marks_digest = had.marks_digest AND ns.slug = n.slug JOIN mark_versions nv ON nv.digest = ns.digest
              WHERE n.kind = 'naming' AND n.parent = m.id) END AS names
@@ -240,13 +252,14 @@ export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_a
       JOIN world_snapshot_marks sm ON sm.marks_digest = ws.marks_digest AND sm.slug = i.slug JOIN mark_versions v ON v.digest = sm.digest
      WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
      ORDER BY s.number DESC LIMIT 1) had ON true
+  LEFT JOIN LATERAL ${goneBySeals("m")} old ON true
   LEFT JOIN LATERAL (
     SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s LEFT JOIN world_snapshots ws ON ws.window_id = s.window_id
-     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= m.retired_window
+     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= old.left_in
        ELSE s.number > had.number AND ws.id IS NOT NULL
          AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks sm WHERE sm.marks_digest = ws.marks_digest AND sm.slug = i.slug) END
      ORDER BY s.number LIMIT 1) next ON true
- WHERE had.number IS NOT NULL OR m.status = 'retired'`;
+ WHERE had.number IS NOT NULL OR old.left_in IS NOT NULL`;
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

@@ -23,6 +23,7 @@
 import { computeStanding, admissionNotes, gistContainment, classLayerVia } from "./standing.mjs";
 import { houseKeyOfVia, houseRowsVia, liveHouseOfVia as liveHouseOfStore, sessionKeysVia } from "../../src/household-deriver.mjs";
 import { REFUSALS, refuse } from "../../src/ceremony.mjs";
+import { KEEP_UNSEALED_SQL } from "./world-snapshot-seal.mjs";
 
 /**
  * The identity a claim will materialize under.
@@ -375,6 +376,7 @@ async function fileOne(q, c, { grain, amends, revives, windowId, where }) {
   const amended = amends.get(String(c.id));
   const revived = revives.get(String(c.id));
   if (revived) {
+    await q(KEEP_UNSEALED_SQL, [revived.id]);   // the last words of a thing no seal has, before they are written over
     const { rowCount } = await q(
       `UPDATE marks SET status = 'standing', retired_window = NULL, kind = $2, owner = $3, household = $4,
                         body = $5, geometry = $6, bbox = $7, data = $8, parent = $9, locked_window = $10

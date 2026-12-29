@@ -606,4 +606,88 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       assert.equal(await slots(`sbx-${h}`), `${handsBefore[h] + theirs} of 24 slots · ${handsBefore[h] + mine.length} things in all`, `${h}: ${RULED}`);
     }
   });
+
+  // ── E · GONE BEFORE THE SEALS BEGAN ──────────────────────────────────────
+  //
+  // No seal lists what left before the first of them (POS-357), the pistache cone among it: the store's own row is the only copy of its last
+  // words, and a lock writes over it. So the lock keeps the row first, where every sealed version is kept (Rivet's review, 2026-12-29).
+  test("E · what left before the first seal keeps its last words and its name, and fills no slot, through a lock, a hold-back, a withdrawal and another lock, until the World prints it again", { skip }, async () => {
+    const { materializeClaims, retireMarks } = await import("../world2/tools/materialize.mjs");
+    const place = { at: AT, extent: EXT }, hands = Object.keys(HOLDERS);
+    const old = (h) => `sbx-fay/${h}-from-long-ago`, tag = (h) => `sbx-fay/${h}-long-ago-name`, FIRST = (h) => `The last words ${h}'s had, long ago.`, NAME = (h) => `${h}'s Old One`;
+    const PICKED = "sbx-fay/left-long-ago-picked-up-new", NEVER = "sbx-fay/never-in-the-world";
+    const things = [...hands.map(old), PICKED, NEVER], tags = hands.map(tag);
+    const [{ first }] = (await q("SELECT min(window_id) AS first FROM world_snapshots")).rows;
+    const long = async (id, slug, kind, body, data, parent = null) => q(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, status, locked_window, retired_window, retired_cause, data, parent)
+      VALUES ($1, $2, $3, 'sbx-fay', 'hh:sbx-fay', $4, $5, 'retired', $6, $6, 'settlement-withdraw', $7, $8)`, id, slug, kind, body, kind === "thing" ? JSON.stringify(place) : null, first, JSON.stringify(data), parent);
+    for (const h of hands) {
+      const id = randomUUID();
+      await long(id, old(h), "thing", FIRST(h), {});
+      await long(randomUUID(), tag(h), "naming", "A tag.", { value: NAME(h) }, id);
+      // taken while the World still had it
+      await q(`INSERT INTO acts (at, crossing, actor, action, object, class, payload) SELECT min(published_at) - interval '1 day', 298, $1, 'take', $2, 'holding', $3 FROM settlements`,
+        `sbx-${h}`, old(h), JSON.stringify({ thing: old(h), holder: `sbx-${h}`, previous_holder: null, made_by: "sbx-fay", policy: "cascade" }));
+    }
+    await long(randomUUID(), PICKED, "thing", "Words nobody was holding.", {});
+    const idOf = async (slug) => (await q("SELECT id FROM marks WHERE slug = $1", slug)).rows[0]?.id ?? null;
+    const before = Object.fromEntries(await Promise.all(hands.map(async (h) => [h, (await kinds.kindsHeldBy(`sbx-${h}`)).hands.shows])));
+    const ivy = await slots("sbx-ivy");
+
+    const forward = async (w, n) => { for (const slug of [...things, ...tags]) await q(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug, parent)
+      VALUES ($1, $2, 'sbx-fay', 'hh:sbx-fay', 'pending', $3, $4, 1, $5, $6, $7)`, w, tags.includes(slug) ? "naming" : "thing", tags.includes(slug) ? "A tag." : `Waiting words, version ${n}.`, tags.includes(slug) ? null : JSON.stringify(place),
+      JSON.stringify(tags.includes(slug) ? { value: `Waiting name, version ${n}` } : {}), slug, tags.includes(slug) ? await idOf(old(hands[tags.indexOf(slug)])) : null); };
+    // the clearing's own filer, under its own pen, and the receipt it leaves (clearing-job.mjs § revived)
+    const lock = async (w) => {
+      const c = await store.connect("clearing_job");
+      try {
+        const { rows: claims } = await c.query("SELECT * FROM claims WHERE window_id = $1 AND slug = ANY($2)", [w, [...things, ...tags]]);
+        const gone = new Map((await c.query("SELECT id::text, slug, owner, locked_window, retired_window FROM marks WHERE status = 'retired' AND slug = ANY($1)", [claims.map((x) => x.slug)])).rows.map((r) => [r.slug, r]));
+        const revives = new Map(claims.filter((x) => gone.has(x.slug)).map((x) => [String(x.id), gone.get(x.slug)]));
+        await c.query("BEGIN");
+        assert.equal(await materializeClaims((sql, p) => c.query(sql, p), { claims, revives, windowId: w }), claims.length);
+        await c.query("UPDATE claims SET status = 'locked', decided_at = now() WHERE window_id = $1 AND slug = ANY($2)", [w, claims.map((x) => x.slug)]);
+        await c.query("UPDATE windows SET receipts = $2 WHERE id = $1", [w, JSON.stringify({ revived: [...gone.values()].map((r) => ({ slug: r.slug, id: r.id, retired_window: r.retired_window, locked_window_before: r.locked_window })) })]);
+        await c.query("COMMIT");
+      } finally { await c.end(); }
+    };
+    const open = (w) => q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT $1, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = $1 - 1", w);
+    // the clearing that retires them has re-tiered them first (materialize.mjs § recomputeStanding), so no seal has the row quite as it ends
+    const withdraw = async (w) => { await q("UPDATE marks SET data = data || '{\"tier\":\"home\"}' WHERE slug = ANY($1)", [...things, ...tags]);
+      return owner((c) => retireMarks((sql, p) => c.query(sql, p), { slugs: [...things, ...tags], windowId: w, cause: "settlement-withdraw" })); };
+    const back = [...things, ...tags].map((slug) => ({ slug, held: "its filing met another" }));
+    const waiting = /Waiting (words|name), version/;
+    const [w1, w2, w3, w4, w5] = [1, 2, 3, 4, 5].map((n) => 307 + n);
+
+    for (const [state, reach, words = FIRST, name = NAME] of [
+      ["gone", async () => { await open(w1); }],
+      ["put forward again", async () => { await forward(w1, 1); for (const t of [PICKED, NEVER]) await act("take", { thing: t }, IVY); }],
+      ["locked, not printed", async () => { await lock(w1); await seal(w1, back); }],
+      ["locked, held back", async () => { await settled(w1); }],
+      ["that version withdrawn, never printed", async () => { await open(w2); await withdraw(w2); await seal(w2); await settled(w2); }],
+      ["put forward and locked a second time, held back again", async () => { await open(w3); await forward(w3, 2); await lock(w3); await seal(w3, back); await settled(w3); }],
+      ["in the World again", async () => { await open(w4); await seal(w4); print((ms) => [...ms, ...things.map((id) => ({ id, by: "sbx-fay", slug: id.split("/")[1], kind: "sited", class: "thing", body: "Waiting words, version 2.", ...place }))]); await settled(w4); }, null],
+      ["and gone again", async () => { await open(w5); await withdraw(w5); print((ms) => ms.filter((m) => !things.includes(m.id))); await seal(w5); await settled(w5); }, () => "Waiting words, version 2.", () => "Waiting name, version 2"],
+    ]) {
+      await reach();
+      // a store promises no order, so the versions the lock kept are never the first it meets
+      await q("UPDATE mark_versions SET row = row WHERE row LIKE '%The last words%' OR row LIKE '%Old One%'");
+      // the read keeps the last World's rows for a minute, or until a hold act (held-view.mjs § lastWorldRows): somebody elsewhere picks something up
+      await q(`INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), 308, 'sbx-cy', 'take', $1, 'holding', $2)`, ROPE, JSON.stringify({ thing: ROPE, holder: "sbx-cy", previous_holder: "sbx-cy", made_by: "sbx-dee", policy: "cascade" }));
+      for (const [h, k] of Object.entries(HOLDERS)) {
+        const row = (await holdings(k)).find((r) => r.thing === old(h)), who = `${state}, in ${h}'s hands`;
+        assert.deepEqual([row.left_the_world, row.body, row.name], words ? [true, words(h), name(h)] : [undefined, undefined, undefined], who);
+        if (words === FIRST) assert.doesNotMatch(JSON.stringify(row), waiting, who);
+        const n = Number(before[h].split(" ")[0]) + (words ? 0 : 1);
+        assert.equal((await slots(`sbx-${h}`)).split(" ")[0], String(n), `${who}: ${RULED}`);
+      }
+      if (state === "gone") continue;
+      // CONTROLS, in ivy's hands: their house's own new version, picked up after the World let the old one go; and one the World never had
+      const theirs = (await holdings(IVY)).filter((r) => [PICKED, NEVER].includes(r.thing)), gone = state === "and gone again";
+      assert.deepEqual(theirs.map((r) => [r.thing, r.left_the_world, r.body]), [PICKED, NEVER].map((t) => [t, gone || undefined, gone ? "Waiting words, version 2." : undefined]), `${state}: ivy's`);
+      assert.equal((await slots("sbx-ivy")).split(" ")[0], String(Number(ivy.split(" ")[0]) + (gone ? 0 : 2)), `${state}: ivy's`);
+    }
+    // ONCE IN A MARK'S LIFE: each that left by the first seal has one version on no list, its last words then; one the World never had has none
+    const unlisted = (await q("SELECT v.row::jsonb->>'slug' AS slug, count(*)::int AS n FROM mark_versions v WHERE v.row::jsonb->>'slug' = ANY($1) AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks l WHERE l.digest = v.digest) GROUP BY 1", [...things, ...tags])).rows;
+    assert.deepEqual(Object.fromEntries(unlisted.map((r) => [r.slug, r.n])), Object.fromEntries([...hands.map(old), PICKED, ...tags].map((t) => [t, 1])));
+  });
 }

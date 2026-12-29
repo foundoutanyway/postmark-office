@@ -64,7 +64,7 @@
  * a retired or missing parent is null, and the record's own `data` carries the
  * fallbacks the fold reads.
  */
-export const STANDING_ROWS_SQL = `
+const versionRowsSql = (which) => `
   SELECT r.slug, r.row, encode(sha256(convert_to(r.row, 'UTF8')), 'hex') AS digest
     FROM (
       SELECT m.slug,
@@ -73,8 +73,9 @@ export const STANDING_ROWS_SQL = `
                'geometry', m.geometry, 'parent', p.slug, 'data', m.data)::text AS row
         FROM marks m
         LEFT JOIN marks p ON p.id = m.parent AND p.status = 'standing'
-       WHERE m.status = 'standing'
+       WHERE ${which}
     ) r`;
+export const STANDING_ROWS_SQL = versionRowsSql("m.status = 'standing'");
 
 /** The register as it stands: one (key, row, digest) per households and household_pins row. */
 export const REGISTER_ROWS_SQL = `
@@ -110,6 +111,16 @@ const VERSIONS_SQL = `
   WITH cur AS (${STANDING_ROWS_SQL})
   INSERT INTO mark_versions (digest, row)
   SELECT digest, row FROM cur
+  ON CONFLICT (digest) DO NOTHING`;
+
+/**
+ * KEEP A ROW THE LOCK IS ABOUT TO WRITE OVER (POS-1805), when no seal can have it: the retired mark `$1`, gone by the first seal. The World
+ * had it only before the seals began, so its row is the one copy of its last words, and somebody may be holding it. Kept as every version is,
+ * once, by its content; no list names it, which is how held.mjs § LAST_WORLD_SQL knows it. Run by materialize.mjs § fileOne, once in a mark's life.
+ */
+export const KEEP_UNSEALED_SQL = `
+  INSERT INTO mark_versions (digest, row)
+  SELECT digest, row FROM (${versionRowsSql("m.id = $1 AND m.status = 'retired' AND NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id < m.retired_window)")}) kept
   ON CONFLICT (digest) DO NOTHING`;
 
 const LIST_SQL = `

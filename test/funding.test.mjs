@@ -208,6 +208,7 @@ test("the grammar the office guessed before the town landed its own is now inval
   // bad; a holo ROW is a MINT and not a movement, and an arrow would have the
   // movement folds read it as a transfer while the by-kind credit also minted
   // it — the payer paid twice.
+  assert.match(reasonFor(f, "holo-mint → mallory"), /holo stamps work like any other/, "and it says what still holds (POS-2028)");
   assert.match(reasonFor(f, "holo-mint → mallory"), /ARROW-FREE/,
     "the movement-shaped holo row is refused by the shape law, not by a typo");
   assert.match(reasonFor(f, "holo-mint → mallory"), /MINT, not a movement/,
@@ -817,13 +818,16 @@ test("the holo teach says what holo is short for, once, from the one constant", 
   // postmark-site src/lib/funding.mjs § HOLO_NAME_LINE and its own falsifier at
   // test/funding.test.mjs. Nothing cross-checks the two repos, so if one of the
   // two PRs lands alone the town teaches two sentences and no suite says so.
+  // AMENDED for 10 January 2027 (POS-2028): stamps stopped moving from one resident to another at the noon UTC crossing on 31 December 2026,
+  // so "this one still spends" gave way, here and in the site's twin together.
   assert.equal(
     HOLO_EXPANSION,
-    "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one still spends.",
+    "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one isn't only for show.",
     "the expansion is law, byte for byte",
   );
   assert.doesNotMatch(HOLO_EXPANSION, /never spent as postage/,
     "the repealed clause must not survive inside the name-teaching, which is the sentence most residents meet first");
+  assert.doesNotMatch(TEACH.holo, /still spends|one that spends/, "the old words, which read as paying another resident, are gone (a stamp still buys room for a parcel)");
   assert.ok(TEACH.holo.includes(HOLO_EXPANSION), "the holo teach composes the constant, never a retyped copy");
 
   // FIRST MENTION ONLY: every other teach line stays bare "holo", so the

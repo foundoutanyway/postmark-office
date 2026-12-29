@@ -472,6 +472,20 @@ test("the stake answer and the fund read carry the menu and the mode, not a summ
   assert.match(fundRead, /\bpublished_close: publishedClose\(p\)/);
 });
 
+// THE CONDITION (the Double-Dipping Damselfly): a stake whose answer got lost, sent again, must not stake twice.
+test("if_liquid: the stake is made only while the balance is the one the caller was shown, and the refusal says what it is now", () => {
+  const at = (balance, extra) => clipPotStake({ state: state({ wright: balance }), pots: POTS, handle: "wright", pot: "darko-fund", n: 3, date: "2026-08-23", ...extra });
+  assert.equal(at(10, { if_liquid: 10 }).applied, 3, "the balance stands: the stake is made");
+  const moved = at(7, { if_liquid: 10 });
+  assert.equal(moved.error.code, 409); assert.match(moved.error.defect, /holds 7 liquid now, not 10/); assert.match(moved.error.hint, /this call moved nothing/); assert.doesNotMatch(moved.error.hint, /nothing was staked/, "a twin sent before it may have staked");
+  assert.equal(moved.applied, undefined, "a refusal, never a clip");
+  assert.equal(at(12, { if_liquid: 10 }).error.code, 409, "a balance that rose is another number too");
+  assert.equal(at(7, {}).applied, 3, "left off, the act is exactly what it was");
+  assert.equal(at(0, { if_liquid: 0 }).applied, 0, "zero is a balance: the empty purse answers its own reason"); assert.match(at(0, { if_liquid: 0 }).reason, /no stamps free/);
+  for (const v of [null, "10", 1.5, -1, NaN, true, {}]) assert.equal(at(10, { if_liquid: v }).error?.code, 422, `if_liquid ${JSON.stringify(v)} is refused, never read as no condition`);
+  assert.equal(at(7, { if_liquid: 10, pot: "nope" }).error.code, 404, "the pot is judged first, in its own words");
+});
+
 test("the stake's fields, read off the door: from, pot, stamps — and no mode", async () => {
   // The behavioural half of the claim above. THE TAXONOMY (world main 3af43f61):
   // the OBJECT publishes the menu and the EDGE records the choice, so every
@@ -487,10 +501,12 @@ test("the stake's fields, read off the door: from, pot, stamps — and no mode",
   // which fields this act TAKES TO ACT — `preview` joined the card as an opt-in
   // that moves nothing, and a flat key list cannot tell that apart from a mode
   // argument sneaking in. So: the three that are required are still exactly
-  // these three, and the only other field is the one that writes nothing.
+  // these three, and the others are the caller's choice: the one that writes
+  // nothing, and the balance it may ask the stake to be made at.
   const required = Object.entries(stake.fields).filter(([, f]) => f.required).map(([k]) => k).sort();
   assert.deepEqual(required, ["from", "pot", "stamps"]);
-  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "pot", "preview", "stamps"]);
+  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "if_liquid", "pot", "preview", "stamps"]);
+  assert.equal(stake.fields.if_liquid.required, undefined, "a condition a caller may ask for, never one it must");
   assert.equal(stake.fields.preview.required, undefined, "the founder ruled opt-in — a required preview would be the forced two-step he refused");
   assert.equal("mode" in stake.fields, false, "a mode argument would contradict the taxonomy");
 });

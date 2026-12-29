@@ -236,7 +236,7 @@ test("A GIT THAT NEVER ANSWERS IS STOPPED: the clearing holds the candle's lock 
   process.env.PATH = `${bin}:${was}`;
   const t0 = Date.now();
   try {
-    const got = await savedPlacesOf(async () => ({ rows: [{ slug: "rei/bell", ref: "a".repeat(40) }] }), { window: 1, slugs: ["rei/bell"], repos: [bin, bin, bin], within: 400 });
+    const got = await savedPlacesOf(async () => ({ rows: [{ slug: "rei/bell", ref: "a".repeat(40), stood: true }] }), { window: 1, slugs: ["rei/bell"], repos: [bin, bin, bin], within: 400 });
     assert.match(got.get("rei/bell").unread, /could not be read/);
   } finally { process.env.PATH = was; }
   assert.ok(Date.now() - t0 < 5000, "all the checkouts share the one limit");

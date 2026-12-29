@@ -237,6 +237,10 @@ done
 # with the reason rather than going quiet.
 if "$HERE/world2-refresh-clone.sh" world >/tmp/w2-clearing-world.log 2>&1; then
   WORLD_REPO_ARG=(--world-repo "$WORLD_CLONE_DIR")
+  # THE WORLD'S PAST, for one question (POS-1776): a mark a late stamp brings back goes where it was last saved, and that is a
+  # commit the one-commit checkout above doesn't hold. The law pen's checkout keeps whole history up to the newest settlement
+  # (world2-refresh-clone.sh § THE BLESSED CHECKOUT KEEPS ITS HISTORY). Read only, by commit; absent, the filing check says so.
+  if [ -d "$WORLD2_LAB/ingest-clones/world-blessed/.git" ]; then WORLD_REPO_ARG+=(--world-history "$WORLD2_LAB/ingest-clones/world-blessed"); fi
 else
   WORLD_REPO_ARG=()
   echo "[world2-clearing] world checkout refresh FAILED — the parcel cap will not be asked this run; parcel claims lock unchecked and the sweep remains their gate. The window receipt carries \`parcel_cap.checked: false\`." >&2

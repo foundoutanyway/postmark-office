@@ -712,10 +712,11 @@ async function setReturnedDraftAside(q, m) {
  * author put forward again and that locked is standing already, as its author left it.
  *
  * THE SAME ROW STANDS UP: its id, words, place, house and `locked_window` are as they
- * were. No claim, act or stamp is written. The two file numbers a seeded row carries
- * (`_fileAt`, `_origin`) are dropped, as the carry and the hold printout drop them:
- * its file left the tree, so it is filed anew from its world numbers, and an offset
- * from the old folder's centre would print it somewhere it never stood.
+ * were. No claim, act or stamp is written. Its file goes back where it was last saved
+ * (settlement-printout.mjs § savedPlacesOf). The two file numbers a seeded row carries
+ * (`_fileAt`, `_origin`) are dropped, as the carry and the hold printout drop them: the
+ * printout writes that folder's numbers from the mark's world place, so if the folder's
+ * centre has moved since, the mark still stands where it stood.
  *
  * A mark that IS its parent continued (a predicate, a name) has nowhere to stand
  * while that parent is out, so it stays out, its draft untouched, and the receipt names

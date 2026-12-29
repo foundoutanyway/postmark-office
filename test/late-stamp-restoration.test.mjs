@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { renderedMark } from "../world2/tools/mark-render.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { readFileSync } from "node:fs";
 import { alertsFor } from "../src/alerts.mjs";
@@ -265,7 +266,10 @@ test("AN EMPTY LEDGER IS A REAL ZERO: B's ingest committed and no stake was open
   await ingest(C, { [ANCHOR]: 1, [LAMP]: 1 });
   await headAt(B);
   assert.deepEqual(said(job(B, "--dry-run")), first, "asked again at B's own pin, after C's ledger is in the store");
+  await read(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+    VALUES ($1, 'sited', 'sable', 'hh:rabbit', 'pending', 'New.', $2, $3::box, 1, '{"by":"sable","date":"2026-11-02"}', 'sable/a-new-claim')`, [B, JSON.stringify({ slug: "sable/a-new-claim", at: { x: 7000, y: 9000 }, extent: EXT }), box({ x: 7000, y: 9000 }, EXT)]);
   clear(B);
+  assert.deepEqual(await read("SELECT status, refusal_check FROM claims WHERE slug = 'sable/a-new-claim'"), [{ status: "locked", refusal_check: null }], "the gate for new claims is as it was too: with no row to read, it refuses nobody");
   assert.equal(await lateOf(B), null, "the lamp was heard at B, and had nothing: nobody waits");
   assert.equal((await rowOf(ANCHOR)).status, "standing");
   assert.deepEqual((await receiptOf(B)).settlement.unchecked, [{ slug: ANCHOR, why: "escrow-unread" }], "the commons rule itself is as it was: with no row to read, it takes nothing");
@@ -338,6 +342,17 @@ test("A MARK THAT IS BACK IS JUDGED AS ONE THAT STANDS: taken up in the gap, it 
   assert.deepEqual([cup.status, cup.retired_cause, cup.retired_window], ["retired", "settlement-withdraw", B], "a withdrawal wins");
   assert.ok(!(await sealed(B)).includes(CUP));
   assert.deepEqual(await registered(CUP), []);
+});
+
+test("THE NUMBERS IN ITS FILE ARE WORKED OUT AGAIN: a mark from inside another's folder comes back with its world place and no offset, since that folder's centre may have moved while it was out", { skip }, async () => {
+  await seed();
+  await mark(LAMP, { data: { _fileAt: { x: 30, y: 10 }, _origin: { x: 8970, y: 8990 } } });
+  await takenAtA(LAMP);
+  await pin(B, { [LAMP]: 1 });
+  clear(B);
+  const [row] = await read("SELECT slug, kind, owner, household, body, geometry, data FROM marks WHERE slug = $1 AND status = 'standing'", [LAMP]);
+  const { at_frame, fileRec } = renderedMark({ ...row, first_claimed: null, first_claim_submitted_at: null });
+  assert.deepEqual([at_frame, fileRec.at], ["world", { x: 9000, y: 9000 }]);
 });
 
 test("A MARK THAT CONTINUES ANOTHER comes back only onto that other: with its parent out it stays out, by name; with both backed, both come back", { skip }, async () => {

@@ -242,8 +242,10 @@ test("a pot whose word is `epoch` gets the contract stated, in the pot file's ow
   const ec2 = await named(potDb([EPOCH_POT]), "keeping-ec2");
   const pc = ec2.stakeable.published_close;
   assert.equal(pc.word, "epoch", "the door says the word the record speaks");
+  // POS-1305 (CORE-307): until 2026-12-18 this asserted the close-only sentence ("…every stake comes home whole, and the
+  // stakes size the reward: …"); the pot file's sentence at the Town the office pins (CORE-306's candidate) names the choice.
   assert.equal(pc.says,
-    "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
+    "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
     "and states the contract in the pot file's own sentence, never a paraphrase of it (amended 2026-09-14: nothing burns)");
   // and the warning for a silent record is GONE from this pot, which is the
   // whole of what the resident found
@@ -435,7 +437,7 @@ test("the door quotes the planted mark bodies VERBATIM, from the world record it
 test("the stake answer and the fund read carry the menu and the mode, not a summary", () => {
   const src = readFileSync(new URL("../src/household-stamps.mjs", import.meta.url), "utf8");
   // the answer quotes both axes: the object's menu and the edge's mode
-  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
+  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the next close, or later if its household set it to stay", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
   // BOTH surfaces carry the mode — the stake's answer and the fund read's
   // consent payload. Counting matters: a single-match check stayed green when
   // the stake answer dropped its copy and the fund read kept one.
@@ -501,11 +503,15 @@ test("the stake's fields, read off the door: from, pot, stamps — and no mode",
   // which fields this act TAKES TO ACT — `preview` joined the card as an opt-in
   // that moves nothing, and a flat key list cannot tell that apart from a mode
   // argument sneaking in. So: the three that are required are still exactly
-  // these three, and the others are the caller's choice: the one that writes
-  // nothing, and the balance it may ask the stake to be made at.
+  // these three, and the only other field is the one that writes nothing.
+  //
+  // POS-1305 (Darko, 2026-12-17): until that ruling this asserted exactly three required fields, from, pot and stamps, and
+  // four fields in all. The household now chooses at stake (`keep`) and may change a staying stake once (`lot` with keep
+  // "back"), a form that forbids stamps, so the card marks only from and pot; the provider still requires stamps of a new
+  // stake (test/pot-consent.test.mjs). `keep` is the stake's own choice, not a mode: the pot's menu is still sealed to pot-mode.
   const required = Object.entries(stake.fields).filter(([, f]) => f.required).map(([k]) => k).sort();
-  assert.deepEqual(required, ["from", "pot", "stamps"]);
-  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "if_liquid", "pot", "preview", "stamps"]);
+  assert.deepEqual(required, ["from", "pot"]);
+  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "if_liquid", "keep", "lot", "pot", "preview", "stamps"]);
   assert.equal(stake.fields.if_liquid.required, undefined, "a condition a caller may ask for, never one it must");
   assert.equal(stake.fields.preview.required, undefined, "the founder ruled opt-in — a required preview would be the forced two-step he refused");
   assert.equal("mode" in stake.fields, false, "a mode argument would contradict the taxonomy");

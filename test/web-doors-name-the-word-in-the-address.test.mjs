@@ -70,7 +70,7 @@ before(async () => {
   writeFileSync(join(town, "HARBOR", "GANGWAY.md"), "---\nstate: open\nsince: 2026-08-06\nruled_by: founder\n---\n\n# The gangway\n");
   copyTownTools(townClone(), town);
   seedLetterFields(town);
-  for (const f of readdirSync(join(town, "tools"))) // the committed bytes: the office pins the blob
+  for (const { name: f } of readdirSync(join(town, "tools"), { withFileTypes: true }).filter((e) => e.isFile())) // the committed bytes: the office pins the blob; a town may keep a folder here
     writeFileSync(join(town, "tools", f), readFileSync(join(town, "tools", f), "utf8").replaceAll("\r\n", "\n"));
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });

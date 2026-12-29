@@ -107,7 +107,7 @@ import { baseRpc, INTAKE, USDC, TRANSFER_TOPIC, MIN_CONF } from "../src/usdc-wit
 import { readWalletRegistry, handleForAddress } from "../src/wallet-registry.mjs";
 import { payerRegistry } from "../src/fund-holder.mjs";
 import { CROSSING_MS } from "../src/crossings.mjs";
-import { fundGuards, penRecorder } from "../src/fund.mjs";
+import { fundGuards, penRecorder, retiredOn } from "../src/fund.mjs";
 import { readIntakeMap, intakeAddresses } from "../src/intake-map.mjs";
 import { readJournal as readUsdcJournal, appendJournal as appendUsdcJournal } from "./stripe-watch.mjs";
 
@@ -324,7 +324,7 @@ export function resolveArrivals({
       if (!sink) { sinkable.push({ ...row, sink_would: `witness as an outside gift (${OUTSIDE_FROM}) to pot ${SINK_POT}`, sink_rule: SINK_RULE, sink_enabled: false }); unclaimed.push(row); continue; }
       const g = fundGuards({ engine, entries, clone, pot: SINK_POT, handle: OUTSIDE_FROM, usd: whole, receiptRef: a.receipt_ref });
       if (!g.ok) { over_cap.push({ ...a, pot: SINK_POT, from: OUTSIDE_FROM, usd: whole, why: g.defect, hint: g.hint ?? null }); continue; }
-      witness.push({ ...a, pot: SINK_POT, from: OUTSIDE_FROM, usd: whole, rail: RAIL, ref: a.receipt_ref, attributed: false, via: "the sink rule" });
+      witness.push({ ...a, pot: SINK_POT, from: OUTSIDE_FROM, usd: whole, rail: RAIL, ref: a.receipt_ref, attributed: false, via: "the sink rule", ...retiredOn(g) });
       continue;
     }
 
@@ -337,6 +337,7 @@ export function resolveArrivals({
     const plan = {
       pot, from: handle, usd: whole, rail: RAIL, ref: a.receipt_ref, attributed: true,
       ...(cents > 0 ? { cents_note: `$${a.usd} arrived; the ledger records whole dollars, so $${whole} is witnessed and the remaining $${cents.toFixed(2)} is money the town holds that priced nothing.` } : {}),
+      ...retiredOn(g), // CORE-307: witnessed as ever, and it earns no holo
     };
     // Unknown age holds, never witnesses: the grace cannot be shown to have run.
     if (a.ts == null) { hold.push({ ...a, plan, witnesses_after: null, why: "the block's timestamp could not be read, so the grace window cannot be shown to have passed" }); continue; }

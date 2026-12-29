@@ -50,10 +50,18 @@ test("THE FORECAST SIDE keeps the cross-reference to the sweep", () => {
     "the office's filter names the sweep it was borrowed from");
 });
 
-test("THE SWEEP SIDE still filters its rows before folding", { skip: sweepPath ? false : "no world clone reachable from here — the sweep half of this parity test did NOT run" }, () => {
+// THE SWEEP SIDE IS RETIRED (WLD-234, in the World since 7a21d3d5; Darko, POS-365/a, 2026-11-13: "Printout only"). Until 2026-12-23
+// this asserted that the sweep still filtered its rows (`stakes.filter((stake) => markIds.has(stake.mark))`), and it read World S214,
+// where it did. The pinned World (9c7be1ce, CORE-311) holds tools/settlement-sweep.mjs as a door that refuses at once: its own header
+// reads "settlement-sweep.mjs — RETIRED (WLD-234, 2026-12-15). The settlement no longer publishes or rebases through the World's sweep",
+// and it folds no stake row at all, so there is no twin filter left to drift from the forecast's. What this half holds now is that
+// retirement: the door says so, refuses with its named exit, and carries no stake fold that could refuse a settlement on a bad row.
+test("THE SWEEP SIDE is the retired door (WLD-234): it folds no stake row, so the forecast's filter has no twin to drift from", { skip: sweepPath ? false : "no world clone reachable from here — the sweep half of this parity test did NOT run" }, () => {
   const sweep = readFileSync(sweepPath, "utf8");
-  assert.match(sweep, /stakes\.filter\(\(stake\) => markIds\.has\(stake\.mark\)\)/,
-    `the sweep at ${sweepPath} lost its filter — the forecast's twin is now alone, and a malformed row can refuse a settlement again`);
+  assert.match(sweep, /export const SWEEP_RETIRED =/, `the sweep at ${sweepPath} is not the retired door`);
+  assert.match(sweep, /export const RETIRED_EXIT = 2;/, "and it refuses with its named exit");
+  assert.doesNotMatch(sweep, /stakes\.filter\(|foldedStateAt|from "\.\/marks-fold\.mjs"/,
+    `the retired sweep at ${sweepPath} folds stake rows again — then it needs its filter back, as the forecast's twin`);
 });
 
 // ── the rule itself, so the parity above is parity about something ──────────

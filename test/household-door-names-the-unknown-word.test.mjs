@@ -67,7 +67,7 @@ before(async () => {
   writeFileSync(join(town, "HARBOR", "GANGWAY.md"), "---\nstate: open\nsince: 2026-08-06\nruled_by: founder\n---\n\n# The gangway\n");
   copyTownTools(townClone(), town);
   seedLetterFields(town);
-  for (const f of readdirSync(join(town, "tools"))) // the committed bytes: the office pins the blob
+  for (const { name: f } of readdirSync(join(town, "tools"), { withFileTypes: true }).filter((e) => e.isFile())) // the committed bytes: the office pins the blob; a town may keep a folder here
     writeFileSync(join(town, "tools", f), readFileSync(join(town, "tools", f), "utf8").replaceAll("\r\n", "\n"));
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });
@@ -214,7 +214,7 @@ test("a stake asked with a misspelt preview moves no stamp and is told the word;
   assert.deepEqual(now, at);
   for (const [word, r] of heard) {
     assert.deepEqual(said(r), [422, "bounce", 422, `stake does not take: ${word}`, [word]], short(r));
-    assert.equal(r.body.hint, `${word}: did you mean preview? Nothing was done; the fields it takes: from, pot, stamps, preview, if_liquid`);
+    assert.equal(r.body.hint, `${word}: did you mean preview? Nothing was done; the fields it takes: from, pot, stamps, keep, lot, preview, if_liquid`);
     assert.deepEqual(r.body.did_you_mean, { [word]: ["preview"] });
   }
   assert.deepEqual(said(address), [422, "bounce", 422, "household does not take words in the web address: preview", ["preview"]], short(address));

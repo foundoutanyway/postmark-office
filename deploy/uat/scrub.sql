@@ -100,6 +100,7 @@
 -- | town_mail_state | KEEP | - | derived from the public mail ledger |
 -- | town_meta | KEEP | - | a copy of the public town repo |
 -- | town_pot_escrow | KEEP | - | a copy of the public town repo |
+-- | town_pot_lots | KEEP | - | a copy of the public town repo |
 -- | town_pot_receipts | SCRUB | reviewed | the receipt and its amount stay; who paid goes (item 4) |
 -- | town_pot_stakers | KEEP | - | a copy of the public town repo |
 -- | town_pots | KEEP | - | a copy of the public town repo |

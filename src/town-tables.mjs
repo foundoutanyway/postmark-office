@@ -30,6 +30,9 @@ export const TOWN_TABLES = Object.freeze({
   pot_receipts:         { cols: ["seq", "pot", "rail", "usd", "date", "receipt", "payer"], seq: true },
   pot_escrow:           { cols: ["pot", "staked"], key: ["pot"] },
   pot_stakers:          { cols: ["pot", "handle", "staked"], key: ["pot", "handle"] },
+  // POS-1305 (107_pot_choices.sql): each OPEN lot, the stake's own choice beside the aggregate above; derived from the signed
+  // rows by funding.mjs § foldPotLotIndex, rebuilt whole, never authoritative
+  pot_lots:             { cols: ["pot", "lot", "handle", "staked", "keep", "changed"], key: ["pot", "lot"] },
   funding_invalid:      { cols: ["seq", "row_kind", "line", "reason"], seq: true },
   // discovery's two (097_town_discovery.sql, POS-497): derived from `letters` and
   // `homes` above, never from the checkout (src/town-discovery.mjs § discoveryRowsOf)
@@ -39,3 +42,6 @@ export const TOWN_TABLES = Object.freeze({
 
 /** The tables 097 adds: a store without it holds neither, and the ingest skips both by name. */
 export const DISCOVERY_TABLES = Object.freeze(new Set(["discovery_chunks", "letter_edges"]));
+
+/** The table 107 adds (POS-1305): a store without it holds no lots, and the ingest skips it by name. */
+export const POT_LOT_TABLES = Object.freeze(new Set(["pot_lots"]));

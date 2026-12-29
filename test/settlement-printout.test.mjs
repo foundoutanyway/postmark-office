@@ -18,6 +18,11 @@
 //      a different sha is refused; an older settlement printed late is refused before it is rendered
 //
 //   node --test test/settlement-printout.test.mjs
+//
+// Minutes by design, and too near the suite's 180 s to run without a cap of its own. On CI on 28 December 2026 it took
+// 108, 116 and 171 s over CORE-311's World pin (9c7be1ce), and once passed 180 s; over the pin before it, 86 s that day.
+// The runner's own speed is part of that spread, so how much of it is the pin's is not measured.
+// suite-file-timeout: 600000
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -66,7 +71,10 @@ if (!skip) {
   const PIN_TOOLS = join(ROOT, "src", "world-pins", "tools");
   for (const f of readdirSync(PIN_TOOLS)) copyFileSync(join(PIN_TOOLS, f), join(WORLD, "tools", f));
   git(WORLD, "add", "tools");
-  git(WORLD, "commit", "-qm", "the World engine the office pinned");
+  // --allow-empty (CORE-311): when the suite's World clone stands where the office's pins were read (World 9c7be1ce holds every
+  // pinned file byte for byte, src/world-pins/PINS.json), the overlay changes nothing; the commit is still made, so ENGINE_SHA
+  // stays a commit of its own after LAW_SHA, as the printouts below measure from. Until 2026-12-23 the overlay always differed.
+  git(WORLD, "commit", "--allow-empty", "-qm", "the World engine the office pinned");
   ENGINE_SHA = git(WORLD, "rev-parse", "HEAD").trim();
   pinFixtureWorld(WORLD);
 }

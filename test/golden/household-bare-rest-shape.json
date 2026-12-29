@@ -260,7 +260,14 @@
      "required": "boolean",
      "type": "string"
     },
-    "if_liquid": {
+    "keep": {
+     "description": "string",
+     "enum": [
+      "string"
+     ],
+     "type": "string"
+    },
+    "lot": {
      "description": "string",
      "type": "string"
     },
@@ -275,7 +282,10 @@
     },
     "stamps": {
      "description": "string",
-     "required": "boolean",
+     "type": "string"
+    },
+    "if_liquid": {
+     "description": "string",
      "type": "string"
     }
    },

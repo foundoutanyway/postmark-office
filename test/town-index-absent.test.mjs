@@ -250,7 +250,7 @@ CHANGED["MCP household {}"].push(
 // AND A POT STAKE CAN CARRY THE BALANCE IT WAS PREVIEWED AT (the Double-Dipping Damselfly, 2026-12-28): the stake card's fields gain the
 // optional `if_liquid`, last. Nothing else in the answer moves.
 CHANGED["MCP household {}"].push(
-  [`"stamps":{"required":true},"preview":{}}},{"act":"fund-verify"`, `"stamps":{"required":true},"preview":{},"if_liquid":{}}},{"act":"fund-verify"`]);
+  [`"stamps":{},"keep":{},"lot":{},"preview":{}}},{"act":"fund-verify"`, `"stamps":{},"keep":{},"lot":{},"preview":{},"if_liquid":{}}},{"act":"fund-verify"`]);
 // AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): the escrow note names post stakes beside ballots and world marks, an event's
 // hosting stake among them, and the books carry `settling` (they are the index's copy, which an act does not update itself), just before
 // `public_read`. The words are household-stamps.mjs's own; every other byte of the answer, and its arithmetic, stands.

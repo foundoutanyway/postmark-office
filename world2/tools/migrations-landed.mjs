@@ -177,6 +177,8 @@ export const LANDED = {
   "105_berth_invite_receipt.sql": { probe: col("oauth_berths", "invite_receipt") },
   // 106 (POS-1451, carrying #1311): the event_rsvps view answers standing RSVPs only, so a withdrawn one is no guest to the earpiece (the file's only statement).
   "106_event_rsvps_standing.sql": { probe: `${rel("event_rsvps")} AND pg_get_viewdef(to_regclass('public.event_rsvps')) LIKE '%state = ''standing''%'` },
+  // 107 (POS-1305, CORE-307): each open pot stake's lot and choice, the derived per-lot projection; law_ingester's INSERT and DELETE only, the registry row written last.
+  "107_pot_choices.sql": { probe: `${rel("town_pot_lots")} AND ${rel("town_pot_lots_handle")} AND has_table_privilege('law_ingester', 'town_pot_lots', 'INSERT') AND NOT has_table_privilege('law_ingester', 'town_pot_lots', 'UPDATE') AND EXISTS (SELECT 1 FROM registry WHERE object = 'town_pot_lots')` },
 };
 
 /** The schema files in the order a store takes them — name order, as the CI floor applies them. */

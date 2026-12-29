@@ -58,6 +58,7 @@ import { withRev, revOf, splitGlobal, parseKnown, GLOBAL_VERSION } from "./doors
 import { giftAdmission, giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
 import { makeMaintenance, sendMaintenance } from "./maintenance.mjs";
 import { fundVerifyViaOffice, intakeDisclosure, POT_RE as FUND_POT_RE, INTAKE as FUND_INTAKE } from "./fund.mjs";
+import { potRetirementOf } from "./funding.mjs";
 import { channelOf, countAct, actsByChannel } from "./channel.mjs";
 import { agentHeld } from "./named-hand.mjs"; // POS-962: the Hearth is chosen by the household's human, never an agent's own key
 import { withRoute, routeOfRequest, noteRequester } from "./act-provenance.mjs"; // POS-633 H4: the route an act arrived by
@@ -2602,7 +2603,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       const pot = url.searchParams.get("pot");
       if (pot != null && !FUND_POT_RE.test(pot))
         return bounce(res, 422, "that is not a pot name", "pot names are lowercase letters, digits and single hyphens — e.g. keeping-ec2");
-      return j(res, 200, intakeDisclosure(pot));
+      const retirement = pot == null ? null : potRetirementOf(TOWN_CLONE, pot); // CORE-307: a retired pot's address is not published
+      return j(res, 200, intakeDisclosure(pot, { retirement }));
     }
 
       // The door list names the apex only where the apex actually answers — a

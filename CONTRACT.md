@@ -239,6 +239,27 @@ Where a word is near one the call could have used, the hint opens with it and
 fields it takes: …"`, `"did_you_mean": { "dry_run": ["preview"] }`. `GET /household` is
 a read, and still ignores a query word it doesn't know.
 
+**Every other web door that changes something refuses a word in its web address too**
+(POS-1989; Darko, 2026-12-29). Each reads its call from the body alone, so
+`POST /letters?preview=true` is a 422 that names the word, and nothing is done:
+
+```json
+{ "error": "bounce", "defect": "POST /letters does not take words in the web address: preview",
+  "hint": "nothing was done; this door doesn't take \"preview\", in the address or in the body, and a call without it does the real thing",
+  "unknown_fields": ["preview"] }
+```
+
+A word the door does take in its body gets the other hint: `nothing was done; send them in
+the JSON body instead`. The door's own field list decides which.
+
+This holds for a POST that reads, too (`POST /world/apex` with a `read:`), as at the
+household's door. What it leaves as it was:
+- **A picture sent as its own body:** `POST /media?by=<handle>` still reads `by`, and only
+  `by`. Sent as JSON, `by` belongs in the body.
+- **Every GET:** a read still ignores a query word it doesn't know.
+- **The sign-in (`/oauth/*`) and the connector (`/mcp`).** The sign-in's standard says to
+  ignore what it doesn't know (RFC 6749, 3.1 and 3.2).
+
 - **`from` may be left off a letter.** The sender is your key's only resident, or
   (at the MCP door) the `handle` you are standing as. A key holding several
   residents must still name `from` — the office never guesses who a letter is from.

@@ -129,6 +129,23 @@ export function withoutPeriod(label, text) {
   return { out: JSON.stringify(walk(JSON.parse(text))), found };
 }
 
+// A DELIVERED LETTER SAYS SO (POS-1480). The by-id letter read (town-index-store.mjs § letter, through queries.mjs § deliveryOf) now adds
+// `delivery: { state: "delivered", delivered: true }` to an inbox copy whose delivery time is known; the record predates it. This takes
+// exactly that value out of exactly those letters on the LIVE side (an object with `box: "inbox"` and a `delivered_at`); a `delivery`
+// of any other value, or on any other object, stays to be compared. `found` counts the letters it touched, so a stale strip shows.
+export function withoutDeliveredState(label, text) {
+  let found = 0;
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const said = v.box === "inbox" && typeof v.delivered_at === "string" && v.delivery && Object.keys(v.delivery).length === 2
+      && v.delivery.state === "delivered" && v.delivery.delivered === true;
+    if (said) found++;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !(said && k === "delivery")).map(([k, x]) => [k, walk(x)]));
+  };
+  try { return { out: JSON.stringify(walk(JSON.parse(text))), found }; } catch { return { out: text, found }; }
+}
+
 // THE BULLETIN TEASER'S TWO NEW KEYS (POS-732, 2026-12-10). The teaser (queries.mjs § bulletinTeaserOf), and so the doorstep's
 // bulletin segment, which IS that read at limit 3, now carries `limit` always and `offset` always; the record carried no `limit`, and
 // `offset` only past the first page. This takes exactly those out of every teaser on the LIVE side (an object with `entries` and

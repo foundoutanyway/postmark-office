@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod, withoutDeliveredState } from "./helpers/twin-golden.mjs";
 
 // POS-1946: a board's pots (`pots.list`) and a fund read's (`read: "fund"`, `pots`), reduced to the pots they name, on either side
 const potsByName = (text) => {
@@ -336,6 +336,9 @@ const same = (what, label, answer, asked = null, { paged = false, entriesOnly = 
   // withoutPeriod). Every other byte is still compared.
   if (/quests|fund/.test(label)) { got = potsByName(got); was = potsByName(was); }
   got = withoutPeriod(label, got).out;
+  // POS-1480: a by-id letter read of a delivered inbox copy now says `delivery: delivered`, which the record predates (twin-golden.mjs §
+  // withoutDeliveredState takes out exactly that value, on exactly those letters)
+  got = withoutDeliveredState(label, got).out;
   if (got === was) return;
   const d = firstDiff(was, got);
   assert.fail(`${what}: the answers part at ${d?.at}

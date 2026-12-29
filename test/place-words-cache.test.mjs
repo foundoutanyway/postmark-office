@@ -338,6 +338,9 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
       assert.deepEqual(out.live.map((t) => t.place), ["the Porch, Gael (Mama / the Lighthouse), the Square", "the Porch, Brick Row, the Square", "the Bench, the Square", held]);
       assert.equal(out.closed[0].place, held);
       assert.equal(out.find.room.place, "the Porch, Gael (Mama / the Lighthouse), the Square", "a found room's header too");
+      const closed = await world.withCurrentPlaces({ live: [thread("t-b", held)], closed: [], find: { room: thread("t-c", held, false) } }, latest);
+      assert.equal(closed.find.room.place, held, "a closed room found by name keeps the words it was recorded with");
+      assert.equal(closed.live[0].place, "the Porch, Brick Row, the Square", "beside a live one, which says whose");
     });
   } finally { uninstallActsPen(); world.__setWorldForTest(null); }
 });

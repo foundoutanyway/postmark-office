@@ -2311,13 +2311,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         const opts = {
           since: url.searchParams.get("since") ?? undefined,
           until: url.searchParams.get("until") ?? undefined,
+          with: url.searchParams.get("with") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
           offset: url.searchParams.get("offset") ?? undefined,
         };
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
+        { const bad = townIndexStore.withDefect(opts.with); if (bad) return bounce(res, bad.code, bad.defect, bad.hint); }
         return fromTownIndex(res, (c) => townIndexStore.mailList(c, handle, box, opts), null, null, async (page) => {
-          if (EMPTY.letters(page) && await noResidentHere(handle)) {
-            res.setHeader(NOTE_HEADER, unknownResidentNote(handle));
+          // the box's own handle first, then the `with:` it was narrowed to
+          const nobody = !EMPTY.letters(page) ? null : (await noResidentHere(handle)) ? handle : page.with != null && (await noResidentHere(page.with)) ? page.with : null;
+          if (nobody != null && /^[\x20-\x7e]*$/.test(nobody)) { // a header value: a name typed outside ASCII gets the empty array with no line, never a thrown answer
+            res.setHeader(NOTE_HEADER, unknownResidentNote(nobody));
             res.setHeader("Access-Control-Expose-Headers", NOTE_HEADER); // a cross-origin pane's script can read only an exposed header
           }
           return page.letters;

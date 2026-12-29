@@ -23,7 +23,7 @@
 import { computeStanding, admissionNotes, gistContainment, classLayerVia } from "./standing.mjs";
 import { houseKeyOfVia, houseRowsVia, liveHouseOfVia as liveHouseOfStore, sessionKeysVia } from "../../src/household-deriver.mjs";
 import { REFUSALS, refuse } from "../../src/ceremony.mjs";
-import { escrowPresenceAt } from "./escrow-presence.mjs";
+import { escrowReadingAt } from "./escrow-presence.mjs";
 
 /**
  * The identity a claim will materialize under.
@@ -703,7 +703,8 @@ async function setReturnedDraftAside(q, m) {
  * one, or, when it can't read the stamps, the first after it that can. A window that
  * can't names every mark still waiting in its receipt's `unchecked`, those carried to
  * it included, so the last window's list is the whole unbroken line back to each take.
- * A real reading ends it either way: with no stamp there, the mark is out for good.
+ * A real reading ends it either way: with no stamp there, the mark is out for good. A
+ * ledger with no open stake anywhere is a real reading too (§ escrowReadingAt).
  * A window pinned at the very commit the mark left on has read nothing new (a late run
  * clears several windows on one refresh of the town), so there the mark waits too.
  *
@@ -751,7 +752,7 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
         AND w.receipts->'settlement'->'unpublished' ? m.slug
       ORDER BY m.slug`, [windowId, cause]);
   if (!left.length) return { late: out, drafts };
-  const escrow = townSha ? await escrowPresenceAt(q, { townSha }) : null, here = String(townSha ?? "?").slice(0, 8);
+  const escrow = townSha ? await escrowReadingAt(q, { townSha }) : null, here = String(townSha ?? "?").slice(0, 8);
   const unread = (m) => (escrow === null ? `the stamps at town ${here} could not be read`
     : m.left_town_sha === townSha ? `the ledger was read at town ${here}, the commit it was read at when the mark left: nothing newer to count` : null);
   out.unchecked = left.filter(unread).map((m) => ({ slug: m.slug, why: unread(m) }));

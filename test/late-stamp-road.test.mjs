@@ -338,3 +338,19 @@ test("A LATE RUN: three windows on one refresh of the town are one reading. A st
   assert.equal((await markOf(lamp)).status, "standing");
   assert.deepEqual((await read("SELECT receipts->'late_stamp'->'restored' AS back FROM windows WHERE id = $1", [NEXT]))[0].back.map((r) => [r.slug, r.left_window, r.left_town_sha, r.stamps]), [[lamp, X, read1, 1]]);
 });
+
+test("THE LEDGER EMPTIED: every open stake in the town comes home before the next reading. It is read, and its answer is zero: the hearing is over, and a stamp by the settlement after brings nothing back by itself", { skip, timeout: 900000 }, async () => {
+  const [X, Y, Z] = [5, 6, 7].map((n) => B + n), lamp = MARKS.early;
+  ledger(unstake(lamp));
+  await clear(X, { inTheGap: () => ledger(stake(lamp)) });
+  assert.equal((await markOf(lamp)).status, "retired");
+  ledger(...[...engine.worldStakeState(TOWN).positions].filter(([, n]) => n > 0).map(([key, n]) => { const i = key.lastIndexOf("|"); return mint.worldUnstakeLine({ date: DAY, mark: key.slice(0, i), handle: key.slice(i + 1), n }); }));
+  await clear(Y);
+  const [{ town_sha, receipts }] = await read("SELECT town_sha, receipts FROM windows WHERE id = $1", [Y]);
+  assert.deepEqual(await read("SELECT (SELECT count(*)::int FROM escrow_projection WHERE town_sha = $1) AS escrow, (SELECT count(*)::int FROM stamp_projection WHERE town_sha = $1) AS stamps, (SELECT count(*)::int FROM town_roll WHERE town_sha = $1) AS roll", [town_sha]),
+    [{ escrow: 0, stamps: 2, roll: 2 }], "what the town's own ingest leaves of an emptied ledger");
+  assert.equal(receipts.late_stamp, undefined, "nobody waits");
+  ledger(stake(lamp));
+  await clear(Z);
+  assert.equal((await markOf(lamp)).status, "retired");
+});

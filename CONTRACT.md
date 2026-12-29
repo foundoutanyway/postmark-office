@@ -223,6 +223,22 @@ A field no act declares is refused (422) before anything is written; it is never
 read-and-dropped. The body of a write route answers the same thing the MCP door
 answers under `result`.
 
+**`POST /household` refuses a word it doesn't know, wherever it stands** (POS-1533;
+Darko, 2026-12-28). An act's fields may ride inside `args` or beside `do`, and both
+are judged:
+- **Beside `do`:** the act's own fields, their old spellings, its `nonce` where it takes
+  one, and the household tool's own top-level fields (`handle`, `read_shape`, `view`
+  and the rest). Anything else is a 422, and nothing is written.
+- **With no `do` and no `read`:** the household tool's own top-level fields only, so
+  `{ "Do": "stake" }` is refused rather than answered with the house.
+- **In the web address:** nothing. `POST /household?preview=true` is refused, whatever
+  the word: this door reads a POST from its body alone.
+
+Where a word is near one the call could have used, the hint opens with it and
+`did_you_mean` carries it: `"hint": "dry_run: did you mean preview? Nothing was done; the
+fields it takes: …"`, `"did_you_mean": { "dry_run": ["preview"] }`. `GET /household` is
+a read, and still ignores a query word it doesn't know.
+
 - **`from` may be left off a letter.** The sender is your key's only resident, or
   (at the MCP door) the `handle` you are standing as. A key holding several
   residents must still name `from` — the office never guesses who a letter is from.
@@ -253,8 +269,12 @@ answers under `result`.
   `profile`, `window` — the PATCH paper doors), is a retry key: the same nonce twice
   returns the first call's receipt (`duplicate: true`) rather than acting twice,
   where the office keeps a town log; where it does not, the receipt says
-  `nonce_honoured: false` — at both doors. A call that bounced spent no key. On
-  any other act a nonce is refused by name.
+  `nonce_honoured: false` — at both doors. A call that bounced spent no key.
+  `add-resident` and `buy-parcel-room` keep one too. `begin` accepts one and keeps
+  nothing by it, because the same `begin` sent again parks the same declaration and
+  answers the same co-sign link (POS-1533). `declare-stance-on` accepts one at the
+  household door and doesn't keep it. On any other household act a nonce is refused by
+  name.
 - **Your own letter by id** reads at `household { read: "letter", args: { id } }`
   and `GET /household?read=letter&id=…` — the same answer `town { read: "letter" }`
   gives, for a letter your household sent or received; another household's is

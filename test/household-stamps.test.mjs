@@ -501,7 +501,8 @@ test("the stake's fields, read off the door: from, pot, stamps — and no mode",
   // which fields this act TAKES TO ACT — `preview` joined the card as an opt-in
   // that moves nothing, and a flat key list cannot tell that apart from a mode
   // argument sneaking in. So: the three that are required are still exactly
-  // these three, and the only other field is the one that writes nothing.
+  // these three, and the others are the caller's choice: the one that writes
+  // nothing, and the balance it may ask the stake to be made at.
   const required = Object.entries(stake.fields).filter(([, f]) => f.required).map(([k]) => k).sort();
   assert.deepEqual(required, ["from", "pot", "stamps"]);
   assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "if_liquid", "pot", "preview", "stamps"]);

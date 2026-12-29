@@ -42,7 +42,7 @@ const unreachable = (e) => e?.name === "TownIndexUnreachable";
 import { intakeDisclosure } from "./fund.mjs";
 import { TEACH } from "./funding.mjs"; // POS-1946: the fund list's and the board's pot lines
 import { readIntakeMap } from "./intake-map.mjs";
-import { heldFor, stampsBlock, toConfirm, NOTHING_MOVED } from "./stamps-preview.mjs"; // POS-83: one grammar for every act that moves stamps
+import { heldFor, stampsBlock, toConfirm } from "./stamps-preview.mjs"; // POS-83: one grammar for every act that moves stamps
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { pageRows, keepOrder, pageInStep } from "./page-rows.mjs";
 
@@ -326,13 +326,15 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, if_
         held, moves: clipped.applied > 0 ? clipped.applied : 0, requested: Number(stamps),
         direction: "stake", rule: POT_RULE,
         ...(clipped.reason ? { reason: clipped.reason } : {}),
-        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps} } }`),
+        // the next call carries the condition this preview answered: an agent that does as it's told gets the check, not the bare stake
+        to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps}, if_liquid: ${clipped.balance_before} } }`,
+          "this call without preview: true, carrying the if_liquid it answered, so the stake is made only while you still hold that many liquid"),
       }),
       stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
       keeping_law: KEEPING_STAKE_MARK,
       why_no_mode: "the object publishes the menu and the edge records the choice — a pot's menu is sealed to pot-mode, so the mode was implied by the pot you named",
-      nothing_written: NOTHING_MOVED,
+      nothing_written: "a preview: no escrow moved, no ledger row, no commit — make the call in stamps.to_confirm to move the stamps",
     };
   }
 

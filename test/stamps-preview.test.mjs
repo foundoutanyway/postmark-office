@@ -374,7 +374,10 @@ test("THE DOUBLE-DIPPING DAMSELFLY: one stake sent twice lands once when it carr
     const preview = await potStakeViaOffice(fx.repo, { ...args, preview: true }, KEY);
     assert.equal(preview.if_liquid, 10, "the preview answers the condition by name");
     assert.equal(preview.if_liquid, preview.stamps.you_hold.liquid, "and it is the balance it showed");
-    const sent = { ...args, if_liquid: preview.if_liquid };
+    // and the call it tells its caller to make carries it: followed to the letter, that call is the guarded one
+    const told = preview.stamps.to_confirm.match(/args: (\{.*?\}) \}/)[1], sent = JSON.parse(told.replace(/(\w+):/g, '"$1":'));
+    assert.deepEqual(sent, { ...args, if_liquid: 10 }); assert.match(preview.stamps.to_confirm, /this call without preview: true, carrying the if_liquid it answered/);
+    assert.match(preview.nothing_written, /make the call in stamps\.to_confirm/); assert.doesNotMatch(JSON.stringify(preview), /the same call without preview/);
     // together, as a browser that sends a dropped request again does; and once more after
     const [a, b] = await Promise.all([potStakeViaOffice(fx.repo, sent, KEY, { channel: null }), potStakeViaOffice(fx.repo, sent, KEY, { channel: null })]);
     const landed = [a, b].filter((r) => !r.error), refused = [a, b].filter((r) => r.error);

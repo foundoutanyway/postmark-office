@@ -1117,7 +1117,7 @@ stake on it is refused (409) at `household { do: "stake" }`, with a choice or wi
 payment that still arrives is witnessed as before, and `POST /fund/verify` answers with the same `retired_at` and
 `retired_note`, and with no `headroom_before`, `headroom_after` or `what_this_buys`. A gift past what the pot can still record is
 refused (409) as at any pot; that answer says how much it can still record and sends the giver to the Postmaster, and never asks for
-a smaller gift. Once the file is closed, that door refuses the payment (409), as it does for any closed pot.
+a smaller gift. Once the file is closed, that door refuses the payment (409), as it does for any closed pot, and its `hint` is the pot's own `retired_note`.
 
 The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
 point, Darko, 2026-10-25), are each `{ id, title, status, funded_fraction, read }`: the pot by name and how funded it

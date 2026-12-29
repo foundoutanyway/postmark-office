@@ -57,7 +57,7 @@ import { isResidentHandle } from "./residency.mjs";
 // The caption is LAW, and funding.mjs is where it lives. Two hand-typed
 // copies stood here until the household door was built — the exact drift
 // the single home exists to prevent, on the surface that can least afford it.
-import { HOLO_CAPTION, RETIRED_GIFT_SAYS, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
+import { HOLO_CAPTION, RETIRED_CLOSED_SAYS, RETIRED_GIFT_SAYS, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
 import { TREASURY_POT, classifyFundingRow } from "./funding.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 
@@ -260,7 +260,8 @@ export async function fundVerify(clone, body, {
 
   // 2 · the pot, BEFORE the chain (see potGate — the order is load-bearing)
   const gate = potGate({ engine: eng, clone, pot: String(pot) });
-  if (!gate.ok) throw bounce(gate.code, gate.defect, gate.hint);
+  // a giver turned away from a closed, retired pot is asked what the pot's reads ask (POS-1305/a-retired-pots-rules), in the same words
+  if (!gate.ok) throw bounce(gate.code, gate.defect, gate.code === 409 && foldRetiredPots(entries).has(String(pot)) ? RETIRED_CLOSED_SAYS : gate.hint);
 
   // 3a · the household's holder, when the form named the account (POS-317).
   // POS-346: the account, and the handle below, are resolved from the store.

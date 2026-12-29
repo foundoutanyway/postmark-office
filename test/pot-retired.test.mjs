@@ -291,12 +291,15 @@ test("THE CLOSED FILE'S SENTENCE IS TRUE AT EVERY MONEY DOOR: /fund/verify, the 
   assert.deepEqual([taken.recorded, taken.retired_note], [true, RETIRED_GIFT_SAYS], "control: while the file says open it is recorded, as that sentence says");
   shutFile(t, "gone");
   const before = t.ledgerText();
-  await assert.rejects(pay(t, "gone", `0x${"d4".repeat(32)}`, CLOSE1), (e) => e.code === 409 && /is closed, not open/.test(e.defect));
+  await assert.rejects(pay(t, "gone", `0x${"d4".repeat(32)}`, CLOSE1), (e) => { assert.deepEqual([e.code, e.defect, e.hint], [409, 'pot "gone" is closed, not open', RETIRED_CLOSED_SAYS], "the giver it turns away is asked what the pot's reads ask"); return true; });
   const seen = watchers(t);
   for (const [name, decide] of seen) { const r = decide("gone"); assert.notEqual(r.disposition, "witness", `${name}: ${JSON.stringify(r)}`); assert.match(JSON.stringify(r), /is closed, not open/, name); assert.equal(decide("here").disposition, "witness", `${name}, control`); }
   const cli = spawnSync(process.execPath, [join(t.dir, "tools", "epoch-close.mjs"), "--receipt", "--pot", "gone", "--rail", "grant", "--usd", "5", "--from", "dee", "--ref", "late", "--date", CLOSE1, "--key", t.keyFile, "--repo", t.dir], { encoding: "utf8" });
   assert.notEqual(cli.status, 0);
   assert.equal(t.ledgerText(), before, "nothing was written by any of them");
+  // control: a pot that is closed and never retired says nothing of the kind
+  shutFile(t, "here");
+  await assert.rejects(pay(t, "here", `0x${"e5".repeat(32)}`, CLOSE1), (e) => { assert.deepEqual([e.code, e.hint], [409, "a closed or draft pot takes no dollars; opening one is the founder's word"]); return true; });
 });
 
 test("A RETIREMENT IS NOTICED WITHOUT A RESTART: a pot read before it retires, then retired, reads retired the next time", async () => {

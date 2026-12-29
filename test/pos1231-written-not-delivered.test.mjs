@@ -63,9 +63,9 @@ test("BY ID, before the ferry: written, NOT delivered, with the expected crossin
   assert.equal(l.whole.sha256, sha(BODY_A), "and the whole-body proof is unchanged");
 });
 
-// POS-1480 (the Maddox House, G2: "After crossing, the response contains delivered_at and box: "inbox", but no explicit delivery:
-// "delivered" field"; Darko's yes, POS-1995 item 18): a delivered letter says so in the same field a written one uses, on the by-id read
-// alone, and only where its delivery time is known. CAN FAIL: a delivered claim with no known time, none with one, or a list row that grew it.
+// POS-1480 (the Maddox House's G2 report, https://github.com/postmark-town/postmark-blueprints/discussions/100#discussioncomment-20266552:
+// "After crossing, the response contains delivered_at and box: "inbox", but no explicit delivery: "delivered" field"): a delivered letter
+// says so in the same field a written one uses, on the by-id read alone, and only where its delivery time is known. CAN FAIL: a delivered claim with no known time, none with one, or a list row that grew it.
 test("BY ID, after the ferry: a known delivery says delivered in the field a written letter uses; unknown stays unknown", async (t) => {
   if (skip) return t.skip(skip);
   const ferried = await store.letter(api, IN);

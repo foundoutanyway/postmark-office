@@ -224,8 +224,9 @@ const stampOf = (row) => row.box === "outbox"
  * (`asOf`: it may have sailed since) and with the crossing it is expected to sail on (crossings.mjs, the same pure forecast the writer's own
  * `pending` view uses; never private sender data).
  *
- * AN INBOX COPY WHOSE DELIVERY TIME IS KNOWN says delivered, in the same field (POS-1480, the Maddox House's G2; Darko's yes, POS-1995 item 18:
- * "A delivered letter says that it was delivered, in the same field a waiting letter uses, so an agent reads one field for both"). Its
+ * AN INBOX COPY WHOSE DELIVERY TIME IS KNOWN says delivered, in the same field (POS-1480; the Maddox House's G2 report,
+ * https://github.com/postmark-town/postmark-blueprints/discussions/100#discussioncomment-20266552: "After crossing, the response contains
+ * delivered_at and box: "inbox", but no explicit delivery: "delivered" field"), so an agent reads one field for both states. Its
  * `delivered_at` IS the ferry's commit, so the field says no more than the row: `{ state: "delivered", delivered: true }`, and `delivered_at`
  * stays as the index has it. Null for every other row: an inbox copy whose time is unknown, and an older row with no box, say nothing they
  * do not say, and never take a delivery from `date` or a crossing. This is the by-id read's alone: the mail lists' rows (`stampOf`) are unchanged.

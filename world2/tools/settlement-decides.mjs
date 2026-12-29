@@ -52,7 +52,7 @@ import { execFileSync } from "node:child_process";
 
 import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { publishedPathReader, savedPlacesOf } from "./settlement-printout.mjs";
+import { everReturned, lateReturns, publishedPathReader, savedPlacesOf } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
 import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
@@ -107,13 +107,13 @@ export async function worldRulesAt(worldRepo, lawSha) {
  * the checkout) nothing is held and `unchecked` says why: the mark is admitted as before, and a sealed-published row the printout
  * then cannot file still refuses by name (settlement-printout.mjs § registryRowRefusal), so a blind decision is never a silent one.
  *
- * A MARK A LATE STAMP BROUGHT BACK is asked at the place it was last saved (POS-1776; settlement-printout.mjs § savedPlacesOf), as the
+ * A MARK A LATE STAMP BROUGHT BACK (`back`; `restored`, those of this very window) is asked at the place it was last saved (POS-1776; settlement-printout.mjs § savedPlacesOf), as the
  * printout will file it. That place is in the World's past, and the clearing's checkout holds one commit, so it is read in `worldHistory`,
  * the whole-history checkout the law is read from (deploy/world2-clearing.sh). A window with no such mark never opens that checkout. A
  * mark whose place can't be read is held by name ("saved-place-unread"); the others are checked as ever. So is a returning mark when the
  * last printout is in neither checkout: something may stand at its place, and admitted blind it would stop the whole printout there.
  */
-export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null, windowId = null, restored = [], rows }) {
+export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null, windowId = null, restored = [], back = new Set(), rows }) {
   const none = (why) => ({ held: new Map(), against: null, unchecked: why });
   if (!rows.length) return { held: new Map(), against: null, unchecked: null };
   if (!worldRepo) return none("no --world-repo: main's filings could not be read, so no filing was checked before the seal");
@@ -122,7 +122,6 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
   const head = String(last.printout_sha);
   const has = (repo) => { try { execFileSync("git", ["-C", repo, "cat-file", "-e", `${head}^{commit}`], { stdio: "ignore", timeout: 5000 }); return true; } catch { return false; } };
   if (!has(worldRepo)) {
-    const back = new Set(restored.map((r) => r.slug));
     if (!back.size || !worldHistory || !has(worldHistory)) return { ...none(`the last printout ${head.slice(0, 12)} (S${last.sealed_settlement}) is not in ${worldRepo}, so its filings could not be read`),
       held: new Map(rows.filter((r) => back.has(r.slug)).map((r) => [r.slug, { id: r.slug, path: null, held_by_filing_of: null, crossing_output: "saved-place-unread" }])) };
     worldRepo = worldHistory;
@@ -152,15 +151,17 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
 // The holds with NO FILING, each sealed with its own cause. POS-1874 adds two from the maker-folder rule (world-journal.mjs § makerFolderRule): a note on
 // another household's mark whose house or parent's house cannot be told, and one whose `<parent dir>/<maker>/` folder is itself a record.
 const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder",
-  "saved-place-unread"]);   // POS-1776: a mark a late stamp brought back, and where it was last saved could not be read
+  "saved-place-unread", "parent-filed-elsewhere"]);   // POS-1776: a mark a late stamp brought back: where it was last saved could not be read, or is under its parent no longer
 export function sealedFilingHeld(filingHeld, takenSlugs = new Set()) {
   return (filingHeld ?? []).filter((h) => !takenSlugs.has(h.slug)).map((h) => (NO_FILING_HOLDS.has(h.crossing_output)
-    ? { slug: h.slug, held: h.crossing_output, path: null, ...(h.declared_parent ? { declared_parent: h.declared_parent } : {}) }
+    ? { slug: h.slug, held: h.crossing_output, path: h.crossing_output === "parent-filed-elsewhere" ? h.path : null, ...(h.declared_parent ? { declared_parent: h.declared_parent } : {}) }
     : { slug: h.slug, held: "filing-collision", path: h.path, held_by_filing_of: h.held_by_filing_of, ...(h.held_under ? { held_under: h.held_under } : {}) }));
 }
 
-/** The printout line for one sealed filing hold: truthful about which kind it is. `returned`: the marks a late stamp brought back in this same settlement (POS-1776). PURE. */
-export function filingHeldWords(h, returned = new Set()) {
+/** The printout line for one sealed filing hold: truthful about which kind it is. `returned`: the marks a late stamp brings back to their places in this same settlement; `parentDir`: the folder a returning note's parent is filed in now (POS-1776). PURE. */
+export function filingHeldWords(h, returned = new Set(), parentDir = null) {
+  if (h.held === "parent-filed-elsewhere")
+    return `  ⚑ held: ${h.slug} — a late stamp brought it back to ${h.path}, and the mark it continues, ${h.declared_parent}, is filed in ${parentDir ?? "another folder"} now, so that place is under it no longer (POS-1776); sealed not published, its store row kept`;
   if (h.held === "parent-unresolved")
     return `  ⚑ held: ${h.slug} — it declares parent ${h.declared_parent ?? "(unnamed)"}, which cannot be found, so it has no filing (POS-1212); sealed not published, its store row kept`;
   if (h.held === "no-maker") return `  ⚑ held: ${h.slug} — it has no maker, so it has no filing (POS-1212); sealed not published, its store row kept`;
@@ -272,7 +273,12 @@ export async function takeawaysBeforeSeal(q, t, { unread = null } = {}) {
  * left, so each is a publication again and is admitted like a locked one. They are not on the docket, so they defer no withdrawal.
  * Each is `{ slug, left_window }`, as the receipt names it.
  *
- * @returns the window receipt's `settlement` account: `{ withdrawn, unpublished, drafts, deferred,
+ * AND THE ONES STILL WAITING FOR THEIR PLACE (Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they remain
+ * eligible"): brought back at an earlier window, standing since, and in no registry row, because the seal held them. Each is asked again
+ * here at every settlement, so it is admitted at the first that finds its place free. And it is asked first whether it still stands by
+ * the commons rule, like any mark: with no row the rule never saw it, and a mark whose stamps went home while it waited isn't owed a place.
+ *
+ * @returns `log` (the clearing takes it off), and the window receipt's `settlement` account: `{ withdrawn, unpublished, drafts, deferred,
  *   unchecked, rules, registry: { admitted, reclassed, closed, unchanged }, restanding, taken_away?, town_returns? }`
  */
 export async function settlementDecides(q, { windowId, townSha, lawSha, worldRepo, worldHistory = null, recompute = recomputeStanding, takeAway = null, restored = [] }) {
@@ -299,13 +305,19 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   const withdrawn = await retireMarks(q, { slugs: withdrawSlugs, windowId, cause: WITHDRAW_CAUSE });
   const gone = new Set(withdrawn.retired.map((r) => r.slug));
 
+  // ── the returns still waiting for their place (POS-1776) ──
+  const now = new Set(restored.map((r) => r.slug));
+  const ever = (await everReturned(q, { window: windowId })).filter((slug) => !before.has(slug) && !now.has(slug) && !locked.has(slug) && !gone.has(slug));
+  const still = [...(await lateReturns(q, { window: windowId, slugs: ever })).keys()];
+  const waiting = still.length ? (await q("SELECT slug, data->>'tier' AS tier FROM marks WHERE status = 'standing' AND slug = ANY($1::text[]) ORDER BY slug", [still])).rows : [];
+
   // ── the commons unpublish: the world's rule, at the pinned law ──
   const unchecked = [];
   const unpublishSlugs = [];
   // POS-1293: the World's own candidate list (commons and home, WLD-51 G2), so a home row now walking market is asked the walk too;
   // its standing, held state, backing and path still decide. Unread rules keep the commons-only list the receipt always named.
   const isCandidate = rules?.isCandidateRow ?? ((e) => e.class === "commons");
-  const candidates = [...before.values()].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const candidates = [...before.values(), ...waiting.map((w) => ({ slug: w.slug, class: rules ? rules.rowClassOf(w.tier) : "commons", stale: false }))].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const escrow = candidates.length ? await escrowPresenceAt(q, { townSha }) : new Map();
   if (candidates.length) {
     const { rows: standingRows } = await q(
@@ -347,7 +359,8 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
     return rowCount > 0;
   };
   for (const slug of [...gone].sort()) if (await closeRow(slug)) registry.closed.push(slug);
-  const published = new Set([...locked, ...restored.map((r) => r.slug)]);
+  const back = new Set([...now, ...waiting.map((w) => w.slug)].filter((slug) => !gone.has(slug)));
+  const published = new Set([...locked, ...back]);
   if (rules && published.size) {
     const slugs = [...published].filter((s) => !gone.has(s) && !taken.held.has(s)).sort();
     const { rows: nowRows } = await q(
@@ -355,7 +368,7 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
     const prev = await previousVersions(q, windowId, slugs);
     // WLD-230, before the seal: the window's marks planned as one batch (a dependent files under its batch parent), against the
     // printout's main; a held mark is never admitted as sealed-published (§ filingHoldsBeforeSeal)
-    filing = await filingHoldsBeforeSeal(q, { worldRepo, worldHistory, windowId, restored, rows: nowRows });
+    filing = await filingHoldsBeforeSeal(q, { worldRepo, worldHistory, windowId, restored, back, rows: nowRows });
     const { rows: [{ top }] } = await q("SELECT coalesce(max(ord), -1) AS top FROM settlement_publications");
     let nextOrd = Number(top) + 1;
     for (const row of nowRows.sort((a, b) => (a.slug < b.slug ? -1 : 1))) {
@@ -389,6 +402,8 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   }
 
   return {
+    // for the clearing's log, never its receipt: the marks going back to their places, and where a returning note's parent is filed now
+    log: { returning: back, parentDirs: new Map([...filing.held].filter(([, h]) => h.parent_dir).map(([slug, h]) => [slug, h.parent_dir])) },
     withdrawn: withdrawn.retired.map((r) => r.slug),
     unpublished: unpublished.retired.map((r) => r.slug),
     drafts,

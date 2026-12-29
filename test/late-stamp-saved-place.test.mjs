@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { markRecord } from "../src/mark-record.mjs";
 import { filingHolds, normalizeMark, planStoreWriteDown } from "../src/store-writedown.mjs";
-import { registryRowRefusal, savedPlacesOf } from "../world2/tools/settlement-printout.mjs";
+import { savedPlacesOf } from "../world2/tools/settlement-printout.mjs";
 import { filingHeldWords, filingHoldsBeforeSeal, sealedFilingHeld } from "../world2/tools/settlement-decides.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
@@ -96,7 +96,13 @@ test("ONLY A RETURNING MARK IS ASKED MORE THAN BEFORE: a new sited mark, a new p
 
 test("UNDER THE PARENT IT DECLARES, OR HELD: with no filing for the parent, or the parent filed somewhere else, the old folder would say it is someone else's note", () => {
   assert.deepEqual(plan([note("rei/bell", "sable/gone")], { saved: { "rei/bell": "WORLD/marks/sable/gone/bell" } }), { "rei/bell": ["parent-unresolved", null] });
-  assert.deepEqual(plan([note("rei/bell", "sable/gone")], { main: { [at("WORLD/marks/sable/gone")]: "sable" }, saved: { "rei/bell": "WORLD/marks/old/gone/bell" } }), { "rei/bell": ["parent-unresolved", null] });
+  assert.deepEqual(plan([note("rei/bell", "sable/gone")], { main: { [at("WORLD/marks/sable/gone")]: "sable" }, saved: { "rei/bell": "WORLD/marks/old/gone/bell" } }), { "rei/bell": ["parent-filed-elsewhere", null] });
+  // and it says so: the place it had, and the folder its parent is in now
+  const { holds } = filingHolds([note("rei/bell", "sable/gone")], { publishedPathOf: (id) => (id === "sable/gone" ? at("WORLD/marks/sable/gone") : null), canonBytesAt: () => null, houseOf: (h) => HOUSES[h] ?? null,
+    savedPlaces: new Map([["rei/bell", { path: at("WORLD/marks/old/gone/bell") }]]) });
+  const [sealed] = sealedFilingHeld([{ ...holds.get("rei/bell"), slug: "rei/bell" }]);
+  assert.deepEqual(sealed, { slug: "rei/bell", held: "parent-filed-elsewhere", path: at("WORLD/marks/old/gone/bell"), declared_parent: "sable/gone" });
+  assert.match(filingHeldWords(sealed, new Set(), holds.get("rei/bell").parent_dir), /back to WORLD\/marks\/old\/gone\/bell\/mark\.md, and the mark it continues, sable\/gone, is filed in WORLD\/marks\/sable\/gone now/);
   // the parent back in the same settlement, at its own old place
   assert.deepEqual(eitherWay([note("rei/bell", "sable/quay"), sited("sable/quay")], { saved: { "rei/bell": "WORLD/marks/old/quay/bell", "sable/quay": "WORLD/marks/old/quay" } }),
     { "rei/bell": at("WORLD/marks/old/quay/bell"), "sable/quay": at("WORLD/marks/old/quay") });
@@ -158,6 +164,15 @@ test("READ FROM THE WORLD'S OWN PAST: the commit before the printout that took t
   // HELD, IT IS STILL THAT MARK; TAKEN DOWN SINCE, A MARK UNDER ITS NAME IS A NEW ONE
   assert.deepEqual(Object.keys(await ask(14)), ["rei/bell", "rei/pili"]);
   assert.deepEqual(Object.keys(await ask(15)), ["rei/pili"], "settlement 14's list no longer had the bell");
+
+  // HELD, OUT AGAIN AND BACK AGAIN: it had no file to lose the second time, so it is the first time's place. Unless it was another mark in between
+  await c.query("UPDATE windows SET receipts = $2 WHERE id = $1", [15, { late_stamp: { restored: [{ slug: "rei/pili", left_window: 14 }, { slug: "rei/bell", left_window: 14 }] } }]);
+  await c.query("UPDATE world_snapshots SET printout_sha = $1 WHERE window_id = 14", [p13]);
+  assert.deepEqual(await ask(15), { "rei/bell": { path: BELL, filedBeneath: false }, "rei/pili": { path: PILI, filedBeneath: true } });
+  await c.query("DELETE FROM world_snapshot_marks WHERE marks_digest = $1 AND slug = 'rei/bell'", [hex(13)]);
+  assert.deepEqual(Object.keys(await ask(15)), ["rei/pili"]);
+  await c.query("INSERT INTO world_snapshot_marks (marks_digest, slug, digest) VALUES ($1, 'rei/bell', encode(sha256('{}'), 'hex'))", [hex(13)]);
+  await c.query("UPDATE windows SET receipts = '{}' WHERE id = 15"); await c.query("UPDATE world_snapshots SET printout_sha = NULL WHERE window_id = 14");
 
   // THE CLEARING'S OWN WORD, BEFORE ITS RECEIPT IS WRITTEN: which mark and which window, and nothing it says beside them is a place
   assert.deepEqual(await ask(12, { restored: [{ slug: "rei/bell", left_window: 11, path: "WORLD/marks/elsewhere/mark.md" }] }), { "rei/bell": { path: BELL, filedBeneath: false } });
@@ -233,7 +248,6 @@ test("A PLACE THAT COULDN'T BE READ IS A HOLD, never the rule's guess, and what 
   assert.deepEqual([holds.get("rei/bell").crossing_output, holds.get("rei/bell").path, holds.has("rei/on-the-bell"), planPath(note("rei/new"))], ["saved-place-unread", null, true, at(`${YARD_DIR}/rei/new`)]);
   assert.deepEqual(sealedFilingHeld([holds.get("rei/bell")].map((h) => ({ ...h, slug: h.id }))), [{ slug: "rei/bell", held: "saved-place-unread", path: null, declared_parent: YARD }]);
   assert.match(filingHeldWords({ slug: "rei/bell", held: "saved-place-unread" }), /could not be read, so it is not filed on a guess/);
-  assert.match(registryRowRefusal({ slug: "rei/bell", path: null, household: null, held: [{ ...holds.get("rei/bell"), id: "rei/bell" }], returning: new Map([["rei/bell", { detail: "why" }]]) }).detail, /where it was last saved could not be read \(why\)/);
 });
 
 test("MAIN ITSELF UNREAD: with the last printout in neither checkout a returning mark is held, since something may stand at its place; every other mark is admitted unchecked, as before", async () => {
@@ -241,7 +255,7 @@ test("MAIN ITSELF UNREAD: with the last printout in neither checkout a returning
   const here = join(dirname(fileURLToPath(import.meta.url)), ".."), rows = [{ slug: "rei/bell" }, { slug: "rei/new" }];
   const ask = (more) => filingHoldsBeforeSeal(q, { worldRepo: here, windowId: 5, rows, ...more });
   for (const worldHistory of [null, join(here, "no-such-checkout")]) {
-    const { held, against, unchecked } = await ask({ worldHistory, restored: [{ slug: "rei/bell", left_window: 4 }] });
+    const { held, against, unchecked } = await ask({ worldHistory, back: new Set(["rei/bell"]) });
     assert.deepEqual([[...held.keys()], held.get("rei/bell").crossing_output, against], [["rei/bell"], "saved-place-unread", null]);
     assert.match(unchecked, /is not in/);
   }

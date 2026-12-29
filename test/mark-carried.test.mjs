@@ -548,3 +548,31 @@ test("POS-1707: a later already-printed retry of the same settlement does not hi
     assert.equal(shelf.says, kept);
   });
 });
+
+// ── HELD AT THE SEAL (the independent review of #1743, POS-1776) ─────────────
+//
+// A note whose file is another mark's is held before the seal (WLD-230), so the printout's planner never meets it and its list is empty.
+// Until the next settlement its maker read that it had left, "by a withdrawal or by the sweep". The seal's own list names it, and the
+// sentence is the one the hold already has. THE FLIP: read the printout's list alone.
+test("POS-1776: a note its settlement's seal held is said to be kept for a later settlement, from that settlement on, at every door; one the seal held for another reason is not", { skip }, async () => {
+  const id = "wren/signed-at-the-seal", under = "wren/hangs-on-a-held-note", other = "wren/over-a-limit", whose = "ash-of-the-garden-annexe/signed-at-the-seal";
+  const worldTo = settleQuiet(241);
+  await lockAt(383, id, 241, { opens: "2026-12-18T06:00Z", closes: "2026-12-18T18:00Z" });
+  await owner((c) => c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) SELECT 383, s, 'mark', 'wren', 'locked', now() FROM unnest($1::text[]) s", [[under, other]]));
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const seal = (held) => owner(async (c) => {
+    await c.query("DELETE FROM world_snapshots WHERE window_id = 383");
+    await c.query("INSERT INTO world_snapshots (window_id, digest, marks_digest, marks, held) VALUES (383, $1, $1, 0, $2)", ["f".repeat(64), held && JSON.stringify(held)]);
+  });
+  await withDoors(async (p) => {
+    await recordReceipt(writtenReceipt({ status: "quiet", worldTo, at: "2026-12-18T18:18:00Z", printout: quietPrintout({ settlement: 241, window: 383, held: [], commit: worldTo }) }));
+    const says = async (mark) => { const { mark: m, twin, shelf } = await threeDoors(p, mark, 383); return [m.says, twin.says, shelf.says]; };
+    await seal(null);
+    for (const s of await says(id)) assert.match(s, /by a withdrawal or by the sweep/, "a seal that held nothing changes nothing");
+    await seal([{ slug: id, held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose },
+      { slug: under, held: "filing-collision", path: "WORLD/marks/x/y/mark.md", held_by_filing_of: whose, held_under: id }, { slug: other, held: "over-limit", mark: other }]);
+    assert.deepEqual(await says(id), Array(3).fill(`locked at candle 383 and kept for a later settlement: the filing already belongs to ${whose}`));
+    assert.equal((await threeDoors(p, id, 383)).mark.cause_row, "world_snapshots.held", "and the answer names the record it read");
+    for (const m of [under, other]) for (const s of await says(m)) assert.doesNotMatch(s, /the filing already belongs to/, m);
+  });
+});

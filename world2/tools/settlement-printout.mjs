@@ -339,79 +339,116 @@ function filedAt(repo, ref, slugs, until) {
   return { at, paths: files.map((f) => f.path) };
 }
 
+/** Every mark a late stamp has brought back by `window`, by slug, as the clearings' receipts name them (POS-1776). */
+export async function everReturned(q, { window }) {
+  const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1 ORDER BY 1", [window]);
+  return rows.map((r) => r.slug);
+}
+
+/**
+ * OF `slugs`, THE MARKS A LATE STAMP BROUGHT BACK THAT ARE STILL THOSE MARKS (POS-1776): `Map(slug → [ref, …])`, the World commits that last
+ * kept its file, the latest return's first. The window that took the mark is on the restoring window's receipt; the first printout at or
+ * after it took the file away, so the commit before that one kept it. Where no such printout is on record, it is the last printout before.
+ *
+ * STILL THAT MARK: it has stood in every settlement since it came back (the seals' own lists say, 095's saved decisions included). One its
+ * owner has since taken down is not, and a mark left under its name after that is a new mark. A mark that came back, was held, left again
+ * and came back again is the same one throughout: its file was last kept before the first time, so the earlier commits follow.
+ *
+ * `restored` are marks `window`'s own clearing is bringing back (`{ slug, left_window }`), whose receipt isn't written yet.
+ */
+export async function lateReturns(q, { window, slugs, restored = [] }) {
+  const out = new Map();
+  if (!slugs.length) return out;
+  const { rows } = await q(
+    `WITH back AS (
+       SELECT slug, left_window, at, lead(left_window) OVER (PARTITION BY slug ORDER BY at) AS left_again FROM (
+         SELECT r->>'slug' AS slug, (r->>'left_window')::int AS left_window, w.id AS at
+           FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1
+         UNION ALL SELECT r->>'slug', (r->>'left_window')::int, $1 FROM jsonb_array_elements($3::jsonb) r) b
+        WHERE slug = ANY($2::text[])),
+     decided AS (
+       SELECT window_id, marks_digest FROM world_snapshots WHERE window_id IS NOT NULL
+       UNION ALL
+       SELECT d.window_id, d.header->>'marks_digest' FROM settlement_decisions d
+        WHERE NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id = d.window_id))
+     SELECT b.slug, COALESCE(
+         (SELECT s.printout_sha || '^' FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id >= b.left_window ORDER BY s.window_id LIMIT 1),
+         (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id < b.left_window ORDER BY s.window_id DESC LIMIT 1)) AS ref,
+       NOT EXISTS (SELECT 1 FROM decided d WHERE d.window_id >= b.at AND d.window_id < COALESCE(b.left_again, $1)
+         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks m WHERE m.marks_digest = d.marks_digest AND m.slug = b.slug)) AS stood
+       FROM back b ORDER BY b.slug, b.at DESC`, [window, slugs, JSON.stringify(restored)]);
+  const ended = new Set();
+  for (const { slug, ref, stood } of rows) {
+    if (!stood) ended.add(slug);
+    if (ended.has(slug)) continue;
+    if (!out.has(slug)) out.set(slug, []);
+    if (ref) out.get(slug).push(ref);
+  }
+  return out;
+}
+
 /**
  * WHERE THE MARKS A LATE STAMP BRINGS BACK WERE LAST SAVED (POS-1776; Bevel, World lead, 2026-12-29: "keep a restored note's previous saved
- * location … Its temporary absence does not undo that earlier filing"). Of `slugs`, those a clearing restored (materialize.mjs §
- * restoreLateBacked) and that have stood in every settlement since: `Map(slug → { path, filedBeneath })`, for store-writedown.mjs § filingHolds.
+ * location … Its temporary absence does not undo that earlier filing"). Of `slugs`, those still that mark (§ lateReturns):
+ * `Map(slug → { path, filedBeneath })`, for store-writedown.mjs § filingHolds.
  *
- * READ FROM THE WORLD'S OWN HISTORY, never from a claim or a caller. The window that took the mark is on the restoring window's receipt. The
- * first printout at or after it is the commit that took the file away, so the commit before that one is the last that kept it, and its
- * tree says where. Where no such printout is on record, it is the last printout before that window. A mark still on main is left out
- * (Gate A answers it), and so is one that never had a file: the filing rule decides as for any mark.
- *
- * STOOD SINCE: a mark held at the settlement that brought it back is still that mark at a later one. One its owner has since taken down is
- * not, and a mark left under its name after that is a new mark. The seals' own lists say which (095's saved decisions included).
+ * READ FROM THE WORLD'S OWN HISTORY, never from a claim or a caller: the tree of the last commit that kept the file says where. A mark
+ * still on main is left out (Gate A answers it), and so is one that never had a file: the filing rule decides as for any mark.
  *
  * NOT READ IS ITS OWN ANSWER: `{ unread, detail }` when no repo of `repos` holds the commit whole, or git can't say within `within` ms. The
  * place is never guessed and nothing is thrown for it: the clearing lets such a mark wait, and the planner holds it. `unread` can go on a
  * receipt; `detail` names the checkouts, for the log.
  *
- * `restored` are marks `window`'s own clearing is bringing back (`{ slug, left_window }`), whose receipt isn't written yet. `main` is the
- * World they are filed onto, or null to ask only where they were. `filedBeneath`: `main` files something directly in that folder that
- * wasn't there when the mark was (its own children were, and are still its). That is a maker's folder its name happens to match
+ * `main` is the World they are filed onto, or null to ask only where they were. `filedBeneath`: `main` files something directly in that
+ * folder that wasn't there when the mark was (its own children were, and are still its). That is a maker's folder its name happens to match
  * (POS-1874 § makerFolderRule's reverse case), and the mark would become their parent.
  */
 export async function savedPlacesOf(q, { window, slugs, restored = [], repos, main = null, within = SAVED_PLACES_WITHIN_MS }) {
   const out = new Map();
-  if (!slugs.length) return out;
-  const { rows } = await q(
-    `WITH back AS (
-       SELECT DISTINCT ON (slug) slug, left_window, at FROM (
-         SELECT r->>'slug' AS slug, (r->>'left_window')::int AS left_window, w.id AS at
-           FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1
-         UNION ALL SELECT r->>'slug', (r->>'left_window')::int, $1 FROM jsonb_array_elements($3::jsonb) r) b
-        WHERE slug = ANY($2::text[]) ORDER BY slug, at DESC),
-     decided AS (
-       SELECT window_id, marks_digest FROM world_snapshots WHERE window_id IS NOT NULL
-       UNION ALL
-       SELECT d.window_id, d.header->>'marks_digest' FROM settlement_decisions d
-        WHERE NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id = d.window_id)),
-     kept AS (
-       SELECT b.slug, b.at, COALESCE(
-           (SELECT s.printout_sha || '^' FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id >= b.left_window ORDER BY s.window_id LIMIT 1),
-           (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id < b.left_window ORDER BY s.window_id DESC LIMIT 1)) AS ref
-         FROM back b)
-     SELECT k.slug, k.ref FROM kept k
-      WHERE k.ref IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM decided d WHERE d.window_id >= k.at AND d.window_id < $1
-              AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks m WHERE m.marks_digest = d.marks_digest AND m.slug = k.slug))
-      ORDER BY k.slug`, [window, slugs, JSON.stringify(restored)]);
-  if (!rows.length) return out;
+  let open = [...await lateReturns(q, { window, slugs, restored })].filter(([, refs]) => refs.length);
+  if (!open.length) return out;
   const until = Date.now() + within;
   const said = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0].slice(0, 200);
   let now = null;
   if (main) {
-    try { now = filedAt(main.repo, main.sha, rows.map((r) => r.slug), until); }
-    catch (e) { for (const { slug } of rows) out.set(slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
+    try { now = filedAt(main.repo, main.sha, open.map(([slug]) => slug), until); }
+    catch (e) { for (const [slug] of open) out.set(slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
+    open = open.filter(([slug]) => !now.at.has(slug));
   }
   const directlyIn = (paths, dir) => paths.filter((p) => p.startsWith(`${dir}/`) && p.slice(dir.length + 1).split("/").length === 2);
-  for (const ref of new Set(rows.map((r) => r.ref))) {
-    const asked = rows.filter((r) => r.ref === ref && !now?.at.has(r.slug)).map((r) => r.slug);
-    if (!asked.length) continue;
+  while (open.length) {
+    const ref = open[0][1][0], asked = open.filter(([, refs]) => refs[0] === ref);
+    open = open.filter(([, refs]) => refs[0] !== ref);
     let then = null;
     const why = [];
     for (const repo of repos.filter(Boolean)) {
-      try { then = filedAt(repo, ref, asked, until); break; } catch (e) { why.push(`${repo}: ${said(e)}`); }
+      try { then = filedAt(repo, ref, asked.map(([slug]) => slug), until); break; } catch (e) { why.push(`${repo}: ${said(e)}`); }
     }
-    for (const slug of asked) {
+    for (const [slug, [, ...earlier]] of asked) {
       if (!then) { out.set(slug, { unread: `the World's commit that last kept its file (${ref.slice(0, 12)}${ref.endsWith("^") ? "^" : ""}) could not be read`, detail: why.join("; ") || "no World checkout was given" }); continue; }
       const path = then.at.get(slug);
-      if (!path) continue;
+      if (!path) { if (earlier.length) open.push([slug, earlier]); continue; }
       const dir = dirname(path), before = new Set(directlyIn(then.paths, dir));
       out.set(slug, { path, filedBeneath: now ? directlyIn(now.paths, dir).some((p) => !before.has(p)) : false });
     }
   }
   return out;
+}
+
+/**
+ * THE RETURNS NO PRINTOUT HAS CARRIED YET (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
+ * remain eligible"): the marks a late stamp brought back that S lists and doesn't hold, and that main doesn't file. Something stood at
+ * their place, or it couldn't be read, when they came back. They are in no delta (they stood in P too), so each printout looks for them
+ * itself, for as long as they stand. Eligible is S's to say: a mark that left, by its owner's word or for want of stamps, isn't in S.
+ */
+async function returnsOwed(q, { window, world, head, sRows, sHeld }) {
+  const standing = new Set(sRows.map((r) => r.slug));
+  const ever = (await everReturned(q, { window })).filter((slug) => standing.has(slug) && !sHeld.has(slug));
+  if (!ever.length) return [];
+  let at;
+  try { ({ at } = filedAt(world, head, ever, Date.now() + SAVED_PLACES_WITHIN_MS)); }
+  catch (e) { console.error(`[settlement-printout] whether a returning mark still waits to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`); return []; }
+  return [...(await lateReturns(q, { window, slugs: ever.filter((slug) => !at.has(slug)) })).keys()];
 }
 
 /**
@@ -587,7 +624,9 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const { S, P } = await printoutPair(q, { window, sinceWindow, dryRun });
 
   const [sRows, pRows] = await Promise.all([snapshotRows({ query: q }, S.marks_digest), snapshotRows({ query: q }, P.marks_digest)]);
-  const { changed, removed } = printedDelta(pRows, sRows, { sHeld: heldSlugsOf(S), pHeld: heldSlugsOf(P) });
+  const delta = printedDelta(pRows, sRows, { sHeld: heldSlugsOf(S), pHeld: heldSlugsOf(P) }), removed = delta.removed;
+  const owed = await returnsOwed(q, { window, world, head, sRows, sHeld: heldSlugsOf(S) });
+  const changed = [...new Set([...delta.changed, ...owed])].sort();
   const entries = await entriesOf(q, S, sRows, changed);
 
   // the write-down's readers of main, and the world's framer over the same clone
@@ -691,6 +730,9 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
     const household = householdOf.has(slug) ? sketchbookNameFor(householdOf.get(slug), wall) : null;
+    // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): held here, after its seal, it is left out of the file, named in the holds
+    // below, and looked for again at the next printout (§ returnsOwed)
+    if (!path && savedPlaces.has(slug) && plan.held.some((h) => h.id === slug)) continue;
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };
@@ -800,8 +842,6 @@ export function registryRowRefusal({ slug, path, household, held = [], returning
   if (path && household) return null;
   const h = (held ?? []).find((x) => x.id === slug);
   // POS-1212: a mark the planner held for want of a filing (a declared parent it cannot find; no maker) is no collision: say what it is, and still print nothing
-  if (h?.crossing_output === "saved-place-unread") return { reason: "filing-held-unfileable",
-    detail: `the sealed registry holds ${slug}, which a late stamp brought back, and where it was last saved could not be read (${returning.get(slug)?.detail ?? "no detail"}). It is never filed on a guess, so nothing was printed (POS-1776)` };
   if (h && (h.crossing_output === "parent-unresolved" || h.crossing_output === "no-maker")) return { reason: "filing-held-unfileable",
     detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): ${h.crossing_output === "parent-unresolved"
       ? `it declares parent ${h.declared_parent ?? "(unnamed)"}, which could not be found, so it has no filing` : "it has no maker, so it has no filing"}. Printing it would file it where nobody said it belongs, so nothing was printed (POS-1212: a named hold, never a guess)` };

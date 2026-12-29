@@ -245,9 +245,12 @@ a read, and still ignores a query word it doesn't know.
 
 ```json
 { "error": "bounce", "defect": "POST /letters does not take words in the web address: preview",
-  "hint": "nothing was done; send them in the JSON body instead",
+  "hint": "nothing was done; this door doesn't take \"preview\", in the address or in the body, and a call without it does the real thing",
   "unknown_fields": ["preview"] }
 ```
+
+A word the door does take in its body gets the other hint: `nothing was done; send them in
+the JSON body instead`. The door's own field list decides which.
 
 This holds for a POST that reads, too (`POST /world/apex` with a `read:`), as at the
 household's door. What it leaves as it was:

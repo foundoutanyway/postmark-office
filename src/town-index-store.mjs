@@ -909,17 +909,24 @@ export function recipientsOf(row) {
 }
 
 /**
+ * A letter's json, for a cast to jsonb. Two escapes stand in a json that JSON.parse reads and Postgres refuses to cast: a NUL (\u0000) and half of a surrogate
+ * pair (an emoji cut in two). One such letter would take the whole read with it, so those are read as a question mark (ASCII, so any database encoding takes it). An escaped backslash is spelled \u005c first, so
+ * a body that only QUOTES an escape (backslash, backslash, u0000) is left as it is, and the letter keeps every recipient. The replacing is done only where such an escape could stand.
+ */
+const castable = `CASE WHEN json ~ '\\\\u(0000|[dD][89a-fA-F])' THEN
+    regexp_replace(replace(json, '\\\\', '\\u005c'), '\\\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '?', 'g') ELSE json END::jsonb`;
+
+/**
  * recipientsOf, asked of the database: a letter's recipients as a text[], so no letter's words cross to the office to learn whom it was for (every letter's json
- * carries a toList, so choosing by the json's presence sent them all). The precedence and the trim are recipientsOf's own, as unknown-resident-note.mjs § LATER_RECIPIENT_SQL
- * asks them; `trim` is the placeholder TRIM_SET is bound to. A json holding an escaped NUL is
- * one Postgres will not cast, and one such letter would take the whole read with it, so it is read by its column.
+ * carries a toList, so choosing by the json's presence sent them all). The precedence and the trim are recipientsOf's own; `trim` is the placeholder TRIM_SET is
+ * bound to.
  */
 const recipientsSql = (trim) => {
   const column = `ARRAY(SELECT btrim(t, ${trim}) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)`;
-  return `CASE WHEN strpos(json, '"toList"') = 0 OR strpos(json, '\\u0000') > 0 THEN ${column}
-    WHEN jsonb_typeof(json::jsonb -> 'toList') IS DISTINCT FROM 'array' THEN ${column}
-    WHEN jsonb_array_length(json::jsonb -> 'toList') = 0 THEN ${column}
-    ELSE ARRAY(SELECT jsonb_array_elements_text(json::jsonb -> 'toList')) END`;
+  return `(SELECT CASE WHEN jsonb_typeof(l.list) IS DISTINCT FROM 'array' THEN ${column}
+      WHEN jsonb_array_length(l.list) = 0 THEN ${column}
+      ELSE ARRAY(SELECT jsonb_array_elements_text(l.list)) END
+    FROM (SELECT CASE WHEN strpos(json, '"toList"') = 0 THEN NULL ELSE (${castable}) -> 'toList' END AS list) AS l)`;
 };
 
 /**

@@ -96,6 +96,12 @@ before(async () => {
   letter("out-talks-about-it", "wright", "someone", "2026-06-05", "2026-06-05T12:00:00.000Z", { body: 'the field is called "toList": ["old-friend"]' });
   letter("out-nul", "wright", "nul-friend", "2026-06-06", "2026-06-06T12:00:00.000Z", { toList: ["nul-friend"], body: "a \u0000 in the words" });
   letter("out-nbsp", "wright", "someone,\u00a0nbsp-friend", "2026-06-07", "2026-06-07T12:00:00.000Z");
+  // recipients beside words Postgres will not cast, and words that only look like them: each letter keeps everyone it was sent to
+  const several = { toList: ["someone", "esc-friend"] };
+  letter("esc-quoted-nul", "wright", "someone", "2026-06-09", "2026-06-09T12:00:00.000Z", { ...several, body: "in code a NUL is written \\u0000, and twice \\\\u0000" });
+  letter("esc-real-nul", "wright", "someone", "2026-06-10", "2026-06-10T12:00:00.000Z", { ...several, body: "\u0000\u0000 a real one, beside \\\u0000" });
+  letter("esc-half-emoji", "wright", "someone", "2026-06-11", "2026-06-11T12:00:00.000Z", { ...several, body: "cut short \ud83d" });
+  letter("esc-half-quoted", "wright", "someone", "2026-06-12", "2026-06-12T12:00:00.000Z", { ...several, body: "it is written \\ud83d, and the whole one is \ud83d\ude00" });
   // a friend who was `quill`, then `wander`, and is `wanderer` now; `quillon` is somebody else, and `never-wrote` became `quiet-now`
   const RENAMED = [["in-quill", "quill", "wright"], ["in-wander", "wander", "wright"], ["in-wanderer", "wanderer", "wright"], ["in-quillon", "quillon", "wright"],
     ["out-quill", "wright", "quill"], ["out-wander", "wright", "someone", { toList: ["someone", "wander"] }], ["out-wanderer", "wright", "wanderer"], ["out-quillon", "wright", "quillon"]];
@@ -232,6 +238,14 @@ test("10 · the pair is found by the database: every shape of recipient, and no 
   assert.deepEqual((await store.lettersBetween(api, "nul-friend", "wright")).map((r) => r.id), ["out-nul"], "and a letter that never arrived is no correspondence");
   assert.deepEqual((await store.lettersBetween(api, "wright", "nbsp-friend")).map((r) => r.id), ["out-nbsp"]);
   assert.deepEqual((await store.mailList(api, "wright", "outbox", { with: "nbsp-friend" })).letters.map((l) => l.id), ["out-nbsp"]);
+});
+
+test("11 · a letter to several keeps everyone it was sent to, whatever its words hold", async (t) => {
+  if (skip) return t.skip(skip);
+  const all = ["esc-half-emoji", "esc-half-quoted", "esc-quoted-nul", "esc-real-nul"];
+  assert.deepEqual((await store.lettersBetween(api, "wright", "esc-friend")).map((r) => r.id).sort(), all);
+  const box = await store.mailList(api, "wright", "outbox", { with: "esc-friend" });
+  assert.deepEqual([box.total, box.letters.map((l) => l.id).sort()], [4, all]);
 });
 
 test("12 · a friend who was renamed is one friend: with: finds their letters under every name they have held, whichever name is asked", async (t) => {

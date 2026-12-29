@@ -544,7 +544,7 @@ export function transportAt(markId, service, worldState = null, { season = false
       return { mark: s.markId, ride_minutes: ms == null ? null : Math.round(ms / 60000) };
     });
   const boarding = markId === vessel
-    ? `${vessel} lies alongside here — enter ${markId} to board her`
+    ? `${vessel}'s own berth: enter ${markId} to board her, wherever her hull is`
     : `${vessel} calls here — enter ${markId} to board her, wherever her hull is`;
   return {
     stop: markId,

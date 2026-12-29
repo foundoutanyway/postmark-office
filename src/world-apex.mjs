@@ -2549,10 +2549,9 @@ async function rideDomain(oriented, key, fields = {}) {
  * itself at arrival. The walk shows her terms at once, and with accept: true the
  * entry is queued and made when the walker arrives (WLD-5, arrival-entries.mjs).
  *
- * Her own berth (the vessel's own id among the stops) is a door only while she
- * is alongside: `portalEntryFor` is null for her, so entering her is the
- * ordinary crossing, measured to her hull. The other stops are doors wherever
- * her hull is.
+ * Her own berth (the vessel's own id among the stops) is a door like the
+ * others, wherever her hull is. `portalEntryFor` is null for her, so entering
+ * her is the ordinary crossing, measured at the berth.
  *
  * `affordable_at` keeps its entry shape ({ mark, class, at }) and carries the
  * same doors, nearest first, never the class at (null, null): the #2392
@@ -2579,7 +2578,7 @@ export function rideDoorsOf(service, at = null, marks = [], unreadable = null) {
     vessel,
     doors,
     affordable_at: doors.map((d) => ({ mark: d.mark, class: markClassOf(marks.find((m) => m.id === d.mark)), at: d.at })),
-    sentence: `${lent} Every stop on her timetable is a door into her wherever her hull is, and her own berth${vessel ? ` (${vessel})` : ""} is one while she is alongside${at ? ". Nearest first" : ". They are"}: ${list}. Walk to one with the entry composed: do: "walk", args: { mark_id: "<the stop>", enter_on_arrival: true }. The walk shows her terms at once; walk again with accept: true to board on arrival, and aboard, ride is yours to declare.`,
+    sentence: `${lent} Every stop on her timetable is a door into her wherever her hull is, her own berth${vessel ? ` (${vessel})` : ""} included${at ? ". Nearest first" : ". They are"}: ${list}. Walk to one with the entry composed: do: "walk", args: { mark_id: "<the stop>", enter_on_arrival: true }. The walk shows her terms at once; walk again with accept: true to board on arrival, and aboard, ride is yours to declare.`,
   };
 }
 

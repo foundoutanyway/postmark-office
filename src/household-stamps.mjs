@@ -68,10 +68,11 @@ const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, def
 // falsifier reads the mark files themselves rather than trusting this copy.
 export const STAKE_POT_MARK = "the-town/stake-pot";
 export const POT_STAKEABLE_SLOT = "the-town/pot-stakeable-slot";
+// Both re-quoted at World #527's merge 9c7be1ce (CORE-308, the ruled stake choice; CORE-311 moved the suite's clone pin there).
 export const STAKE_POT_BODY =
-  "A pot stake is need with weight — it comes home whole at the pot's published close, and the mass it lent sizes what the givers are minted.";
+  "A pot stake is need with weight. At stake its household chooses: it comes home whole at the pot's next close, or it stays from close to close until changed to come home at the next one, still counting in full for that close. Saying nothing means it comes home at the next close. No household act takes it out by hand, and a once-only pot's one close returns it. Retiring a pot is its own act, and it happens at one of the pot's closes, which counts as any close does: a stake changed to come home comes home at it as promised, and the stakes set to stay go home by the retire at that same close. The mass it lent sizes what the givers are minted; nothing burns.";
 export const POT_STAKEABLE_BODY =
-  "A pot accepts pot-mode stakes only: they come home whole at its own close, and what they lent sizes the givers' mint.";
+  "A pot accepts pot-mode stakes only. Each comes home whole at its next close unless its household chose at stake to keep it in; a staying stake may be changed to come home at the next close, counting in full for it. No household act takes one out by hand, and a once-only pot's one close returns all. Retiring a pot is its own act, and it happens at one of the pot's closes, which counts as any close does: a stake changed to come home comes home at it as promised, and the stakes set to stay go home by the retire at that same close. What the stakes lent sizes the givers' mint.";
 // Still citable as the underlying keeping law; stake-pot is the primary residue.
 export const KEEPING_STAKE_MARK = "the-town/keeping-stake";
 
@@ -393,7 +394,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
         to_confirm: toConfirm(`household { do: "stake", args: { from: "${from}", pot: "${pot}", stamps: ${stamps}${clipped.keep ? `, keep: "${clipped.keep}"` : ""}, if_liquid: ${clipped.balance_before} } }`,
           "this call without preview: true, carrying the if_liquid it answered, so the stake is made only while you still hold that many liquid"),
       }),
-      stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
+      stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the next close, or later if its household set it to stay", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
       mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
       // POS-1305: what you are choosing, before you choose it (the lot is named only by the real act)
       choice: choiceBlock({ keep: clipped.keep, choice_from: clipped.choice_from, from, pot, once: clipped.once === true }),
@@ -444,7 +445,7 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
     // WHAT YOU JUST CONSENTED TO, in the planted marks' own words. The menu the
     // object published, and the edge your choice recorded — quoted, never
     // paraphrased, because a paraphrase of a consent term is not the term.
-    stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
+    stakeable: { slot: "stakeable", value: "pot-mode — returns whole at the next close, or later if its household set it to stay", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY },
     mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },
     // POS-1305: what this stake chose, with the actual signed lot when it chose
     choice: choiceBlock({ keep: result?.keep ?? null, lot: result?.lot ?? null, choice_from: result?.choice_from ?? null, from, pot, once: result?.once === true }),
@@ -692,7 +693,7 @@ function fundEntryOf(p, { potMap, stripeUrl }) {
       // A retired pot takes no stake (CORE-307), so it offers no terms for one.
       stakeable: p.retired_at ? null : {
         slot: "stakeable",
-        value: "pot-mode — returns whole at the published close",
+        value: "pot-mode — returns whole at the next close, or later if its household set it to stay",
         mark: POT_STAKEABLE_SLOT,
         says: POT_STAKEABLE_BODY,
         mode: { mark: STAKE_POT_MARK, says: STAKE_POT_BODY },

@@ -2,7 +2,8 @@
 # deploy/uat/units.sh — UAT runs prod's own unit files, on prod's clock, as `uat`, inside uat.slice, minus what
 # reaches real people or money, or the meeps (CORE-160, CORE-165).
 #
-#   sudo bash deploy/uat/units.sh            install, override, mask, enable (starts nothing that isn't already running)
+#   sudo bash deploy/uat/units.sh            install, override, mask, enable (starts nothing that isn't already running,
+#                                            but the crossing's snapshot socket: below)
 #   sudo bash deploy/uat/units.sh --start    the same, then start the enabled set
 #
 # The unit files come from the office tree the frozen release was carried into (/srv/postmark-office/deploy), byte
@@ -28,6 +29,23 @@ uat_require_user
 
 SRC=/srv/postmark-office/deploy
 [ -f "$SRC/postmark-office.service" ] || uat_die "$SRC has no unit files: carry the frozen release into /srv/postmark-office first (README § The order)."
+
+# THE FERRY MOVES LAST (POS-1516). A box set up before POS-1516 holds the drop-in below, which keeps its ferry on the older
+# single-hold chain. It is taken away only at the very end, when all the live town's crossing needs here is in place, so
+# whatever stops this script before then leaves the ferry as it was. And a stop always says which chain the ferry is on.
+OLD_FERRY=/etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
+OLD_FERRY_SAVED="$SRC/_archived/postmark-ferry-single-hold.conf"
+TRUST=/etc/postmark-uat/stamp-trust.json   # src/stamp-trust.mjs § UAT_TRUST_PATH
+ferry_on_exit() {
+  [ "$?" != 0 ] || return 0
+  if [ -f "$OLD_FERRY" ]; then
+    echo "[uat] THE FERRY DID NOT MOVE: it still runs the older chain. This script stopped before its end: fix what it says above, if anything, then run it again." >&2
+  elif [ -f /etc/systemd/system/postmark-ferry.service ]; then
+    echo "[uat] THE FERRY RUNS deploy/ferry-crossing.sh, and this script stopped before its end: fix what it says above, if anything, and run it again before the next crossing (00:00 or 12:00 UTC)." >&2
+  fi
+}
+# a signal (a dropped connection is HUP) becomes an exit, as in deploy/ferry-crossing.sh, so the line above is said then too
+trap ferry_on_exit EXIT; trap "exit 143" TERM; trap "exit 130" INT; trap "exit 129" HUP
 
 # Which units run, which are masked, which wait for a person, which are installed and left: units.lists.sh. The check
 # below refuses a unit in the carried release that no list names, BEFORE the glob installs it (CORE-165, review note 4).
@@ -80,9 +98,10 @@ for f in "$SRC"/postmark-*.service "$SRC"/postmark-*.socket; do
       } > "$d/uat.conf" ;;
   esac
 done
-# The ferry keeps prod's INSTALLED single-hold chain, not the unit file's deploy/ferry-crossing.sh (POS-1320), until prod's
-# hand install: the file's header says why, and when it goes. The loop above made the ferry's drop-in directory.
-install -m 0644 "$HERE/postmark-ferry-single-hold.conf" /etc/systemd/system/postmark-ferry.service.d/uat-single-hold.conf
+# The ferry's unit file runs deploy/ferry-crossing.sh, whose verifies run in the snapshot profile (POS-1320). UAT's ledger
+# holds lines signed with UAT's own key, so that profile gets UAT's stamp trust (POS-1516; the file's header). The loop above
+# made its drop-in directory.
+install -m 0644 "$HERE/postmark-town-verify-snapshot-stamp-trust.conf" "/etc/systemd/system/postmark-town-verify-snapshot@.service.d/uat-stamp-trust.conf"
 systemctl daemon-reload
 
 # The last guard: no unit this kit installed may still resolve to meepo.
@@ -107,10 +126,48 @@ systemctl daemon-reload
 
 uat_say "enable the UAT set"
 systemctl enable --quiet "${ENABLE[@]}"
+# Enabled is not listening, and the crossing stops at its first verify when nothing listens here, so this one socket is
+# started now. A socket runs nothing until the crossing connects to it.
+systemctl start postmark-town-verify-snapshot.socket
 for u in "${ASK[@]}"; do uat_say "left off for a person to decide: $u"; done
 
 if [ "${1:-}" = "--start" ]; then
   [ -f /srv/postmark-office/uat-store.json ] || uat_die "the store is not restored yet (store-restore-scrub.sh writes /srv/postmark-office/uat-store.json)."
   systemctl start "${ENABLE[@]}"
   uat_say "started. systemctl list-timers 'postmark-*' shows the clock; systemctl status uat.slice shows the cap."
+fi
+
+# What the live town's crossing needs here, each checked and none assumed. A refusal leaves the ferry as it is.
+SNAP=postmark-town-verify-snapshot
+[ "$(systemctl show -p User --value "$SNAP@check.service")" = "$UAT_USER" ] || uat_die "the snapshot unit does not run as $UAT_USER on this box."
+case " $(systemctl show -p Environment --value "$SNAP@check.service") " in
+  *" STAMP_UAT_TRUST=$TRUST "*) ;;
+  *) uat_die "systemd has not read the snapshot unit's trust drop-in (uat-stamp-trust.conf)." ;;
+esac
+[ "$(systemctl is-active "$SNAP.socket" || true)" = active ] || uat_die "$SNAP.socket is not listening."
+sudo -n -u "$UAT_USER" test -w "/run/$SNAP.sock" || uat_die "$UAT_USER can't connect to /run/$SNAP.sock."
+# the trust file, read by the office's one policy, as the user the crossing runs as
+WHY="$(sudo -n -u "$UAT_USER" env PATH=/usr/bin:/bin "STAMP_UAT_TRUST=$TRUST" node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  import { resolve } from "node:path";
+  import { pathToFileURL } from "node:url";
+  const at = (p) => resolve(process.argv[1], p);
+  try {
+    const { uatHandoff } = await import(pathToFileURL(at("src/stamp-trust.mjs")).href);
+    if (!uatHandoff({ clone: at("town-clone"), base: readFileSync(at("src/town-pins/tools/stamp-pubkey.pem"), "utf8") })) throw new Error("no trust was asked for");
+  } catch (e) { console.log(e.message); process.exitCode = 1; }' "${SRC%/deploy}" 2>&1)" || uat_die "UAT's stamp trust is not usable: $WHY"
+
+if [ -f "$OLD_FERRY" ]; then
+  [ -f "$OLD_FERRY_SAVED" ] || uat_die "$OLD_FERRY_SAVED is missing, so there would be no way back."
+  rm -f "$OLD_FERRY"
+  RUNS=""
+  if systemctl daemon-reload; then RUNS="$(systemctl show -p ExecStart --value postmark-ferry.service)" || true; fi
+  case "$RUNS" in
+    */srv/postmark-office/deploy/ferry-crossing.sh*) ;;
+    *) install -m 0644 "$OLD_FERRY_SAVED" "$OLD_FERRY"; systemctl daemon-reload || true
+       uat_die "systemd did not take the ferry's move, so the older chain's drop-in is back." ;;
+  esac
+  uat_say "THE FERRY MOVED: from the next crossing it runs deploy/ferry-crossing.sh, not the older chain. Read that crossing: deploy/uat/README.md § Switching the ferry over, which has the way back too."
+else
+  uat_say "the ferry runs deploy/ferry-crossing.sh, as it did before this run."
 fi

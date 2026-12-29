@@ -158,7 +158,7 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
     if (retiredAt) return {
       ok: false, code: 409,
       defect: `This pot has retired. It can still record $${intake.headroom}, and your gift is $${usd}.`,
-      hint: "Please write to the Postmaster about it.",
+      hint: "Write to the Postmaster and say which other pot you'd like the rest in. If we don't hear from you in two weeks, we send it back.",
     };
     // A once pot (POS-653: it closes at fill) has no next epoch to promise.
     const once = potMeta?.closes_at_fill === true || potMeta?.epoch_cadence === "once";

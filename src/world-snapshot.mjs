@@ -250,6 +250,31 @@ export async function registerRowsNow(p) {
 }
 
 /**
+ * THE HOUSES A SNAPSHOT'S NOTES ARE FILED BY (POS-1874): households.mjs § noteHouseIn over the snapshot's own sealed register, the
+ * facts its printout files a note by (settlement-printout.mjs § sealedRegisterOf), so its filing forecast (world-filing-order.mjs §
+ * filingDirs) puts a note absent from law_sha where the printed tree will hold it. Null when the snapshot was sealed with no register
+ * (before 064) or its register cannot be read whole: the forecast then plans by the title alone, as every snapshot before the ruling did.
+ */
+/**
+ * A SNAPSHOT'S RECORDS IN THEIR FILING ORDER (world-filing-order.mjs § inFilingOrder), with the snapshot's own note facts
+ * (§ noteHouseAtSnapshot): the one step every fold of a snapshot orders its marks by (§ snapshotFoldArgs, and --verify's
+ * store-row fold in world2/tools/world-snapshot.mjs), so none of them forecasts a note where the printout does not file it.
+ */
+export async function orderedSnapshotMarks(p, header, records, filing) {
+  const { inFilingOrder } = await import("./world-filing-order.mjs");
+  return inFilingOrder(records, filing, { houseOf: await noteHouseAtSnapshot(p, header) });
+}
+
+export async function noteHouseAtSnapshot(p, header) {
+  if (!header?.register_digest) return null;
+  const rows = await snapshotRegisterRows(p, header.register_digest);
+  if (!rows.length || rows.some((r) => r.row == null)) return null;
+  const { registry, pins } = await registerOfVersions(rows);
+  const { noteHouseIn } = await import("./households.mjs");
+  return noteHouseIn(registry, pins);
+}
+
+/**
  * Register versions → the registry object (`registryFromRows`) and the pins.
  * PURE. A version is `to_jsonb(row) || {table}`, the same columns node-pg hands
  * the registry's readers, so the registry's own unfold reads it unchanged.
@@ -431,10 +456,9 @@ export async function foldOfSnapshot(p, header, { fold, townRepo = null, filing 
  */
 export async function snapshotFoldArgs(p, header, { townRepo = null, filing = null } = {}) {
   const { marksFromRows } = await import("./world2-fold.mjs");
-  const { inFilingOrder } = await import("./world-filing-order.mjs");
   const rows = await snapshotRows(p, header.marks_digest);
   const inputs = await snapshotFoldInputs(p, header, { townRepo });
-  const marks = inFilingOrder(marksFromRows(markRowsOfVersions(rows), inputs.lawRows), filing);
+  const marks = await orderedSnapshotMarks(p, header, marksFromRows(markRowsOfVersions(rows), inputs.lawRows), filing);
   await withClaimedAt(p, marks);
   return {
     // `houseFacts` only when there are some, so a fold without them is called exactly as before

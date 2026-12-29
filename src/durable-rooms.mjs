@@ -25,6 +25,7 @@
 import { roomOpen, edgeAfter, ROOM_GRACE_MS } from "./hearing-window.mjs";
 import { roomKeyOf, isRoomId } from "./rooms.mjs";
 import { sayIdOf } from "./circles.mjs";
+import { participantsThrough } from "./resident-rename.mjs"; // POS-1908
 import * as talk from "../world2/tools/conversations.mjs";
 
 /** A room whose bounds span more than this many metres is flagged for judgment (never repaired). The costume awards' room spans about 95 km by 99 km. */
@@ -250,7 +251,9 @@ export async function writeEventMembership(client, m) {
 // threadOf writes it, so a fixed room's answer is the same bytes a derived one is.
 const HEADER_KEYS = ["id", "place_mark", "live", "place", "at", "aboard", "extent", "started", "latest", "participants", "voice_count"];
 const inOrder = (o, keys) => Object.fromEntries([...keys.filter((k) => k in o), ...Object.keys(o).filter((k) => !keys.includes(k))].map((k) => [k, o[k]]));
-const headerOf = (h) => ({ ...inOrder(h, HEADER_KEYS), at: inOrder(h.at, ["x", "y"]), extent: inOrder(h.extent, ["x0", "y0", "x1", "y1", "span_m"]) });
+// POS-1908: the header READS its participants through the rename relationship (one name each, named as now); the stored row is the frozen record and keeps every name it froze
+const headerOf = (h) => ({ ...inOrder(h, HEADER_KEYS), ...(Array.isArray(h?.participants) ? { participants: participantsThrough(h.participants) } : {}),
+  at: inOrder(h.at, ["x", "y"]), extent: inOrder(h.extent, ["x0", "y0", "x1", "y1", "span_m"]) });
 
 /**
  * An ended event's fixed rooms, or null when it has none stored (unknown, as ever) or the tables have not landed:

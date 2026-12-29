@@ -217,7 +217,7 @@ const shutFile = (t, pot) => { const p = join(t.dir, "WHITE_PAGES", `pot-${pot}.
 
 test("THE HOUSEHOLD'S OWN FUND READ SHOWS IT TOO, in the list and by name; and once the founder closes the file, every read says the pot takes no more dollars", async (t0) => {
   const t = await town();
-  assert.equal(RETIRED_CLOSED_SAYS, "This pot has retired and its stakes have gone home. It takes no more dollars. If you've just sent some, write to the Postmaster.");
+  assert.equal(RETIRED_CLOSED_SAYS, "This pot has retired and its stakes have gone home. It takes no more dollars. If you've just sent some, write to the Postmaster and say which other pot you'd like it in. If we don't hear from you in two weeks, we send it back.");
   assert.ok(!RETIRED_GIFT_SAYS.includes("Postmaster"), "a gift the pot still records needs no letter");
   for (const [file, says] of [["open", RETIRED_GIFT_SAYS], ["closed", RETIRED_CLOSED_SAYS]]) {
     if (file === "closed") shutFile(t, "gone");
@@ -269,7 +269,7 @@ test("A RETIRED POT ASKS FOR NOTHING, WHATEVER ITS HISTORY: one with gifts, one 
   const guard = (pot, usd) => fundGuards({ engine: t.M, entries: entriesOf(t), clone: t.dir, pot, handle: "dee", usd, receiptRef: "x" });
   for (const pot of RETIRED) {
     const big = guard(pot, 20);
-    assert.deepEqual([big.ok, big.code, `${big.defect} ${big.hint}`], [false, 409, "This pot has retired. It can still record $10, and your gift is $20. Please write to the Postmaster about it."], `${pot}: too big, with room left`);
+    assert.deepEqual([big.ok, big.code, `${big.defect} ${big.hint}`], [false, 409, "This pot has retired. It can still record $10, and your gift is $20. Write to the Postmaster and say which other pot you'd like the rest in. If we don't hear from you in two weeks, we send it back."], `${pot}: too big, with room left`);
     assert.equal(INVITES.test(JSON.stringify(big)), false, JSON.stringify(big));
     const small = await pay(t, pot, `0x${{ gave: "a", never: "b", quiet: "c" }[pot].repeat(64)}`, CLOSE2);
     assert.deepEqual([small.recorded, small.retired_note], [true, RETIRED_GIFT_SAYS], pot);
@@ -350,7 +350,7 @@ test("THE THREE WATCHERS WITNESS IT AS EVER, and each one's plan carries the sam
   // past the posted need the town's intake refuses, as on any pot; the hint does not promise a retired pot a fresh month
   const over = (pot) => fundGuards({ engine: t.M, entries: entriesOf(t), clone: t.dir, pot, handle: "dee", usd: 5, receiptRef: "x" });
   receipt(t, "gone", "dee", 10, "cs_fill_gone", CLOSE1); receipt(t, "here", "dee", 5, "cs_fill_here", CLOSE1);
-  assert.deepEqual([over("gone").ok, `${over("gone").defect} ${over("gone").hint}`], [false, "This pot has retired. It can still record $0, and your gift is $5. Please write to the Postmaster about it."]);
+  assert.deepEqual([over("gone").ok, `${over("gone").defect} ${over("gone").hint}`], [false, "This pot has retired. It can still record $0, and your gift is $5. Write to the Postmaster and say which other pot you'd like the rest in. If we don't hear from you in two weeks, we send it back."]);
   assert.match(over("here").hint, /the next epoch opens fresh/, "control");
 });
 

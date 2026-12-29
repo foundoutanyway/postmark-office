@@ -1157,3 +1157,56 @@ test("registration: one caller still has ten an hour, whatever first hop it writ
   assert.equal(eleventh.status, 429);
   assert.equal((await eleventh.json()).error, "slow_down");
 });
+
+// ── POS-1908 · a renamed resident's old name acts for nobody ─────────────────
+// Invented: one account (ink-gh, 7101) holding the renamed resident (the-quill → wanderer) and two unchanged peers,
+// plus a pin carrying only `retired` and one carrying only `renamed_to`. Sign-in, the household key and the store's
+// own pins are the real road (householdFor reads the store's pins on every request, POS-343).
+
+test("POS-1908 · a retired or renamed pin is no live actor: the same credentials act as the new name and its peers, the old name is refused, and the login road cannot hand it out", async () => {
+  const { householdFor } = await import("../src/oauth.mjs");
+  const IX = STORES[0];
+  const WRIGHT = { wright: { login: "keeminlee", id: 999, pinned: "2026-07-05" } };
+  const INK = {
+    wanderer: { login: "ink-gh", id: 7101, pinned: "2026-12-25" },
+    "the-quill": { login: "ink-gh", id: 7101, pinned: "2026-12-25", retired: "2026-12-27", renamed_to: "wanderer" },
+    "ink-a": { login: "ink-gh", id: 7101, pinned: "2026-10-02" },
+    "ink-b": { login: "ink-gh", id: 7101, pinned: "2026-10-02" },
+    "ink-retired": { login: "ink-gh", id: 7101, pinned: "2026-10-02", retired: "2026-11-01" },
+    "ink-renamed": { login: "ink-gh", id: 7101, pinned: "2026-10-02", renamed_to: "ink-b" },
+  };
+  await seedRegistry(IX.store, null, { ...WRIGHT, ...INK });
+  // ashore, so the house is settled and its durable acts reach the sender check (a harbor house is refused before it)
+  const c = await IX.store.connect("world2_owner");
+  try { await c.query("INSERT INTO ashore (handle, at, sha, road) VALUES ('wanderer', now(), $1, 'join-bind')", ["a".repeat(40)]); } finally { await c.end(); }
+  try {
+    // the pin-derived actor set: the new name and the peers, never a retired spelling
+    const index = (rows) => ({ hasResident: () => true, loginStamp: () => rows.map((r) => r.handle).join(","), loginRows: () => rows });
+    const hh = await householdFor(index([]), 7101, "ink-gh", IX.env);
+    assert.deepEqual([...hh.handles].sort(), ["ink-a", "ink-b", "wanderer"]);
+    // the login road: an index naming the retired spelling under some login still never hands it out (it stays pinned)
+    const byLogin = await householdFor(index([{ handle: "the-quill", github: "other-login" }, { handle: "fresh-one", github: "other-login" }]), 8888, "other-login", IX.env);
+    assert.deepEqual([...byLogin.handles], ["fresh-one"], "a retired pin's spelling is reserved from the login fallback");
+
+    // the same account's credentials, signed in and minted, through the server
+    const access = await accessTokenFor({ id: 7101, login: "ink-gh" });
+    const viaSignIn = await (await fetch(`${BASE}/me`, { headers: { authorization: `Bearer ${access}` } })).json();
+    assert.deepEqual([...viaSignIn.handles].sort(), ["ink-a", "ink-b", "wanderer"]);
+    const minted = await (await fetch(`${BASE}/keys`, { method: "POST", headers: { authorization: `Bearer ${access}` } })).json();
+    assert.match(minted.key, /^pmk_/);
+    const viaKey = await (await fetch(`${BASE}/me`, { headers: { authorization: `Bearer ${minted.key}` } })).json();
+    assert.deepEqual([...viaKey.handles].sort(), ["ink-a", "ink-b", "wanderer"]);
+    // acting AS a name: every act door judges a named handle against the key's handles (the RSVP's standpoint, write.mjs's
+    // sender, the paper acts' hand). Asked with the key this account resolves to, the old spellings are refused, the new
+    // name and a peer act.
+    const { standpointHandle } = await import("../src/events-store.mjs");
+    for (const old of ["the-quill", "ink-retired", "ink-renamed"])
+      assert.throws(() => standpointHandle({ handle: old }, hh), (e) => e.code === 403 && new RegExp(`"${old}" is not one of your residents`).test(e.defect ?? e.message));
+    for (const h of ["wanderer", "ink-a"]) assert.equal(standpointHandle({ handle: h }, hh), h);
+    // the reservation, the dates and the account are the store's, untouched
+    const { loadPins } = await import("../src/registry-store.mjs");
+    const after = await loadPins(IX.env);
+    assert.deepEqual(after["the-quill"], { login: "ink-gh", id: 7101, pinned: "2026-12-25", retired: "2026-12-27", renamed_to: "wanderer" });
+    assert.deepEqual(after.wanderer, INK.wanderer);
+  } finally { await seedRegistry(IX.store, null, WRIGHT); }   // (the ashore row stays: append-only, and nobody else here is wanderer)
+});

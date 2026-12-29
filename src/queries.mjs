@@ -29,7 +29,11 @@ import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: s
 const s = (n) => (n === 1 ? "" : "s");
 export const MORE_NOTES = Object.freeze({
   residents: (left, next) => `${left} further resident${s(left)} on the roll — call again with offset: ${next} (limit up to 200), or narrow with since: "YYYY-MM-DD" to ask who arrived lately`,
-  mailbox: (left, next) => `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full`,
+  // one box's page, whole or narrowed to one correspondent (`mailboxOf(with)`). A whole box says it can be narrowed, where a reader is about to page everybody's
+  // mail for one friend's; a narrowed one keeps the name, or the next page asked the way the note says would be everybody's again
+  mailboxOf: (other) => (left, next) => (other != null
+    ? `${left} further letter${s(left)} with ${String(other).trim()} — call again with offset: ${next}, keeping with: "${String(other).trim()}" (limit up to 200)`
+    : `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full; with: "<resident>" keeps only one correspondent's`),
   letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
   commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
   correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
@@ -598,15 +602,16 @@ export const MAIL_PAGE = 100;
 // (stanceShadow's shape — a cap must be visible).
 
 /** mailList's answer from one page ({ total, limit, offset, letters }). Called by the store's mailList (town-index-store.mjs). */
-export function mailListOf(handle, box, page) {
+export function mailListOf(handle, box, page, other) {
   const next = page.offset + page.letters.length;
   const complete = next >= page.total;
   return {
     handle, box: box === "outbox" ? "outbox" : "inbox",
+    ...(other != null ? { with: String(other).trim() } : {}), // whose letters these are, so a narrowed box never reads as the whole one
     total: page.total, limit: page.limit, offset: page.offset, shown: page.letters.length,
     complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: MORE_NOTES.mailbox(page.total - next, next) }),
+      more_note: MORE_NOTES.mailboxOf(other)(page.total - next, next) }),
     letters: page.letters,
   };
 }

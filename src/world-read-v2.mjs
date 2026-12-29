@@ -44,6 +44,7 @@
 //   G10 the bands are the engine's own words.
 
 import { ONE_LINERS, fieldsTail, firstSentence, paceKmH } from "./world-read-shape.mjs";
+import { goneNote } from "./left-the-world.mjs"; // POS-1805: a held thing that has left the World
 
 /** G2: a lifted mark is a landmark only at this weight or more (Darko, 2026-10-14). */
 export const LANDMARK_WEIGHT_FLOOR = 10;
@@ -495,7 +496,9 @@ export function shapeV2(p) {
     // your whole things by id, then what you hold by kind, a kind and a number each, never a unit
     // (the playground's QA of part 2, fail 5: counted kinds were left out of your own hands)
     // POS-1094 (Kogane): one shape, an object each: a whole thing is { thing: <id> }, a counted kind is { kind, count, shows }
-    holding: [...(p.holdings ?? []).map((thing) => ({ thing })), ...(p.heldKinds?.kinds ?? []).map(({ kind, count, shows }) => ({ kind, count, shows }))],
+    // POS-1805: one that has left the World carries its name, its last words and the mark that says so, since no other read has them
+    holding: [...(p.holdings ?? []).map((thing) => ({ thing, ...(p.goneHeld?.get(thing) ?? {}) })), ...(p.heldKinds?.kinds ?? []).map(({ kind, count, shows }) => ({ kind, count, shows }))],
+    ...(p.goneHeld?.size ? { holding_note: goneNote([...p.goneHeld].map(([id, r]) => ({ id, ...r }))) } : {}),
     // both numbers for your hands (POS-679 D): "7 of 24 slots · 21 things in all"; the carry cap is judged on the slots
     ...(p.heldKinds?.hands ? { hands: p.heldKinds.hands } : {}),
     ...(p.stancesAwaiting ? { waiting_on_you: { stances: p.stancesAwaiting, read: 'household { read: "stances" }' } } : {}),

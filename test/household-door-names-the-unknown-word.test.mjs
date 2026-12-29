@@ -214,7 +214,7 @@ test("a stake asked with a misspelt preview moves no stamp and is told the word;
   assert.deepEqual(now, at);
   for (const [word, r] of heard) {
     assert.deepEqual(said(r), [422, "bounce", 422, `stake does not take: ${word}`, [word]], short(r));
-    assert.equal(r.body.hint, `${word}: did you mean preview? Nothing was done; the fields it takes: from, pot, stamps, preview`);
+    assert.equal(r.body.hint, `${word}: did you mean preview? Nothing was done; the fields it takes: from, pot, stamps, preview, if_liquid`);
     assert.deepEqual(r.body.did_you_mean, { [word]: ["preview"] });
   }
   assert.deepEqual(said(address), [422, "bounce", 422, "household does not take words in the web address: preview", ["preview"]], short(address));

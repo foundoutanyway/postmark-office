@@ -487,7 +487,9 @@ test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), 
   await carry(CY_THING, "sbx-dee");
   const out = await callHoldTool("world_hold", { thing: CY_THING, accept: true }, { household: "sbx-dee", handles: new Set(["sbx-dee"]) }, { verb: "drop" });
   assert.equal(out.did, "drop", JSON.stringify(out));
-  assert.equal(out.set_down.claim, undefined, "a stranger's set-down moves no claim");
+  // until 2026-12-28 this was a set-down like any other; the thing is in the World only once a settlement prints it, so a stranger lets it go (POS-1805)
+  assert.equal(out.not_in_the_world, true);
+  assert.equal(out.set_down, undefined, "a stranger's letting-go moves no claim");
   assert.deepEqual((await claimsOf(CY_THING)).map((c) => [c.status, c.geometry.at]), [["pending", CY_FROM]], "cy's claim is untouched");
   // cy sets down her PUBLISHED stool: no claim is filed at the door, and the settlement's printout places it (POS-688), as before
   await carry(STOOL, "sbx-cy");

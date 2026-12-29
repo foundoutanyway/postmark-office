@@ -73,7 +73,7 @@
 // and writes (`writeHoldThrough`), which the clearing job calls inside its
 // transaction.
 
-import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placeActOf, placedCentreOfRow, leftTheWorld } from "../../src/held.mjs";
+import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placeActOf, placedCentreOfRow, leftTheWorld, keptHolds, LAST_WORLD_SQL } from "../../src/held.mjs";
 import { ringMovedTo } from "../../src/ring-box.mjs";
 import { foldMade } from "../../src/named-making.mjs";
 import { HOLD_TOP_SQL, OWNER_WORDS_SQL } from "../../src/hold-record.mjs";
@@ -139,7 +139,10 @@ export function holdPrintout({ attachments = [], drops = new Map(), rows = [], f
     const legacy = from == null || actIdOf(hold) <= from;
     if (legacy) continue; // the POS-138 era: D2 leaves it alone
     const drop = drops.get(slug) ?? null;
-    const at = drop ? composeAnchor(drop.at ?? {}, centreOf) : null;
+    // LET GO, NOT SET DOWN (POS-1805): the act names no place, so the thing stands where its maker's word last put it, and in nobody's hands
+    const letGo = drop != null && drop.at?.dx == null && drop.at?.dy == null;
+    if (letGo && !heldBy(row.data)) continue; // printed so already
+    const at = letGo ? point(placed?.at) : drop ? composeAnchor(drop.at ?? {}, centreOf) : null;
     if (!at) { notes.push(`${slug}: its set-down could not be placed (the drop's witnessed line does not compose)`); continue; }
     if (!heldBy(row.data) && sameAt(row.geometry?.at, at)) continue; // canon has it there already
     // a place the author gave after the drop: act ids, one clock. A row with no act was written before the act-id
@@ -152,7 +155,7 @@ export function holdPrintout({ attachments = [], drops = new Map(), rows = [], f
     const extent = row.geometry?.extent ?? placed?.extent ?? null;
     if (!extent) { notes.push(`${slug}: set down, but no extent is on record to print`); continue; }
     const points = ringMovedTo((point(row.geometry?.at) ? row.geometry : placed)?.points, at);
-    prints.set(slug, { slug, row, geometry: { at: { x: at.x, y: at.y }, extent, ...(points ? { points } : {}) }, why: `set down by ${drop?.actor ?? "somebody"}`, data: rest });
+    prints.set(slug, { slug, row, geometry: { at: { x: at.x, y: at.y }, extent, ...(points ? { points } : {}) }, why: `${letGo ? "let go" : "set down"} by ${drop?.actor ?? "somebody"}`, data: rest });
   }
   // WHOSE IT IS (D-O1): `owned_by` when the owner is not the maker, and none when the maker owns it
   for (const [slug, owner] of owners) {
@@ -252,15 +255,16 @@ export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusa
       };
       const live = await liveHouseOf();
       const made = foldMade(holding);
-      const coming = new Set((await q("SELECT DISTINCT slug FROM claims WHERE status IN ('pending', 'held_review')", [])).rows.map((r) => String(r.slug)));
-      const standing = { has: (t) => bySlug.has(t) || coming.has(t) }; // in the World, or put forward again
+      // a thing that has left the World fills no slot (held.mjs § leftTheWorld), asked as the office asks it; the World here is the one this settlement prints
+      const absent = [...last].filter(([t, a]) => a.policy === "cascade" && !bySlug.has(t) && !made.has(t)).map(([t]) => t);
+      const kept = keptHolds(absent.length ? (await q(LAST_WORLD_SQL, [absent])).rows : [], last);
       for (const [slug, st] of out) {
         const row = bySlug.get(slug);
         const ownerHouse = await houseKey(st.owner);
         const heldThings = [...last.values()].filter((a) => a.policy === "cascade" && String(a.entity) === String(st.owner)).map((a) => String(a.target));
         // a thing that has left the World fills no slot here either (town #5753; held.mjs § leftTheWorld)
         for (const t of heldThings) await houseKey(makerOf(t));
-        const slots = heldThings.filter((t) => !leftTheWorld(t, st.owner, { standing, made, sameHouse: (a, b) => houses.get(a) === houses.get(b) })).length;
+        const slots = heldThings.filter((t) => !leftTheWorld(t, st.owner, { standing: bySlug, made, kept, sameHouse: (a, b) => houses.get(a) === houses.get(b) })).length;
         const room = !Number.isInteger(cap) ? null
           : totalOf(units, st.owner) + slots + 1 <= cap
             && !(isHolderRow(row) && heldThings.some((t) => isHolderRow(bySlug.get(t))));

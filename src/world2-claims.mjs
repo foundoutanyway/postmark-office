@@ -1269,6 +1269,24 @@ export async function claimRowsForSlug(slug, { key = null, env = process.env, p:
   return (await withKeyHousehold(p, key, (c) => c.query(sql, [slug]))).rows;
 }
 
+/** Of marks that are not in the World (`$1`): is a version waiting for the settlement, and is there a draft of it this reader may see? */
+export const COMING_BACK_SQL = `SELECT i.slug,
+    EXISTS (SELECT 1 FROM marks m WHERE m.slug = i.slug AND m.status = 'standing')
+      OR EXISTS (SELECT 1 FROM claims c WHERE c.slug = i.slug AND c.status IN ('pending', 'held_review')) AS waiting,
+    EXISTS (SELECT 1 FROM claims c WHERE c.slug = i.slug AND c.status = 'draft') AS draft
+  FROM unnest($1::text[]) AS i(slug)`;
+
+/**
+ * HOW FAR EACH OF THESE IS ON ITS WAY BACK (POS-1805): `Map(id → { waiting, draft })`. Ask it only of marks the World does not have.
+ * A locked version is told by the store's row, which the clearing stands up again: a mark's first claim stays `locked` for ever, so the
+ * claim alone would say so of everything. A draft is seen only by its own household, by the row policy, so `draft` needs the reader's `key`.
+ */
+export async function comingBackOf(slugs, { key = null, env = process.env, p: injected = null } = {}) {
+  const p = injected ?? await pool(env), ask = (c) => c.query(COMING_BACK_SQL, [slugs]);
+  const { rows } = key ? await withKeyHousehold(p, key, ask) : await ask(p);
+  return new Map(rows.map((r) => [String(r.slug), { waiting: r.waiting, draft: r.draft }]));
+}
+
 /**
  * THE SETTLEMENT THAT CARRIED A MARK'S MOST RECENT DOOR AMEND (POS-612), from
  * `amend_carried` (075) joined to `settlements` and to the amend's own claim:

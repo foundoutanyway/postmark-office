@@ -3843,6 +3843,15 @@ export async function worldInvestigate(args = {}, key = null) {
   // feature 'wright/the-flip-day-plumb-line'"`.
   const missing = !r || Boolean(r.error);
   if (missing) {
+    // IT HAS LEFT THE WORLD, AND SOMEBODY STILL HAS IT (POS-1805): it stands nowhere, and the look says so; what its holder
+    // keeps is its name and, for its holder's household, its last published words. A receipt that says the record never saw it is left off.
+    const [{ goneThing }, words] = await Promise.all([import("./held-view.mjs"), import("./left-the-world.mjs")]);
+    const gone = await goneThing(String(args.mark), key);
+    if (gone) {
+      const { holder, ...kept } = gone;
+      return { mark: String(args.mark), standing: false, held_by: holder, ...kept, ...(receipt && receipt.status !== "never-was" ? { receipt } : {}),
+        note: words.goneLook(kept, holder) + (key?.handles?.has(holder) ? ` ${words.keepOrLetGo(args.mark, kept)}` : "") };
+    }
     // The record HAS seen it — a docket claim, or the caller's own compose
     // space. That is not a bounce, it is a tense: answer with the receipt and
     // the sentence that names it.
@@ -5298,6 +5307,15 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
+/** The refusal of an amend with no mark to amend. A thing of theirs that has left the World and is still in somebody's hands is said as that (POS-1805). */
+async function nothingToAmend(id) {
+  const held = await import("./held-view.mjs"), words = await import("./left-the-world.mjs");
+  const gone = await held.goneThing(id);
+  // with no key only what waits is told, and that is all this needs: a draft of theirs would have been there to amend
+  return gone ? words.goneRefusal("amend", id, { ...gone, [words.RETURNS]: (await held.howTheyReturn([id])).get(id) }, gone.holder)
+    : { code: 404, defect: `no mark "${id}" to amend`, hint: "ids are <by>/<slug> — leave it first, or drop amend: true" };
+}
+
 /**
  * THE DOOR'S ANSWER TO THE NOTE-FOLDER RULE (POS-1874; world-journal.mjs § makerFolderRule), so the `dir` a preview or a write says is where
  * the settlement files the note: a note on another household's mark under `<parent dir>/<maker>/<slug>/`. The houses are the store's
@@ -5383,8 +5401,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     if (exists && !amending)
       throw bounce(409, `you already have a mark "${clean.slug}"`,
         "a slug is unique per author — pass amend: true to supersede it (a newer declaration on your own node, edit-law's revision family), or pick another slug");
-    if (clean.amend === true && !exists)
-      throw bounce(404, `no mark "${id}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
+    if (clean.amend === true && !exists) { const r = await nothingToAmend(id); throw bounce(r.code, r.defect, r.hint); }
 
     // ── THE OUTLINE CAP (POS-1126): before the preview answers and before any write, for every caller of this pass —
     // the public door, the event's spark, the town's own amend tools. An amendment is judged against what it supersedes.
@@ -6305,8 +6322,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   const kept = payload.amend === true && !setDown && household
     ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }) : null;
   if (kept?.refusal) throw bounce(kept.refusal.code, kept.refusal.defect, kept.refusal.hint);
-  if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon)
-    throw bounce(404, `no mark "${by}/${slug}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
+  if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon) {
+    const r = await nothingToAmend(`${by}/${slug}`);
+    throw bounce(r.code, r.defect, r.hint);
+  }
   if (kept) payload = { ...payload, ...kept.fill };
   // THE MARK A DESCRIPTION HANGS ON, KEPT, MEETS WHAT A SENT ONE MEETS. The made-in-hand question above read only what was sent; every
   // other check (that it may be hung on, whose ground it is) reads the filled-in `parent_id` below. One that has left the World is

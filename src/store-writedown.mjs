@@ -728,7 +728,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
  * rather than read, so the pure half stays pure. GATE A before GATE B, exactly
  * as `planDrain` does it.
  */
-export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], houseOf = null, marksBeneathOnMain = null, savedPlaces = null } = {}) {
+export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], houseOf = null, marksBeneathOnMain = null, savedPlaces = null, tree = null } = {}) {
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -748,24 +748,13 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // files neither. A held one is not written, so it frames nothing.
   if (typeof toFileFrame?.batch === "function")
     toFileFrame.batch(marks.filter((m) => m.at_frame === "world" && m.fileRec?.at && !holds.has(m.id))
-      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null, path: planPath(m) })));
+      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null, path: planPath(m) })), { tree });
 
   // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
   // rest is planned again without it.
-  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain,
+  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain, tree,
     savedPlaces: new Map([...savedPlaces, [m.id, { ...savedPlaces.get(m.id), cannot: "saved-place-unframed" }]]) });
   const isReturning = (m) => Boolean(savedPlaces?.get(m.id)?.path);
-  // Whether anything placed encloses the file at `path`: main's, or this batch's. With nothing there the World's loader reads the file from
-  // the World's own centre, as it reads a mark filed at its id, so the world number IS the file number.
-  const encloses = (path) => {
-    const parts = path.split("/"), written = new Set(marks.filter((o) => o.fileRec?.at && !holds.has(o.id)).map((o) => planPath(o)));
-    for (let depth = parts.length - 2; depth > 3; depth--) {
-      const above = `${parts.slice(0, depth).join("/")}/mark.md`;
-      if (written.has(above) || /^at:/m.test(frontmatterOf(canonBytesAt?.(above)) ?? "")) return true;
-    }
-    return false;
-  };
-
   const unchanged = [];
   const framed = [];
   const held = [];
@@ -913,10 +902,10 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
-      if (isReturning(m) && !Object.keys(shifted ?? {}).length) {
-        if (encloses(path)) return without(m);
-        shifted = { ...(rec.at ? { at: rec.at } : {}), ...(rec.points ? { points: rec.points } : {}) };
-      }
+      // NOTHING PLACED STANDS ABOVE IT (POS-2044): the framer has read the tree this printout leaves and found none, because the mark whose
+      // folder it is has left the World. The loader then reads the file from the World's own centre, as it reads a mark filed at its id, so
+      // the world number IS the file number. Without the tree that can't be told from a frame the framer couldn't read, and it refuses.
+      if (tree && !Object.keys(shifted ?? {}).length) shifted = { ...(rec.at ? { at: rec.at } : {}), ...(rec.points ? { points: rec.points } : {}) };
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(
           "mark-frame-unresolved",

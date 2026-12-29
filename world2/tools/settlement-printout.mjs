@@ -714,6 +714,16 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
   const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
 
+  // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
+  const keep = await worldVerbsForPrintout(world);
+  const marksDir = join(world, MARKS_REL);
+  const worldBefore = keep.snapshotWorld(marksDir);
+
+  // POS-2044: a file's numbers are written from the marks this printout leaves standing above it, so the framer is given the tree: main as the
+  // World's own loader reads it, and the files that are about to go
+  const tree = { files: new Map([...worldBefore.values()].map((w) => [relative(world, w.file).replace(/\\/g, "/"), { id: w.id, at: w.at }])),
+    leaving: new Set(removed.map((slug) => publishedPathOf(slug)).filter(Boolean)) };
+
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
@@ -721,7 +731,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     // `marks` rows or roll), for its maker and its parent's maker alike, and over main's marks beneath a plain note's folder
     const { registry, pins } = await sealedRegisterOf(q, S);
     plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world),
-      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces });
+      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces, tree });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;
@@ -729,11 +739,6 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   plan.held.push(...noHouse);
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
-
-  // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
-  const keep = await worldVerbsForPrintout(world);
-  const marksDir = join(world, MARKS_REL);
-  const worldBefore = keep.snapshotWorld(marksDir);
 
   for (const u of upserts) {
     const full = join(world, u.path);

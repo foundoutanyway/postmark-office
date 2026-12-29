@@ -777,6 +777,11 @@ export async function fileFramer(repo) {
   const moved = new Map();
   const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
   const batchFiles = new Map();   // the file each record of the batch is written at → its id: an ancestor main doesn't file yet
+  // THE TREE ITSELF, WHEN THE CALLER HAS IT (POS-2044): `{ files, leaving }`, each mark file as the World's own loader reads it (path →
+  // `{ id, at }`, `at` its composed centre or null) and the files this same crossing takes away. A folder keeps its name when its mark has
+  // left it, and the manifest and the fold still know that mark, so neither can say what a file will be framed on. The files can.
+  let tree = null;
+  const thereAfter = (file) => (tree.leaving.has(file) ? null : tree.files.get(file) ?? null);
 
   // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
   // id → directory and never regenerated, so it is exact for every mark alive on
@@ -806,12 +811,14 @@ export async function fileFramer(repo) {
    * is the world root (which is the frame, so subtracting it is identity) and
    * under the id-keyed layout it is a household namespace with no mark.md in it.
    */
-  const originForPath = (path) => {
+  const above = function* (path) {
     const parts = String(path).replace(/\\/g, "/").split("/");
-    for (let depth = parts.length - 2; depth > 3; depth--) {
-      const ancestor = `${parts.slice(0, depth).join("/")}/mark.md`;
-      const id = batchFiles.get(ancestor) ?? idOfMarkFile.get(ancestor);
-      const at = id ? centreOf(id) : null;
+    for (let depth = parts.length - 2; depth > 3; depth--) yield `${parts.slice(0, depth).join("/")}/mark.md`;
+  };
+  const originForPath = (path) => {
+    for (const ancestor of above(path)) {
+      const id = batchFiles.get(ancestor) ?? (tree ? null : idOfMarkFile.get(ancestor));
+      const at = id ? centreOf(id) : tree ? thereAfter(ancestor)?.at ?? null : null;
       if (at) return at;
     }
     return null;
@@ -847,7 +854,7 @@ export async function fileFramer(repo) {
   // the guard admits — the office does not grow a local definition of "inside".
   const markOfId = new Map((state?.marks ?? []).filter((m) => m?.id).map((m) => [m.id, m]));
   toFileFrame.declaredParentOf = (path) => {
-    const parentId = declaredParentIdOf(path, idOfMarkFile);
+    const parentId = tree ? [...above(path)].map((f) => batchFiles.get(f) ?? thereAfter(f)?.id).find(Boolean) : declaredParentIdOf(path, idOfMarkFile);
     if (!parentId) return null;
     const prior = markOfId.get(parentId) ?? null;
     // The parent where it stands after THIS crossing (the batch), and where it
@@ -856,7 +863,8 @@ export async function fileFramer(repo) {
     const now = moved.has(parentId) ? { ...(prior ?? {}), ...moved.get(parentId) } : prior;
     return { parentId, parent: now, parentPrior: prior };
   };
-  toFileFrame.batch = (records = []) => {
+  toFileFrame.batch = (records = [], { tree: given = null } = {}) => {
+    tree = given;
     moved.clear();
     batchFiles.clear();
     for (const r of records) {

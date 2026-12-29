@@ -20,6 +20,7 @@ import { readFileSync } from "node:fs";
 import { alertsFor } from "../src/alerts.mjs";
 import { claimEffectsFrom } from "../src/claim-effects.mjs";
 import { RETURN_DROPS, SET_ASIDE_CAUSE } from "../world2/tools/materialize.mjs";
+import { writeStamps } from "../world2/tools/stamp-ingest.mjs";
 import { LANDED } from "../world2/tools/migrations-landed.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -63,7 +64,7 @@ async function mark(slug, { x = 9000, kind = "sited", data = {}, parent = null, 
 async function seed() {
   n = 0;
   await owner(async (c) => {
-    await c.query("TRUNCATE settlement_publications, world_snapshot_folds, world_snapshots, world_snapshot_marks, mark_versions, world_snapshot_register, register_versions, escrow_projection, stamp_projection, acts, claims, marks, windows, projection_heads, households, household_pins, settlements CASCADE");
+    await c.query("TRUNCATE settlement_publications, world_snapshot_folds, world_snapshots, world_snapshot_marks, mark_versions, world_snapshot_register, register_versions, escrow_projection, stamp_projection, town_roll, acts, claims, marks, windows, projection_heads, households, household_pins, settlements CASCADE");
     for (const w of [A - 1, A]) await c.query(
       `INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $3, $4, $5)`, [w, opens(w), opens(w + 1), w === A ? "open" : "closed", w === A ? null : opens(A)]);
     await c.query("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('town', $2, now())", [LAW_SHA, PIN[A]]);
@@ -96,6 +97,7 @@ const rowOf = async (slug) => (await read("SELECT id::text, status, retired_wind
 const lateOf = async (w) => (await read("SELECT receipts->'late_stamp' AS late FROM windows WHERE id = $1", [w]))[0].late ?? null;
 /** What the clearing's own log says became of each restored mark's draft; the receipt says nothing of it. */
 const draftsIn = (out) => Object.fromEntries([...out.matchAll(/late stamp: (\S+) — back where it stood(.*)$/gm)].map(([, slug, rest]) => [slug, /returned draft set aside/.test(rest) ? "set_aside" : /still holds a draft/.test(rest) ? "kept" : null]));
+const receiptOf = async (w) => (await read("SELECT receipts FROM windows WHERE id = $1", [w]))[0].receipts;
 const sealed = async (w) => (await read("SELECT sm.slug FROM world_snapshots s JOIN world_snapshot_marks sm ON sm.marks_digest = s.marks_digest WHERE s.window_id = $1", [w])).map((r) => r.slug);
 const registered = async (slug) => (await read("SELECT class, from_window FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [slug]));
 /** Window A takes `slugs`: none has a stamp at A's pin. */
@@ -234,6 +236,68 @@ test("A REAL ZERO ENDS IT: unread at B, none at C, a stamp by D: gone for good; 
   await pin(D, { [LAMP]: 1 });
   clear(D);
   assert.equal((await rowOf(LAMP)).status, "retired");
+});
+
+// ── A LEDGER WITH NO OPEN STAKE ANYWHERE IS A READING, AND ITS ANSWER IS ZERO ──
+//
+// Rivet's Office read of 8f177d33: the ingest of such a ledger commits with no escrow row at all, and no row used to mean unread. Every
+// other test here writes a window's escrow by hand and keeps one mark backed; these two go through the real writer (stamp-ingest.mjs §
+// writeStamps, as law_ingester), because what tells the two apart is what that one transaction leaves behind.
+const ingest = async (w, stakes = {}) => {
+  const c = await store.connect("law_ingester");
+  try {
+    await writeStamps(c, { townSha: PIN[w], rows: ["rei", "sable"].map((handle) => ({ handle, household: "hh:rabbit", balance: 5 })), rollRows: ["rei", "sable"].map((handle) => ({ handle, data: {} })),
+      escrowRows: Object.entries(stakes).map(([slug, n]) => ({ mark: slug, holder: "rei", household: "hh:rabbit", own_household: "hh:rabbit", n, weight_k: 1 })) });
+  } finally { await c.end(); }
+};
+const headAt = (w) => owner((c) => c.query("UPDATE projection_heads SET sha = $1 WHERE repo = 'town'", [PIN[w]]));
+
+test("AN EMPTY LEDGER IS A REAL ZERO: B's ingest committed and no stake was open anywhere, so the hearing is over; a stamp by C brings nothing back by itself; and B says the same after a later ledger is ingested", { skip }, async () => {
+  await seed();
+  await mark(LAMP);
+  await ingest(A, { [ANCHOR]: 1 });
+  clear(A);
+  assert.equal((await rowOf(LAMP)).retired_cause, "settlement-unpublish");
+  await ingest(B);
+  assert.deepEqual(await read("SELECT count(*)::int AS n FROM escrow_projection WHERE town_sha = $1", [PIN[B]]), [{ n: 0 }], "the fixture: nothing is open anywhere at B");
+  const said = (r) => { assert.equal(r.code, 0, r.out); return r.out.split("\n").filter((l) => /late stamp|settlement:/.test(l)); };
+  const first = said(job(B, "--dry-run"));
+  await ingest(C, { [ANCHOR]: 1, [LAMP]: 1 });
+  await headAt(B);
+  assert.deepEqual(said(job(B, "--dry-run")), first, "asked again at B's own pin, after C's ledger is in the store");
+  clear(B);
+  assert.equal(await lateOf(B), null, "the lamp was heard at B, and had nothing: nobody waits");
+  assert.equal((await rowOf(ANCHOR)).status, "standing");
+  assert.deepEqual((await receiptOf(B)).settlement.unchecked, [{ slug: ANCHOR, why: "escrow-unread" }], "the commons rule itself is as it was: with no row to read, it takes nothing");
+  await headAt(C);
+  clear(C);
+  assert.equal((await rowOf(LAMP)).status, "retired", "C's stamp is no late stamp");
+  assert.equal(await lateOf(C), null);
+});
+
+test("ANYTHING LESS THAN A WHOLE INGEST IS STILL UNREAD: no ingest at B, half of one, two writes that don't belong together, one from before the store kept escrow, or no escrow table: the mark waits, and C's stamp brings it back", { skip }, async () => {
+  const at = "UPDATE stamp_projection SET ingested_at = $2 WHERE town_sha = $1", rollAt = at.replace("stamp_projection", "town_roll");
+  const LESS = {
+    "no ingest at that commit": async () => { await headAt(B); },
+    "the roll without the stamps": async (c) => { await ingest(B); await c.query("DELETE FROM stamp_projection WHERE town_sha = $1", [PIN[B]]); },
+    "the stamps without the roll": async (c) => { await ingest(B); await c.query("DELETE FROM town_roll WHERE town_sha = $1", [PIN[B]]); },
+    "two writes": async (c) => { await ingest(B); await c.query("UPDATE town_roll SET ingested_at = ingested_at + interval '1 second' WHERE town_sha = $1 AND handle = 'rei'", [PIN[B]]); },
+    "an ingest older than the store's first escrow": async (c) => { await ingest(B); for (const sql of [at, rollAt]) await c.query(sql, [PIN[B], "2026-09-01T00:00:00Z"]); },
+    "no escrow table": async (c) => { await ingest(B); await c.query("ALTER TABLE escrow_projection RENAME TO escrow_projection_away"); },
+  };
+  for (const [name, make] of Object.entries(LESS)) {
+    await seed();
+    await mark(LAMP);
+    await ingest(A, { [ANCHOR]: 1 });
+    clear(A);
+    await owner(make);
+    try { clear(B); }
+    finally { await owner((c) => c.query("ALTER TABLE IF EXISTS escrow_projection_away RENAME TO escrow_projection")); }
+    assert.deepEqual((await lateOf(B))?.unchecked, [{ slug: LAMP, why: "the stamps at town bbbbbbbb could not be read" }], name);
+    await ingest(C, { [ANCHOR]: 1, [LAMP]: 1 });
+    clear(C);
+    assert.equal((await rowOf(LAMP)).status, "standing", name);
+  }
 });
 
 test("THE DOCKET DECIDES FIRST: put forward again and locked, the mark stands where its author put it; refused, it goes back where it stood", { skip }, async () => {

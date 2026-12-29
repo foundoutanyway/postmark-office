@@ -42,7 +42,7 @@ import { RSVP_HINT } from "./events.mjs";
 // `law.unavailable` / `law.stale`, and returns no affordances. (The deriver's
 // law — refuse or disclose absent inputs, never quietly substitute.)
 
-import { renamedRow, DOOR_FIELDS, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
+import { renamedRow, DOOR_FIELDS, unknownNames, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did; POS-1989: the one own-name check
 import { actUnderNonce, nonceDefect } from "./act-nonce.mjs"; // POS-246: a world act's retry key
 import { noteActWritten } from "./act-watch.mjs"; // POS-637: the crossing pass's row, told to the act door's creatures
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act's phases, timed under its request (measurement only)
@@ -2198,6 +2198,7 @@ async function investigateOn(args, oriented, usable = null, key = null) {
   const viewer = oriented?.standpoint?.stance === "embodied" ? standingHandle(args, key) : null; // WLD-74: the labels name only the rooms the reader entered
   const seen = await investigateResident(kind.handle, {
     from: oriented?.standpoint ?? null,
+    yours: key?.handles?.has(kind.handle) === true,
     known: (h) => houseOf(h) != null,
     standpoint: (h) => residentStandpoint(h),
     place: (p) => placeWords({ ...p, handle: viewer }),
@@ -2210,7 +2211,11 @@ async function investigateOn(args, oriented, usable = null, key = null) {
     },
     placeOf: (r) => composeAnchor({ anchor: r.at_anchor, dx: r.at_dx, dy: r.at_dy }, centreOf),
     placeMarks: (p) => placeMarksAt({ ...p, handle: viewer }),
-    marksOf: (ids) => markRows(ids),
+    // a thing that has left the World is no mark there: its last words come off its retired row (POS-1805)
+    marksOf: async (ids) => {
+      const [rows, gone] = await Promise.all([markRows(ids), (await import("./held-view.mjs")).goneInHands(ids, kind.handle, key)]);
+      return [...rows, ...[...gone].map(([id, row]) => ({ id, ...row }))];
+    },
     appearance: (h) => looks(h),
     // their pronouns from their profile, read off the office's town checkout (WLD-83, 10-20)
     pronouns: async (h) => (await import("./profiles.mjs")).pronounsInClone(process.env.TOWN_CLONE ?? (await import("node:url")).fileURLToPath(new URL("../town-clone", import.meta.url)), h),
@@ -3127,11 +3132,12 @@ async function apexRead(args, key, ctx = {}) {
     const nowMs = Date.now();
     // G7: the calendar's events on now that are here. A calendar that cannot be
     // read leaves the events out and says nothing else is missing: the block is a glance.
+    // Nor does it wait on one (POS-1997): a doorstep hands in the calendar it reads once, and a bare read gives up on its own at the same bound.
     let events = [];
     try {
-      const { calendarAtOffice } = await import("./events-store.mjs");
+      const { calendarAtOffice, CALENDAR_WAIT_MS } = await import("./events-store.mjs");
       const ids = new Set([...spine.map((m) => m.id), ...(seen._fov?.rows ?? []).map((r) => r.id)]);
-      events = eventsHere(await calendarAtOffice({}, { now: nowMs }), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
+      events = eventsHere(await (ctx.calendar ? ctx.calendar() : calendarAtOffice({}, { now: nowMs, withinMs: CALENDAR_WAIT_MS })), { at: { x: answer.standpoint?.x, y: answer.standpoint?.y }, ids });
     } catch { events = []; }
     // HEARD (W4): the shared ear at your standpoint, marking no one present.
     // On a read worker it hears from the earshot the main thread snapshotted at
@@ -3171,6 +3177,8 @@ async function apexRead(args, key, ctx = {}) {
     const standing = oriented.standpoint?.stance === "embodied" ? standingHandle(args, key) : null;
     const creatures = await creaturesAt(at, nowMs, standing);
     const heldKinds = standing ? await (await import("./world-kinds.mjs")).kindsHeldBy(standing) : null;
+    // the things in your hands that have left the World: their names and last words (POS-1805)
+    const goneHeld = standing ? await (await import("./held-view.mjs")).goneInHands(holdings, standing, key) : null;
     // an encounter near, or nerve spent this window: what you have left (encounter.mjs)
     const nerve = await nerveAt(standing, at, nowMs);
     const pending = await pendingAt(standing, nowMs);
@@ -3187,6 +3195,7 @@ async function apexRead(args, key, ctx = {}) {
       here,
       near,
       holdings,
+      goneHeld,
       heldKinds,
       stancesAwaiting: stances?.stances_awaiting ?? 0,
       note: oriented.note,
@@ -3288,7 +3297,7 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   // published (a schema is public text: Wright, 2026-10-21); the apex reaches this only once the law knows them
   const doorOwn = new Set([...(DOOR_FIELDS.world_creature ?? []), ...(ENCOUNTER_VERBS.includes(action) ? ["resident"] : []),
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
-  const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
+  const unknown = unknownNames(envelope, declared, doorOwn);
   if (unknown.length) return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
   // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
   // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
@@ -3667,7 +3676,7 @@ async function apexDo(args, key, ctx = {}) {
       // The door's own fields (one-contract.mjs § DOOR_FIELDS) are the door's to
       // read, not the act's to declare — today the retry key (POS-246).
       const doorOwn = new Set(DOOR_FIELDS[handler.tool] ?? []);
-      const unknown = declared ? Object.keys(toFlatFields(action, envelope)).filter((k) => !(k in declared) && !doorOwn.has(k)) : [];
+      const unknown = declared ? unknownNames(toFlatFields(action, envelope), declared, doorOwn) : [];
       if (unknown.length) {
         const near = didYouMean(action, unknown, declaredNames);
         const guessed = Object.keys(near).length

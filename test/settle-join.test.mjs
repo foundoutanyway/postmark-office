@@ -253,6 +253,14 @@ test("a caller not on the list refuses, answered exactly as an act the door has 
   assert.deepEqual(strip(read), strip(readNever), "read: of the name is refused as any unknown read, even for a caller");
 });
 
+test("POS-1533 · an unlisted act refuses a word beside do that it doesn't know, before it asks GitHub or settles anything", async () => {
+  pulls = [penPR()];
+  asked = [];
+  const r = await householdApex({ do: "settle-join", dry_run: true, args: { handle: "wildcat" } }, REGISTRAR, { strictFields: true });
+  assert.deepEqual([r.code, r.defect, r.hint, r.unknown_fields], [422, "settle-join does not take: dry_run", "the fields it takes: handle", ["dry_run"]]);
+  assert.deepEqual(asked, []);
+});
+
 test("the door is unlisted: in no enum, no act index, no read roster", async () => {
   const m = await import("../src/household-apex.mjs");
   assert.equal(m.HOUSEHOLD_DISPATCHABLE.includes("settle-join"), false);

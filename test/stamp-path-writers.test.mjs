@@ -776,6 +776,7 @@ const CENSUS = {
   "src/parcel-room-exec.mjs": { lands: "the parcel burn with landStamped" },
   "src/post-stake-exec.mjs": { lands: "post stakes with landStamped" },
   "src/pot-stake-exec.mjs": { lands: "pot stakes with landStamped" },
+  "src/pot-keep-exec.mjs": { lands: "a staying pot stake's one change (pot-keep, POS-1305) with landStamped" },
   "src/settle-join.mjs": { lands: "the house's key line with landStamped (POS-1309), door and keep settle-pass" },
   "src/stamp-landing.mjs": { lands: "landLedger: the supported landing for a town verb's lines (POS-1309)" },
   "src/town-return-exec.mjs": { lands: "town returns with landStamped" },

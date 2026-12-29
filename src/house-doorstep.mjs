@@ -39,7 +39,10 @@ const place = (e) => (e?.place?.name || e?.place?.mark ? { name: e.place.name ??
 export async function townFacts(ctx) {
   const safe = async (fn) => { try { return await fn(); } catch { return null; } };
   const posts = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"]))); // whole: the events on now are counted
+  const calendar = await safe(async () => {
+    try { return await (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"])); } // whole: the events on now are counted
+    catch (e) { if (!e?.defect) throw e; return { error: e.code, defect: e.defect }; } // the record's own reason, for `event` below (POS-1997)
+  });
   // POS-732: the votes read pages (20 a page), and `open` below is every open ballot, so it is read over every page, as the
   // doorstep's own town part reads it (doorstep-apex.mjs § readAllPages); a page that does not answer is the read's refusal, never a zero
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics"));
@@ -121,10 +124,12 @@ function hereRow(handle, world) {
  */
 function officeReaders(key, ctx) {
   const { db, clone, odb, pen, rdb, asOf } = ctx;
+  let asked = null;
+  const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep())(); // whole, in one read, given up on after about two seconds; every resident's World part reads the same one (POS-1997)
   return {
-    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true }),
+    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar }),
     marksOf: async (ids) => (await import("./world.mjs")).markRows(ids),
-    calendar: async () => (await import("./events-store.mjs")).calendarAtOffice(), // whole, in one read: the door's own pages it
+    calendar,
     unread: async (handles) => (await import("./unread-store.mjs")).unreadFor(handles, { ix: ctx.ix }),
     steps: async (h) => (await (await import("./queries.mjs")).nextStepsFor(h, clone, { own: true, key, ix: ctx.ix, odb, asOf }))?.steps ?? null,
   };

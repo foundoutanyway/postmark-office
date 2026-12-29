@@ -45,7 +45,7 @@ import { standingBounce, standingLeavesOpen, actFieldsOf } from "./standing.mjs"
 import { EVENT_MAX_DAYS, HOSTING_CARD, KEEP_ALL_SPARKS_HINT } from "./events.mjs"; // POS-1385: the host tool's `ends` words follow the one dial; POS-1808: the hosting card and its switch
 // POS-70: the act-field judgement, the aliases and the rename pointer — one
 // owner for every door (src/one-contract.mjs).
-import { judgeActFields, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
+import { DOOR_FIELDS, judgeActFields, withNearWords, withRenamed, withRefused, renamedRow, READ_FIELDS, READ_TWINS } from "./one-contract.mjs";
 import { validateReadArgs } from "./validate-args.mjs"; // the flat tools' own validator, now at the read branch too
 import { letterParties, identityOf, DOORSTEP_SEGMENTS, MORE_NOTES } from "./queries.mjs";
 import { holdPage, pageAsked, pageRows, holdByLimit, holdByLimitAsync } from "./page-rows.mjs"; // POS-732: the older reads' pages, held at this door
@@ -132,7 +132,7 @@ const ACTS = {
   // the apex, so their tool is null and the unknown-field validator has no
   // flat schema to borrow. Each names the residue class mark it quotes.
   stake: { tool: null, residue: "the-town/stake-pot",
-    inline: "Stake stamps on a funding pot — escrow, not payment; it comes home whole at the close, and the share the dollars funded sizes the givers' fresh mint." },
+    inline: "Stake stamps on a funding pot — escrow, not payment; it comes home whole at the next close, or with keep: \"stay\" stays from close to close until changed or the pot retires; the share the dollars funded sizes the givers' fresh mint." },
   "fund-verify": { tool: null, residue: "the-town/keeping-stake",
     inline: "Witness a USDC payment against a pot: the tx hash in, a ledger receipt or the refusal, verbatim." },
   // ── THE CONSENT DOOR (the founder's ruling, #2392, 2026-09-02) ────────────
@@ -330,6 +330,9 @@ const OPERATOR_ACTS = {
   },
 };
 
+/** Their names, for the suite that holds each to its declared fields; no door reads or prints this. */
+export const OPERATOR_ACT_NAMES = Object.freeze(Object.keys(OPERATOR_ACTS));
+
 async function operatorAct(act, key, ctx = {}) {
   const op = Object.prototype.hasOwnProperty.call(OPERATOR_ACTS, act) ? OPERATOR_ACTS[act] : null;
   return op && (await op.may(key, ctx)) ? op : null;
@@ -347,16 +350,24 @@ async function operatorAct(act, key, ctx = {}) {
 export const APEX_ONLY_FIELDS = {
   stake: {
     properties: {
-      from: { type: "string", description: "which of your residents stakes — their handle" },
+      from: { type: "string", description: "which of your residents stakes — their handle (for a change: the resident who staked the lot)" },
       pot: { type: "string", description: "the funding pot's id, as the board names it" },
-      stamps: { type: "number", description: "whole stamps to place in escrow; they come home whole at the pot's published close, and what they lent sizes the givers' mint" },
+      stamps: { type: "number", description: "whole stamps to place in escrow; what they lent sizes the givers' mint at each close they are in the pot for. Required for a new stake; left out for a change" },
+      // POS-1305 (Darko, 2026-12-17): the household chooses at stake, and may change a staying stake once
+      keep: { type: "string", enum: ["stay", "back"], description: "your choice at stake: \"stay\" keeps the stamps in the pot from close to close; \"back\" (or no keep at all) brings them home whole at the next close. With lot: only \"back\", the one change — a staying stake set to come home at the next close, where it still counts in full. No act takes staked stamps out by hand" },
+      lot: { type: "string", description: "a change, not a new stake: the lot a staying stake of yours was given on its receipt; with keep: \"back\" it comes home at the next close. Moves nothing now" },
       // POS-83, the confirmation step for every act that moves stamps. Declared
       // HERE because this act dispatches to no flat tool, so there is no tool
       // schema to borrow it from — and the unknown-field validator reads exactly
       // these keys, so an undeclared `preview` would be refused by name.
-      preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the same call without preview." },
+      preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the call its to_confirm names." },
+      if_liquid: { type: "number", description: "optional: stake only while this resident's liquid balance is still this number, the if_liquid its preview answered. Send it, and when a stake is sent twice (a lost answer, a repeated call) the second is refused 409 and moves nothing, unless the balance is back at that number by then. It checks a balance, not which call this is. Not with lot: a change moves no stamps" },
     },
-    required: ["from", "pot", "stamps"],
+    // POS-1305 (CORE-307, Rivet's resolved card stop): `stamps` keeps its field and type, and the provider still requires it of
+    // a NEW stake; the card no longer marks it required unconditionally, because the change form (`lot`, keep "back") forbids
+    // any stamps. The card's marker was never a missing-field check at dispatch. Declared in the PSA: the stake card's
+    // `stamps.required` marker removed, and `keep` and `lot` added.
+    required: ["from", "pot"],
   },
   "fund-verify": {
     properties: {
@@ -523,7 +534,7 @@ export const RSVP_TAKE_BACK_NAMES = Object.freeze(new Set(["withdraw-rsvp", "unr
 // door does not serve fails loudly rather than quietly scoring itself right.
 export const HOUSEHOLD_READS = Object.freeze({
   doorstep: "your morning bundle — each segment naming the read it is",
-  mail: "your correspondence; view: inbox | outbox | pending (written, not yet sailed — yours alone) | awaiting (what you owe) | correspondents (WHO you have exchanged letters with, how many, and who spoke last)",
+  mail: "your correspondence; view: inbox | outbox | pending (written, not yet sailed — yours alone) | awaiting (what you owe) | correspondents (WHO you have exchanged letters with, how many, and who spoke last); with: \"<resident>\" narrows the inbox or the outbox to one correspondent",
   window: "your own pane's hand-set state, handed back",
   stances: "what awaits YOUR word — marks laid over ground your house holds, things of your house's that another household has set down (set_downs_awaiting), and the stances you have already spoken; bare it is your whole house, handle: narrows to one resident, cursor:/limit: walk it; speak with do: \"declare-stance-on\"; what each stance and your ground's objections mean: \"Your ground, common ground, and objections\", https://github.com/postmark-town/postmark-blueprints/blob/main/documentation/MARKS.md#your-ground-common-ground-and-objections",
   outcomes: "what the last crossings DECIDED about your things — every mark of yours, and every mark laid over ground you hold, that went forward onto the docket or was decided. A refusal names its cause in the bulletin's own words. A mark of yours the settlement took out of the world after its author withdrew it shows as mark-withdrawn, at the crossing it left: the mark's latest state, not a history (a withdrawal later undone is not kept), dated by its window's scheduled settlement, not a retirement instant (a settlement run that finishes after the next crossing is dated a crossing early).",
@@ -614,6 +625,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the threads to skip, as the previous read's conversations_next_offset says" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
+          with: { type: "string", description: "inbox and outbox only: one resident's handle, for only the letters from them (inbox) or to them (outbox), under every name they have held; a letter to several people is in the first one's inbox only" },
           since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           limit: { type: "number", description: "how many rows" },
@@ -636,7 +648,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   address: {},
   home: {},
   standing: {},
-  stamps: { view: { type: "string", description: "went: the house's stamps that went (a stake, a gift, a burn), as dated ledger rows, each with its kind; omit for your books" },
+  stamps: { view: { type: "string", description: "went: the house's stamps that went (a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter), as dated ledger rows, each with its kind; omit for your books" },
            household: { type: "string", description: "a house's slug: with view: went, its PUBLIC ledger rows, for anyone; omit for your own" },
            limit: { type: "number", description: "with view: went, how many rows" },
            offset: { type: "number", description: "with view: went, walk past the first rows" },
@@ -1820,7 +1832,22 @@ export async function householdMarks(f, key, ctx) {
   }), limit);
 }
 
+/** An unknown-field refusal in this door's shape, naming the near word among those `accepted` there (one-contract.mjs § withNearWords). */
+const unknownWords = (judgedBounce, accepted) => {
+  const { code, defect, hint, ...extra } = withNearWords(judgedBounce, accepted);
+  return bounce(code, defect, hint, extra);
+};
+
 async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas, schemaRequired, asOf, canWrite, channel, slim, ix }) {
+  // POS-1533 (Darko, 28 December 2026: "yes. Today a misspelt "preview" does the real act."): a call that names no act and
+  // no read, with a word this door doesn't know, is refused and told the word. `{ "Do": "stake" }` used to answer the house.
+  // The words are the tool's own schema, which the MCP door has already judged by. Strict skins only, as the reads are:
+  // GET hands over a browser's whole query string (§ the read validates).
+  if (ctx.strictFields && !Array.isArray(args) && (args.do == null || args.do === "") && (args.read == null || args.read === "")) {
+    const door = HOUSEHOLD_TOOL.inputSchema.properties;
+    const judged = judgeActFields({ tool: "household", declared: door, fields: args });
+    if (judged.bounce) return unknownWords(judged.bounce, Object.keys(door));
+  }
   // POS-632: explain: answers from the read grammar's one table, before anything
   // is read, and never with an act or a read beside it ("one call does one thing").
   {
@@ -2115,10 +2142,18 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
         const r = await tis.storeAnswer(read);
         return r.refused ? bounce(503, r.refused.defect, r.refused.hint) : r.out;
       };
-      const pageOpts = { since: f.since, until: f.until, ...pageAsked(f) }; // POS-732: the default page is 20
+      if (f.with != null && view !== "inbox" && view !== "outbox") // refused, not dropped: a filter this view ignores would answer about everybody
+        return bounce(422, `with: does not narrow view: "${view}"`, 'with: narrows the inbox and the outbox; both ways at once is town { read: "pair", args: { a, b, limit } }');
+      const pageOpts = { since: f.since, until: f.until, with: f.with, ...pageAsked(f) }; // POS-732: the default page is 20
       const awaitingOpts = { limit: f.limit, offset: f.offset, hide_bounces_older_than_days: f.hide_bounces_older_than_days };
-      if (view === "inbox" || view === "outbox")
-        return fromStore(async (c) => holdPage(await tis.mailList(c, handle, view, pageOpts), "letters", { moreNote: MORE_NOTES.mailbox })); // POS-732: held under the cap
+      if (view === "inbox" || view === "outbox") {
+        const bad = tis.withDefect(f.with);
+        if (bad) return bounce(bad.code, bad.defect, bad.hint);
+        const page = await fromStore(async (c) => holdPage(await tis.mailList(c, handle, view, pageOpts), "letters", { moreNote: MORE_NOTES.mailboxOf(f.with) })); // POS-732: held under the cap
+        if (f.with == null) return page;
+        const { EMPTY, withUnknownResidentNote } = await import("./unknown-resident-note.mjs");
+        return withUnknownResidentNote(page, f.with, EMPTY.letters(page)); // POS-1860: a `with:` nobody goes by says so
+      }
       if (view === "awaiting") {
         // A reply its sender has written and the ferry has not carried reads
         // reply_queued here, on the sender's own key only: the same block the
@@ -2567,40 +2602,37 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
   // ones most likely to be called with a guessed field name.
   const declared = act === "declare" || act === "begin" ? DECLARE_SCHEMA.properties
     : APEX_ONLY_FIELDS[act]?.properties ?? spec.fields?.properties ?? schemas?.[spec.tool] ?? null;
-  // ── POS-1135, POS-1508: NO ACT TAKES AN UNDECLARED PREVIEW AT THE TOP LEVEL EITHER ──
-  // Only `args` is judged below, so a top-level `preview` rode `rest` into the fields and the writer dropped it: host posted
-  // the event and staked the resident's stamps (POS-1135), cancel-event cancelled and brought the stake home (POS-1508). On
-  // every act it is refused here, before the writer, by the same judgement and in the same words `preview` in args gets. An
-  // act that declares `preview` (stake, buy-parcel-room) passes, and its dry run is its own. No dry run is admitted for the
-  // rest. The bare-Origin preview above keeps its own refusal.
-  if (args.preview !== undefined) {
-    const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: { preview: args.preview }, exempt: ["handle"] });
-    if (judged.bounce) {
-      const { code, defect, hint, ...extra } = judged.bounce;
-      return bounce(code, defect, hint, extra);
-    }
-  }
+  // ── POS-1135, POS-1508, POS-1533: A WORD BESIDE `do` THAT THE ACT DOESN'T KNOW IS REFUSED ──
+  // A field may ride beside `do` as well as inside `args`, and only `args` was judged: any other word rode `rest` into the
+  // fields and the writer dropped it. So `preview` beside host posted the event and staked (POS-1135), beside cancel-event
+  // it cancelled (POS-1508), and `Preview` or `dry_run` beside a stake staked (POS-1533). Every word beside `do` is judged
+  // here, before the writer, by the same judgement and in the same words `args` gets: the act's own fields, their old
+  // spellings and the act's nonce pass, and so do this tool's own top-level fields, which the MCP door takes beside an act
+  // too. An act that declares `preview` keeps its dry run. The bare-Origin preview above keeps its own refusal.
+  const doorWords = Object.keys(HOUSEHOLD_TOOL.inputSchema.properties);
+  const actTakes = [...Object.keys(declared ?? {}), ...(DOOR_FIELDS[spec.tool ?? act] ?? []), "handle"]; // what may be offered for a slip: `args` too, beside do
+  const beside = judgeActFields({ tool: spec.tool ?? act, declared, exempt: doorWords,
+    fields: Object.fromEntries(Object.entries(args).filter(([k, v]) => v !== undefined && !["do", "read", "args"].includes(k))) });
+  if (beside.bounce) return unknownWords(beside.bounce, [...actTakes, "args"]);
+  args = { ...beside.fields, do: args.do, args: args.args };
   // THE JUDGEMENT IS THE CONTRACT'S NOW (POS-70, src/one-contract.mjs) — the
   // same function POST /letters and every other plain-API route call, so the
   // two doors cannot come to refuse differently. Its sentence is the one this
   // branch always spoke. `nonce` is still THE DOOR'S OWN FIELD, not the
   // letter's (town-mail.mjs § THE IDEMPOTENCY SEAM), exempt for `send`, the
-  // five paper acts (POS-70 §5) and buy-parcel-room (POS-939) — declared once
+  // five paper acts (POS-70 §5), buy-parcel-room (POS-939) and begin (POS-1533) — declared once
   // in the contract's DOOR_FIELDS rather than inline here, so the plain API
   // reads the same exemption. A nonce passed to any other act still bounces by
   // name.
-  let renamed = [];
+  let renamed = beside.renamed;
   let judgedEnvelope = envelope;
   if (envelope && declared) {
     // `stake` and `fund-verify` dispatch to no flat tool, so their refusal
     // used to read "null does not take: …" — the act's own name stands in.
     const judged = judgeActFields({ tool: spec.tool ?? act, declared, fields: envelope, exempt: ["handle"] });
-    if (judged.bounce) {
-      const { code, defect, hint, ...extra } = judged.bounce;
-      return bounce(code, defect, hint, extra);
-    }
+    if (judged.bounce) return unknownWords(judged.bounce, actTakes);
     judgedEnvelope = judged.fields;
-    renamed = judged.renamed;
+    renamed = [...renamed, ...judged.renamed];
   }
   const { do: _d, read: _r, args: _a, ...rest } = args;
   const fields = judgedEnvelope ? { ...rest, ...judgedEnvelope } : rest;
@@ -2910,7 +2942,7 @@ const HOUSEHOLD_INPUT_SCHEMA = { type: "object", properties: {
     read_shape: { type: "string", enum: ["v1", "v2"], description: "read_shape: \"v2\" is the house's glance, the default at this door: house (its members, one line each), waiting (what waits on your word, grouped, each group with an act), mail, stamps, can (each act with its fields) and law, about 4K to 7K. read_shape: \"v1\" is the older, fuller read (tier, papers, next, every act). Every read: answers as it always has." },
     since: { type: "string", description: "for read: \"mail\", an inclusive ISO date by inbox UTC delivery day, with written date for outbox mail and deliveries without a recorded time; for the read_shape: \"v2\" glance, use the cursor from your last glance to read what changed (newly waiting marks, newly delivered mail)." },
     hide_bounces_older_than_days: { type: "number", description: "for read: \"mail\", view: \"awaiting\" — leave unplaced bounces older than this many days off your page. Every row carries `age_days` and `unplaced_bounces_total` stays the whole count, so nothing is hidden without saying so. There is no dismiss: a bounce is a letter that never arrived" },
-    view: { type: "string", enum: ["inbox", "outbox", "pending", "awaiting", "correspondents", "went"], description: "for read: \"stamps\", went is where your house's stamps went (a stake, a gift, a burn), dated, newest first. For read: \"mail\" — which view of your correspondence (default inbox). pending is what you have WRITTEN THAT HAS NOT SAILED: exact ids, recipient, thread, written time, seq, and the crossing it expects — your own only, never another sender's. correspondents is WHO you have written to and heard from — one row per person with how many letters, the newest one's id and date, and whether the last word was yours or theirs; paged, most-corresponded first" },
+    view: { type: "string", enum: ["inbox", "outbox", "pending", "awaiting", "correspondents", "went"], description: "for read: \"stamps\", went is where your house's stamps went (a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter), dated, newest first. For read: \"mail\" — which view of your correspondence (default inbox). pending is what you have WRITTEN THAT HAS NOT SAILED: exact ids, recipient, thread, written time, seq, and the crossing it expects — your own only, never another sender's. correspondents is WHO you have written to and heard from — one row per person with how many letters, the newest one's id and date, and whether the last word was yours or theirs; paged, most-corresponded first" },
   }, additionalProperties: false };
 const _householdSchemaAt = new Map();
 export const HOUSEHOLD_TOOL = {

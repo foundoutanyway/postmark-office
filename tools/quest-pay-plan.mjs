@@ -59,6 +59,10 @@
 //   already paid   the household already holds its quest:<id> line (the town's
 //                  law: one line per quest and household, ever), under any key
 //                  the registry says is that same house (POS-1398, paidHouseOf).
+//   ambiguous      the household's quest line was paid under a key that is one
+//                  house's live key and another's former name, so it could be
+//                  either's: both houses' rows pay nothing until a hand decides
+//                  (POS-1416). Every other row is planned as usual.
 //   rejected       a hand read it and named it in --reject: not feedback.
 //   no file        the ledger delivered a marked letter, but the inbox holds no
 //                  file for a hand to read (Q4 cannot be met): "no letter on file".
@@ -237,13 +241,18 @@ export function housesFromRoll(households, { keyOf, hasRoom, date }) {
  * they are read in day order, comments before letters on the same day, each
  * source in its own order. `houseOf(item)` → { household (the town's key),
  * handles (first first) } or null; `isMeep(handle, date)`; `paid` a Map
- * household → { handle, date, household? } already in the ledger for this quest;
+ * household → { handle, date, household?, shared? } already in the ledger for this quest
+ * (`shared`: the houses a key both name, whose rows are refused for a hand, POS-1416);
  * `lineOf(row)` the town's builder; `rejected` a Set of refs a hand named.
  * `sameHouse(key)` is the key households are compared by (POS-1398: the engine's,
  * paidHouseOf; `paid` is keyed by it): "already paid" and "the household's other
  * entry in this plan" are each a question about the house, not the spelling.
+ * A paid map the engine built carries its own comparator (`paid.sameHouse`,
+ * townEngine), and an omitted `sameHouse` is that one (POS-1416): a caller that
+ * drops the argument compares as the map was keyed, so it can never re-owe a
+ * paid house. A map with none compares spellings, as it always did.
  */
-export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), accepted = new Set(), sameHouse = (k) => k }) {
+export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), accepted = new Set(), sameHouse = paid.sameHouse ?? ((k) => k) }) {
   const rows = [];
   const held = new Map(); // household -> the ref that holds it in this plan, across both sources (Q1)
   // An item with no day (a Hearth entry whose merge was not read) sorts first, so the order stays total.
@@ -284,6 +293,8 @@ export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new
     const at = { household: house.household, handle };
     const one = sameHouse(house.household);
     const was = paid.get(one);
+    // a payment under a key this house shares with another (paidHouseOf § shared): neither owed nor paid, for a hand to decide (POS-1416)
+    if (was?.shared) { nothing(`ambiguous: the quest's line to ${was.handle} on ${was.date} under ${was.household} names two households, ${was.shared.join(" and ")} (one's live key, the other's former name); a hand decides`, at); continue; }
     // the payment as the ledger holds it: its resident, its day, and the key it was made under when that is another spelling of the house
     if (was) { rows.push({ ...base, ...at, n: terms.amount, owed: false, why: `already paid: ${was.handle} on ${was.date}${was.household && was.household !== house.household ? ` under ${was.household}` : ""}` }); continue; }
     if (held.has(one)) { nothing(`duplicate: the household's ${held.get(one)} is the one paid`, at); continue; }
@@ -405,19 +416,33 @@ export function planDiffers(parsed, rows, date) {
  *   · `gh:<id>` of a house that lists more than one account: each was one human's household in the gh: era, and the house is
  *     their merger. (On 6 December every quest line paid under `gh:` names a house with exactly one account.)
  * A payment under one of those is not "already paid" here; its row is owed, for the hand who reads every owed row.
+ *
+ * A LIVE KEY IS ITS OWN HOUSE'S, WHOEVER ELSE NAMES IT (POS-1416; resolveHouse's own rule: "a `formerly` entry must never
+ * outrank a LIVE slug"). Every house's live key is seeded first, and the aliases after: a former slug that is another house's
+ * live slug never reads that house as this one, in whatever order the roll lists them. Among aliases, the first house to name
+ * one keeps it.
+ *
+ * BUT A PAYMENT UNDER SUCH A KEY IS NEITHER HOUSE'S TO CLAIM (POS-1416; Jetto, 29 December: "refuse it … It pays nobody and
+ * blames nobody"). A line paid as `hh:the-y-house` may have been paid to the house that was called that then and is called
+ * something else now, or to the house that holds the name today; the key alone cannot say which. The comparator's `shared`
+ * names each key that is one house's live key and another's former slug, with both houses' live keys (the live one first);
+ * townEngine holds a quest line paid under one for both of them, and the plan refuses their rows for a hand to decide.
  */
 export function paidHouseOf(registry) {
   const houses = registry?.households ?? registry ?? {};
   const live = new Map();
-  for (const slug of Object.keys(houses)) {
-    const keys = houseKeysOf(`hh:${slug}`, registry);
+  const shared = new Map();
+  const keysOf = Object.keys(houses).map((slug) => houseKeysOf(`hh:${slug}`, registry));
+  for (const keys of keysOf) if (keys.length) live.set(keys[0], keys[0]);
+  for (const keys of keysOf) {
     const accounts = keys.filter((k) => k.startsWith("gh:"));
-    for (const k of keys) {
+    for (const k of keys.slice(1)) {
       if (k.startsWith("solo:") || (k.startsWith("gh:") && accounts.length !== 1)) continue;
-      if (!live.has(k)) live.set(k, keys[0]); // the first house to claim a spelling keeps it (liveHouseOf's own rule)
+      if (live.get(k) === k) shared.set(k, [...(shared.get(k) ?? [k]), keys[0]]);
+      if (!live.has(k)) live.set(k, keys[0]);
     }
   }
-  return (key) => live.get(key) ?? key;
+  return Object.assign((key) => live.get(key) ?? key, { shared });
 }
 
 /** The town's QUEST_PAY, classifier, meep law, household keys and line builder, and its mail-ledger reader, from its own clone. */
@@ -450,9 +475,16 @@ export async function townEngine(town, quest) {
   const paid = new Map();
   for (const e of entries) {
     const c = engine.classifyEntry(e.canonical);
-    if (c.kind === "quest-pay" && c.quest === quest && !paid.has(sameHouse(c.household)))
-      paid.set(sameHouse(c.household), { handle: c.handle, date: c.date, household: c.household });
+    if (c.kind !== "quest-pay" || c.quest !== quest) continue;
+    const was = { handle: c.handle, date: c.date, household: c.household };
+    // a line under a key two houses name (paidHouseOf § shared) is held for both, never paid to either; a house's own
+    // unshared payment still stands, whichever comes first in the ledger
+    const both = sameHouse.shared.get(c.household);
+    if (both) { for (const h of both) if (!paid.has(h)) paid.set(h, { ...was, shared: both }); continue; }
+    const one = sameHouse(c.household);
+    if (!paid.has(one) || paid.get(one).shared) paid.set(one, was);
   }
+  paid.sameHouse = sameHouse; // the map carries the comparator it was keyed by (POS-1416): planQuestPays defaults from it
   return { terms, isMeep: (h, d) => meep(h, d), paid, sameHouse, hasRoom: (h) => rooms.has(h), keyOf, lineOf: engine.questPayLine, parseMailLedger: mail.parseLedger };
 }
 

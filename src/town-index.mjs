@@ -403,7 +403,7 @@ function stampRows(fold) {
 export async function fundingRows(TOWN, { log = console } = {}) {
   const { foldFunding, parseLedgerText, readPots } = await import(new URL("./funding.mjs", import.meta.url));
   const stampLedger = join(TOWN, "WHITE_PAGES", "stamp-ledger.md");
-  const t = { funding_holo: [], funding_keeping_mint: [], funding_roll: [], pot_receipts: [], pot_escrow: [], pot_stakers: [], pots: [], funding_invalid: [] };
+  const t = { funding_holo: [], funding_keeping_mint: [], funding_roll: [], pot_receipts: [], pot_escrow: [], pot_stakers: [], pot_lots: [], pots: [], funding_invalid: [] };
   const invalid = [];
   if (existsSync(stampLedger)) {
     const f = foldFunding(parseLedgerText(readFileSync(stampLedger, "utf8")));
@@ -423,6 +423,9 @@ export async function fundingRows(TOWN, { log = console } = {}) {
     // it staked, where a negative row would otherwise break the sum-equality
     // this table's whole worth rests on.
     for (const [handle, mine] of f.potEscrowByHandle) for (const [pot, n] of mine) if (n > 0) t.pot_stakers.push([pot, handle, n]);
+    // POS-1305: each open lot, the fold's own (funding.mjs § foldPotLotIndex), in key order so a rebuild writes one order
+    for (const l of [...f.potLots].sort((a, b) => (a.pot < b.pot ? -1 : a.pot > b.pot ? 1 : a.lot < b.lot ? -1 : a.lot > b.lot ? 1 : 0)))
+      t.pot_lots.push([l.pot, l.lot, l.handle, l.n, l.keep, l.changed]);
     invalid.push(...f.invalid);
   }
   const potsRead = readPots(TOWN);

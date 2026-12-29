@@ -158,9 +158,17 @@ test("every act's fields are generated, never empty-by-accident", async () => {
   // The apex-only acts have no flat tool to borrow from — their own schema is
   // the source, and it must describe rather than merely exist.
   const stake = at("stake").fields;
-  assert.deepEqual(Object.keys(stake).sort(), ["from", "pot", "preview", "stamps"]);
+  // POS-1305 (Darko, 2026-12-17): until that ruling this card was exactly from, pot, preview and stamps. The household now
+  // chooses at stake (`keep`) and may change a staying stake once (`lot`, with keep "back").
+  assert.deepEqual(Object.keys(stake).sort(), ["from", "if_liquid", "keep", "lot", "pot", "preview", "stamps"]);
+  // the condition its preview answers (the Double-Dipping Damselfly): offered, never required, and taught
+  assert.equal(stake.if_liquid.type, "number");
+  assert.equal(stake.if_liquid.required, undefined);
+  assert.ok(stake.if_liquid.description.length > 0, "a field with no description teaches nothing");
   assert.equal(stake.stamps.type, "number");
   assert.equal(stake.from.required, true);
+  assert.equal(stake.keep.required, undefined, "no choice is a choice: it comes back at the close");
+  assert.ok(stake.keep.description.length > 0 && stake.lot.description.length > 0, "a field with no description teaches nothing");
   assert.ok(stake.pot.description.length > 0, "a field with no description teaches nothing");
   // POS-83's opt-in, and the grammar has to carry it or the unknown-field
   // validator refuses a preview by name on the one act with no flat tool to

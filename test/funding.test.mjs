@@ -208,6 +208,7 @@ test("the grammar the office guessed before the town landed its own is now inval
   // bad; a holo ROW is a MINT and not a movement, and an arrow would have the
   // movement folds read it as a transfer while the by-kind credit also minted
   // it — the payer paid twice.
+  assert.match(reasonFor(f, "holo-mint → mallory"), /holo stamps work like any other/, "and it says what still holds (POS-2028)");
   assert.match(reasonFor(f, "holo-mint → mallory"), /ARROW-FREE/,
     "the movement-shaped holo row is refused by the shape law, not by a typo");
   assert.match(reasonFor(f, "holo-mint → mallory"), /MINT, not a movement/,
@@ -817,13 +818,16 @@ test("the holo teach says what holo is short for, once, from the one constant", 
   // postmark-site src/lib/funding.mjs § HOLO_NAME_LINE and its own falsifier at
   // test/funding.test.mjs. Nothing cross-checks the two repos, so if one of the
   // two PRs lands alone the town teaches two sentences and no suite says so.
+  // AMENDED for 10 January 2027 (POS-2028): stamps stopped moving from one resident to another at the noon UTC crossing on 31 December 2026,
+  // so "this one still spends" gave way, here and in the site's twin together.
   assert.equal(
     HOLO_EXPANSION,
-    "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one still spends.",
+    "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one isn't only for show.",
     "the expansion is law, byte for byte",
   );
   assert.doesNotMatch(HOLO_EXPANSION, /never spent as postage/,
     "the repealed clause must not survive inside the name-teaching, which is the sentence most residents meet first");
+  assert.doesNotMatch(TEACH.holo, /still spends|one that spends/, "the old words, which read as paying another resident, are gone (a stamp still buys room for a parcel)");
   assert.ok(TEACH.holo.includes(HOLO_EXPANSION), "the holo teach composes the constant, never a retyped copy");
 
   // FIRST MENTION ONLY: every other teach line stays bare "holo", so the
@@ -964,4 +968,92 @@ test("POS-184 — a pot nobody has staked answers `stakers: []`, not a missing f
   assert.ok(pot, "the pot is on the board");
   assert.deepEqual(pot.escrow.stakers, [], "an empty list, present");
   assert.equal(pot.escrow.staked, 0, "beside the zero it sums to");
+});
+
+// ── THE STAKE'S CHOICE (POS-1305, Darko 2026-12-17; the town's CORE-306, pinned) ──
+//
+// LAW POS-1305/a: "at stake, let a household decide whether they want to keep the stamp in that pot month to month versus
+// take it back at the month's close"; POS-1305/the-rest-of-the-shape, "Agreed on both.": a staying stake may be changed to
+// come back at the next close, and nothing leaves mid-month. The office reads the town's new rows (a stake's `keep:`/`lot:`
+// tail, a close's lot-naming return, the arrow-free `pot-keep` change) exactly as the town does, and the change moves no
+// escrow. The oracle is the office's OWN pinned copy of the town's classifier (src/town-pins/tools/census-fold.mjs, the
+// reviewed artifact the box runs), never a second copy of the rule.
+
+const CHOICE_ROWS = [
+  "- 2026-09-01 · ana → stake:pot/keep · 3 · via: api",
+  "- 2027-01-02 · ana → stake:pot/keep · 4 · via: api · keep: stay · lot: 20270102-aa11",
+  "- 2027-01-02 · bo → stake:pot/keep · 2 · via: web · keep: back · lot: 20270102-bb22",
+  "- 2027-01-05 · pot-keep · pot:keep · lot: 20270102-aa11 · by: ana · keep: back · via: api",
+  "- 2027-02-01 · stake:pot/keep → ana · 3 · for: pot-return:2027-01",
+  "- 2027-02-01 · stake:pot/keep → ana · 4 · for: pot-return:2027-01 · lot: 20270102-aa11",
+  "- 2027-02-01 · stake:pot/keep → bo · 2 · for: pot-return:2027-01 · lot: 20270102-bb22",
+];
+
+test("THE CHOICE ROWS read exactly as the town's own classifier reads them; an old row reads byte for byte as it always did", async () => {
+  const { classifyEntry } = await import("../src/town-pins/tools/census-fold.mjs");
+  for (const line of CHOICE_ROWS) assert.deepEqual(classifyFundingRow(line), classifyEntry(line), line);
+  // the old shape carries no `keep` or `lot` key at all (absent, not null): every row before POS-1305 is unchanged
+  const old = classifyFundingRow(CHOICE_ROWS[0]);
+  assert.equal("keep" in old, false);
+  assert.equal("lot" in old, false);
+  assert.deepEqual(old, { kind: "pot-stake", date: "2026-09-01", handle: "ana", pot: "keep", n: 3, via: "api" });
+});
+
+test("A CHANGE MOVES NOTHING: the escrow fold counts a pot-keep row as no movement, and every stamp leaves only by a return", () => {
+  // after the stakes and the change, before the close: every staked stamp is still in the pot
+  const mid = foldFunding(parseLedgerText(CHOICE_ROWS.slice(0, 4).join("\n")));
+  assert.deepEqual(mid.invalid, []);
+  assert.equal(mid.potEscrow.get("keep"), 9, "3 + 4 + 2, the change took nothing out");
+  assert.equal(mid.potEscrowByHandle.get("ana").get("keep"), 7);
+  // control: the same ledger without the change row folds to the same escrow, so the change is not what holds it
+  const without = foldFunding(parseLedgerText([...CHOICE_ROWS.slice(0, 3)].join("\n")));
+  assert.equal(without.potEscrow.get("keep"), mid.potEscrow.get("keep"));
+  // after the close's three returns, the pot is empty and no row was surfaced invalid
+  const end = foldFunding(parseLedgerText(CHOICE_ROWS.join("\n")));
+  assert.deepEqual(end.invalid, []);
+  assert.equal(end.potEscrow.has("keep"), false, "absent == zero");
+});
+
+test("THE LOT FOLD IS THE TOWN'S: after every row of a ledger that uses each branch, the office's foldPotLotIndex equals the pinned copy's", async () => {
+  // The office restates the town's potLotFold (funding.mjs § foldPotLotIndex) for the store's per-lot projection; this is
+  // the warrant. Each prefix is compared, so a branch that diverges is named by the row where it first does.
+  const { foldPotLotIndex: town } = await import("../src/town-pins/tools/stamp-mint.mjs");
+  const { foldPotLotIndex: office } = await import("../src/funding.mjs");
+  const rows = [
+    ...CHOICE_ROWS.slice(0, 4),
+    "- 2027-01-03 · ana → stake:pot/keep · 2 · via: api · keep: stay · lot: 20270103-cc33",
+    "- 2027-01-03 · ana → stake:pot/keep · 9 · via: api · keep: stay · lot: 20270103-cc33",       // a reused lot: ignored
+    "- 2027-01-04 · pot-keep · pot:keep · lot: 20270103-cc33 · by: bo · keep: back · via: api",     // a stranger's change: applies nothing
+    "- 2026-09-17 · stake:pot/keep → ana · 4 · for: unstake · via: founder",                        // an old unstake: legacy first, then lots in order
+    "- 2027-02-01 · stake:pot/keep → bo · 2 · for: pot-return:2027-01 · lot: 20270102-bb22",
+    "- 2027-02-01 · stake:pot/keep → ana · 1 · for: pot-return:2027-01",
+  ];
+  const norm = (m) => [...m.values()].map(({ pot, lot, handle, n, keep, changed }) => ({ pot, lot, handle, n, keep, changed }));
+  for (let i = 1; i <= rows.length; i++) {
+    const entries = parseLedgerText(rows.slice(0, i).join("\n"));
+    assert.deepEqual(norm(office(entries)), norm(town(entries)), `after row ${i}: ${rows[i - 1]}`);
+  }
+  // control: the walk ended somewhere non-trivial (a drained lot, a changed lot, a lot the stranger could not change)
+  const end = norm(office(parseLedgerText(rows.join("\n"))));
+  assert.ok(end.some((l) => l.n === 0) && end.some((l) => l.changed) && end.some((l) => l.keep === "stay" && l.n > 0), JSON.stringify(end));
+});
+
+test("A MALFORMED CHOICE OR CHANGE is surfaced invalid under its own name, never read as good", () => {
+  const cases = [
+    ["- 2027-01-02 · ana → stake:pot/keep · 4 · via: api · keep: maybe · lot: aa11", /pot-stake's choice must be `keep: stay` or `keep: back`/],
+    ["- 2027-01-02 · ana → stake:pot/keep · 4 · via: api · keep: stay · lot: Not_A_Lot", /pot-stake's lot must be/],
+    ["- 2027-01-05 · pot-keep · pot:keep · lot: aa11 · by: ana · keep: stay · via: api", /pot-keep can say only `keep: back`/],
+    ["- 2027-01-05 · pot-keep · pot: keep · lot: aa11 · by: ana · keep: back · via: api", /with a space after the colon/],
+    ["- 2027-01-05 · ana → pot-keep · pot:keep · lot: aa11 · by: ana · keep: back · via: api", /ARROW-FREE/],
+    ["- 2027-01-05 · pot-keep · pot:treasury · lot: aa11 · by: ana · keep: back · via: api", /reserved direct-to-town pot/],
+  ];
+  for (const [line, why] of cases) {
+    const r = classifyFundingRow(line);
+    assert.equal(r.kind, "invalid", line);
+    assert.match(r.reason, why, line);
+  }
+  // and an invalid change moves no escrow either
+  const f = foldFunding(parseLedgerText([CHOICE_ROWS[1], cases[2][0]].join("\n")));
+  assert.equal(f.potEscrow.get("keep"), 4);
+  assert.equal(f.invalid.length, 1);
 });

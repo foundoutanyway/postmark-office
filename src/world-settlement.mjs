@@ -67,7 +67,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-snapshot.mjs";
@@ -136,11 +136,20 @@ export const foldText = (state) => JSON.stringify(state, null, 2) + "\n";
 // THE TOWN AT THE LEDGER POSITION. The register's households and the replayed
 // stakes read the town's own code and files at the snapshot's town_sha
 // (world-snapshot.mjs § householdsAt, § stakesAt), so the office needs a
-// checkout AT that sha. It is a clone of its own, sharing the office's town
-// clone's objects (`--shared`, nothing copied), sparse to the four kinds of
+// checkout AT that sha. It is a clone of its own, sparse to the four kinds of
 // file those reads open (snapshot-backfill.mjs § TOWN_PATHS, which the S93
 // test proved complete), one directory per sha and never moved between shas.
-// The office's own clone is read, never checked out or written.
+// The clone it is made from is read, never checked out or written.
+//
+// SMALL, FROM EITHER KIND OF CLONE (POS-1957). The office's own clone is full:
+// the copy borrows its objects (`--shared`) and holds nothing. The clearing's
+// is SHALLOW (deploy/world2-refresh-clone.sh town, --depth 1), and git shares
+// nothing from a shallow clone: it copied the whole town, half a gigabyte a
+// settlement, and said nothing. From that one the copy takes the one commit and
+// the files it opens (§ oneCommitOf), and borrows nothing, so nothing done to
+// the clearing's clone afterwards can reach it. It stays shallow on purpose:
+// WHICH TOWN ENGINE RUNS is asked of the copy's history (town-tool.mjs §
+// ancestorOfPin), and the clearing's copies have never been able to say.
 const TOWN_PATHS = ["/tools/", "/ECONOMY-DIALS.json", "/WHITE_PAGES/stamp-ledger.md", "/WHITE_PAGES/*/ADDRESS.md"];
 const TOWN_ROOT = join(tmpdir(), "postmark-settlement-town");
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "core.autocrlf=false", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -149,12 +158,35 @@ const townShaOk = (sha) => {
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error(`the snapshot names no town sha to read the ledger at (${sha ?? "none"})`);
 };
 
+const checkOut = (dir, sha) => { git(dir, "sparse-checkout", "set", "--no-cone", ...TOWN_PATHS); git(dir, "checkout", "-q", "--detach", sha); };
+
+/**
+ * ONE COMMIT OF A SHALLOW CLONE, and only the files the reads open: the commit and its folders are fetched without any file
+ * (`--filter=blob:none`), and the checkout then asks for the ones it writes. The clone need not serve either by its own
+ * settings: this copy names the upload-pack that does, so nothing is written in the clone. A commit the clone does not hold is refused.
+ *
+ * THEN IT IS CUT OFF FROM THE CLONE, before anyone is handed it. Git lets a copy taken this way fetch whatever it lacks, whenever it is asked
+ * about it, and the pins' commit is one it lacks (§ ancestorOfPin): if the clone ever stood at that commit, each fetch starts
+ * another inside itself without end, and if one of them fails the answer is "reviewed" where it was "can't tell". With no source named, git
+ * says at once that it can't tell.
+ */
+function oneCommitOf(townClone, sha, dir) {
+  mkdirSync(dir);
+  git(dir, "init", "-q");
+  for (const [k, v] of [["core.autocrlf", "false"], ["core.longpaths", "true"], ["gc.auto", "0"], ["maintenance.auto", "false"], ["remote.origin.url", pathToFileURL(resolve(townClone)).href],
+    ["remote.origin.uploadpack", "git -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true upload-pack"]]) git(dir, "config", k, v);
+  git(dir, "fetch", "-q", "--no-tags", "--depth", "1", "--filter=blob:none", "origin", sha);
+  checkOut(dir, sha);
+  git(dir, "config", "--remove-section", "remote.origin");
+  try { git(dir, "config", "--unset-all", "extensions.partialClone"); } catch (e) { if (e.status !== 5) throw e; }   // 5: this git wrote none
+}
+
 // THE CACHE PRUNES ITSELF (POS-989). One clone per settlement sha grew by about 0.35 G a settlement and nothing removed one
 // (7.3 G by 2026-11-10); a clone is disposable, its name is its key, so a stale unused one is removed whole and rebuilt on the
 // next ask (cache-lifecycle.mjs: seven days since last use, never one under a live lease). `townAtSha` is the UNSCOPED form: it
 // returns the path and refreshes the clone's use stamp, and a caller that reads across awaits uses `openTownAtSha` /
 // `withTownAtSha`, which hold a lease on the clone until the reads are done.
-export function townAtSha(townClone, sha, root = TOWN_ROOT) {
+export function townAtSha(townClone, sha, root = TOWN_ROOT, { small = oneCommitOf } = {}) {
   townShaOk(sha);
   // THE PRUNABLE AREA IS A VERSIONED SUBFOLDER OF THE EXISTING ROOT (`<root>/lease-v1/<sha>`, POS-989 lead review of d995401f):
   // an older helper reads `<root>/<sha>` with no lease, so those clones are never read, copied or pruned by this code.
@@ -164,9 +196,18 @@ export function townAtSha(townClone, sha, root = TOWN_ROOT) {
   mkdirSync(owned, { recursive: true });
   const tmp = `${dir}.tmp-${process.pid}-${Date.now()}`;
   try {
-    execFileSync("git", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "-q", "--shared", "--no-checkout", townClone, tmp], { stdio: ["ignore", "pipe", "pipe"] });
-    git(tmp, "sparse-checkout", "set", "--no-cone", ...TOWN_PATHS);
-    git(tmp, "checkout", "-q", "--detach", sha);
+    let made = false;
+    if (git(townClone, "rev-parse", "--is-shallow-repository") === "true") {
+      try { small(townClone, sha, tmp); made = true; }
+      catch (e) {
+        console.error(`[world-settlement] the town at ${sha.slice(0, 12)}: ${townClone} is a shallow clone, which git can't share from, and one commit of it could not be taken, so it is copied whole (about the size of the town): ${String(e?.stderr || e?.message || e).trim().slice(0, 300)}`);
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+    if (!made) {
+      execFileSync("git", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "-q", "--shared", "--no-checkout", townClone, tmp], { stdio: ["ignore", "pipe", "pipe"] });
+      checkOut(tmp, sha);
+    }
     try { renameSync(tmp, dir); } catch (e) { if (!existsSync(join(dir, ".git"))) throw e; }   // another worker got there first
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });

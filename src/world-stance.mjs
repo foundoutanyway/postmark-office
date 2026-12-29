@@ -2091,7 +2091,8 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
 // One fault STOPS the list: an error that is not a refusal (its code not a
 // status) is the office failing, not the mark, so the ids after it are named
 // as not tried rather than spoken into a failing office. Every id before it
-// stands, and the answer says which.
+// stands, and the answer says which. The record of who owns a mark not
+// answering stops it the same way (POS-1977): it is one record for every id.
 //
 // The answer lifts what every landed answer shares (the speaker, the word, the
 // record, the crossing, the door's note) to the top once, so a hundred ids do
@@ -2141,6 +2142,7 @@ async function declareStanceList(repo, args, key, opts) {
   const shared = args.as ? null : await listReads(repo, args, key, ids.map((id) => id.trim()), opts);
   const each = shared ? { ...opts, shared } : opts;
 
+  const { ownerUnread } = await import("./world-kinds.mjs");
   const results = [];
   let fault = null;
   for (const raw of ids) {
@@ -2156,6 +2158,7 @@ async function declareStanceList(repo, args, key, opts) {
     } catch (e) {
       if (isHttpStatus(e?.code)) {
         results.push({ on, refused: { code: e.code, defect: e.defect, ...(e.hint ? { hint: e.hint } : {}), ...bounceExtras(e) } });
+        if (e.defect === ownerUnread(on).defect) fault = e.defect;
       } else {
         fault = faultLogged(`a listed stance on ${on} failed`, e);
         results.push({ on, refused: { code: 500, defect: "the office failed on this mark", hint: fault } });

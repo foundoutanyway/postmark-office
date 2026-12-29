@@ -15,6 +15,12 @@
 //   R1  the dry run prints every row and file and a plan id, and writes nothing anywhere; two dry runs agree
 //   R2  refusals before any write: each record kind the act does not move, mail waiting in an outbox, a new handle
 //       anything holds, a reserved or malformed handle, a pin that is already renamed
+//   R2c A DRAFT (POS-1991): one on another household's mark or on the house's own ground, and a mark waiting for the settlement,
+//       refuse in the dry run and the real run, in words for the resident that never name or number the drafts, and offer to
+//       let them go only when nothing else is in the way; one filed between the
+//       plan and the store transaction refuses there; let go, the rename goes through, and the draft left again under the new
+//       name can be put forward. Written by the office's own pen, never by hand
+//   R2d a thing another put in their hands, and a picture of them another made, refuse; a decided claim is history
 //   R3  THE QUAY CASE: a greeting paid on D for an earlier greeting day refuses retirement on D (dry run and real
 //       run), and D+1 with everything else unchanged plans; a live first-idea line refuses alike
 //   R4  the real run needs the plan's id, and a plan the record has moved past refuses with nothing written
@@ -247,7 +253,6 @@ test("R1 · the dry run prints every row and file and a plan id, and writes noth
 test("R2 · each record kind the act does not move refuses by name before any write", { skip: SKIP }, async () => {
   const kinds = [
     ["marks.owner", "INSERT INTO marks (id, slug, kind, owner, geometry, bbox, locked_window) VALUES (gen_random_uuid(), 'the-quill/kite', 'mark', 'the-quill', '{}', box(point(0,0), point(1,1)), 1)"],
-    ["letter_opens", "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')"],
     ["arrival_entries.open", "INSERT INTO arrival_entries (walk_act_id, handle, mark, due_at) VALUES (999999, 'the-quill', 'the-town/elsewhere', now())"],
     ["oauth_tokens.handles", "INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')"],
     ["acts.claim", "INSERT INTO acts (at, actor, action, class) VALUES (now(), 'the-quill', 'claim', 'claim')"],
@@ -289,6 +294,161 @@ test("R2b · mail waiting in an outbox, a taken or reserved new handle, a rename
     const t = await town({ extraFiles: { [`WHITE_PAGES/${NEW}/ADDRESS.md`]: "---\nhandle: wanderer\n---\n" } });
     await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.TOWN_SHAPE));
   }
+});
+
+// ── R2c drafts and waiting marks (POS-1991) ─────────────────────────────────
+//
+// The review of the rename's join with its train: the check "counts `marks` and `acts` but not `claims`, so it misses a private
+// draft, which has no act yet." The draft then stood under the old name, and nobody in the house could put it forward.
+
+const owned = async (sql, params = []) => { const c = await asOwner(); try { return (await c.query(sql, params)).rows; } finally { await c.end(); } };
+const claimsNow = () => owned("SELECT slug, claimant, status FROM claims ORDER BY slug");
+
+/** Run `fn(mark)` with the docket on and a window open; `mark(actor, action, slug, more)` is the leave and withdraw doors' own write (world-journal.mjs § appendActFlipped). */
+async function withPen(fn) {
+  const was = Object.fromEntries(["W2_PEN", "WORLD2_CANDLE"].map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { W2_PEN: "mark", WORLD2_CANDLE: "1" });
+  try {
+    await owned("INSERT INTO windows (id, opens_at, closes_at, status) SELECT 2, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = 1");
+    const { appendActFlipped } = await import("../src/world-journal.mjs");
+    const { currentCrossing } = await import("../src/crossings.mjs");
+    return await fn((actor, action, slug, more = {}) => appendActFlipped(null, { crossing: currentCrossing(), actor, action, class: "mark", object: `${actor}/${slug}`,
+      household: "hh:inkwell", payload: action === "withdraw" ? {} : { by: actor, slug, kind: "sited", at: { x: 100, y: 100 }, extent: { w: 2, h: 2 }, body: "An invented, unfinished note.", ...more } }));
+  } finally { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+}
+const stand = (slug, owner) => owned("INSERT INTO marks (id, slug, kind, owner, geometry, bbox, locked_window) VALUES (gen_random_uuid(), $1, 'mark', $2, '{}', box(point(90,90), point(110,110)), 1)", [slug, owner]);
+/** The words for the resident, without the operator's counts. */
+const toTell = (detail) => /To tell the resident: "(.*)"$/.exec(detail)?.[1] ?? null;
+const WAY_OUT = /^for you alone, not for a letter: claims\.draft: 1\. To tell the resident: "the rename would leave your unfinished drafts under the old name.*let each one go.*puts its id on the public record, not its words\."$/;
+const realRun = (t, planId, extra = {}) => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId, ...NO_WRITERS, ...extra }));
+
+for (const [what, holder, more, kind, says] of [
+  ["a draft on another household's mark", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden" }, "claims.draft", WAY_OUT],
+  ["a draft on the household's own ground", ["ink-a/the-plot", "ink-a"], {}, "claims.draft", WAY_OUT],
+  ["a mark waiting for the settlement", ["zed/the-garden", "zed"], { parent_id: "zed/the-garden", put_forward: true, stamps: 1 }, "claims.waiting", /To tell the resident: "this rename can't be done yet: you have a mark waiting for the settlement, and we can't rename a resident who has put a mark forward\."$/],
+]) {
+  test(`R2c · ${what} refuses, the dry run and the real run alike, with nothing written`, { skip: SKIP }, async () => {
+    const t = await town();
+    await stand(...holder);
+    const { plan } = await dryRun(t);   // CONTROL: with none of these the plan stands, somebody else's mark or not
+    assert.ok(!Object.keys(plan.holds.kept).some((k) => k.startsWith("claims")), JSON.stringify(plan.holds.kept));
+    await withPen((mark) => mark(OLD, "leave-mark", "a-private-note", more));
+    const before = [await snapshotOf(), await claimsNow()];
+    assert.equal(before[1].length, 1, "the pen filed it");
+    const heard = [];
+    for (const run of [() => dryRun(t), () => realRun(t, plan.id)])
+      await assert.rejects(run, (e) => { heard.push(e.detail); return refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && e.detail.includes(`${kind}: 1`) && says.test(e.detail); });
+    assert.equal(heard[0], heard[1], "one refusal");
+    assert.doesNotMatch(heard[0], /a-private-note/, "a draft is its household's: it is counted, never named");
+    assert.doesNotMatch(toTell(heard[0]), /\d|claims/, "and the count is the operator's: a letter is public");
+    assert.deepEqual([await snapshotOf(), await claimsNow()], before);
+    assert.ok(clean(t.dir));
+  });
+}
+
+test("R2c · with anything else in the way too, nobody is told to let a draft go: they are told it can't be done yet, and to keep their drafts", { skip: SKIP }, async () => {
+  for (const [what, kind, plant, why] of [
+    ["a key that names them", "oauth_tokens.handles: 1", "INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')", /your name holds other things that a rename can't move/],
+    ["a mark waiting for the settlement", "claims.waiting: 1", (mark) => mark(OLD, "leave-mark", "put-forward", { put_forward: true, stamps: 1 }), /you have a mark waiting for the settlement/],
+  ]) {
+    const t = await town();
+    await withPen(async (mark) => { await mark(OLD, "leave-mark", "a-private-note"); if (typeof plant === "function") await plant(mark); });
+    if (typeof plant === "string") await owned(plant);
+    await assert.rejects(() => dryRun(t), (e) => {
+      refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e);
+      assert.ok(e.detail.includes(kind) && e.detail.includes("claims.draft: 1"), `${what}: the operator sees both: ${e.detail}`);
+      const told = toTell(e.detail);
+      assert.match(told, /^this rename can't be done yet: /); assert.match(told, why);
+      assert.match(told, /Keep your unfinished drafts: letting them go would not change this\.$/);
+      assert.doesNotMatch(told, /withdraw|let each one go|letter|key|\d/, `${what}: no way out that leads nowhere, and nothing private named`);
+      return true;
+    });
+  }
+});
+
+test("R2c · a draft filed after the plan was read again refuses inside the store transaction, and nothing is renamed", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  const write = async (client, args) => { await withPen((mark) => mark(OLD, "leave-mark", "a-private-note")); return renameResidentInStore(client, args); };
+  await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && e.detail === `for you alone, not for a letter: ${OLD} now holds claims.draft: 1`);
+  assert.equal((await snapshotOf()).pins.find((p) => p.handle === OLD).renamed_to, null);
+  assert.ok(FOOTPRINT_RELATIONS.includes("claims"), "and claims is among the tables the recount holds");
+});
+
+test("R2c · the draft words come last: with mail waiting, a line paid today or a page under the new name, that is what is said, and nobody is told to let a draft go", { skip: SKIP }, async () => {
+  const p = `WHITE_PAGES/${OLD}/outbox/the-quill-2026-12-27-to-zed-pending.md`;
+  for (const [what, made, refusal] of [
+    ["a letter waiting in an outbox", { extraFiles: { [p]: letterText(OLD, "zed", "pending") } }, RENAME_REFUSALS.PENDING_MAIL],
+    ["a stamp line paid today", { ledger: [...LEDGER, `- ${D} · MINT → ${OLD} · 5 · for: first-idea:the-quill/kite · by: the-town · sig: invented`] }, RENAME_REFUSALS.DATED_PAY],
+    ["a page under the new name", { extraFiles: { [`WHITE_PAGES/${NEW}/ADDRESS.md`]: "---\nhandle: wanderer\n---\n" } }, RENAME_REFUSALS.TOWN_SHAPE],
+  ]) {
+    const t = await town(made);
+    await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
+    await assert.rejects(() => dryRun(t), (e) => { refusedBy(refusal)(e); assert.doesNotMatch(String(e.detail), /To go ahead|let each one go/, what); return true; });
+    // CONTROL: what can't be cleared still speaks first, so nobody waits out a passing thing for a rename that can't happen
+    await owned("INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')");
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && /can't be done yet/.test(toTell(e.detail)));
+  }
+});
+
+test("every refusal that carries counts says they are for the operator alone, drafts or none", { skip: SKIP }, async () => {
+  const LABEL = /^for you alone, not for a letter: /;
+  {
+    const t = await town();
+    await owned("INSERT INTO mail_blocks (household, blocked, placed_at, placed_by) VALUES ('hh:inkwell', 'hh:zeds', now(), 'the-quill')");
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && LABEL.test(e.detail) && e.detail.includes("mail_blocks: 1") && toTell(e.detail) === null);
+    await owned("TRUNCATE mail_blocks");
+  }
+  {
+    const t = await town();
+    await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [NEW]);
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TAKEN)(e) && LABEL.test(e.detail) && /acts\.say: 1/.test(e.detail));
+  }
+  // inside the transaction: more of what is kept, and something under the new name
+  for (const [who, says] of [[OLD, /the-quill held .*acts\.say: 5.* at the plan and holds .*acts\.say: 6/], [NEW, /wanderer now holds acts\.say: 1/]]) {
+    const t = await town();
+    const { plan } = await dryRun(t);
+    const write = async (client, args) => { await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [who]); return renameResidentInStore(client, args); };
+    await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), (e) => refusedBy(RENAME_REFUSALS.STORE_CHANGED)(e) && LABEL.test(e.detail) && says.test(e.detail));
+  }
+});
+
+test("R2c · the words are true: the draft let go, the rename goes through; left again under the new name, it can be put forward", { skip: SKIP }, async () => {
+  const t = await town();
+  await withPen(async (mark) => { await mark(OLD, "leave-mark", "a-note"); await mark(OLD, "leave-mark", "another"); });
+  await assert.rejects(() => dryRun(t), (e) => /claims\.draft: 2\./.test(e.detail) && /let each one go/.test(toTell(e.detail)) && !/2|two/.test(toTell(e.detail)));
+  process.env.W2_PEN = "mark"; process.env.WORLD2_CANDLE = "1";
+  const { appendActFlipped } = await import("../src/world-journal.mjs");
+  const { promoteDraftOnStake } = await import("../src/world2-claims.mjs");
+  const { currentCrossing } = await import("../src/crossings.mjs");
+  try {
+    const act = (actor, action, slug, payload) => appendActFlipped(null, { crossing: currentCrossing(), actor, action, class: "mark", object: `${actor}/${slug}`, household: "hh:inkwell", payload });
+    for (const slug of ["a-note", "another"]) await act(OLD, "withdraw", slug, {});
+    assert.deepEqual(await claimsNow(), [], "both are gone");
+    const { plan } = await applied(t);
+    assert.equal(plan.holds.kept["acts.withdraw"], 2, "what letting them go wrote is history the act keeps");
+    __clearHouseCache();
+    await act(NEW, "leave-mark", "a-note", { by: NEW, slug: "a-note", kind: "sited", at: { x: 100, y: 100 }, extent: { w: 2, h: 2 }, body: "The same words." });
+    const residents = INK.map((h) => (h === OLD ? NEW : h));
+    const put = await promoteDraftOnStake({ actor: NEW, householdName: "inkwell", key: { id: 7101, login: "ink-gh", handles: new Set(residents) }, slug: `${NEW}/a-note`, stamps: 1 });
+    assert.equal(put.promoted, true, JSON.stringify(put));
+    assert.deepEqual(await claimsNow(), [{ slug: `${NEW}/a-note`, claimant: NEW, status: "pending" }]);
+  } finally { delete process.env.W2_PEN; delete process.env.WORLD2_CANDLE; }
+});
+
+test("R2d · what others put under the name: a thing in their hands and a picture of them refuse; a decided claim is history, and named in the plan", { skip: SKIP }, async () => {
+  for (const [kind, sql] of [
+    ["acts.put_in_their_hands_by_another", `INSERT INTO acts (at, actor, action, class, object, payload) VALUES (now(), 'zed', 'give', 'holding', 'zed/a-lantern', '{"thing":"zed/a-lantern","holder":"the-quill","previous_holder":"zed"}')`],
+    ["depictions.of_them_by_another", "INSERT INTO depictions (subject, kind, url, made_by, source) VALUES ('the-quill', 'sheet', 'https://media.postmark.town/inkwell/q.png', 'ink-a', 'upload')"],
+  ]) {
+    const t = await town();
+    await owned(sql);
+    await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && e.detail === `for you alone, not for a letter: ${kind}: 1`);
+    await owned("TRUNCATE depictions");
+  }
+  const t = await town();
+  await owned("INSERT INTO claims (window_id, class, claimant, household, slug, status, geometry) VALUES (1, 'sited', 'the-quill', 'hh:inkwell', 'the-quill/long-ago', 'refused', '{}')");
+  assert.equal((await dryRun(t)).plan.holds.kept["claims.decided"], 1);
 });
 
 // ── R3 the Quay case ────────────────────────────────────────────────────────
@@ -398,6 +558,65 @@ test("R5 · THE RENAME: one pin added as a copy, the old one kept, the house nam
   // AND NOTHING TO DO AFTER IT
   await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
   assert.equal(plan.resume, false);
+});
+
+const OPENED = "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')";
+
+test("R5b · OPENED LETTERS never refuse a rename: they are named in the plan as history, and every row stays as it was, under the old name and the household it was written for", { skip: SKIP }, async () => {
+  const t = await town();
+  // two ways a letter is opened, two spellings of the one household, and a housemate's own
+  for (const [handle, letter, household, how] of [
+    [OLD, "zed-2026-12-25-to-the-quill-welcome", "hh:inkwell", "read"], [OLD, "zed-2026-12-25-to-the-quill-again", "gh:7101", "mark-all-read"], ["ink-b", "ink-a-2026-12-25-to-ink-b-supper", "hh:inkwell", "read"],
+  ]) await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ($1, $2, $3, '2026-12-26T09:08:07.654321Z', $4)", [handle, letter, household, how]);
+  // the whole row as the store prints it, and the store's own marks of where it lies and who wrote it: a row written again, even with the same words, changes these
+  const rows = () => owned("SELECT o::text AS row, o.ctid::text AS lies_at, o.xmin::text AS written_by, handle, household FROM letter_opens o ORDER BY handle, letter");
+  const before = await rows();
+  assert.deepEqual(before.map((r) => [r.handle, r.household]), [["ink-b", "hh:inkwell"], [OLD, "gh:7101"], [OLD, "hh:inkwell"]]);
+  const { plan: dry } = await dryRun(t);
+  assert.equal(dry.holds.kept.letter_opens, 2, "theirs, and not the housemate's");
+  assert.match(describe(dry, { dryRun: true }), /^kept as history \(for you alone, not for a letter\): .*letter_opens 2/m);
+  assert.deepEqual(await rows(), before, "the dry run");
+  const { out } = await applied(t);
+  assert.match(String(out.commit), /^[0-9a-f]{40}$/);
+  assert.deepEqual(await rows(), before, "the rename: not moved, not deleted, not written again, the same household");
+  assert.ok(FOOTPRINT_RELATIONS.includes("letter_opens"), "and still among the tables the recount holds");
+});
+
+test("R5b · the dry run, the real run and --json each say their counts are for the operator alone", { skip: SKIP }, async () => {
+  const LABEL = "for you alone, not for a letter";
+  const t = await town();
+  await owned(OPENED);
+  const said = async (args) => {
+    const logs = [], errs = [];
+    assert.equal(await main(["--from", OLD, "--to", NEW, ...args], { env: { ...process.env, TOWN_CLONE: t.dir }, log: (s) => logs.push(s), err: (s) => errs.push(s),
+      act: (a) => withPins(t, () => renameResident({ ...a, date: D, reader: READER, ...(a.dryRun ? {} : { owner: ownerFor() }) })) }), 0, errs.join("\n"));
+    assert.deepEqual(errs, args.includes("--json") ? [LABEL] : [], "beside the JSON, on stderr; the words carry their own");
+    return logs.join("\n");
+  };
+  const inWords = (text) => {
+    const lines = text.split("\n").filter((l) => /letter_opens|refused_acts/.test(l));
+    assert.equal(lines.length, 1, text);
+    assert.ok(lines[0].startsWith(`kept as history (${LABEL}): `) && lines[0].includes("letter_opens 1"), lines[0]);
+  };
+  const inJson = (text) => { const o = JSON.parse(text); assert.deepEqual(Object.keys(o), ["dry_run", "plan_id", "plan", "commit"], "stdout is the JSON alone, with no other key"); assert.equal(o.plan.holds.kept.letter_opens, 1); return o; };
+  const dry = inJson(await said(["--json"]));
+  inWords(await said([]));
+  inWords(await said(["--apply", "--plan", dry.plan_id]));
+  // and the real run's own JSON, on a town of its own
+  await owned("TRUNCATE letter_opens");
+  Object.assign(t, await town());
+  await owned(OPENED);
+  const again = inJson(await said(["--json"]));
+  assert.equal(inJson(await said(["--apply", "--plan", again.plan_id, "--json"])).dry_run, false);
+});
+
+test("R5b · a draft beside an opened letter: only the draft is in the way, so the resident is told the way out", { skip: SKIP }, async () => {
+  const t = await town();
+  await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
+  const heard = async () => { let d; await assert.rejects(() => dryRun(t), (e) => { d = e.detail; return refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && WAY_OUT.test(d); }); return d; };
+  const unopened = await heard();
+  await owned(OPENED);
+  assert.equal(await heard(), unopened, "word for word the same: nothing in it shows that anybody opened their mail");
 });
 
 // ── R6 after it ─────────────────────────────────────────────────────────────
@@ -590,6 +809,59 @@ test("R8 · RESUMABLE: a push that cannot land leaves the store renamed; the nex
   const out = await withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: "2026-12-28", dryRun: false, planId: resume.plan.id, reader: READER, owner: NEVER("the owner"), write: NEVER("the store") }));
   assert.match(String(out.commit), /^[0-9a-f]{40}$/);
   assert.equal(JSON.parse(readFileSync(join(t.dir, PINS_PATH), "utf8"))[OLD].retired, D, "the retirement day is the store's, not the resumer's");
+  await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
+});
+
+test("R8b · a draft, a waiting mark, an opened letter and a word under the new name since never keep a half-finished rename from being finished, and stay as they are", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER,
+    commit: () => { throw notLandedError("invented: the remote is unreachable"); } })), (e) => e.code === 503 && /the store is renamed and the town is not/.test(e.detail));
+  git(t.dir, "checkout", "-q", "--", ".");
+  git(t.dir, "clean", "-qfd", "WHITE_PAGES");
+  __clearHouseCache();
+  // the resident goes on living under the new name: a draft, a mark put forward, a letter opened, a word spoken
+  await withPen(async (mark) => { await mark(NEW, "leave-mark", "a-private-note"); await mark(NEW, "leave-mark", "put-forward", { put_forward: true, stamps: 1 }); });
+  await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ($1, 'zed-2026-12-25-to-wanderer-later', 'hh:inkwell', now(), 'read')", [NEW]);
+  await owned("INSERT INTO acts (at, actor, action, class) VALUES (now(), $1, 'say', 'voice')", [NEW]);
+  const theirs = async () => [await claimsNow(), await owned("SELECT handle, letter, how FROM letter_opens"), await owned("SELECT action FROM acts WHERE actor = $1 ORDER BY id", [NEW])];
+  const before = await theirs();
+  assert.deepEqual([before[0].length, before[1].length, before[2].length], [2, 1, 2], "control: all of it stands under the new name");
+  const { plan: rest } = await dryRun(t);
+  assert.equal(rest.resume, true);
+  const out = await withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: "2026-12-28", dryRun: false, planId: rest.id, reader: READER, owner: NEVER("the owner"), write: NEVER("the store") }));
+  assert.match(String(out.commit), /^[0-9a-f]{40}$/);
+  assert.ok(existsSync(join(t.dir, "WHITE_PAGES", NEW)) && !existsSync(join(t.dir, "WHITE_PAGES", OLD)), "the town is finished");
+  assert.deepEqual(await theirs(), before);
+  // CONTROL: the same things under a new name nobody has renamed to yet still say it is taken
+  const fresh = await town();
+  await withPen((mark) => mark(NEW, "leave-mark", "a-private-note"));
+  await assert.rejects(() => dryRun(fresh), (e) => refusedBy(RENAME_REFUSALS.TAKEN)(e) && e.detail === "for you alone, not for a letter: wanderer already holds claims.draft: 1");
+});
+
+test("R8c · what stops a half-finished rename for a person: files written and never committed are not called done, and a letter in the new name's folder is not joined", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  const h0 = head(t.dir);
+  const back = () => { git(t.dir, "checkout", "-q", "--", "."); git(t.dir, "clean", "-qfd", "WHITE_PAGES"); __clearHouseCache(); };
+  // the run dies after it wrote the registers, and nothing puts the town copy back
+  await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER,
+    commit: () => { throw new Error("invented: the process died"); } })), /the process died/);
+  assert.equal(JSON.parse(readFileSync(join(t.dir, PINS_PATH), "utf8"))[OLD].renamed_to, NEW, "control: on disk it looks finished");
+  assert.equal(head(t.dir), h0);
+  __clearHouseCache();
+  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TOWN_SHAPE)(e) && /stopped before its commit: put the town copy back to its last commit, then run the dry run again$/.test(e.detail));
+  back();
+  // a letter delivered to the new name in between
+  mkdirSync(join(t.dir, "WHITE_PAGES", NEW, "inbox"), { recursive: true });
+  writeFileSync(join(t.dir, "WHITE_PAGES", NEW, "inbox", "zed-2026-12-27-to-wanderer-later.md"), letterText("zed", NEW, "zed-2026-12-27-to-wanderer-later"));
+  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TOWN_SHAPE)(e) && e.detail === `both WHITE_PAGES/${OLD}/ and WHITE_PAGES/${NEW}/ exist`);
+  back();
+  // the copy put back, the rest is planned and finished, and only then is it done
+  const { plan: rest } = await dryRun(t);
+  assert.equal(rest.resume, true);
+  const out = await withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: rest.id, reader: READER, owner: NEVER("the owner"), write: NEVER("the store") }));
+  assert.equal(out.commit, head(t.dir));
   await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
 });
 

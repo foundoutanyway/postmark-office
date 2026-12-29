@@ -13,7 +13,8 @@
 //
 //   node tools/rename-resident.mjs --from <old> --to <new>                        the dry run (always first)
 //   node tools/rename-resident.mjs --from <old> --to <new> --apply --plan <id>    the real run, of that plan only
-//     [--json]   one JSON object on stdout: { dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } }
+//     [--json]   one JSON object on stdout: { dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } };
+//                with a plan, one line on stderr says its counts are for the operator alone, not for a letter
 //
 // Run it on the box under the town lock, as move-resident runs, with the
 // office's env (the store as the office reads it, the pen key, TOWN_CLONE,
@@ -60,11 +61,17 @@
 // old name's public resident read stays the 404 CONTRACT.md promises a
 // renamed-away pin; no redirect is added.
 //
+// OPENED LETTERS STAY, AND NOTHING READS THEM THROUGH THE RENAME YET (POS-1991): the rows that say which letters the resident
+// opened keep the old name and the household they were written for, unchanged. So a renamed resident's opened letters can read
+// as unread, and the household's door can refuse an old letter under the new name. That repair is separate, and comes before
+// the first real rename.
+//
 // WHAT IT REFUSES, writing nothing: a handle holding any record kind the act does
-// not move (marks, events and RSVPs, harness bindings, pictures and likeness,
+// not move (marks, unfinished drafts and claims waiting for the settlement, things
+// in their hands, events and RSVPs, harness bindings, pictures and likeness,
 // media, notes, standing acts, key claims or a key scope naming it, an open
-// arrival, mail still waiting in an outbox, any act kind but speech, walking and
-// entering, and the rest, each named with its count); a new handle anything
+// arrival, mail still waiting in an outbox, any act kind but speech, walking,
+// entering and a draft let go, and the rest, each named with its count); a new handle anything
 // already holds; a retirement day on which a sealed line paid to the old name
 // would turn unlawful (the dated-pay check, the Quay greeting among them); and a
 // town printout that is behind the store anywhere else.
@@ -72,7 +79,11 @@
 // RESUMABLE. The store renames before the commit, so a push that cannot land
 // leaves the store renamed and the town as it was. The next dry run sees it (the
 // old pin already `renamed_to` the new handle, the town not yet printed) and
-// plans the publication alone; its `--apply --plan` finishes it.
+// plans the publication alone; its `--apply --plan` finishes it, whatever stands
+// in the store under the new name since. TWO THINGS STOP IT FOR A PERSON: mail
+// sent from or delivered to the new name in between (both folders exist, and
+// this act joins none), and a run that died with its files written and not
+// committed (put the town copy back to its last commit, then dry-run again).
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync, realpathSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -126,33 +137,48 @@ const gitOut = (clone, args) => execFileSync("git", ["-C", clone, ...args], { en
 // supports, by KIND, never by count: speech, one walk and one entry, the room
 // lines they made, the ashore row, a finished arrival, position snapshots, the
 // journal's entries and the refused acts. Each of those is history the act keeps
-// and the readers find through the lens. Everything else a handle can hold is a
-// current binding this act does not move, and refuses by name.
+// and the readers find through the lens. Opened letters and decided claims are
+// history too, kept as they are. Everything else a handle can hold is a current
+// binding this act does not move, and refuses by name.
 //
 // Read as counts only (never a row's contents), through whichever queryable the
 // caller holds: the office's pool for the dry run, the owner's client inside the
 // store transaction for the recount. A table or column a store has not taken
 // reads as nothing held, and is listed under `unread`.
+//
+// A PRIVATE DRAFT HAS NO ACT (POS-1991): it is a `claims` row alone (world-journal.mjs § privateDraftAct), so counting acts and
+// marks missed it, and the rename left it under a name nobody can act as. It is refused, never carried: the store's guard lets
+// nobody change whose a draft is (007 § claims_update_guard). The way out is to let it go first, and that writes one `withdraw`
+// act. So `withdraw` is history this act keeps; whoever ever put a mark forward is still refused, by its row or its other acts.
+//
+// NAMED IN THE STORE AND NOT COUNTED, each read (POS-1991): who declared or invited a household, who filed a report about whom,
+// a room's frozen `participants`, what others wrote (history, which no rename rewrites); and the town's index, stamp, escrow and
+// World tables, which are printed again from the ledger, the pages and canon. STAMPS ARE HELD BY NAME in the ledger: this act
+// moves none and does not refuse them.
 
-/** The act kinds the readers follow through the lens: speech (voices, circles), departures (positions), passages (containment). */
-export const SUPPORTED_ACTIONS = Object.freeze(["say", "walk", "land", "legacy:departure", "enter", "exit", "legacy:enter", "legacy:exit"]);
+/** The act kinds this act keeps as history: speech (voices, circles), departures (positions), passages (containment), each read through the lens; and a draft let go. */
+export const SUPPORTED_ACTIONS = Object.freeze(["say", "walk", "land", "legacy:departure", "enter", "exit", "legacy:enter", "legacy:exit", "withdraw"]);
 
 const HELD = Object.freeze([
-  // [label, sql, kept] — kept: history this act keeps and the lens reads; otherwise a binding it refuses
+  // [label, sql, kept] — kept: history this act keeps as it is; otherwise a binding it refuses
   ["durable_room_says", "SELECT count(*)::int AS n FROM durable_room_says WHERE handle = $1", true],
   ["ashore", "SELECT count(*)::int AS n FROM ashore WHERE handle = $1", true],
   ["arrival_entries.settled", "SELECT count(*)::int AS n FROM arrival_entries WHERE handle = $1 AND settled_at IS NOT NULL", true],
   ["position_snapshot_rows", "SELECT count(*)::int AS n FROM position_snapshot_rows WHERE handle = $1", true],
   ["office_town_journal", "SELECT count(*)::int AS n FROM office_town_journal WHERE handle = $1", true],
   ["refused_acts", "SELECT count(*)::int AS n FROM refused_acts WHERE handle = $1", true],
+  ["claims.decided", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status IN ('locked', 'refused', 'retracted')", true],
+  ["letter_opens", "SELECT count(*)::int AS n FROM letter_opens WHERE handle = $1", true],
+  ["claims.draft", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status = 'draft'", false],
+  ["claims.waiting", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status NOT IN ('draft', 'locked', 'refused', 'retracted')", false],
   ["arrival_entries.open", "SELECT count(*)::int AS n FROM arrival_entries WHERE handle = $1 AND settled_at IS NULL", false],
   ["acts.filed_for_by_another", "SELECT count(*)::int AS n FROM acts WHERE for_handle = $1 AND actor IS DISTINCT FROM $1", false],
+  ["acts.put_in_their_hands_by_another", "SELECT count(*)::int AS n FROM acts WHERE payload ->> 'holder' = $1 AND actor IS DISTINCT FROM $1", false],
   ["marks.owner", "SELECT count(*)::int AS n FROM marks WHERE owner = $1", false],
   ["events.host", "SELECT count(*)::int AS n FROM events WHERE host = $1", false],
   ["event_rsvps", "SELECT count(*)::int AS n FROM event_rsvps WHERE handle = $1", false],
   ["household_harnesses", "SELECT count(*)::int AS n FROM household_harnesses WHERE handle = $1", false],
   ["earpiece_wakes", "SELECT count(*)::int AS n FROM earpiece_wakes WHERE handle = $1", false],
-  ["letter_opens", "SELECT count(*)::int AS n FROM letter_opens WHERE handle = $1", false],
   ["arrival_heard", "SELECT count(*)::int AS n FROM arrival_heard WHERE handle = $1", false],
   ["oauth_key_claims", "SELECT count(*)::int AS n FROM oauth_key_claims WHERE handle = $1", false],
   ["oauth_tokens.claimed_handle", "SELECT count(*)::int AS n FROM oauth_tokens WHERE claimed_handle = $1", false],
@@ -162,6 +188,7 @@ const HELD = Object.freeze([
   ["resident_notes", "SELECT count(*)::int AS n FROM resident_notes WHERE handle = $1", false],
   ["parcel_room_nonces", "SELECT count(*)::int AS n FROM parcel_room_nonces WHERE handle = $1", false],
   ["depictions", "SELECT count(*)::int AS n FROM depictions WHERE made_by = $1", false],
+  ["depictions.of_them_by_another", "SELECT count(*)::int AS n FROM depictions WHERE subject = $1 AND made_by IS DISTINCT FROM $1", false],
   ["mail_blocks", "SELECT count(*)::int AS n FROM mail_blocks WHERE placed_by = $1 OR lifted_by = $1", false],
   ["reports", "SELECT count(*)::int AS n FROM reports WHERE filed_by = $1", false],
   ["letter_notes", "SELECT count(*)::int AS n FROM letter_notes WHERE marked_by = $1", false],
@@ -290,6 +317,26 @@ const pinOf = (row) => row && ({
 });
 const empty = (fp) => !Object.keys(fp.kept).length && !Object.keys(fp.refused).length;
 const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(", ");
+/** A refusal's counts are the operator's: some of what they count is private to a household, and a rename is answered by public letter. */
+const FOR_YOU = "for you alone, not for a letter";
+const forYou = (text) => `${FOR_YOU}: ${text}`;
+
+/**
+ * What stands in the way: the counts for the operator alone, then words for the resident. A rename is asked for by letter, and a
+ * letter is public, so the words name no draft and no number, and no other kind of record that is private to a household.
+ * THE WAY OUT IS OFFERED ONLY WHERE IT LEADS SOMEWHERE: with anything else in the way too, letting the drafts go would cost the
+ * resident their drafts and change nothing (the review of office #1747), so then they are told to keep them.
+ */
+export function inTheWay(refused) {
+  const drafts = "claims.draft" in refused, waiting = "claims.waiting" in refused;
+  if (!drafts && !waiting) return forYou(listed(refused));
+  const told = draftsAlone(refused)
+    ? "the rename would leave your unfinished drafts under the old name, where nobody could put them forward. To go ahead, keep their words, let each one go, and leave it again after the rename: "
+      + "household { read: \"marks\" } lists them, and world { do: \"withdraw\", args: { mark: \"<its id>\" } } lets one go. That puts its id on the public record, not its words"
+    : `this rename can't be done yet: ${waiting ? "you have a mark waiting for the settlement, and we can't rename a resident who has put a mark forward" : "your name holds other things that a rename can't move"}${drafts ? ". Keep your unfinished drafts: letting them go would not change this" : ""}`;
+  return `${forYou(listed(refused))}. To tell the resident: "${told}."`;
+}
+const draftsAlone = (refused) => "claims.draft" in refused && Object.keys(refused).length === 1;
 
 /**
  * The plan, decided from the store's rows, the two footprints and the clone as
@@ -311,13 +358,13 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const storeDone = src.renamed_to === to && pins.has(to) && holding(to).length === 1 && !holding(from).length;
   if ((src.retired != null || src.renamed_to != null) && !storeDone) throw refuse(RENAME_REFUSALS.RENAMED_ELSEWHERE, `${from}: retired ${src.retired ?? "-"}, renamed_to ${src.renamed_to ?? "-"}`);
 
-  // THE NEW HANDLE IS FREE: no pin, no household, no record of any kind, no page in the town (or, resuming, only the new pin and the house the store wrote).
+  // THE NEW HANDLE IS FREE: no pin, no household, no record of any kind, no page in the town. RESUMING, the new name is already
+  // the resident's own, so what stands in the store under it since is where it belongs and never keeps the town from being finished.
+  // (A letter in the new name's folder does: § THE TOWN'S PAGES refuses two folders, and a person joins them.)
   if (!storeDone) {
     if (pins.has(to)) throw refuse(RENAME_REFUSALS.TAKEN, `a pin stands at ${to}`);
     if (holding(to).length) throw refuse(RENAME_REFUSALS.TAKEN, `${to} is listed in ${holding(to).map((r) => r.slug).join(", ")}`);
-    if (!empty(footprintTo)) throw refuse(RENAME_REFUSALS.TAKEN, `${to} already holds ${listed({ ...footprintTo.kept, ...footprintTo.refused })}`);
-  } else if (Object.keys(footprintTo.refused).length) {
-    throw refuse(RENAME_REFUSALS.UNSUPPORTED, `${to} now holds ${listed(footprintTo.refused)}`);
+    if (!empty(footprintTo)) throw refuse(RENAME_REFUSALS.TAKEN, forYou(`${to} already holds ${listed({ ...footprintTo.kept, ...footprintTo.refused })}`));
   }
   for (const rel of [`HARBOR/berths/${to}.md`]) if (existsSync(join(clone, rel))) throw refuse(RENAME_REFUSALS.TAKEN, `the town has ${rel}`);
 
@@ -325,8 +372,9 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   if (house.length !== 1) throw refuse(RENAME_REFUSALS.NOT_HOUSED, `${from} is in ${house.map((r) => r.slug).join(", ") || "no household"}`);
   const [hh] = house;
 
-  // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses.
-  if (Object.keys(footprint.refused).length) throw refuse(RENAME_REFUSALS.UNSUPPORTED, listed(footprint.refused));
+  // WHAT THE RESIDENT HOLDS: history the act keeps, or a binding it refuses. DRAFTS ALONE are said last, after every other check
+  // below: their words tell the resident to go ahead and let the drafts go, which is true only when nothing else is in the way.
+  if (Object.keys(footprint.refused).length && !draftsAlone(footprint.refused)) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
   const pending = pendingMail(clone, from);
   if (pending.length) throw refuse(RENAME_REFUSALS.PENDING_MAIL, pending.slice(0, 5).join(", ") + (pending.length > 5 ? `, +${pending.length - 5} more` : ""));
 
@@ -341,6 +389,9 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const oldThere = existsSync(join(clone, oldDir)), newThere = existsSync(join(clone, newDir));
   const printedPins = JSON.parse(read(clone, PINS_PATH) ?? "{}");
   const published = !oldThere && newThere && printedPins[from]?.renamed_to === to && printedPins[to] != null;
+  // printed on disk is not published: a run that died before its commit leaves the same files, so the last commit is asked
+  if (storeDone && published && !committedRename(clone, from, to))
+    throw refuse(RENAME_REFUSALS.TOWN_SHAPE, "an earlier run wrote the rename's files here and stopped before its commit: put the town copy back to its last commit, then run the dry run again");
   if (storeDone && published) throw refuse(RENAME_REFUSALS.DONE, `${from} → ${to}, retired ${src.retired}`);
   if (oldThere && newThere) throw refuse(RENAME_REFUSALS.TOWN_SHAPE, `both ${oldDir}/ and ${newDir}/ exist`);
   if (!oldThere) throw refuse(RENAME_REFUSALS.TOWN_SHAPE, newThere ? `${newDir}/ exists and ${oldDir}/ does not, while the printed pins do not show the rename` : `no ${oldDir}/ in the town`);
@@ -371,6 +422,8 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   }
   if (moved.length) throw refuse(RENAME_REFUSALS.COLLATERAL, moved.slice(0, 8).join(", ") + (moved.length > 8 ? `, +${moved.length - 8} more` : ""));
 
+  if (draftsAlone(footprint.refused)) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
+
   const pinAfter = pinOf(after.pins.find((p) => p.handle === from));
   const plan = {
     act: "rename-resident",
@@ -389,6 +442,11 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
     },
   };
   return { ...plan, id: planIdOf(plan) };
+}
+
+/** Whether the clone's last commit holds the rename: its printed pins name the new handle for the old one. */
+function committedRename(clone, from, to) {
+  try { return JSON.parse(gitOut(clone, ["show", `HEAD:${PINS_PATH}`]))[from]?.renamed_to === to; } catch { return false; }
 }
 
 /** One digest over the files' contents as they stand in the working tree (git's blob ids, in path order). */
@@ -427,10 +485,10 @@ export async function renameResident({ from, to, clone, env = process.env, date 
         // THE RECOUNT, in the same transaction and under that lock: the footprint exactly as planned, and --to still holding nothing.
         recheck: async (c) => {
           const now = await readFootprint(c, from);
-          if (Object.keys(now.refused).length) return `${from} now holds ${listed(now.refused)}`;
-          if (canonicalJson(now.kept) !== canonicalJson(plan.holds.kept)) return `${from} held ${listed(plan.holds.kept)} at the plan and holds ${listed(now.kept)} now`;
+          if (Object.keys(now.refused).length) return forYou(`${from} now holds ${listed(now.refused)}`);
+          if (canonicalJson(now.kept) !== canonicalJson(plan.holds.kept)) return forYou(`${from} held ${listed(plan.holds.kept)} at the plan and holds ${listed(now.kept)} now`);
           const toNow = await readFootprint(c, to);
-          return empty(toNow) ? null : `${to} now holds ${listed({ ...toNow.kept, ...toNow.refused })}`;
+          return empty(toNow) ? null : forYou(`${to} now holds ${listed({ ...toNow.kept, ...toNow.refused })}`);
         },
       });
     } finally { try { await client.end(); } catch { /* a client that will not close still committed or rolled back */ } }
@@ -482,7 +540,7 @@ export function describe(plan, { dryRun }) {
     out.push(`  UPDATE households ${household.slug}: residents ${JSON.stringify(household.residents.before)} -> ${JSON.stringify(household.residents.after)}`);
     out.push("  no other row: the account, its keys and the household's other residents are untouched");
   } else out.push("store: no change (already renamed)");
-  out.push(`kept as history, read through the rename: ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
+  out.push(`kept as history (${FOR_YOU}): ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
   if (plan.holds.unread.length) out.push(`  (this store has no ${plan.holds.unread.join(", ")}: nothing held there)`);
   out.push(`dated pay (${plan.dated_pay.kinds.join(", ")}): ${plan.dated_pay.paid_before}`);
   out.push("town files (one pen commit):");
@@ -519,8 +577,10 @@ export async function main(argv = process.argv.slice(2), { env = process.env, lo
       err(`rename-resident: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`);
       return 1;
     }
-    if (json) log(JSON.stringify({ dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
-    else {
+    if (json) {
+      log(JSON.stringify({ dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
+      err(FOR_YOU);
+    } else {
       log(describe(out.plan, out));
       if (out.commit) log(`commit: ${out.commit}`);
     }

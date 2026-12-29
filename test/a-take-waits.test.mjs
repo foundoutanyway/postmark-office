@@ -207,7 +207,7 @@ test("each reader that needs the owner says it could not look, and has the answe
     "the owner's word": [() => ownershipFor(pin), (r) => assert.deepEqual(r, { unreadable: "the record did not answer" }), (r) => assert.equal(r.owner, "sbx-hal")],
     "awaiting your word": [() => wordsAwaiting(["sbx-gus"]), (r) => { assert.deepEqual(r.rows, []); assert.match(r.unavailable, /not an answer that nothing waits/); },
       (r) => { assert.equal(r.unavailable, undefined); assert.deepEqual(r.rows.map((x) => [x.thing, x.act, x.by]), [[CABINET2, "take", "sbx-eve"]]); }],
-    "whose a shut box is": [() => deps.ownerOf(pin).catch((e) => e), (r) => assert.ok(r instanceof Error), (r) => assert.equal(r, "sbx-hal")],
+    "whose a shut box is": [() => deps.ownerOf(pin).then((r) => r.owner, (e) => e), (r) => assert.ok(r instanceof Error), (r) => assert.equal(r, "sbx-hal")],
   };
   for (const [name, [ask, unreadIs, thenIs]] of Object.entries(readers)) {
     await unread("words", async () => { await something(); try { unreadIs(await ask()); } catch (e) { e.message = name + ": " + e.message; throw e; } });
@@ -238,7 +238,7 @@ test("a door decides on the record as it stands when it is asked, though an olde
   const { titleNow } = await import("../src/world-kinds.mjs");
   const [a, c, d] = await Promise.all([1, 2, 3].map((i) => make("sbx-eve", "a-ring-" + i)));
   const given = (id) => () => handOn("give", "sbx-eve", id, "sbx-ivy", "sbx-eve");
-  assert.equal(await across(given(a), () => deps.ownerOf(a)), "sbx-ivy", "a shut box's door");
+  assert.equal(await across(given(a), () => deps.ownerOf(a).then((r) => r.owner)), "sbx-ivy", "a shut box's door");
   await madeIvys(LAMP6); await setDown("sbx-ivy", LAMP6);
   const word = await wordsOpen(() => across(() => handOn("take", "sbx-hal", LAMP6, "sbx-hal", null), () => speak("sbx-ivy", LAMP6, "neutral"), 3000)); // the word door reads the world and its geometry before it asks
   assert.deepEqual([word.answers, word.act?.by], ["take", "sbx-hal"], "the owner's word answers the take that landed before it was spoken");
@@ -402,3 +402,43 @@ test("a take that names no holder, with one in reach: it is taken from as it alw
   await ownerReads(async () => actWaits(() => hold("sbx-eve", { count: 1 }), "sbx-gus/a-table-coin-0", "one in reach"), () => Promise.reject(new Error("no answer (test)")));
   assert.equal((await hold("sbx-eve", { count: 1 })).from, PLATES[0]);
 }));
+
+/** `then` happens just before, and `after` just after, the first reading of the household map itself (not its print) inside fn. */
+const aroundTheMap = async (fn, { then = async () => {}, after = async () => {} }) => {
+  let met = 0;
+  acts.__setPoolForTest({ query: async (sql, params) => { const first = /^\s*SELECT slug, ord\b/.test(String(sql?.text ?? sql)) && ++met === 1;
+    if (first) await then(); const rows = await pool.query(sql, params); if (first) await after(); return rows; } });
+  try { return await fn(); } finally { acts.__setPoolForTest(pool); assert.ok(met > 0, "the map was read"); }
+};
+/** Somebody already on the roll moves in. */
+const movesIn = (who, housemate) => owner.query("UPDATE households SET residents = array_append(residents, $1) WHERE slug = $2", [who, HOUSE_OF[housemate]]);
+const leaves = (who, housemate) => owner.query("UPDATE households SET residents = array_remove(residents, $1) WHERE slug = $2", [who, HOUSE_OF[housemate]]);
+
+test("the household map and its print are one reading, and the record is folded by the map as it stands", { skip }, async () => {
+  const { holdRecordNow } = await import("../src/world-kinds.mjs");
+  const spoon = await make("sbx-lodger", "a-spoon-of-the-lodgers");
+  await joins("sbx-lodger", "sbx-gus"); await leaves("sbx-lodger", "sbx-gus"); // of nobody's household, and the roll has moved
+  await aroundTheMap(() => holdRecordNow({ decides: true }), { then: () => movesIn("sbx-lodger", "sbx-ivy"), after: () => leaves("sbx-lodger", "sbx-ivy") });
+  const rec = await holdRecordNow({ decides: true });
+  assert.notEqual(rec.houses("sbx-lodger"), rec.houses("sbx-ivy"), "the record is folded by the map as it stands");
+  await assert.rejects(hold("sbx-lodger", { thing: spoon, to: CABINET3 }), (e) => e.code === 403 && /only its owner's household \(sbx-ivy's\)/.test(e.hint));
+});
+
+test("the print taken from the map's own rows is the one the store gives, whatever the rows hold", { skip }, async () => {
+  const { housesPrint, loadRegistryRows } = await import("../src/registry-store.mjs");
+  const same = async (note) => assert.equal(await housesPrint(await loadRegistryRows()), await housesPrint(), note);
+  await same("as it stands");
+  const odd = ['a "quoted" \\ name', "tab\tand\nline", "caf\u00e9 \u{1F56F}", "\u0001\u007f\u2028", "null", ""];
+  await owner.query("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts, formerly) VALUES ('sbx-odd-house', 900, 'x', $1, '2026-08-01', 'sbx-odd', $2, $3)",
+    [odd, JSON.stringify([{ id: 332132909, login: 'odd "one"', b: null, aa: [1, true, {}, []] }, { login: "z" }]), odd]);
+  await owner.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sbx-Odd', 'sbx-odd', 332132909, '2026-12-01'), ('sbx-odd', '', 0, '2026-12-01')");
+  await same("quotes, line breaks, other alphabets, and empty values");
+});
+
+test("a shut box is judged by one record: whose it is and whose household that is, as they stand together", { skip }, async () => {
+  const [came, went] = ["sbx-came", "sbx-went"], spoons = { [came]: await make(came, "a-spoon"), [went]: await make(went, "a-spoon") };
+  await joins(came, "sbx-gus"); await leaves(came, "sbx-gus"); await joins(went, "sbx-ivy");
+  // each household as it stands when the door judges
+  await assert.rejects(aroundTheMap(() => hold(went, { thing: spoons[went], to: CABINET3 }), { after: () => leaves(went, "sbx-ivy") }), (e) => e.code === 403 && /only its owner's household \(sbx-ivy's\)/.test(e.hint), "no longer of the household");
+  assert.equal((await aroundTheMap(() => hold(came, { thing: spoons[came], to: CABINET3 }), { after: () => movesIn(came, "sbx-ivy") })).did, "give", "of the household now");
+});

@@ -44,10 +44,11 @@ const isHolderId = (h) => typeof h === "string" && h.includes("/");
 const makerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
 /**
  * Whose a holder is NOW. "Its OWNER is the one with the say, and starts as the maker" (LOGOS/classes.md § Maker and
- * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold;
- * without that reader (a hand-built record) the printed `owned_by` answers, then the maker.
+ * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold,
+ * with the household map it was folded by, so the two are of one moment; without that reader (a hand-built record) the printed
+ * `owned_by` answers, then the maker.
  */
-const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : ownedBy(mark) ?? makerOf(mark, id));
+const ownerNow = async (deps, mark, id) => deps.ownerOf ? deps.ownerOf(String(id)) : { owner: String(ownedBy(mark) ?? makerOf(mark, id)), householdOf: deps.householdOf };
 
 /**
  * Which kind act this hold call is, or null when it is another door's: a
@@ -158,13 +159,11 @@ async function holderOrThrow(deps, id, view) {
  */
 async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
   if (law.open !== false) return;
-  let owner;
-  try { owner = await ownerNow(deps, mark, id); } catch {
+  let owner, householdOf;
+  try { ({ owner, householdOf } = await ownerNow(deps, mark, id)); } catch {
     throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
   }
-  const same = sameHousehold(owner, actor, deps.householdOf);
-  if (!same.same && !deps.householdOf) throw ownerUnread(id); // whose house the taker is of can't be read: not a no
-  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
+  if (!sameHousehold(owner, actor, householdOf).same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
 }
 
 /** A holder that names what it takes in (`accepts`, WLD-5 B): anything else is refused at the
@@ -812,9 +811,9 @@ async function keeper() {
     // the owner's words (POS-688), and the household map they are folded by
     // (unread is said as unread: hold-record § WHO OWNS WHAT, OR UNREAD)
     readWords: ({ afterId = null } = {}) => actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]),
-    // the print first: a map that moves between the two reads differs from its print, and is read again next time
-    houses: async () => { const print = await housesPrint(), look = await housesNow(); return look && Object.assign((h) => look(h)?.key ?? `solo:${h}`, { look, print }); },
-    housesPrint,
+    // the map and its print, from the same rows
+    houses: async () => { const look = await housesNow(); return look && Object.assign((h) => look(h)?.key ?? `solo:${h}`, { look, print: look.print }); },
+    housesPrint: () => housesPrint(),
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();
@@ -836,12 +835,12 @@ async function keeper() {
  */
 export async function holdRecordNow({ owners = false, decides = false } = {}) { return (await keeper()).now({ owners, decides }); }
 
-/** The household map whose-it-is rests on, or null when it is unread: no answer, or not one house in it though the town's roll has names. */
+/** The household map whose-it-is rests on, with its rows' print, or null when it is unread: no answer, or not one house in it though the town's roll has names. */
 export async function housesNow() {
-  const [{ loadRegistryRows }, { registryFromRows, pinsFromRows }, { householdLookupOf }] = await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./households.mjs")]);
+  const [{ loadRegistryRows, housesPrint }, { registryFromRows, pinsFromRows }, { householdLookupOf }] = await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./households.mjs")]);
   const rows = await loadRegistryRows();
   if (!rows || (!rows.households.length && (rows.pins.length || Object.keys(rows.meta).length))) return null;
-  return householdLookupOf(registryFromRows(rows), pinsFromRows(rows));
+  return Object.assign(householdLookupOf(registryFromRows(rows), pinsFromRows(rows)), { print: await housesPrint(rows) });
 }
 
 /** What a door says when it needs whose a thing is and can't read it (POS-1977). */

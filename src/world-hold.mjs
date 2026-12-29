@@ -1478,7 +1478,7 @@ export function setDownNote(setDown) {
   return `${lead}; the next settlement prints it here.`;
 }
 
-/** Who owns a thing now (POS-688), and the household map that was judged by, for the set-down that is judged on the owner's ground: the record's fold, its maker when it holds nothing on it. Unread, the set-down waits (POS-1977). */
+/** Who owns a thing now (POS-688), and the household map that was judged by, for the set-down that is judged on the owner's ground and the holder that is shut: the record's fold, its maker when it holds nothing on it. Unread, the act waits (POS-1977). */
 export async function ownerAndHouses(thing) {
   const [{ holdRecordNow, ownerUnread }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
   const rec = await holdRecordNow({ decides: true }).catch(() => null);

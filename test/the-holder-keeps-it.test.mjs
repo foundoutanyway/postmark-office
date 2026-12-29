@@ -720,11 +720,12 @@ test("B12 · a hold of the older kind, on a thing that left before the seals beg
   test("F · the versions are not read when nothing was locked over; when something was, once for all of them, and only the seals since the lock are asked", { skip }, async () => {
     const { LAST_WORLD_SQL } = await import("../src/held.mjs"), { KEEP_UNSEALED_SQL } = await import("../world2/tools/world-snapshot-seal.mjs");
     const [{ first, w }] = (await q("SELECT min(window_id) AS first, max(id) + 1 AS w FROM (SELECT window_id, NULL::int AS id FROM world_snapshots UNION ALL SELECT NULL, id FROM windows) x")).rows;
-    const over = ["a", "b", "c"].map((x) => `sbx-fay/locked-over-${x}`), words = (id) => `The last words of ${id}.`;
-    // one names other slugs inside its own data, as a mark with rooms does
-    const data = (id) => (id === over[0] ? { rooms: [{ slug: over[1], owner: "sbx-fay" }] } : {});
+    const over = ["a", "b", "c", "d", "e", "\"f\""].map((x) => `sbx-fay/locked-over-${x}`), words = (id) => `The last words of ${id}, "slug": "sbx-fay/x", "owner": "nobody" \\`;
+    // THE SHAPES A ROW COMES IN: one names another inside its own data, as a mark with rooms does; two carry their slug in their geometry, as the door
+    // files them, one of them another's; one has a quote in its own name; and every one has words that look like the text around a name
+    const data = (id) => (id === over[0] ? { rooms: [{ slug: over[1], owner: "sbx-fay" }] } : {}), geometry = (id) => (id === over[1] ? { slug: id } : id === over[3] ? { slug: over[2] } : {});
     for (const id of over) await q(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, status, locked_window, retired_window, retired_cause, data)
-      VALUES ($1, $2, 'thing', 'sbx-fay', 'hh:sbx-fay', $3, '{}', 'retired', $4, $4, 'settlement-withdraw', $5)`, randomUUID(), id, words(id), first, JSON.stringify(data(id)));
+      VALUES ($1, $2, 'thing', 'sbx-fay', 'hh:sbx-fay', $3, $6, 'retired', $4, $4, 'settlement-withdraw', $5)`, randomUUID(), id, words(id), first, JSON.stringify(data(id)), JSON.stringify(geometry(id)));
     /** The plan as it ran, in the two steps that look for what a lock kept: how often the versions were read end to end, and how many seals were asked. */
     const ran = async (ids) => {
       const all = (n) => [n, ...(n.Plans ?? []).flatMap(all)], plan = all((await q("EXPLAIN (ANALYZE, FORMAT JSON) " + LAST_WORLD_SQL, ids)).rows[0]["QUERY PLAN"][0].Plan);
@@ -743,7 +744,12 @@ test("B12 · a hold of the older kind, on a thing that left before the seals beg
     const { sealPrepare, saveDecision } = await import("../world2/tools/world-snapshot-seal.mjs");
     await owner(async (c) => { const ask = (sql, p) => c.query(sql, p);
       await saveDecision(ask, { windowId: w, settlement: 900, held: over.map((slug) => ({ slug, held: "its filing met another" })), day: "2026-12-29", at: new Date(), prepared: await sealPrepare(ask) }); });
-    await q("UPDATE mark_versions SET row = row WHERE row LIKE '%The last words of sbx-fay/locked-over%'"); // the kept ones are never the first it meets
+    // THE WRONG ONE COMES FIRST, whichever way the rows are read: the table is put in digest order, and the waiting version stands before the kept one for
+    // some of these and after it for others, so a read that takes either would take a wrong one
+    await q("CLUSTER mark_versions USING mark_versions_pkey");
+    const stands = (await q("SELECT row::jsonb->>'slug' AS slug, array_agg(row::jsonb->>'body' = 'Waiting words.' ORDER BY ctid) AS waiting FROM mark_versions WHERE row::jsonb->>'slug' = ANY($1) GROUP BY 1", over)).rows;
+    assert.deepEqual([stands.length, stands.every((r) => r.waiting.length === 2), new Set(stands.map((r) => r.waiting[0])).size], [over.length, true, 2], "control: both orders are there");
+    for (const id of over) assert.deepEqual(await said([id]), { [id]: words(id) }, `decided, not sealed: ${id} in its own words`);
     assert.deepEqual(await said(over), Object.fromEntries(over.map((id) => [id, words(id)])), "decided, not sealed: each its own words");
     await seal(w, over.map((slug) => ({ slug, held: "its filing met another" })));
     assert.deepEqual(await said(over), Object.fromEntries(over.map((id) => [id, words(id)])), "each its own words");

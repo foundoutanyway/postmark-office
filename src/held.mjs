@@ -254,11 +254,15 @@ unsealed AS MATERIALIZED ( -- those no seal has, and their naming marks: is each
 over AS MATERIALIZED (SELECT DISTINCT slug, locked_over FROM unsealed WHERE locked_over IS NOT NULL),
 named AS MATERIALIZED ( -- every version of those. The pass hangs on the one row of names (LATERAL, OFFSET 0), so it is one however many they are, none when there
   -- are none, and never handed to parallel workers, whose start alone cost more than the whole read
-  SELECT v.* FROM (SELECT array_agg(slug) AS slugs FROM over HAVING count(*) > 0) n CROSS JOIN LATERAL (
-      SELECT x.slug, m.digest, m.row FROM mark_versions m CROSS JOIN LATERAL (
-          -- a version's own name: cut out of its text, which is quick, or read properly where its data names a slug too
-          SELECT CASE WHEN split_part(m.row, '"slug": "', 3) = '' THEN split_part(split_part(m.row, '"slug": "', 2), '"', 1) ELSE m.row::jsonb->>'slug' END AS slug) x
-       WHERE x.slug = ANY (n.slugs) OFFSET 0) v),
+  SELECT v.* FROM (SELECT array_agg(slug) AS slugs, array_agg(substr(to_jsonb(slug)::text, 2, length(to_jsonb(slug)::text) - 2)) AS spelled FROM over HAVING count(*) > 0) n CROSS JOIN LATERAL (
+      -- Is this version one of them? Its own name is cut out of its text where that is certain, and the row is parsed everywhere else, since parsing
+      -- them all is most of the cost. The text is jsonb's: a row's own keys come in one order, slug then owner, and a quote inside any string has a
+      -- backslash before it, so the mark it is cut at is only ever a real owner after a real text. Not twice, in a row with an owner, it is the row's
+      -- own, and its name stands before it, as the text spells it (spelled). What the cut finds is parsed before it is believed.
+      SELECT m.row::jsonb->>'slug' AS slug, m.digest, m.row FROM mark_versions m
+       WHERE CASE WHEN split_part(m.row, '", "owner": "', 3) = '' AND strpos(m.row, '"owner": null') = 0
+                  THEN split_part(split_part(m.row, '", "owner": "', 1), '"slug": "', -1) = ANY (n.spelled) AND m.row::jsonb->>'slug' = ANY (n.slugs)
+                  ELSE m.row::jsonb->>'slug' = ANY (n.slugs) END OFFSET 0) v),
 kept AS MATERIALIZED ( -- the row each lock kept: the one on no list. Only a seal made since that lock, or a decision saved since, can list the others
   SELECT DISTINCT ON (o.slug) o.slug, v.row::jsonb AS row FROM over o JOIN named v ON v.slug = o.slug
    WHERE NOT EXISTS (SELECT 1 FROM world_snapshots t JOIN world_snapshot_marks l ON l.marks_digest = t.marks_digest AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest)

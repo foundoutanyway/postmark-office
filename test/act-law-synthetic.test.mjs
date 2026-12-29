@@ -329,6 +329,7 @@ async function restCall(route, path, body, ask) {
     isBodyTooLarge: () => false, bodyTooLarge: () => answer(413, {}), setWwwAuth: () => {},
     readJsonBody: async () => JSON.stringify(body),
     judgeOrBounce: (r, name, payload) => ({ fields: payload }),
+    wordsInAddress: () => false, // POS-1989: no word stands in this call's address (test/web-doors-name-the-word-in-the-address.test.mjs drives it)
     apexEnabled: () => true, callShape: () => "invented", dispatchToolFor: (verb) => `world_${verb}`,
     bouncer: { checkHouseholdWorldWrite: () => null }, worldWriteHolder: () => "invented-house", worldWriteCost: () => 1,
     rateResponse: () => answer(429, {}),

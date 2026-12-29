@@ -22,6 +22,7 @@
 
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
 import { lineSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
+import { lensNow } from "./resident-rename.mjs"; // POS-1908: one speaker behind a renamed handle's two names
 
 /** The default read's size target, in UTF-8 bytes of serialized JSON (POS-1035 → CORE-82 proposal; not a silent ceiling). */
 export const CIRCLE_BUDGET_BYTES = 8192;
@@ -216,7 +217,10 @@ export function sayLines(voices, index = circleIndex(voices)) {
   return voices.map((v) => sayLine(v, index.rootOf(v)));
 }
 
-const peopleOf = (list) => new Set(list.map((v) => v.handle)).size;
+// BOTH NAMES, ONE RESIDENT (POS-1908): a resident renamed since they spoke is one person in a circle, and asking by either name finds
+// their says. Each line still shows the name it was said under; only who-is-who is read through the rename (resident-rename.mjs § THE LENS).
+const sameSpeaker = (a, b) => lensNow().same(a, b);
+const peopleOf = (list) => { const lens = lensNow(); return new Set(list.map((v) => lens.current(v.handle))).size; };
 const brokenNote = (v) => ({
   id: sayIdOf(v.id), reply_to: sayIdOf(v.reply_to), handle: v.handle, at: iso(v.at),
   note: "this say replies to one this read does not hold (older than the office's record here, or a record that is incomplete) — it is not shown as a circle of its own; read it with say { circle: <its id> }",
@@ -267,7 +271,7 @@ export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES
   const index = circleIndex(voices);
   const threaded = voices.filter((v) => sayIdOf(v.id) != null);
   const lineOf = (v, extra = {}) => ({ ...sayLine(v, index.rootOf(v)), ...extra, ...(decorate ? decorate(v) : {}) });
-  const mine = caller ? threaded.filter((v) => v.handle === caller && index.rootOf(v) != null) : [];
+  const mine = caller ? threaded.filter((v) => sameSpeaker(v.handle, caller) && index.rootOf(v) != null) : [];
   const yours = mine.length ? index.rootOf(mine.at(-1)) : null;
 
   const view = {
@@ -300,7 +304,7 @@ export function circleView(voices, { caller = null, budget = CIRCLE_BUDGET_BYTES
     }
     const shown = new Set(keep);
     const assemble = () => tree.filter(({ v }) => shown.has(sayIdOf(v.id)))
-      .map(({ v, depth }) => lineOf(v, { depth, ...(v.handle === caller ? { you: true } : {}) }));
+      .map(({ v, depth }) => lineOf(v, { depth, ...(caller && sameSpeaker(v.handle, caller) ? { you: true } : {}) }));
     view.lines = assemble();
     // fold everything not on the path, then unfold whole branches newest-active first while the view stays inside the budget
     const folds = new Map(branches.map((b) => [b.top, b]));
@@ -487,7 +491,7 @@ export function sinceRead(voices, since, { decorate = null } = {}) {
 export function withRead(voices, handle, { budget = CIRCLE_BUDGET_BYTES, decorate = null, measure = mcpBytes } = {}) {
   const index = circleIndex(voices);
   const lineOf = (v, extra = {}) => ({ ...sayLine(v, index.rootOf(v)), ...extra, ...(decorate ? decorate(v) : {}) });
-  const theirs = voices.filter((v) => v.handle === handle).sort((a, b) => a.at - b.at);
+  const theirs = voices.filter((v) => sameSpeaker(v.handle, handle)).sort((a, b) => a.at - b.at);
   const roots = [...new Set(theirs.map((v) => index.rootOf(v)).filter((r) => r != null))];
   const out = { with: handle, says: theirs.length, circles: roots.map((r) => ({ ...circleStub(index, r), theirs: theirs.filter((v) => index.rootOf(v) === r).length })), lines: [] };
   const kept = [];
@@ -495,7 +499,7 @@ export function withRead(voices, handle, { budget = CIRCLE_BUDGET_BYTES, decorat
   for (let i = theirs.length - 1; i >= 0; i--) {
     const v = theirs[i];
     const parent = index.byId.get(sayIdOf(v.reply_to));
-    const pair = [...(parent && parent.handle !== handle ? [lineOf(parent, { context: true })] : []), lineOf(v)];
+    const pair = [...(parent && !sameSpeaker(parent.handle, handle) ? [lineOf(parent, { context: true })] : []), lineOf(v)];
     const next = [...pair, ...kept];
     if (kept.length && measure({ ...out, lines: next }) > budget) { folded = i + 1; break; }
     kept.splice(0, 0, ...pair);
@@ -529,7 +533,7 @@ export function resolveReplyTo(roomVoices, { replyTo = null } = {}) {
     const t = typeof asked.at === "number" ? asked.at : /^\d{10,15}$/.test(String(asked.at ?? "")) ? Number(asked.at) : Date.parse(String(asked.at ?? ""));
     if (!handle || !Number.isFinite(t))
       return refuse("reply_to by handle needs both `handle` and `at`", "reply_to: { handle: \"<who>\", at: \"<the instant they spoke, ISO or at_ms>\" } — or pass the say's id");
-    const theirs = threaded.filter((v) => v.handle === handle);
+    const theirs = threaded.filter((v) => sameSpeaker(v.handle, handle));
     if (!theirs.length)
       return refuse(`${handle} has not spoken in a conversation you can hear from where you stand`, "a reply answers a say in an open conversation within earshot of you, and joins that conversation (call 21); listen with say {} to see who is talking here");
     // THE EXACT INSTANT, never a nearby one (CORE-82 read, Rivet 18:18Z): the rulings say handle plus time, and the say read gives
@@ -560,7 +564,7 @@ export function replyTargetIn(voices, replyTo) {
     const handle = String(replyTo.handle ?? "").trim();
     const t = typeof replyTo.at === "number" ? replyTo.at : /^\d{10,15}$/.test(String(replyTo.at ?? "")) ? Number(replyTo.at) : Date.parse(String(replyTo.at ?? ""));
     if (!handle || !Number.isFinite(t)) return null;
-    const exact = threaded.filter((v) => v.handle === handle && v.at === t);
+    const exact = threaded.filter((v) => sameSpeaker(v.handle, handle) && v.at === t);
     return exact.length === 1 ? exact[0] : null;
   }
   const id = sayIdOf(replyTo);

@@ -92,6 +92,32 @@ export function householdLookupOf(registry, pins = {}) {
   };
 }
 
+/**
+ * THE HOUSE A NOTE'S FOLDER IS DECIDED BY (POS-1874; world-journal.mjs § makerFolderRule): handle → house key, over ONE register.
+ * `householdLookupOf`'s answer (`hh:<slug>`, or `solo:<handle>` for a handle no house holds), with the town by name as
+ * materialize.mjs § ownerHouseholdFor names it (`solo:the-town`; maker-title-notes.test.mjs holds the two spellings equal).
+ * Every road asks it of its own register and nothing else: the seal of the register it saves (world-snapshot.mjs §
+ * registerRowsNow), the printout and the snapshot's filing forecast of S's sealed register, the door and the drafts view of
+ * the registry they read. So a house that changes after the seal moves no folder the seal decided. PURE.
+ */
+const NOTE_TOWN_HANDLE = "the-town";
+export function noteHouseIn(registry, pins = {}) {
+  const lookup = householdLookupOf(registry, pins);
+  return (handle) => {
+    const h = String(handle ?? "").trim();
+    if (!h) return null;
+    return h === NOTE_TOWN_HANDLE ? `solo:${NOTE_TOWN_HANDLE}` : (lookup(h)?.key ?? null);
+  };
+}
+
+/** `noteHouseIn` over the registry this process reads (`householdLookup`'s rows), or null when it cannot be read: the door's and drafts' answer. */
+export async function noteHouseLookup(env = process.env) {
+  let rows;
+  try { rows = await loadRegistryRows(env); } catch (e) { warnOnce(e); return null; }
+  if (rows === null) return null;
+  return noteHouseIn(registryFromRows(rows), pinsFromRows(rows));
+}
+
 // ── WHO GAVE: A GIFT SHOWS ITS HOUSEHOLD (POS-550, Darko 2026-10-09) ────────
 //
 // Gifts are household-scoped (POS-317), but the ledger files each one under the

@@ -399,7 +399,8 @@ export async function pgLiveMarks(client, { household = null, statuses = LIVE_ST
   // insertion order, which is journal order, which nothing downstream depends on
   // — but a comparison does, and an unordered read makes a diff report row moves
   // as differences. Sorting by the identity is the one order both sides can hold.
-  const { rows } = await client.query(`${LIVE_CLAIM_SELECT} WHERE ${where.join(" AND ")} ORDER BY slug`, args);
+  // Then by age: a posted mark can have a newer private change beside it, and whoever keys these by id keeps the last.
+  const { rows } = await client.query(`${LIVE_CLAIM_SELECT} WHERE ${where.join(" AND ")} ORDER BY slug, submitted_at`, args);
   return liveMarkRecords(rows, { strict });
 }
 
@@ -592,10 +593,14 @@ export async function assertHouseholdDeclared(client, household) {
 // Since 055 (POS-350) `identities` is the registry's VIEW and answers only
 // `hh:<slug>` or `solo:<handle>`, the set's first members; the set still
 // matters for the acts' own `household` column, which keeps old spellings.
+// A withdrawal its maker has since answered by leaving or amending the mark again is over: the settlement carries the
+// latest act only (fold-delta.mjs § WITHDRAWN_OWED_SELECT), and `acts` keeps the old one for good.
 export const WITHDRAW_ACT_SELECT =
   `SELECT a.id, a.at, a.actor, a.object, a.household, a.payload
      FROM acts a
     WHERE a.class = 'mark' AND a.action = 'withdraw'
+      AND NOT EXISTS (SELECT 1 FROM acts b WHERE b.object = a.object AND b.actor = a.actor
+                         AND b.class = 'mark' AND b.action IN ('leave-mark', 'amend') AND b.id > a.id)
       AND (a.actor IN (SELECT handle FROM identities WHERE household = ANY($1))
            OR (COALESCE(array_length($2::text[], 1), 0) > 0 AND a.household = ANY($2)))`;
 
@@ -605,7 +610,7 @@ export const WITHDRAW_ACT_SELECT =
  * Returns the `{ marks, counts }` shape `replayDrafts` returns, so a caller can
  * union it with whatever else it holds exactly as `draftsForKey` does today.
  *
- * ── THE INJECTED THREE, AND WHY THEY ARE NOT WRITTEN HERE ──────────────────
+ * ── THE INJECTED FOUR, AND WHY THEY ARE NOT WRITTEN HERE ───────────────────
  *
  *   `pathFor`            world-journal.mjs's filing rule — gates A and B, the
  *                        parent chain, the root fallback. Sixty lines of a
@@ -613,6 +618,11 @@ export const WITHDRAW_ACT_SELECT =
  *   `publishedPathOf`    the frozen filing manifest + the tree index. It reads
  *                        GIT, at a sha. There is no 2.0 surface for it and there
  *                        will not be one.
+ *   `notePlace`          world-journal.mjs § doorNoteRule, the note-folder rule (POS-1874):
+ *                        a note on another household's mark files under its
+ *                        maker's name, then its title. The houses are the
+ *                        registry's, which this file does not read; absent,
+ *                        `pathFor` plans as before.
  *   `publishedMarkOf`    canon's copy of a mark, for a withdrawal to draw.
  *                        `marks` answers this one — `publishedMarkFrom` below
  *                        builds it — but it is still injected, so a caller
@@ -630,6 +640,7 @@ export async function pgDraftsForKey(client, {
   publishedPathOf = null,
   publishedMarkOf = null,
   pathFor = null,
+  notePlace = null,
   strict = true,
 } = {}) {
   if (household == null) throw new Error("pgDraftsForKey: a draft overlay is one household's own — pass household");
@@ -642,7 +653,7 @@ export async function pgDraftsForKey(client, {
 
   const pathOf = (record) => {
     if (typeof pathFor !== "function") return null;
-    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf) }); }
+    try { return pathFor(record, { publishedPathOf, parentPathOf: parentPathOfFrom(live, publishedPathOf), notePlace }); }
     catch { return null; }
   };
 

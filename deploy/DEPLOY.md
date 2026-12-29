@@ -2345,10 +2345,16 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   `sudo systemctl daemon-reload`. It sets the one path the sandbox accepts and
   binds the file and `src/stamp-trust.mjs` read-only. A missing file stops the
   instance; an unusable one refuses the verify.
+- **The crossing's snapshot verify** (POS-1516): the same three lines for
+  `postmark-town-verify-snapshot@.service`, from
+  `deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf`. This one isn't
+  installed by hand: `deploy/uat/units.sh` does it, and it refuses prod's box.
+  Switching the Testing site's ferry over, and the way back:
+  `deploy/uat/README.md` § Switching the ferry over.
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass and the crossing's snapshot verify), `postmark-office-keep.service` (the keep tick's verify),
+  pass and the ballots), `postmark-office-keep.service` (the keep tick's verify),
   `postmark-office-keep-by-hand.service` (the same tick by hand: the same
   `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
@@ -2358,8 +2364,6 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   their contents read on 11 December 2026),
   made by hand on the box: no drop-in for them ships in this tree.** The fifth
   drop-in there is the town-tool sandbox's, the tree's own file above.
-- **A known defect (POS-1546):** with the variable set, the keep tick's
-  two-step mint (prepare, then land) does not pass the key rule and refuses.
 - **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
   every path is production's again.
 

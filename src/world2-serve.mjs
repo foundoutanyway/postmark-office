@@ -118,6 +118,7 @@ import { stopDepartures } from "./world-movement.mjs";
 import { readHouseholdActivity, litOf, lightsUnknownWhy } from "./household-activity.mjs";
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
+import { residentLensVia, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: one resident behind a renamed handle's two names
 
 const state = { pool: null };
 
@@ -765,8 +766,11 @@ export async function insiderHandles(p, eng = null, markRows = null, known = nul
   const inside = new Set([...interior, ...dungeons]); // entered a dungeon, or a room inside one
   if (!inside.size) return new Set();
   const { rows } = await p.query(`SELECT id, at, crossing, actor, action, payload FROM acts WHERE action = ANY($1) ${live.PASSAGE_ORDER_SQL}`, [live.PASSAGE_ACTIONS]);
-  const occ = live.occupancyAt(live.passageRecords(rows).passages, live.fractionalCrossing(Date.now()));
-  return new Set([...occ].filter(([, stack]) => stack.some((m) => inside.has(m))).map(([h]) => h));
+  // POS-1908: one stack per resident behind both names; an insider's OLD name is withheld beside the current one, since a keyless
+  // reader holding either would see the same resident
+  const lens = await residentLensVia(p);
+  const occ = live.occupancyAt(actorsThrough(live.passageRecords(rows).passages, lens), live.fractionalCrossing(Date.now()));
+  return new Set([...occ].filter(([, stack]) => stack.some((m) => inside.has(m))).flatMap(([h]) => lens.spellingsOf(h)));
 }
 /** A say act spoken inside a dungeon room (its payload carries the room): shown only to readers in that room, so never on a keyless route (WLD-74). */
 export const spokenInRoom = (row) => {
@@ -1200,12 +1204,14 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     : null;
   const fellBack = talk.sayDialsDisclosure(dials);
   const unplacedLine = talk.unplacedDisclosure(unplaced);
+  // POS-1908: who took part, one name each — a resident renamed since they spoke is one participant, named as now (the lines keep theirs)
+  const lensedBody = bodyParticipantsThrough(body, await residentLensVia(p));
   return { code: 200, body: {
     what: "every conversation in the world, live ones first — a thread is a derivation over the record, not an object",
     evaluated_at: new Date(at.ms).toISOString(),
     voices, eras: { crystallized: ix.unnamed.eras.crystallized, live: ix.unnamed.eras.live + ix.named },
     dials: Object.fromEntries(Object.entries(dials).map(([k, d]) => [k, { value: d.value, source: d.source }])),
-    ...body,
+    ...lensedBody,
     ...(Object.keys(limits).length ? { limits } : {}), // POS-1185: a read that asked for more than a page holds is told so, here
     ...(unplacedLine ? { unplaced_says: { count: unplaced.length,
       example: { act_id: unplaced[0].act_id, anchor: unplaced[0].anchor } } } : {}),
@@ -1853,13 +1859,17 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // a resident whose stack holds a dungeon or a room inside one has entered it, so is inside and not listed (WLD-74)
     let inside, dungeons;
     try { ({ interior: inside, dungeons } = await sortedMarks(p, injectedEngine)); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
-    const occ = new Map([...live.occupancyAt(derived.passages, fc)].filter(([, s]) => !s.some((m) => inside.has(m) || dungeons.has(m))).filter(([, s]) => s.length));
+    // BOTH NAMES, ONE RESIDENT (POS-1908): the passages are folded with each actor read through the rename relationship, and either
+    // name asks after the stack of the resident it names now. The passage count below is the record's own.
+    const lens = await residentLensVia(p);
+    const occ = new Map([...live.occupancyAt(actorsThrough(derived.passages, lens), fc)].filter(([, s]) => !s.some((m) => inside.has(m) || dungeons.has(m))).filter(([, s]) => s.length));
     const handle = searchParams?.get("handle");
     if (handle) {
+      const who = lens.current(handle);
       return { code: 200, body: {
         what: `where ${handle} stands in the containment tree — root first, innermost last`,
         evaluated_at: new Date(at.ms).toISOString(), crossing: fc,
-        handle, stack: occ.get(handle) ?? [], within: live.withinOf(occ, handle),
+        handle, stack: occ.get(who) ?? [], within: live.withinOf(occ, who),
       } };
     }
     return { code: 200, body: {

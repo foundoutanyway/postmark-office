@@ -581,8 +581,11 @@ test("THE LEDGER EMPTIED: every open stake in the town comes home before the nex
   ledger(...[...engine.worldStakeState(TOWN).positions].filter(([, n]) => n > 0).map(([key, n]) => { const i = key.lastIndexOf("|"); return mint.worldUnstakeLine({ date: DAY, mark: key.slice(0, i), handle: key.slice(i + 1), n }); }));
   await clear(Y);
   const [{ town_sha, receipts }] = await read("SELECT town_sha, receipts FROM windows WHERE id = $1", [Y]);
+  // one of each for every room in the scratch town: the three made above, and any that holds code a town tool imports (copyTownTools)
+  const rooms = readdirSync(join(TOWN, "WHITE_PAGES"), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+  assert.ok(rooms >= 3);
   assert.deepEqual(await read("SELECT (SELECT count(*)::int FROM escrow_projection WHERE town_sha = $1) AS escrow, (SELECT count(*)::int FROM stamp_projection WHERE town_sha = $1) AS stamps, (SELECT count(*)::int FROM town_roll WHERE town_sha = $1) AS roll", [town_sha]),
-    [{ escrow: 0, stamps: 3, roll: 3 }], "what the town's own ingest leaves of an emptied ledger");
+    [{ escrow: 0, stamps: rooms, roll: rooms }], "what the town's own ingest leaves of an emptied ledger");
   assert.equal(receipts.late_stamp, undefined, "nobody waits");
   ledger(stake(lamp));
   await clear(Z);

@@ -154,8 +154,10 @@ test("ancestryIn: a shallow checkout that holds the old pin, cut off from it, sa
 // refresh must still hold the evening's law, for the clearing's extraction and for the
 // World pins' ancestry question (world-tool.mjs § ancestorOfWorldPin).
 //
-// The flip: put `--depth 1` back on the world arm (the old `DEPTH` line) and the two
-// world tests go red, while the town control stays green.
+// The flips: put `--depth 1` back on the world arm (the old `DEPTH` line) and the
+// world tests go red, while the town control stays green. Put it back on the first
+// clone alone, with the fetch arms left whole-history, and the cold-start test goes
+// red while the two fetch-arm tests stay green.
 
 /** A world origin on `main` whose every commit has tools/law.mjs saying its own name. */
 function lawOrigin() {
@@ -168,9 +170,14 @@ function lawOrigin() {
   return { dir, src, commit, lab: join(dir, "lab"), cache: join(dir, "engine-cache") };
 }
 
-/** The shipped script for `which`, with both URLs pointed at the invented origin; its last line, the checkout's HEAD. */
+/**
+ * The shipped script for `which`, with both URLs pointed at the invented origin; its last line, the checkout's HEAD.
+ * As a file:// URL, never a raw path: git ignores --depth on a clone from a local path, so a raw path would make every
+ * first clone full whatever the script asked, and a first-clone depth could never fail here.
+ */
 function refreshFrom(o, which) {
-  const r = spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, W2_WORLD_URL: o.src, W2_TOWN_URL: o.src } });
+  const url = pathToFileURL(o.src).href;
+  const r = spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, W2_WORLD_URL: url, W2_TOWN_URL: url } });
   assert.equal(r.status, 0, `the refresh script failed for ${which}: ${r.stderr}`);
   return r.stdout.trim().split("\n").pop();
 }
@@ -185,6 +192,20 @@ function ancestryToPin(o, repo, sha, pin) {
   writeFileSync(join(root, "PINS.json"), JSON.stringify({ world_commit: pin }));
   return ancestorOfWorldPin(repo, sha, { root });
 }
+
+test("EXECUTED: a cold start: the first clone of a world origin that already carries the evening's law holds it, for the extraction and the pins' ancestry", { skip }, () => {
+  // a fresh or rebuilt lab: the first refresh is a clone, made after the evening's law and the crossing exist
+  const o = lawOrigin();
+  const dir = join(o.lab, "ingest-clones", "world");
+  const morning = o.commit("S1 morning");
+  const evening = o.commit("S2 evening");
+  const crossing = o.commit("crossing 1");
+  assert.equal(refreshFrom(o, "world"), crossing, "the first clone lands on main's tip");
+  assert.equal(lawAt(o, dir, evening), 'export const LAW = "S2 evening";\n', "straight after the first clone, the clearing extracts the evening's law");
+  assert.equal(lawAt(o, dir, morning), 'export const LAW = "S1 morning";\n', "and the morning's");
+  assert.equal(ancestryToPin(o, dir, evening, crossing), 0, "the evening's law is inside pins at the crossing: git can tell");
+  assert.ok(!existsSync(join(dir, ".git", "shallow")), "the first clone is not shallow");
+});
 
 test("EXECUTED: a fresh world checkout keeps the evening's law through successive main advances, for the extraction and the pins' ancestry", { skip }, () => {
   const o = lawOrigin();
@@ -233,7 +254,9 @@ test("EXECUTED, the control: town stays --depth 1 across main advances", { skip 
   const o = lawOrigin();
   const dir = join(o.lab, "ingest-clones", "town");
   o.commit("town 1");
-  assert.ok(refreshFrom(o, "town"));
+  const second = o.commit("town 1b");
+  assert.equal(refreshFrom(o, "town"), second);
+  assert.ok(existsSync(join(dir, ".git", "shallow")), "the town checkout is shallow straight after its first clone");
   const between = o.commit("town 2");
   const tip = o.commit("town 3");
   assert.equal(refreshFrom(o, "town"), tip, "the town checkout lands on main's tip");

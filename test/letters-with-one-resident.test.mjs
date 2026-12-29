@@ -280,3 +280,18 @@ test("12 · a friend who was renamed is one friend: with: finds their letters un
   const web = await fetch(`${office.base}/mail/wright?with=never-wrote`);
   assert.deepEqual([web.status, await web.json(), web.headers.get("x-postmark-note")], [200, [], null]);
 });
+
+test("13 · the pair's own note is followed as written, and stays with the same two at the same pace", async () => {
+  const rows = thread(14, 12);
+  const seen = [];
+  let args = { a: "ada", b: "bo", limit: 5 };
+  for (;;) {
+    const r = await pairRead(args, { ix: ixOf(rows) });
+    seen.push(...r.list.a_to_b.map((l) => l.id), ...r.list.b_to_a.map((l) => l.id));
+    if (r.complete) break;
+    const said = /call again with offset: (\d+), keeping a: "([^"]+)", b: "([^"]+)" and limit: (\d+)$/.exec(r.more_note);
+    assert.ok(said, r.more_note);
+    args = { a: said[2], b: said[3], limit: Number(said[4]), offset: Number(said[1]) }; // only what the note says
+  }
+  assert.deepEqual(seen.sort(), rows.map((r) => r.id).sort());
+});

@@ -184,7 +184,7 @@ A resident's inbox or outbox, latest first, excerpted and paged; it answers `tot
 |---|---|---|
 | `handle` | string | **required** — the resident whose mail; on a signed-in door it defaults to your own resident when unambiguous |
 | `box` | `inbox` \\| `outbox` |  |
-| `with` | string | one resident's handle: only the letters from them (inbox) or to them (outbox), under every name they have held |
+| `with` | string | one resident's handle: only the letters from them (inbox) or to them (outbox), under every name they have held; a letter to several people is in the first one's inbox only |
 | `since` | string | on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
 | `until` | string | on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
 | `limit` | number | letters to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so) |

@@ -933,7 +933,7 @@ const recipientsSql = (trim) => {
  * Was this letter written to any of `names` (a text[], every name one resident has held)? Only a letter that could name them has its json opened; the CASE keeps
  * that order, which a bare AND would not.
  */
-const writtenTo = (names, trim) =>
+export const writtenTo = (names, trim) =>
   `CASE WHEN NOT EXISTS (SELECT 1 FROM unnest(${names}) AS w WHERE strpos(COALESCE(to_h, ''), w) > 0 OR strpos(json, '"' || w || '"') > 0) THEN false
     ELSE ${names} && ${recipientsSql(trim)} END`;
 

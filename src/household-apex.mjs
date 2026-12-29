@@ -614,7 +614,7 @@ export const HOUSEHOLD_READ_FIELDS = Object.freeze({
   doorstep: { correspondence_offset: { type: "number", description: "walk the correspondence ledger — the threads to skip, as the previous read's conversations_next_offset says" },
               offset: { type: "number", description: "alias of correspondence_offset, honoured since before it had its own name" } },
   mail: { view: { type: "string", description: "inbox | outbox | pending | awaiting | correspondents" },
-          with: { type: "string", description: "inbox and outbox only: one resident's handle, for only the letters from them (inbox) or to them (outbox), under every name they have held" },
+          with: { type: "string", description: "inbox and outbox only: one resident's handle, for only the letters from them (inbox) or to them (outbox), under every name they have held; a letter to several people is in the first one's inbox only" },
           since: { type: "string", description: "on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           until: { type: "string", description: "on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time" },
           limit: { type: "number", description: "how many rows" },

@@ -167,9 +167,10 @@ export async function readAllInStep(read, lists, { keepTotal = false } = {}) {
  * done, and while any list has more, `next_offset` and `more_note` say where all of them go on. `per_list` gives each list's own total
  * and shown. The whole answer is held under the cap (holdByLimit): over it, every list takes fewer rows, all saying the smaller `limit`.
  * An answer that fits one page whole and asked for no page is returned as it came, with no pager fields (POS-1102's rule). A list that
- * is not an array (unread, or absent) is left as it is and counts nothing.
+ * is not an array (unread, or absent) is left as it is and counts nothing. `keeping(limit)` words what the next call must repeat, in the note
+ * and so inside the measure.
  */
-export function pageInStep(answer, lists, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
+export function pageInStep(answer, lists, asked = {}, { noun = "row", keeping = null, dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
   const get = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
   const set = (o, [k, ...rest], v) => (rest.length ? { ...o, [k]: set(o[k], rest, v) } : { ...o, [k]: v });
   const all = lists.map((path) => [path, get(answer, path)]).filter(([, rows]) => Array.isArray(rows));
@@ -193,7 +194,7 @@ export function pageInStep(answer, lists, asked = {}, { noun = "row", dflt = PAG
     const next = offset + n;
     const complete = left.length === 0;
     return { ...out, total, shown, limit: n, offset, complete, per_list,
-      ...(complete ? {} : { next_offset: next, more_note: `further ${noun}s (${left.join(", ")}) — call again with offset: ${next}` }) };
+      ...(complete ? {} : { next_offset: next, more_note: `further ${noun}s (${left.join(", ")}) — call again with offset: ${next}${keeping ? `, keeping ${keeping(n)}` : ""}` }) };
   }, asked_n);
 }
 

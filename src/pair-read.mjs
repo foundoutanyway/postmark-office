@@ -95,5 +95,5 @@ export async function pairRead({ a, b, limit, offset } = {}, { ix } = {}) {
   };
   if (limit == null && offset == null) return answer;
   const listed = (r) => ({ id: r.id, date: r.date ?? null, delivered_at: r.delivered_at ?? null, thread: r.thread ?? null });
-  return pageInStep({ ...answer, list: { a_to_b: mine.a_to_b.map(listed), b_to_a: mine.b_to_a.map(listed) } }, ["list.a_to_b", "list.b_to_a"], { limit, offset }, { noun: "letter" });
+  return pageInStep({ ...answer, list: { a_to_b: mine.a_to_b.map(listed), b_to_a: mine.b_to_a.map(listed) } }, ["list.a_to_b", "list.b_to_a"], { limit, offset }, { noun: "letter", keeping: (n) => `a: "${A}", b: "${B}" and limit: ${n}` });
 }

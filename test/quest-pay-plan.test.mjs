@@ -31,7 +31,7 @@ import { OFFICE_ROOT } from "./fixture-paths.mjs";
 delete process.env.OFFICE_KEEP;
 delete process.env.INVOCATION_ID;
 const { planQuestPays, renderPlan, parseQuestPlan, planDiffers, planDigest, isMarkedLetter, commentItems, letterItems, recipientOf, housesFrom, deliveredLetters, fetchComments, townEngine, main, QUEST_SOURCES,
-  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage, paidHouseOf } =
+  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage, paidHouseOf, townHouseholds } =
   await import("../tools/quest-pay-plan.mjs");
 
 const Q = "read-v2-feedback";
@@ -923,4 +923,60 @@ test("POS-1518 · an accepted corrected author naming a house already paid under
   assert.deepEqual([lantern.owed, lantern.household, lantern.accepted?.author], [true, "hh:the-lantern-house", "wren"],
     "the control: an accepted correction naming an unpaid house is owed (POS-1265, week 50)");
   assert.deepEqual(rows.filter((r) => r.owed).map((r) => r.ref), ["hearth:lantern-fix"], "exactly one payment in the plan");
+});
+
+// ── POS-1416: THE PAY PLAN FAILS SAFE (Office 1338's review, M1 and L2) ──────
+// M1: "a caller that passes `engine.paid` but omits `sameHouse` now fails open toward double-planning". L2: "`paidHouseOf`
+// doesn't let a house's live key outrank another house's alias". Every house, resident and line here is invented.
+
+/** The town's own engine over `dir`, and the pass's own entries and houses from it, as main builds them, under the office's pins. */
+async function engineOn(dir, date) {
+  const was = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pinTown(dir);
+  try {
+    const engine = await townEngine(dir, HQ);
+    return { engine, date, items: hearthItems(hearthEntries(dir, HSOURCE), { source: HSOURCE }),
+      houseOf: housesFromRoll(townHouseholds(dir), { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date }) };
+  } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
+}
+
+test("POS-1416 · M1: a caller that passes the engine's own paid map and omits sameHouse plans exactly what the explicit caller plans — kai already paid, never owed again", async () => {
+  const dir = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    // 12-04: kai's current key is still gh:316808893, the key it was paid under, and the engine's map holds that payment by the
+    // house (hh:the-window-household) — the case a bare spelling lookup misses. 12-06: the registry line has moved kai.
+    for (const [date, key] of [["2026-12-04", "gh:316808893"], ["2026-12-06", "hh:the-window-household"]]) {
+      const { engine, items, houseOf } = await engineOn(dir, date);
+      assert.deepEqual([...engine.paid.keys()], ["hh:the-window-household"], "the engine's map is keyed by the house, not the spelling paid");
+      const asked = { items, quest: HQ, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, lineOf: engine.lineOf, date };
+      const omitted = planQuestPays(asked);
+      assert.deepEqual(omitted, planQuestPays({ ...asked, sameHouse: engine.sameHouse }), `${date}: the omitted comparator is the map's own`);
+      const kai = omitted.find((r) => r.ref === "hearth:the-window-household");
+      assert.deepEqual([kai.owed, kai.household, kai.why], [false, key, `already paid: kai on 2026-11-22${key === "gh:316808893" ? "" : " under gh:316808893"}`],
+        `${date}: the paid house is already paid, never owed again`);
+      // the unpaid-house control: owed exactly once, under its own current key
+      assert.deepEqual(omitted.filter((r) => r.owed).map((r) => [r.ref, r.handle, r.n]), [["hearth:the-lantern-house", "wren", 10]]);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("POS-1416 · L2: a former slug that is another house's live slug never reads the live house as the other — its own entitlement stands, whichever house the roll lists first", () => {
+  // the alder house was once called the-birch-house; the birch house holds that name now
+  const ALDER = { accounts: [{ id: 501 }], residents: ["ash"], formerly: ["the-birch-house"] };
+  const BIRCH = { accounts: [{ id: 502 }], residents: ["bryn"] };
+  const keys = { ash: "hh:the-alder-house", bryn: "hh:the-birch-house" };
+  const houseOf = ({ author }) => ({ household: keys[author], handles: [author] });
+  for (const households of [{ "the-alder-house": ALDER, "the-birch-house": BIRCH }, { "the-birch-house": BIRCH, "the-alder-house": ALDER }]) {
+    const order = Object.keys(households).join(" before ");
+    const same = paidHouseOf({ households });
+    assert.deepEqual(["hh:the-birch-house", "gh:502", "hh:the-alder-house", "gh:501", "gh:999"].map(same),
+      ["hh:the-birch-house", "hh:the-birch-house", "hh:the-alder-house", "hh:the-alder-house", "gh:999"], `${order}: a live key is its own house's`);
+    // the alder house was paid; the birch house was not, and its entry is owed
+    const paid = new Map([[same("hh:the-alder-house"), { handle: "ash", date: "2026-11-20", household: "hh:the-alder-house" }]]);
+    const rows = planQuestPays({ items: hearthItems([E("alder", "ash", "2026-11-19"), E("birch", "bryn", "2026-11-21")], { source: HSOURCE }),
+      quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-12-06", paid, sameHouse: same });
+    assert.deepEqual(rows.map((r) => [r.ref, r.owed, r.household, r.why]),
+      [["hearth:alder", false, "hh:the-alder-house", "already paid: ash on 2026-11-20"], ["hearth:birch", true, "hh:the-birch-house", "owed"]],
+      `${order}: the birch house is owed, the alder house already paid`);
+  }
 });

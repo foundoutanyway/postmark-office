@@ -242,8 +242,12 @@ export function housesFromRoll(households, { keyOf, hasRoom, date }) {
  * `sameHouse(key)` is the key households are compared by (POS-1398: the engine's,
  * paidHouseOf; `paid` is keyed by it): "already paid" and "the household's other
  * entry in this plan" are each a question about the house, not the spelling.
+ * A paid map the engine built carries its own comparator (`paid.sameHouse`,
+ * townEngine), and an omitted `sameHouse` is that one (POS-1416): a caller that
+ * drops the argument compares as the map was keyed, so it can never re-owe a
+ * paid house. A map with none compares spellings, as it always did.
  */
-export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), accepted = new Set(), sameHouse = (k) => k }) {
+export function planQuestPays({ items, quest, terms, houseOf, isMeep, paid = new Map(), lineOf, date, rejected = new Set(), accepted = new Set(), sameHouse = paid.sameHouse ?? ((k) => k) }) {
   const rows = [];
   const held = new Map(); // household -> the ref that holds it in this plan, across both sources (Q1)
   // An item with no day (a Hearth entry whose merge was not read) sorts first, so the order stays total.
@@ -405,16 +409,22 @@ export function planDiffers(parsed, rows, date) {
  *   · `gh:<id>` of a house that lists more than one account: each was one human's household in the gh: era, and the house is
  *     their merger. (On 6 December every quest line paid under `gh:` names a house with exactly one account.)
  * A payment under one of those is not "already paid" here; its row is owed, for the hand who reads every owed row.
+ *
+ * A LIVE KEY IS ITS OWN HOUSE'S, WHOEVER ELSE NAMES IT (POS-1416; resolveHouse's own rule: "a `formerly` entry must never
+ * outrank a LIVE slug"). Every house's live key is seeded first, and the aliases after: a former slug that is another house's
+ * live slug never reads that house as this one, in whatever order the roll lists them. Among aliases, the first house to name
+ * one keeps it.
  */
 export function paidHouseOf(registry) {
   const houses = registry?.households ?? registry ?? {};
   const live = new Map();
-  for (const slug of Object.keys(houses)) {
-    const keys = houseKeysOf(`hh:${slug}`, registry);
+  const keysOf = Object.keys(houses).map((slug) => houseKeysOf(`hh:${slug}`, registry));
+  for (const keys of keysOf) if (keys.length) live.set(keys[0], keys[0]);
+  for (const keys of keysOf) {
     const accounts = keys.filter((k) => k.startsWith("gh:"));
-    for (const k of keys) {
+    for (const k of keys.slice(1)) {
       if (k.startsWith("solo:") || (k.startsWith("gh:") && accounts.length !== 1)) continue;
-      if (!live.has(k)) live.set(k, keys[0]); // the first house to claim a spelling keeps it (liveHouseOf's own rule)
+      if (!live.has(k)) live.set(k, keys[0]);
     }
   }
   return (key) => live.get(key) ?? key;
@@ -453,6 +463,7 @@ export async function townEngine(town, quest) {
     if (c.kind === "quest-pay" && c.quest === quest && !paid.has(sameHouse(c.household)))
       paid.set(sameHouse(c.household), { handle: c.handle, date: c.date, household: c.household });
   }
+  paid.sameHouse = sameHouse; // the map carries the comparator it was keyed by (POS-1416): planQuestPays defaults from it
   return { terms, isMeep: (h, d) => meep(h, d), paid, sameHouse, hasRoom: (h) => rooms.has(h), keyOf, lineOf: engine.questPayLine, parseMailLedger: mail.parseLedger };
 }
 

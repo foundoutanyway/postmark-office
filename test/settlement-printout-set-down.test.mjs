@@ -62,7 +62,10 @@ const PORCH = mark("moth/the-porch", "sited", { x: 1128, y: -794.5 }, { w: 10, h
 const CHEST = mark("rei/the-chest", "thing", { x: 1085, y: -797 }, { w: 1, h: 1 }, HOUSE), LETTER = mark("rei/the-letter", "thing", { x: 1085, y: -797 }, { w: 0.1, h: 0.1 }, CHEST);
 const TABLE = mark("moth/the-table", "thing", { x: 1500, y: -300 }, { w: 2, h: 1 }), BOAT = mark("moth/the-boat", "thing", { x: 1500.5, y: -300 }, { w: 0.2, h: 0.1 }, TABLE);
 const BELL = mark("rei/the-bell", "thing", { x: 1091, y: -797 }, { w: 0.3, h: 0.3 }, HOUSE);
-const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT];
+const BARN = mark("sable/the-barn", "sited", { x: 2500, y: 500 }, { w: 20, h: 20 }), FORK = mark("sable/the-fork", "thing", { x: 2503, y: 498 }, { w: 1, h: 0.2 }, BARN);
+const YARD = mark("sable/the-yard", "sited", { x: 2600, y: 900 }, { w: 60, h: 60 }), SHED = mark("sable/the-shed", "sited", { x: 2610, y: 905 }, { w: 6, h: 6 }, YARD), PAIL = mark("sable/the-pail", "thing", { x: 2611, y: 904 }, { w: 0.3, h: 0.3 }, SHED);
+const HUT = mark("sable/the-hut", "sited", { x: 2800, y: 300 }, { w: 8, h: 8 }), CUP = mark("sable/the-cup", "thing", { x: 2801, y: 301 }, { w: 0.1, h: 0.1 }, HUT);
+const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT, BARN, FORK, YARD, SHED, PAIL, HUT, CUP];
 const HOUSES = { rei: "otter", sable: "rabbit", moth: "heron" };
 
 let open = 800, act = 100;
@@ -71,6 +74,9 @@ const hold = (actor, action, m, place = null) => read(
   `INSERT INTO acts (id, at, crossing, actor, action, object, at_dx, at_dy, class, payload) OVERRIDING SYSTEM VALUE VALUES ($1, now(), $2, $3, $4, $5, $6, $7, 'holding', $8)`,
   [++act, open + 0.1, actor, action, m.slug, place?.x ?? null, place?.y ?? null, JSON.stringify({ thing: m.slug, holder: action === "drop" ? null : actor, policy: action === "drop" ? "detach" : "cascade", made_by: m.by })]);
 const take = (m, actor = "moth") => hold(actor, "take", m), drop = (m, place, actor = "moth") => hold(actor, "drop", m, place);
+/** Its maker takes it out of the World, at the next settlement. */
+const withdraw = (m) => { left.add(m.slug); return read("INSERT INTO acts (id, at, crossing, actor, action, object, class) OVERRIDING SYSTEM VALUE VALUES ($1, now(), $2, $3, 'withdraw', $4, 'mark')", [++act, open + 0.1, m.by, m.slug]); };
+const left = new Set();
 /** Its maker's amendment, put forward: `body` new words, `at` the place it says. */
 async function amend(m, { body = "Said again.", at }) {
   const [row] = await read("SELECT id::text, data, geometry FROM marks WHERE slug = $1", [m.slug]);
@@ -87,7 +93,7 @@ async function clear() {
   open += 1;
   return r.out;
 }
-const STAKES = () => ALL.map((m) => ({ mark: m.slug, holder: "rei", n: 1 }));
+const STAKES = () => ALL.filter((m) => !left.has(m.slug)).map((m) => ({ mark: m.slug, holder: "rei", n: 1 }));
 /** One settlement, whole: clearing, seal, printout, its record; and what the World's own checker and harm gate say of it. */
 async function settle() {
   await clear();
@@ -268,6 +274,35 @@ test("THE LETTER IN THE CHEST IN THE HOUSE: both set down outside in one settlem
   assert.deepEqual(folded(LETTER).at, { x: 700, y: 700 });
   await drop(CHEST, { x: 1090, y: -790 }); clean(await settle(), [CHEST]);
   await standsAt(LETTER, { x: 700, y: 700 });
+});
+
+test("THE BARN LEAVES THE WORLD IN THE SETTLEMENT THE FORK IS SET DOWN OUTSIDE IN: the fork prints where it was set down; and again when it's set down later, with the barn long gone", { skip }, async () => {
+  const there = { x: 2600.5, y: 480 }, later = { x: 1127, y: -792 };
+  await withdraw(BARN); await take(FORK); await drop(FORK, there);
+  clean(await settle(), [FORK]);
+  assert.equal(folded(BARN), null);
+  await standsAt(FORK, there);
+  clean(await settle(), []);
+  await standsAt(FORK, there);
+  await take(FORK); await drop(FORK, later);
+  clean(await settle(), [FORK]);
+  assert.deepEqual(where(FORK), [later, PORCH.slug]);
+});
+
+test("THE SHED LEAVES AND THE YARD AROUND IT STAYS: the pail, filed in both, is measured from the yard", { skip }, async () => {
+  const there = { x: 2700, y: 1000 };
+  await withdraw(SHED); await take(PAIL); await drop(PAIL, there);
+  clean(await settle(), [PAIL]);
+  assert.deepEqual([folded(SHED), folded(YARD).at], [null, YARD.at]);
+  await standsAt(PAIL, there);
+  assert.match(readFileSync(fileAt(PAIL.path), "utf8"), /^at: \{ x: 100, y: 100 \}$/m);
+});
+
+test("THE HUT LEAVES WHILE THE CUP IN IT IS AMENDED: the cup prints where its maker says", { skip }, async () => {
+  await withdraw(HUT); await amend(CUP, { body: "Moved along the shelf.", at: near(HUT, 2, 1) });
+  clean(await settle(), [CUP]);
+  assert.equal(folded(HUT), null);
+  await standsAt(CUP, near(HUT, 2, 1));
 });
 
 // A house that moves takes its household's things with it (carry.mjs). That move is the house's, and gives none of them a place of its own:

@@ -648,7 +648,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
  * rather than read, so the pure half stays pure. GATE A before GATE B, exactly
  * as `planDrain` does it.
  */
-export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [] } = {}) {
+export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], leaving = [] } = {}) {
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -664,20 +664,26 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // reads, where it stands NOW — not where the last fold left it. Only the
   // world-framed records say a world place; a file-framed one is its file's own
   // numbers and did not move. A record written with NO place (a thing taken up) is
-  // handed in as that: nothing is measured from where it was (POS-2044).
+  // handed in as that: nothing is measured from where it was (POS-2044). So is a
+  // mark that leaves the World in this write-down (`leaving`, ids).
   if (typeof toFileFrame?.batch === "function")
     toFileFrame.batch(marks.filter((m) => !hasPlace(m) || (m.at_frame === "world" && m.fileRec?.at))
-      .map((m) => ({ id: m.id, at: m.fileRec?.at ?? null, extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null })));
+      .map((m) => ({ id: m.id, at: m.fileRec?.at ?? null, extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null }))
+      .concat(leaving.map((id) => ({ id, at: null }))));
+  const emptied = new Set(leaving.map((id) => publishedPathOf?.(id)).filter(Boolean));
 
-  // Is `path` filed in marks that ALL have no place, as this write-down leaves them? A folder above it that holds no mark is not known, and is
-  // no yes. The floor is the framer's (world-drain.mjs § originForPath).
+  // Does NO mark whose folder encloses `path` have a place, as this write-down leaves them? The World's loader steps past a folder whose mark has
+  // left, and so does this: always for one leaving now, and for a thing set down also for one that left before. For anything else a folder that
+  // holds no mark is not known, and is no yes. The floor is the framer's (world-drain.mjs § originForPath).
   const writtenAt = new Map(marks.filter((m) => !holds.has(m.id)).map((m) => [planPath(m), m]));
-  const noPlaceAbove = (path) => {
+  const noPlaceAbove = (path, setDown) => {
     const parts = path.split("/");
     for (let depth = parts.length - 2; depth > 3; depth--) {
       const above = `${parts.slice(0, depth).join("/")}/mark.md`;
+      if (emptied.has(above)) continue;
       const m = writtenAt.get(above) ?? { bytes: canonBytesAt?.(above) ?? null };
-      if (!(m.fileRec || m.bytes) || hasPlace(m)) return false;
+      if (!(m.fileRec || m.bytes)) { if (setDown && canonBytesAt) continue; return false; }
+      if (hasPlace(m)) return false;
     }
     return true;
   };
@@ -830,8 +836,8 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
-      // Every mark above it is in somebody's hands: the World reads its numbers from its own centre, so they are written from there (POS-2044).
-      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && noPlaceAbove(path))
+      // Every mark above it is in somebody's hands, or gone: the World reads its numbers from its own centre, so they are written from there (POS-2044).
+      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && noPlaceAbove(path, m.set_down))
         shifted = toFileFrame.fromRoot({ at: rec.at ?? null, points: rec.points ?? null });
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(

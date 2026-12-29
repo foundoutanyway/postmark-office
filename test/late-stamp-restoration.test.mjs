@@ -253,7 +253,7 @@ const ingest = async (w, stakes = {}) => {
 };
 const headAt = (w) => owner((c) => c.query("UPDATE projection_heads SET sha = $1 WHERE repo = 'town'", [PIN[w]]));
 
-test("AN EMPTY LEDGER IS A REAL ZERO: B's ingest committed and no stake was open anywhere, so the hearing is over; a stamp by C brings nothing back by itself; and B says the same after a later ledger is ingested", { skip }, async () => {
+test("AN EMPTY LEDGER IS A REAL ZERO: B's ingest committed and no stake was open anywhere, so the hearing is over; a stamp by C brings nothing back by itself; and B says the same whatever is ingested after it, A again included", { skip }, async () => {
   await seed();
   await mark(LAMP);
   await ingest(A, { [ANCHOR]: 1 });
@@ -266,6 +266,11 @@ test("AN EMPTY LEDGER IS A REAL ZERO: B's ingest committed and no stake was open
   await ingest(C, { [ANCHOR]: 1, [LAMP]: 1 });
   await headAt(B);
   assert.deepEqual(said(job(B, "--dry-run")), first, "asked again at B's own pin, after C's ledger is in the store");
+  // A, the only other reading from before B, is ingested again: its rows are replaced, so every escrow row in the store is younger than B's ingest
+  await ingest(A, { [ANCHOR]: 1 });
+  await headAt(B);
+  assert.deepEqual(await read("SELECT count(*)::int AS n FROM escrow_projection WHERE ingested_at <= (SELECT max(ingested_at) FROM stamp_projection WHERE town_sha = $1)", [PIN[B]]), [{ n: 0 }], "the fixture");
+  assert.deepEqual(said(job(B, "--dry-run")), first, "B's answer is its own: nothing ingested since changes it");
   await read(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
     VALUES ($1, 'sited', 'sable', 'hh:rabbit', 'pending', 'New.', $2, $3::box, 1, '{"by":"sable","date":"2026-11-02"}', 'sable/a-new-claim')`, [B, JSON.stringify({ slug: "sable/a-new-claim", at: { x: 7000, y: 9000 }, extent: EXT }), box({ x: 7000, y: 9000 }, EXT)]);
   clear(B);
@@ -286,7 +291,7 @@ test("ANYTHING LESS THAN A WHOLE INGEST IS STILL UNREAD: no ingest at B, half of
     "the roll without the stamps": async (c) => { await ingest(B); await c.query("DELETE FROM stamp_projection WHERE town_sha = $1", [PIN[B]]); },
     "the stamps without the roll": async (c) => { await ingest(B); await c.query("DELETE FROM town_roll WHERE town_sha = $1", [PIN[B]]); },
     "two writes": async (c) => { await ingest(B); await c.query("UPDATE town_roll SET ingested_at = ingested_at + interval '1 second' WHERE town_sha = $1 AND handle = 'rei'", [PIN[B]]); },
-    "an ingest older than the store's first escrow": async (c) => { await ingest(B); for (const sql of [at, rollAt]) await c.query(sql, [PIN[B], "2026-09-01T00:00:00Z"]); },
+    "an ingest from before the store kept escrow": async (c) => { await ingest(B); for (const sql of [at, rollAt]) await c.query(sql, [PIN[B], "2026-09-01T00:00:00Z"]); },
     "no escrow table": async (c) => { await ingest(B); await c.query("ALTER TABLE escrow_projection RENAME TO escrow_projection_away"); },
   };
   for (const [name, make] of Object.entries(LESS)) {

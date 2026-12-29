@@ -378,7 +378,7 @@ test("went and mints · read by the ledger's own grammar: a giver of ours is wen
 
 // POS-1659: an event's hosting stake is a `stake:post/` line like an idea's; the posts table's class tells them apart. A stake coming home is
 // never a went row, and the answer says where the return is confirmed.
-test("POS-1659 · went: an event's hosting stake is kind event by the post's class, an idea's stays idea, and its return home is no row", () => {
+test("POS-1659 · went: an event's hosting stake is kind event by the post's class, an idea's stays idea, and its return home is no row", async () => {
   const EV = "rei/the-bug-hunters-tea", IDEA = "wright/a-lantern-path", OTHER = "mari/an-old-post";
   const lines = [
     { canonical: `- 2026-12-15 · rei → stake:post/${EV} · 20 · side: for · via: api`, written_at: "2026-12-15T18:00:00Z" },           // the hosting stake
@@ -409,6 +409,9 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   // POS-2028: payments by letter ended at the noon UTC crossing on 31 December 2026. The count's own line says so, and one made before stays in the house's history
   assert.match(explainAnswer("household", "stamps.went").what, /: a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter$/);
   assert.deepEqual(wentRows([{ canonical: "- 2026-12-20 · rei → damaris · 2 · via: mail:rei-2026-12-20-to-damaris-thanks", written_at: "2026-12-20T12:00:00Z" }], new Set(["rei"])).map((r) => [r.to, r.stamps, r.via]), [["damaris", 2, "mail:rei-2026-12-20-to-damaris-thanks"]]);
+  // …and the note on the answer, the field's own card and its explanation say the same
+  assert.match(WENT_RETURNS_NOTE, /, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter to another house\. /);
+  assert.match((await import("../src/household-apex.mjs")).HOUSEHOLD_TOOL.inputSchema.properties.view.description, /stamps went \(a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter\), dated, newest first/);
   // POS-1683: the rows are what the store records, and the receipt is the authority. The store path is on since 22 December (POS-1309), so the
   // note no longer says that the store runs behind or that a catch-up may crowd the window (postmark#5857)
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);

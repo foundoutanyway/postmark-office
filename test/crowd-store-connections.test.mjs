@@ -175,7 +175,15 @@ async function seedPassages(n) {
 // sixty acts make depends on how the event loop interleaves their orient and eyes: measured here 4 scans in most runs and 7 in one of three CI-shaped runs (CI run
 // 43726351000 saw 7). Unshared, it is one count(*) per orient and per eyes, about 4 per act (240 for 60). A bound of CROWD / 4 (15) sits over the worst shared
 // count seen and sixteen times under the unshared one, so it holds the flips (F1, F2, F3) and does not ask the scheduler for a number.
+//
+// POS-1772: THE ACT DOORS' SCANS ARE HELD UNDER ONE PER ACT, NOT CROWD / 4. Measured on c18d51b0, that count's spread is the scheduler's, and wider than 15: 4
+// to 20 over 55 local runs (30 quiet, 25 beside three other suite files), with 16 to 25 in the failed CI verdicts Truey read on office #1563. The regression
+// this test exists for scans the record once per act, and a mutant doing exactly that (one unshared livePassageRows per apexDo) counts 64 here, every run: its
+// sixty scans do not depend on the scheduler, and the shared ones come on top. So the bound is "fewer scans than acts": any per-act scan alone makes CROWD and
+// reds it, whatever the interleaving, and the shared spread keeps more than twice its worst count seen in hand. The whole-record reads (1 in every run, 60
+// under the mutant) and the crossing's ledger reads (2 in every one of 20 runs) do not spread, and keep CROWD / 4.
 const SCAN_BOUND = CROWD / 4;
+const ACT_SCAN_BOUND = CROWD - 1;
 const passageScans = (seen) => seen.sql.filter((q) => /count\(\*\)/i.test(q) && /payload->>'_ledger' IS NULL/.test(q)).length;
 const passageReads = (seen) => seen.sql.filter((q) => /SELECT id, at, crossing, actor, action, payload FROM acts WHERE action = ANY/.test(q)).length;
 const idle = (pool) => pool.totalCount === pool.idleCount && pool.waitingCount === 0;
@@ -193,7 +201,7 @@ test("a crowd acting at once: the act doors scan the passage record a handful of
     // test measures) and then refuses at the law, by name. Nothing here claims an act was admitted or landed.
     for (const a of answers) assert.ok(a?.code === 503 && /the law that binds this act cannot be read/.test(String(a.defect)), `every act door reached its law gate: ${JSON.stringify(a).slice(0, 160)}`);
     // the act door's first step is orient and eyes (it cannot judge an act without them); each asks who is inside what
-    assert.ok(passageScans(onActs) <= SCAN_BOUND, `${passageScans(onActs)} count(*) scans of the passage record for ${CROWD} acts at once (bound ${SCAN_BOUND}; unshared it is one per orient and eyes: about ${CROWD * 4})`);
+    assert.ok(passageScans(onActs) <= ACT_SCAN_BOUND, `${passageScans(onActs)} count(*) scans of the passage record for ${CROWD} acts at once (bound ${ACT_SCAN_BOUND}, fewer than one per act; unshared it is one per orient and eyes: about ${CROWD * 4})`);
     assert.ok(passageReads(onActs) <= SCAN_BOUND, `${passageReads(onActs)} whole-record reads (bound ${SCAN_BOUND})`);
     assert.equal(onActs.errors, 0, "no acts-pool checkout ran out its acquire timeout");
     const notes = onPen.sql.filter((q) => /resident_notes/.test(q)).length;

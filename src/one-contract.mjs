@@ -166,6 +166,22 @@ export function aliasFields(tool, fields, declared = null) {
   return { fields: out, renamed };
 }
 
+// The two acts that already refuse a non-boolean `preview` themselves, in these words: each keeps its own hint and
+// its own order of refusals (votes.mjs § stakeViaOffice, world-stance.mjs § judgePreview).
+const JUDGES_ITS_OWN_PREVIEW = new Set(["stake_vote", "world_declare_stance"]);
+
+/**
+ * A DECLARED `preview` IS TRUE OR FALSE (POS-1532). Every act's dry run asks `preview === true`, so `preview: "true"`
+ * was a real act: stamps staked, a parcel room bought, by a caller who had asked not to. The refusal for any value that
+ * was sent and is not a boolean (null and "" included), or null when there is nothing to refuse. An absent `preview`
+ * acts, as `false` does. A `preview` on an act that declares none is refused as an unknown field, not here.
+ */
+export function previewRefusal({ tool, declared, fields }) {
+  const sent = fields?.preview;
+  if (sent === undefined || typeof sent === "boolean" || !declared || !("preview" in declared) || JUDGES_ITS_OWN_PREVIEW.has(tool)) return null;
+  return { code: 422, defect: "preview is true or false", hint: `got ${JSON.stringify(sent)} — nothing was written` };
+}
+
 export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   const aliased = aliasFields(tool, fields, declared);
   if (aliased.bounce) return aliased;
@@ -179,6 +195,8 @@ export function judgeActFields({ tool, declared, fields, exempt = [] }) {
         unknown_fields: unknown, allowed: Object.keys(declared) } };
     }
   }
+  const preview = previewRefusal({ tool, declared, fields: out });
+  if (preview) return { bounce: preview };
   return { fields: out, renamed };
 }
 

@@ -431,13 +431,14 @@ test("the real office's j keeps a refused write and its apex act, and not a refu
   assert.equal(odd.none, undefined, "a hostile `do`: an answer arrives");
   assert.equal(odd.status, 422, `the door's own refusal, by type (postmark#5915): ${JSON.stringify(odd.body)}`);
   assert.match(odd.body.defect ?? JSON.stringify(odd.body), /do: is a name/);
+  await until(async () => (await rowsKept()).length >= 3, "the hostile `do` kept, before the next is sent (one record at a time)");
   const oddHandle = await hostile(JSON.parse('{"do":"letter-note","args":{"letter":"no-such-letter","state":"no-reply","handle":{"toString":1}}}'));
   assert.equal(oddHandle.none, undefined, "a hostile `handle`: an answer arrives");
   const { callTool } = await import("../src/mcp.mjs");
   const baseHandle = await callTool("household", { do: "letter-note", args: { letter: "no-such-letter", state: "no-reply", handle: JSON.parse('{"toString":1}') } }, { key: { household: "fixture-house", handles: new Set(["wright"]) } });
   assert.equal(oddHandle.status, baseHandle.code, `the act's own answer with no hook in front of it: ${JSON.stringify(baseHandle)}`);
-  await refusalLogSettled();
-  await new Promise((r) => setTimeout(r, 400));
+  await until(async () => (await rowsKept()).length >= 4, "the hostile handle kept");
+  await new Promise((r) => setTimeout(r, 400));   // a late fifth row would show here
   const kept = await rowsKept();
   assert.equal(kept.length, 4, "each refusal kept one row: the hostile `do`, and the hostile handle (dropped, being no name)");
   const garbled = kept.find((r) => /do: is a name/.test(r.defect));

@@ -1192,7 +1192,7 @@ export function foldLongEnums(props) {
       touched = true;
       const { enum: values, ...rest } = spec;
       out[name] = { ...rest, enum_count: values.length,
-        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way; a ${name} the town doesn't know is refused with every name it does` };
+        enum_note: `${values.length} values, read from the town's own record. world { explain: "mark" } lists the kinds under it, and each kind explains the same way (kinds_by_id has the call for one an act shares a name with); a ${name} the town doesn't know is refused with every name it does` };
     } else out[name] = spec;
   }
   return touched ? out : props;
@@ -4409,7 +4409,7 @@ async function apexReadAction(args, key, ctx = {}) {
 async function explainClassOr(path, bounced) {
   // POS-680 part 2: explain stands on the same law the very next act will (act-law.mjs)
   await (await import("./act-law.mjs")).lawForAnAnswer();
-  const { explainAct, explainClass, nearestClasses } = await import("./class-read.mjs");
+  const { explainAct, explainClass, explainableActs, nearestActs, nearestClasses } = await import("./class-read.mjs");
   const store = openStore();
   // no store is an outage, not the reader's mistake: 503, never the grammar's 422
   if (!store.db) return bounce(503, `the class layer cannot be read: ${store.unavailable}`, "explain: on a path still answers; a class answers once the world store has loaded");
@@ -4420,10 +4420,12 @@ async function explainClassOr(path, bounced) {
   // the three passage classes say who else makes them (WLD-21, G6's words); door, and what extends it, says it is the
   // town's for making and for amending (POS-1238, WLD-253), by the World's own isDoorClass over the office's class graph
   if (answer) return (await import("./door-class.mjs")).withDoorMakers(await (await import("./admin-role.mjs")).withAdminMakers(answer));
-  const near = nearestClasses(store.db, path);
+  const near = nearestClasses(store.db, path), nearActs = nearestActs(store.db, path);
   return { ...bounced,
     defect: `nothing here is called "${path}", and no class is either`,
-    hint: `${bounced.hint} A class is explained by its name: every instance read names its kind in class_pointer, like kind: thing · a mark — explain: "thing".`,
+    hint: `${bounced.hint} An act is explained by the name it is offered under, like explain: "walk". A class is explained by its name: every instance read names its kind in class_pointer, like kind: thing · a mark — explain: "thing".`,
+    explainable: [...new Set([...bounced.explainable, ...explainableActs(store.db)])],
+    ...(nearActs.length ? { nearest_acts: nearActs } : {}),
     ...(near.length ? { nearest_classes: near } : {}) };
 }
 
@@ -4555,7 +4557,8 @@ async function worldApexAnswer(args, key, ctx) {
     if (path != null) {
       if ((args.do != null && args.do !== "") || (args.read != null && args.read !== ""))
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
-      const answer = explainAnswer("world", path, { readSays: (read) => (Object.hasOwn(BLOCK_PATHS, read) ? explainRow("world", BLOCK_PATHS[read]).what : null) });
+      const answer = explainAnswer("world", path, { readSays: (read) => (Object.hasOwn(BLOCK_PATHS, read) ? explainRow("world", BLOCK_PATHS[read]).what : null),
+        offers: { acts: [], reads: Object.keys(BLOCK_PATHS) } });
       return answer.error ? explainClassOr(path, answer) : answer;
     }
   }

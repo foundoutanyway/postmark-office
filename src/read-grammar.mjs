@@ -354,6 +354,7 @@ export const TUTORIAL = [
   "              household { }    your house at a glance (read_shape: \"v2\", the default; \"v1\" is the older read).  town { }  the town's public face.",
   "2. Ask:       explain: \"<path>\"   what any part of a read is for:   world { explain: \"who\" }",
   "              explain: \"<class>\"  what a thing IS, up its class chain: world { explain: \"thing\" } (every instance read names its class)",
+  "              explain: \"<act>\"    what an act does, by the name it is offered under: world { explain: \"walk\" }",
   "3. Go deeper: read: \"<block>\"     the whole of one part:              world { read: \"view\" }",
   "4. Catch up:  since: \"<cursor>\"   only what changed since you last looked; the doorstep and the v2 world read hand you a cursor.",
   "Acting is do: \"<act>\": every act you can take is listed, with its law a read away, in the bare read where you stand.",
@@ -384,25 +385,27 @@ export function explainRow(door, path) {
 /**
  * The answer to `explain: "<path>"` at `door`. One fixed shape, never data. An
  * empty path is the door itself, answered with the tutorial. An unknown path is
- * a 422 naming every path this door explains, so the reader can pick one.
+ * a 422 naming every path, act and read this door explains, so the reader can pick one.
  *
  * `actSays(name)` is the door's own line for an act it offers, or null
  * (postmark#5776): an act's name is explained by that line and sent to its card.
  * `readSays(name)` is the same for a read it offers. A row above answers first.
+ * `offers` lists those names, for the refusal. `needs(read)` names the fields a
+ * read cannot answer without, or null: they ride in the call it is sent to.
  * The world's acts are the law's (class-read.mjs § explainAct).
  */
-export function explainAnswer(door, path, { actSays = () => null, readSays = () => null } = {}) {
+export function explainAnswer(door, path, { actSays = () => null, readSays = () => null, offers = { acts: [], reads: [] }, needs = () => null } = {}) {
   if (path === "") return { explains: "", door, what: `the ${door} door, and the moves every door shares`, tutorial: TUTORIAL, changes: "weekly" };
   const r = explainRow(door, path);
   if (r) return { explains: path, ...r };
   const says = actSays(path);
   if (says) return { explains: path, act: true, what: says, deeper: `${door} { read: "${path}" } is its card, every field it takes`, changes: "weekly" };
   const holds = readSays(path);
-  if (holds) return { explains: path, read: true, what: holds, deeper: `${door} { read: "${path}" } answers it`, changes: "weekly" };
+  if (holds) return { explains: path, read: true, what: holds, deeper: `${door} { read: "${path}"${needs(path) ? `, args: { ${needs(path)} }` : ""} } answers it`, changes: "weekly" };
   return {
     error: "bounce", code: 422, defect: `nothing here is called "${path}"`,
-    hint: `explain: takes a key path into this door's bare read, like "${Object.keys(EXPLAIN[door] ?? {})[0] ?? ""}". An empty explain: "" is the tutorial.`,
-    explainable: Object.keys(EXPLAIN[door] ?? {}),
+    hint: `explain: takes a key path into this door's bare read, like "${Object.keys(EXPLAIN[door] ?? {})[0] ?? ""}"${offers.acts[0] ? `, or the name of an act or a read this door offers, like "${offers.acts[0]}"` : ""}. An empty explain: "" is the tutorial.`,
+    explainable: [...new Set([...Object.keys(EXPLAIN[door] ?? {}), ...offers.acts, ...offers.reads])],
   };
 }
 

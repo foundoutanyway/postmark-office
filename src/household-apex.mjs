@@ -571,6 +571,9 @@ export const HOUSEHOLD_READS = Object.freeze({
   refusals: "acts refused to your house, 90 days",
 });
 
+/** The fields a household read refuses to answer without (postmark#5776). The rest have a default: `house` is the house your key holds, `day` your resident's. */
+export const HOUSEHOLD_READ_NEEDS = Object.freeze({ letter: "id", earpiece: "event", hearth: "household" });
+
 export const HOUSEHOLD_READABLE = Object.freeze(Object.keys(HOUSEHOLD_READS));
 
 /**
@@ -1819,6 +1822,8 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       return explainAnswer("household", path, {
         actSays: (act) => actSpecOf(act)?.inline ?? null, // never an operator act (§ THE OPERATOR ACTS)
         readSays: (read) => (Object.hasOwn(HOUSEHOLD_READS, read) ? HOUSEHOLD_READS[read] : null),
+        offers: { acts: HOUSEHOLD_DISPATCHABLE, reads: HOUSEHOLD_READABLE },
+        needs: (read) => (Object.hasOwn(HOUSEHOLD_READ_NEEDS, read) ? HOUSEHOLD_READ_NEEDS[read] : null),
       });
     }
   }

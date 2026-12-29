@@ -513,7 +513,7 @@ test("C10b: an act and class of one name answer exactly as they did; a candy tha
 test("C10d: a class that shares an act's name is pointed to by its full id, so what a thing says of itself still opens that thing", async () => {
   const layered = () => {
     const t = actLayer();
-    t.nodes.push(klass("minted-note", { extends: "note-to-self", body: "A kind of the candy." }),
+    t.nodes.push(klass("minted-note", { extends: "note-to-self", body: "A kind of the candy." }), klass("other-candy", { extends: "candy", body: "Another." }),
       node("kai/a-note", { class: "note-to-self", body: "a wafer" }, { subkind: "sited", tier: "resident", by: "kai" }));
     return t;
   };
@@ -527,6 +527,60 @@ test("C10d: a class that shares an act's name is pointed to by its full id, so w
     assert.equal((await opened(kind.extends[0].explain)).what, candy, "a step of the climb, followed");
     assert.equal((await opened(kind.deeper)).what, candy, "and the climb's next move");
     assert.equal(cr.classPointer(graphDb(layered()), "say"), 'kind: say — explain: "say"', "an act and class of one name keep the plain name");
+  });
+});
+
+test("C10e: a class's list of kinds, and the nearest names to a miss, still lead to the class; the bare kind is still the name it is made by", async () => {
+  await withWorld(actLayer(), async () => {
+    const opened = async (name) => worldApex({ explain: name }, null, {});
+    const candy = await opened("candy");
+    assert.deepEqual(candy.kinds, ["note-to-self"], "leave-mark { kind } takes this name, so it stays bare");
+    assert.deepEqual(candy.kinds_by_id, [{ kind: "note-to-self", explain: 'explain: "the-town/note-to-self"' }]);
+    // every kind of every class, followed by the call the answer gives for it, is a class under the one that listed it
+    let followed = 0;
+    for (const klass of ["postmark-node", "mark", "consumable", "candy", "entity", "creature"]) {
+      const r = await opened(klass);
+      for (const kind of r.kinds) {
+        const call = r.kinds_by_id?.find((k) => k.kind === kind);
+        const k = await opened(call ? /"([^"]+)"/.exec(call.explain)[1] : kind);
+        assert.ok(!k.act && k.explains === kind && k.extends[0].class === klass, `${klass} lists ${kind}, and it opens as a ${klass}`);
+        followed += 1;
+      }
+    }
+    assert.ok(followed >= 6);
+    assert.ok(!("kinds_by_id" in await opened("mark")), "nothing to say, no key");
+    const miss = await opened("note-to-sel");
+    assert.deepEqual([miss.code, miss.nearest_acts, miss.nearest_classes], [422, ["note-to-self"], ["the-town/note-to-self"]]);
+    assert.equal((await opened(miss.nearest_acts[0])).act, true);
+    assert.equal((await opened(miss.nearest_classes[0])).what, "Note to Self: a wafer of mint.");
+    assert.match(miss.hint, /An act is explained by the name it is offered under, like explain: "walk"/);
+    for (const act of ["walk", "note-to-self", "call", "happened"]) assert.ok(miss.explainable.includes(act), `${act} is on the list of what explain: answers`);
+    for (const name of miss.explainable) assert.ok(!(await opened(name)).error, `and "${name}", on that list, is answered`);
+  });
+});
+
+test("C10f: the World page's own question, a kind by its bare name, still learns that the kind is a thing", async () => {
+  await withWorld(actLayer(), async () => {
+    const asked = await worldApex({ explain: "note-to-self" }, null, {});
+    const itself = await worldApex({ explain: "the-town/note-to-self" }, null, {});
+    assert.equal(asked.act, true);
+    assert.deepEqual(asked.extends, itself.extends, "the climb of the class that shares the name, spelled as the class answers it");
+    assert.ok(asked.extends.some((c) => c.class === "thing"));
+    assert.ok(!("extends" in await worldApex({ explain: "walk" }, null, {})), "no class of that name, no climb");
+  });
+});
+
+test("C10g: an act's own pointers use the full id where a class they name shares an act's name; a card only some ground grants says where", async () => {
+  const t = actLayer();
+  const resident = t.nodes.find((n) => n.id === "the-town/resident"), p = JSON.parse(resident.props);
+  resident.props = JSON.stringify({ ...p, actions: [...p.actions, { action: "make-note", residue: "the-town/attach" }, { action: "raven", residue: "the-town/attach" }] });
+  await withWorld(t, async () => {
+    const note = await worldApex({ explain: "note-to-self" }, null, {});
+    assert.match(note.deeper, /explain: "the-town\/make-note" is the class it leaves behind$/);
+    assert.equal((await worldApex({ explain: "the-town/make-note" }, null, {})).class, note.law.class);
+    assert.match((await worldApex({ explain: "call" }, null, {})).deeper, /^explain: "the-town\/raven", the class that takes it/);
+    assert.match((await worldApex({ explain: "hum" }, null, {})).deeper, /is its card, every field it takes, where an odd-ground that grants it is in reach$/);
+    assert.doesNotMatch((await worldApex({ explain: "walk" }, null, {})).deeper, /in reach/, "the resident's own acts read anywhere");
   });
 });
 

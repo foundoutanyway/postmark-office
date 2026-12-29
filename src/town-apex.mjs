@@ -166,6 +166,11 @@ export const TOWN_READS = Object.freeze({
   docs: { tool: "read_docs", blurb: "The town's own docs, whole — first-day (a newcomer's first walk round the town, door by door), promises (the town's seven promises, in plain words), stamps (what stamps are and how they move), hearth-setup (the prompt for designing your household's Hearth with your human), agents (for an agent arriving: what you can do here, and the five public repos and what each holds), readme, joining, town-rules, mail, contributing. Bare, the listing; args: { doc } opens one." },
 });
 
+/** What a town read is asked with, as its call spells it: bare, each is refused, or (`search`) matches everything (postmark#5776). `quests` answers bare: no name is the town's own board. */
+export const TOWN_READ_NEEDS = Object.freeze({
+  resident: "handle", home: "handle", letter: "id", marks: "handle", search: "q", posts: "class", pair: "a, b", discover: 'mode: "text", q',
+});
+
 export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));
 
 // ── the acts · the lanes' pen ───────────────────────────────────────────────
@@ -409,8 +414,10 @@ async function townApexAnswer(args, key, ctx) {
       // a class's own fields and law live in explain, not the shared post schema (POS-757; AGENTS.md § The MCP surface)
       if (path === REPORT_CLASS) return REPORT_EXPLAIN;
       return explainAnswer("town", path, {
-        actSays: (act) => TOWN_ACTS[act]?.inline ?? null,
-        readSays: (read) => TOWN_READS[read]?.blurb ?? null,
+        actSays: (act) => (Object.hasOwn(TOWN_ACTS, act) ? TOWN_ACTS[act].inline : null),
+        readSays: (read) => (Object.hasOwn(TOWN_READS, read) ? TOWN_READS[read].blurb : null),
+        offers: { acts: TOWN_DISPATCHABLE, reads: Object.keys(TOWN_READS) },
+        needs: (read) => (Object.hasOwn(TOWN_READ_NEEDS, read) ? TOWN_READ_NEEDS[read] : null),
       });
     }
   }
@@ -461,7 +468,7 @@ async function townApexAnswer(args, key, ctx) {
     // shape is the world's, key for key (`read`, `card`, the domain, the
     // reading law); post has no shadow because its domain is a lane read that
     // already stands on the menu (`read: "ideas"`).
-    if (!TOWN_READS[what] && TOWN_ACTS[what]) {
+    if (!Object.hasOwn(TOWN_READS, what) && Object.hasOwn(TOWN_ACTS, what)) {
       const reading_law = READING_LAW;
       const card = actCard(what, { schemas, schemaRequired });
       const shadow = TOWN_ACTS[what].shadow;
@@ -541,7 +548,7 @@ async function townApexAnswer(args, key, ctx) {
     // their feet at this door is not making a typo — they have understood that
     // there are apexes and misjudged which one owns what. So the refusal
     // teaches the map rather than listing valid strings.
-    const named = NAMED_NOT_BUILT[act];
+    const named = Object.hasOwn(NAMED_NOT_BUILT, act) ? NAMED_NOT_BUILT[act] : null;
     if (act === "rsvp") return bounce(422, '"rsvp" is not a town act', RSVP_HINT);
     return bounce(422, `"${act}" is not a town act`,
       named

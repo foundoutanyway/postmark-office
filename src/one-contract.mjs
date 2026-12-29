@@ -170,13 +170,42 @@ export function aliasFields(tool, fields, declared = null) {
   return { fields: out, renamed };
 }
 
+/**
+ * WHICH NAMES THIS PLACE DOESN'T TAKE: the names in `fields` that `declared` doesn't hold as its OWN, less `also`. A name every
+ * object inherits (`constructor`, `toString`) is a word like any other here, never a known one (POS-1533, POS-1989).
+ */
+export function unknownNames(fields, declared, also = []) {
+  const known = new Set(also);
+  return Object.keys(fields ?? {}).filter((k) => !Object.hasOwn(declared, k) && !known.has(k));
+}
+
+/**
+ * A WORD IN THE WEB ADDRESS OF A DOOR THAT CHANGES SOMETHING (POS-1989; Darko, 29 December 2026: "yes"): the refusal, or null when
+ * the address carries none. Such a door reads its call from the body alone, so `?preview=true` used to be dropped and the real act
+ * done. `door` is the name the sentence uses, `params` the address's URLSearchParams, `instead` where the words go. A GET is never
+ * judged here: a read ignores a word it doesn't know, as it always has.
+ *
+ * NEVER SENT TO A BODY THAT WOULD DROP IT (the review of office #1764): `takes(word)` says whether the door takes the word in its
+ * body. One it doesn't is said to be no word of this door's at all, or somebody who moved `preview` into the body as told would
+ * get the real act. With no `takes`, nothing is known of the body and the sentence is the first one.
+ */
+export function addressRefusal(door, params, { instead = "send them in the JSON body instead", takes = null } = {}) {
+  const words = unknownNames(Object.fromEntries(params), {});
+  if (!words.length) return null;
+  const nowhere = takes ? words.filter((w) => !takes(w)) : [];
+  const quoted = nowhere.map((w) => `"${w}"`);
+  const named = quoted.length > 1 ? `${quoted.slice(0, -1).join(", ")} or ${quoted.at(-1)}` : quoted[0];
+  return { code: 422, defect: `${door} does not take words in the web address: ${words.join(", ")}`,
+    hint: `nothing was done; ${nowhere.length ? `this door doesn't take ${named}, in the address or in the body, and a call without ${nowhere.length > 1 ? "them" : "it"} does the real thing` : instead}`,
+    unknown_fields: words };
+}
+
 export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   const aliased = aliasFields(tool, fields, declared);
   if (aliased.bounce) return aliased;
   const { fields: out, renamed } = aliased;
   if (declared) {
-    const skip = new Set([...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
-    const unknown = Object.keys(out).filter((k) => !Object.hasOwn(declared, k) && !skip.has(k));
+    const unknown = unknownNames(out, declared, [...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
     if (unknown.length) {
       return { bounce: { code: 422, defect: `${tool} does not take: ${unknown.join(", ")}`,
         hint: `the fields it takes: ${Object.keys(declared).join(", ")}`,
@@ -313,6 +342,37 @@ export const ROUTE_ACTS = Object.freeze({
   "POST /world/stake":        { tool: "world_stake",           door: "world",     act: "stake" },
   "POST /world/unstake":      { tool: "world_unstake",         door: "world",     act: "unstake" },
 });
+
+/**
+ * THE CHANGING ROUTES THAT PERFORM NO FLAT TOOL'S ACT, and every field each reads from its body (POS-1989). The door reads its body
+ * through this list (`onlyNamed`), or judges it by this list, so a field that isn't here is one the door can't read.
+ */
+export const ROUTE_BODY_FIELDS = Object.freeze({
+  "POST /berth": Object.freeze(["slug", "from_town"]),
+  "POST /keys/claim": Object.freeze(["handle"]),
+  "POST /keys": Object.freeze([]), // it reads no body at all
+  "PATCH /households/{slug}/settings": Object.freeze(["likeness", "hearth"]), // household-settings.mjs § SETTINGS is this list
+  "PATCH /households/{slug}/hearth": Object.freeze(["hearth"]),
+  "PATCH /profile/{handle}/avatar": Object.freeze(["image", "type"]), // `type` and `name`: a caller's courtesy, never authoritative (edit.mjs)
+  "PATCH /home/{handle}/image": Object.freeze(["image", "type", "name"]),
+  "POST /ops/gift": Object.freeze(["handle", "amount", "slug"]),
+  "POST /ops/berth-key-end": Object.freeze(["berth"]),
+});
+/** The body with only the fields `route` reads; a body that is no object comes back as it came, for the door to refuse. */
+export const onlyNamed = (route, body) => (body && typeof body === "object" && !Array.isArray(body)
+  ? Object.fromEntries(ROUTE_BODY_FIELDS[route].filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]])) : body);
+
+/** The contract's name for a call (`PATCH /home/{handle}`), or null when it names none. */
+export const routeOf = (method, path) => [...Object.keys(ROUTE_ACTS), ...Object.keys(ROUTE_BODY_FIELDS)]
+  .find((r) => new RegExp(`^${r.replace(/\{[a-z]+\}/g, "[a-z0-9-]+")}$`).test(`${method} ${path}`)) ?? null;
+/**
+ * Does this route take `word` in its body? By the route's own judgement where it performs a tool's act (judgeRoute: its schema, its
+ * old spellings, its retry key), else by its own list. A field the path already names is not taken: the path's own wins.
+ */
+export function routeTakes(route, word, { schemas }) {
+  if (Object.hasOwn(ROUTE_BODY_FIELDS, route)) return ROUTE_BODY_FIELDS[route].includes(word);
+  return !(ROUTE_ACTS[route].path ?? []).includes(word) && !judgeRoute(route, { [word]: true }, { schemas }).bounce;
+}
 
 // ── a read one door has always served, answered at a second door ────────────
 //

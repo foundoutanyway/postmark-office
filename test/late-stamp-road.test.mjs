@@ -295,9 +295,12 @@ test("THE ROAD: the late stamp saves nothing at A, and at B it brings back exact
   const registry = JSON.parse(readFileSync(join(WORLD, "WORLD", "settlement-publications.json"), "utf8")).published;
   assert.ok(!(MAST.slug in registry) && !(MAST_NAME.slug in registry));
   const loaded = new Map((await import(pathToFileURL(join(WORLD, "tools", "marks-fold.mjs")).href)).loadMarks(join(WORLD, "WORLD", "marks")).map((m) => [m.id, m]));
-  for (const m of [HULL, HULL_NAME, HULL_NOTE]) {
-    assert.equal(readFileSync(join(WORLD, m.path), "utf8"), pairBytes.get(m.slug), `${m.slug}: the same file at the same place`);
-    assert.equal(registry[m.slug]?.path, m.path);
+  // Each file left the tree, so each is filed anew by today's rule: the hull and its own house's note where they were, and the other house's
+  // name in its maker's folder under the hull (POS-1874). The words are the same, and so is the mark each continues.
+  const filed = new Map([[HULL, HULL.path], [HULL_NOTE, HULL_NOTE.path], [HULL_NAME, HULL.path.replace(/mark\.md$/, "rei/a-hull-name/mark.md")]]);
+  for (const [m, path] of filed) {
+    assert.equal(readFileSync(join(WORLD, path), "utf8"), pairBytes.get(m.slug), `${m.slug}: the same file`);
+    assert.equal(registry[m.slug]?.path, path);
     assert.equal(loaded.get(m.slug)?._parentMarkId ?? null, m.of?.slug ?? null, `${m.slug}: the World reads it under the mark it continues`);
   }
   assert.deepEqual((await read("SELECT slug FROM claims WHERE status = 'draft' ORDER BY slug")).map((r) => r.slug), [MARKS.gone, MARKS.never, MAST.slug, MAST_NAME.slug].sort(), "the drafts A returned: only the marks still out keep theirs");

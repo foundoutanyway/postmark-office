@@ -549,7 +549,8 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * marks of this batch a late stamp brought back, each with the place the World last kept its file (world2/tools/settlement-printout.mjs §
  * savedPlacesOf). It is the same mark and not a new one, so it keeps that place, whatever today's rule would name. A mark that main
  * files is never in it: Gate A has answered. What the place must still be is what every filing must: under the parent the mark
- * declares, no record between the two, nothing filed beneath it since, and nobody else's file.
+ * declares, no record between the two, nothing filed beneath it since, and nobody else's file. A place that couldn't be read
+ * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess.
  */
 export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
@@ -618,7 +619,9 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   }));
   /** The place a returning mark goes back to (`savedPlaces`), or null when the mark can't stand there: held, with why. */
   const savedPath = (m, rec, seen, parentPathOf) => {
-    const { path, filedBeneath } = savedOf(m), dir = path.replace(/\/mark\.md$/, "");
+    const { path, filedBeneath, unread } = savedOf(m);
+    if (unread) { holdWhy.set(m.id, "saved-place-unread"); return null; }
+    const dir = path.replace(/\/mark\.md$/, "");
     if (takesNoteBranch(rec)) {   // its folder is the only thing that says whose note it is
       const parentDir = parentPathOf(rec.parent_id);
       if (!parentDir || !dir.startsWith(`${parentDir}/`)) return null;

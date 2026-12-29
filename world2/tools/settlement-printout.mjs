@@ -304,25 +304,64 @@ export function publishedPathReader(world, head) {
   };
 }
 
+/** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
+export const SAVED_PLACES_WITHIN_MS = 20_000;
+
 /**
- * WHERE THE MARKS A LATE STAMP BROUGHT BACK WERE LAST SAVED (POS-1776; Bevel, World lead, 2026-12-29: "keep a restored note's previous saved
+ * Where `ref` files each of `slugs`, by the writer's own rule (§ publishedPathReader: the folder's name, and the file's `by:`), in two git
+ * calls whatever the number: `{ at: Map(slug → path), paths }`. STRICT: anything git can't answer throws, because here "not filed" and
+ * "not read" lead to different places. For a checkout another job may be writing at that moment: it reads objects by commit, never the
+ * files or the index, takes no lock, writes nothing, never reaches for the network, and stops at `until`.
+ */
+function filedAt(repo, ref, slugs, until) {
+  const read = (args, input = "") => {
+    const left = until - Date.now();
+    if (left <= 0) throw new Error("reading it took too long");
+    return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+  };
+  const files = read(["ls-tree", "-r", "-z", `${ref}^{commit}`, "--", MARKS_REL]).toString("utf8").split("\0")
+    .map((l) => /^\d+ blob ([0-9a-f]+)\t(.+\/([^/]+)\/mark\.md)$/.exec(l)).filter(Boolean).map(([, oid, path, leaf]) => ({ oid, path, leaf }));
+  const nameOf = (slug) => slug.slice(slug.indexOf("/") + 1), names = new Set(slugs.map(nameOf));
+  const same = files.filter((f) => names.has(f.leaf));
+  if (same.length) {
+    const out = read(["cat-file", "--batch"], `${same.map((f) => f.oid).join("\n")}\n`);
+    let i = 0;
+    for (const f of same) {
+      const nl = out.indexOf(10, i), [, type, size] = out.subarray(i, nl).toString("utf8").split(" ");
+      if (type !== "blob") throw new Error(`${f.path} could not be read`);
+      f.by = out.subarray(nl + 1, nl + 1 + Number(size)).toString("utf8").match(/^by:\s*(.+)$/m)?.[1]?.trim() ?? null;
+      i = nl + 1 + Number(size) + 1;
+    }
+  }
+  const at = new Map();
+  for (const slug of slugs) { const f = same.find((x) => x.leaf === nameOf(slug) && x.by === slug.split("/")[0]); if (f) at.set(slug, f.path); }
+  return { at, paths: files.map((f) => f.path) };
+}
+
+/**
+ * WHERE THE MARKS A LATE STAMP BRINGS BACK WERE LAST SAVED (POS-1776; Bevel, World lead, 2026-12-29: "keep a restored note's previous saved
  * location … Its temporary absence does not undo that earlier filing"). Of `slugs`, those a clearing restored (materialize.mjs §
  * restoreLateBacked) and that have stood in every settlement since: `Map(slug → { path, filedBeneath })`, for store-writedown.mjs § filingHolds.
  *
  * READ FROM THE WORLD'S OWN HISTORY, never from a claim or a caller. The window that took the mark is on the restoring window's receipt. The
  * first printout at or after it is the commit that took the file away, so the commit before that one is the last that kept it, and its
- * tree says where. A mark whose file no printout took is still on main (Gate A answers it), and one that never had a file has no saved
- * place: both are left out, and the filing rule decides as for any mark.
+ * tree says where. Where no such printout is on record, it is the last printout before that window. A mark still on main is left out
+ * (Gate A answers it), and so is one that never had a file: the filing rule decides as for any mark.
  *
  * STOOD SINCE: a mark held at the settlement that brought it back is still that mark at a later one. One its owner has since taken down is
  * not, and a mark left under its name after that is a new mark. The seals' own lists say which (095's saved decisions included).
  *
- * `restored` are the marks `window`'s own clearing just brought back (`{ slug, left_window }`), whose receipt isn't written yet.
- * `filedBeneath`: `main` files something directly in that folder that wasn't there when the mark was (its own children were, and are still its).
- * That is a maker's folder its name happens to match (POS-1874 § makerFolderRule's reverse case), and the mark would become their parent.
- * Throws when no repo of `repos` holds the commit: a place that can't be read is never guessed. A checkout of one commit doesn't hold it.
+ * NOT READ IS ITS OWN ANSWER: `{ unread, detail }` when no repo of `repos` holds the commit whole, or git can't say within `within` ms. The
+ * place is never guessed and nothing is thrown for it: the clearing lets such a mark wait, and the planner holds it. `unread` can go on a
+ * receipt; `detail` names the checkouts, for the log.
+ *
+ * `restored` are marks `window`'s own clearing is bringing back (`{ slug, left_window }`), whose receipt isn't written yet. `main` is the
+ * World they are filed onto, or null to ask only where they were. `filedBeneath`: `main` files something directly in that folder that
+ * wasn't there when the mark was (its own children were, and are still its). That is a maker's folder its name happens to match
+ * (POS-1874 § makerFolderRule's reverse case), and the mark would become their parent.
  */
-export async function savedPlacesOf(q, { window, slugs, restored = [], repos, main }) {
+export async function savedPlacesOf(q, { window, slugs, restored = [], repos, main = null, within = SAVED_PLACES_WITHIN_MS }) {
   const out = new Map();
   if (!slugs.length) return out;
   const { rows } = await q(
@@ -336,28 +375,41 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
        SELECT window_id, marks_digest FROM world_snapshots WHERE window_id IS NOT NULL
        UNION ALL
        SELECT d.window_id, d.header->>'marks_digest' FROM settlement_decisions d
-        WHERE NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id = d.window_id))
-     SELECT b.slug, p.printout_sha AS took
-       FROM back b
-       JOIN LATERAL (SELECT printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id >= b.left_window ORDER BY s.window_id LIMIT 1) p ON true
-      WHERE NOT EXISTS (SELECT 1 FROM decided d WHERE d.window_id >= b.at AND d.window_id < $1
-              AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks m WHERE m.marks_digest = d.marks_digest AND m.slug = b.slug))
-      ORDER BY b.slug`, [window, slugs, JSON.stringify(restored)]);
-  const holds = (repo, ref) => { try { git(repo, ["cat-file", "-e", `${ref}^{commit}`]); return true; } catch { return false; } };
-  const directlyIn = (repo, ref, dir) => git(repo, ["ls-tree", "-r", "--name-only", ref, "--", `${dir}/`]).split("\n").map((l) => l.trim())
-    .filter((p) => p.endsWith("/mark.md") && p.slice(dir.length + 1).split("/").length === 2);
-  const readers = new Map(), nowOnMain = publishedPathReader(main.repo, main.sha);
-  for (const { slug, took } of rows) {
-    if (nowOnMain(slug)) continue;
-    if (!readers.has(took)) {
-      const repo = repos.find((r) => r && holds(r, `${took}^`));
-      if (!repo) throw new Error(`the World commit before ${took.slice(0, 12)}, the last that kept ${slug}'s file, is not in ${repos.filter(Boolean).join(" or ")}`);
-      readers.set(took, { repo, pathOf: publishedPathReader(repo, `${took}^`) });
+        WHERE NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id = d.window_id)),
+     kept AS (
+       SELECT b.slug, b.at, COALESCE(
+           (SELECT s.printout_sha || '^' FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id >= b.left_window ORDER BY s.window_id LIMIT 1),
+           (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id < b.left_window ORDER BY s.window_id DESC LIMIT 1)) AS ref
+         FROM back b)
+     SELECT k.slug, k.ref FROM kept k
+      WHERE k.ref IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM decided d WHERE d.window_id >= k.at AND d.window_id < $1
+              AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks m WHERE m.marks_digest = d.marks_digest AND m.slug = k.slug))
+      ORDER BY k.slug`, [window, slugs, JSON.stringify(restored)]);
+  if (!rows.length) return out;
+  const until = Date.now() + within;
+  const said = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0].slice(0, 200);
+  let now = null;
+  if (main) {
+    try { now = filedAt(main.repo, main.sha, rows.map((r) => r.slug), until); }
+    catch (e) { for (const { slug } of rows) out.set(slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
+  }
+  const directlyIn = (paths, dir) => paths.filter((p) => p.startsWith(`${dir}/`) && p.slice(dir.length + 1).split("/").length === 2);
+  for (const ref of new Set(rows.map((r) => r.ref))) {
+    const asked = rows.filter((r) => r.ref === ref && !now?.at.has(r.slug)).map((r) => r.slug);
+    if (!asked.length) continue;
+    let then = null;
+    const why = [];
+    for (const repo of repos.filter(Boolean)) {
+      try { then = filedAt(repo, ref, asked, until); break; } catch (e) { why.push(`${repo}: ${said(e)}`); }
     }
-    const { repo, pathOf } = readers.get(took), path = pathOf(slug);
-    if (!path) continue;
-    const dir = dirname(path), now = directlyIn(main.repo, main.sha, dir), then = new Set(now.length ? directlyIn(repo, `${took}^`, dir) : []);
-    out.set(slug, { path, filedBeneath: now.some((p) => !then.has(p)) });
+    for (const slug of asked) {
+      if (!then) { out.set(slug, { unread: `the World's commit that last kept its file (${ref.slice(0, 12)}${ref.endsWith("^") ? "^" : ""}) could not be read`, detail: why.join("; ") || "no World checkout was given" }); continue; }
+      const path = then.at.get(slug);
+      if (!path) continue;
+      const dir = dirname(path), before = new Set(directlyIn(then.paths, dir));
+      out.set(slug, { path, filedBeneath: now ? directlyIn(now.paths, dir).some((p) => !before.has(p)) : false });
+    }
   }
   return out;
 }
@@ -561,10 +613,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     return m;
   });
 
-  // POS-1776: a mark a late stamp brought back goes where it was last saved
-  let savedPlaces;
-  try { savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } }); }
-  catch (e) { throw new PrintoutRefusal("saved-place-unread", `where a returning mark was last saved could not be read, so nothing was printed: ${String(e?.message ?? e).slice(0, 300)}`); }
+  // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
+  const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
 
   let plan;
   try {
@@ -750,6 +800,8 @@ export function registryRowRefusal({ slug, path, household, held = [], returning
   if (path && household) return null;
   const h = (held ?? []).find((x) => x.id === slug);
   // POS-1212: a mark the planner held for want of a filing (a declared parent it cannot find; no maker) is no collision: say what it is, and still print nothing
+  if (h?.crossing_output === "saved-place-unread") return { reason: "filing-held-unfileable",
+    detail: `the sealed registry holds ${slug}, which a late stamp brought back, and where it was last saved could not be read (${returning.get(slug)?.detail ?? "no detail"}). It is never filed on a guess, so nothing was printed (POS-1776)` };
   if (h && (h.crossing_output === "parent-unresolved" || h.crossing_output === "no-maker")) return { reason: "filing-held-unfileable",
     detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): ${h.crossing_output === "parent-unresolved"
       ? `it declares parent ${h.declared_parent ?? "(unnamed)"}, which could not be found, so it has no filing` : "it has no maker, so it has no filing"}. Printing it would file it where nobody said it belongs, so nothing was printed (POS-1212: a named hold, never a guess)` };

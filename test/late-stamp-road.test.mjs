@@ -391,7 +391,7 @@ test("A LATE RUN: three windows on one refresh of the town are one reading. A st
 });
 
 test("THE PLACE IS TAKEN: another note was filed at the old place before a settlement could hear the late stamp. The mark is back and held, that note's file is untouched, and nothing is filed anew", { skip, timeout: 900000 }, async (t) => {
-  const [X, Y, NEXT, AFTER] = [5, 6, 7, 8].map((n) => B + n);
+  const [X, Y, BLIND, NEXT, AFTER] = [5, 6, 7, 8, 9].map((n) => B + n);
   const checkout = join(tempDir("late-stamp-taken-"), "town");
   ledger(unstake(SIGN.slug), stake(OTHER_SIGN));
   execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", TOWN, checkout]);
@@ -408,10 +408,15 @@ test("THE PLACE IS TAKEN: another note was filed at the old place before a settl
   execFileSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(WORLD).href, shallow]);
   git(shallow, "fetch", "-q", "--depth", "1", "origin", LAW_SHA);
   assert.equal(git(shallow, "rev-list", "--count", "HEAD"), "1");
-  const blind = await clear(NEXT, { town: checkout, world: ["--world-repo", shallow, "--dry-run"] });
-  assert.doesNotMatch(blind, /held: rei/, "with that checkout alone the old place can't be read, and nothing is guessed");
+  const said = await clear(BLIND, { town: checkout, world: ["--world-repo", shallow, "--world-history", join(shallow, "no-such-checkout")] });
+  const took = (await read("SELECT printout_sha FROM world_snapshots WHERE window_id = $1", [X]))[0].printout_sha.slice(0, 12);
+  assert.equal((await markOf(SIGN.slug)).status, "retired", "with that checkout alone the old place can't be read, so the mark waits");
+  assert.deepEqual((await read("SELECT receipts->'late_stamp'->'unchecked' AS waits FROM windows WHERE id = $1", [BLIND]))[0].waits.filter((u) => u.slug === SIGN.slug), [{ slug: SIGN.slug, why: `the World's commit that last kept its file (${took}^) could not be read` }]);
+  assert.match(said, new RegExp(`late stamp: ${SIGN.slug} UNCHECKED, still out, and asked again at the next settlement — .*could not be read \\(`), "and the log says why");
+  await publish(BLIND);   // and that settlement is printed. The small checkout isn't refreshed after it, so main too is read in the other one
   const out = await clear(NEXT, { town: checkout, world: ["--world-repo", shallow, "--world-history", WORLD] });
   assert.equal((await markOf(SIGN.slug)).status, "standing", "the mark is back");
+  assert.match(out, new RegExp(`late stamp: ${SIGN.slug} — back where it stood.*its file goes back to ${SIGN.path}`));
   assert.match(out, new RegExp(`held: ${SIGN.slug} — its filing ${SIGN.path} is ${OTHER_SIGN}'s on main`));
   const printed = await publish(NEXT);
   assert.deepEqual(printed.sealed_held.filter((h) => h.slug === SIGN.slug), [{ slug: SIGN.slug, held: "filing-collision", path: SIGN.path, held_by_filing_of: OTHER_SIGN }]);
@@ -424,7 +429,7 @@ test("THE PLACE IS TAKEN: another note was filed at the old place before a settl
 });
 
 test("THE LEDGER EMPTIED: every open stake in the town comes home before the next reading. It is read, and its answer is zero: the hearing is over, and a stamp by the settlement after brings nothing back by itself", { skip, timeout: 900000 }, async () => {
-  const [X, Y, Z] = [9, 10, 11].map((n) => B + n), lamp = MARKS.early;
+  const [X, Y, Z] = [10, 11, 12].map((n) => B + n), lamp = MARKS.early;
   ledger(unstake(lamp));
   await clear(X, { inTheGap: () => ledger(stake(lamp)) });
   assert.equal((await markOf(lamp)).status, "retired");

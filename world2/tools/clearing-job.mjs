@@ -73,6 +73,8 @@ import { sealPrepare, provisionalHeader, saveDecision, NEXT_SETTLEMENT_SQL } fro
 import { settlementDecides, takeawaysBeforeSeal, sealedFilingHeld, filingHeldWords, WITHDRAW_CAUSE, UNPUBLISH_CAUSE } from "./settlement-decides.mjs";
 // WHETHER STANCES COUNT AT THE SETTLEMENT THIS CROSSING MAKES (POS-364, 072): decided here, recorded by the seal. See step 8.
 import { stancesAtSeal, lawCarriesRulingB, settlementTakesAway } from "../../src/world-settlement.mjs";
+// Where a mark a late stamp brings back was last saved (POS-1776), in the World's own history. See step 6.15.
+import { savedPlacesOf } from "./settlement-printout.mjs";
 import { townDate } from "../../src/town-return.mjs";
 // THE CANDLE'S LOCK (POS-404): the clearing and the claim door take turns. Taken right after BEGIN.
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
@@ -705,10 +707,15 @@ try {
   //     AFTER THE CLAIMS, because the docket decides its own marks first. BEFORE THE HOLD, THE STANDING AND STEP 7.5, so a mark
   //     that is back is judged by all of them as one that stands: a take made in the gap is printed, a withdrawal takes it, the
   //     limits count it, and the seal holds it.
-  const { late, drafts: lateDrafts } = await restoreLateBacked(q, { windowId, townSha });
-  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}`);
+  //
+  //     WHERE ITS FILE GOES is asked first, of the World's history. That checkout is another job's (the law pen's), so it may be missing,
+  //     behind or in use: then the mark waits, by name, and nothing else in the window does.
+  let places = new Map();
+  const placesOf = async (marks) => (places = await savedPlacesOf(q, { window: windowId, slugs: marks.map((m) => m.slug), restored: marks, repos: [worldHistory, worldRepo] }));
+  const { late, drafts: lateDrafts } = await restoreLateBacked(q, { windowId, townSha, placesOf });
+  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}${places.get(r.slug)?.path ? `; its file goes back to ${places.get(r.slug).path}` : ""}`);
   for (const r of late.not_restored) console.log(`  ⚑ late stamp: ${r.slug} NOT restored (${r.stamps}✦ behind it) — ${r.why}`);
-  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out until a settlement reads the ledger anew — ${r.why}`);
+  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out, and asked again at the next settlement — ${r.why}${places.get(r.slug)?.detail ? ` (${places.get(r.slug).detail})` : ""}`);
 
   // 6.2 · THE HOLD WRITE-THROUGH (POS-688, Darko 2026-10-18 20:58; W1 a). A held
   //     thing is published but unplaced: printed with `held_by` and no at/extent,

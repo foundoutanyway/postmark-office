@@ -12,13 +12,14 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { markRecord } from "../src/mark-record.mjs";
 import { filingHolds, normalizeMark, planStoreWriteDown } from "../src/store-writedown.mjs";
-import { savedPlacesOf } from "../world2/tools/settlement-printout.mjs";
+import { registryRowRefusal, savedPlacesOf } from "../world2/tools/settlement-printout.mjs";
+import { filingHeldWords, filingHoldsBeforeSeal, sealedFilingHeld } from "../world2/tools/settlement-decides.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 
@@ -127,6 +128,8 @@ test("READ FROM THE WORLD'S OWN PAST: the commit before the printout that took t
     return git(W, "rev-parse", "HEAD");
   };
   const BELL = at(`${YARD_DIR}/bell`), PILI = at(`${YARD_DIR}/pili`), KEPT = at("WORLD/marks/sable/kept");
+  const p9 = commit({ [at("WORLD/marks/rei/bell")]: "rei" });
+  git(W, "rm", "-q", at("WORLD/marks/rei/bell"));
   const p10 = commit({ [at(YARD_DIR)]: "sable", [at(`${YARD_DIR}/rei/bell`)]: "rei", [PILI]: "rei", [KEPT]: "sable" });
   // before settlement 11 prints, the bell's file is somewhere else than settlement 10 left it: the last tree that kept it is what counts
   commit({ [BELL]: "rei", [at(`${YARD_DIR}/bram/bell`)]: "bram", [at(`${YARD_DIR}/bell/on-the-bell`)]: "bell" }, [at(`${YARD_DIR}/rei/bell`)]);
@@ -138,12 +141,12 @@ test("READ FROM THE WORLD'S OWN PAST: the commit before the printout that took t
   t.after(() => c.end());
   await c.query("TRUNCATE world_snapshots, world_snapshot_marks, mark_versions, settlement_decisions, windows CASCADE");
   const late = (slugs) => ({ late_stamp: { town_sha: "t", restored: slugs.map((slug) => ({ slug, left_window: 11 })), not_restored: [], unchecked: [] } });
-  for (const w of [10, 11, 12, 13, 14, 15]) await c.query("INSERT INTO windows (id, opens_at, closes_at, status, receipts) VALUES ($1::int, timestamptz '2026-11-01Z' + $1::int * interval '12 hours', timestamptz '2026-11-01Z' + ($1::int + 1) * interval '12 hours', 'closed', $2)",
+  for (const w of [9, 10, 11, 12, 13, 14, 15]) await c.query("INSERT INTO windows (id, opens_at, closes_at, status, receipts) VALUES ($1::int, timestamptz '2026-11-01Z' + $1::int * interval '12 hours', timestamptz '2026-11-01Z' + ($1::int + 1) * interval '12 hours', 'closed', $2)",
     [w, w === 13 ? late(["rei/bell", "rei/pili", "sable/kept", "rei/never-filed"]) : {}]);
   const hex = (n) => String(n).padStart(64, "0");
   await c.query("INSERT INTO mark_versions (digest, row) SELECT encode(sha256('{}'), 'hex'), '{}'");
   for (const [w, slugs] of Object.entries(lists)) for (const slug of slugs) await c.query("INSERT INTO world_snapshot_marks (marks_digest, slug, digest) VALUES ($1, $2, encode(sha256('{}'), 'hex'))", [hex(w.slice(1)), slug]);
-  for (const [w, sha] of [[10, p10], [11, p11], [13, null], [14, null]]) await c.query(
+  for (const [w, sha] of [[9, p9], [10, p10], [11, p11], [13, null], [14, null]]) await c.query(
     "INSERT INTO world_snapshots (window_id, digest, marks_digest, marks, printout_sha, sealed_settlement) VALUES ($1, $2, $2, 0, $3, $4)", [w, hex(w), sha, 90000 + w]);
 
   const ALL = ["rei/bell", "rei/pili", "sable/kept", "rei/never-filed", "rei/stranger"];
@@ -164,12 +167,99 @@ test("READ FROM THE WORLD'S OWN PAST: the commit before the printout that took t
   execFileSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(W).href, shallow]);
   assert.ok(existsSync(join(shallow, ".git", "shallow")));
   const main = { repo: shallow, sha: p13 };
-  await assert.rejects(ask(13, { repos: [shallow, null], main }), new RegExp(`the World commit before ${p11.slice(0, 12)}, the last that kept rei/bell's file, is not in`));
   assert.deepEqual((await ask(13, { repos: [shallow, W], main }))["rei/bell"], { path: BELL, filedBeneath: false });
+
+  // NO SUCH PRINTOUT ON RECORD: the last one before that window kept the file, wherever main has gone since
+  await c.query("UPDATE world_snapshots SET printout_sha = NULL WHERE window_id = 11");
+  assert.deepEqual((await ask(13))["rei/bell"], { path: at(`${YARD_DIR}/rei/bell`), filedBeneath: false });
+  await c.query("UPDATE world_snapshots SET printout_sha = $1 WHERE window_id = 11", [p11]);
+
+  // ── THE LAW PEN'S CHECKOUT, IN EVERY STATE IT CAN BE FOUND IN: read, or said to be unread; never an error, a wait or a wrong place ──
+  const clone = (name, ...more) => { const to = join(tempDir(`saved-place-${name}-`), "world"); execFileSync("git", ["clone", "-q", ...more, pathToFileURL(W).href, to]); return to; };
+  const unread = async (repo, more = {}) => { const got = await ask(13, { repos: [repo], main, ...more });
+    assert.deepEqual(Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v.unread])), Object.fromEntries(["rei/bell", "rei/never-filed", "rei/pili", ...("main" in more ? ["sable/kept"] : [])].map((k) => [k, `the World's commit that last kept its file (${p11.slice(0, 12)}^) could not be read`])));
+    return got["rei/bell"].detail; };
+  assert.match(await unread(join(W, "not-there")), /not-there/);
+  assert.equal(await unread(null), "no World checkout was given");
+  const empty = tempDir("saved-place-empty-");
+  await unread(empty);                                                                       // the folder is there, the clone isn't yet
+  await unread(shallow);                                                                     // one commit
+  const behind = clone("behind"); git(behind, "reset", "-q", "--hard", p10); git(behind, "update-ref", "-d", "refs/remotes/origin/main"); git(behind, "update-ref", "-d", "refs/remotes/origin/HEAD");
+  git(behind, "reflog", "expire", "--expire=now", "--all"); git(behind, "gc", "-q", "--prune=now");
+  await unread(behind);                                                                      // the settlement isn't fetched yet
+
+  // half of a commit is no commit: the tree is there and the file that names the maker isn't, which must not read as "never filed"
+  const torn = clone("torn"), blob = git(torn, "rev-parse", `${p11}^:${BELL}`), whole = join(tempDir("saved-place-torn-pack-"), "objects");
+  mkdirSync(whole, { recursive: true });
+  for (const f of readdirSync(join(torn, ".git", "objects", "pack"))) renameSync(join(torn, ".git", "objects", "pack", f), join(whole, f));
+  for (const f of readdirSync(whole).filter((x) => x.endsWith(".pack"))) execFileSync("git", ["-C", torn, "unpack-objects", "-q"], { input: readFileSync(join(whole, f)) });
+  assert.equal((await ask(13, { repos: [torn], main }))["rei/bell"].path, BELL);
+  renameSync(join(torn, ".git", "objects", blob.slice(0, 2), blob.slice(2)), join(whole, "the-blob"));
+  assert.match(await unread(torn), /could not be read/);
+
+  // IN USE: every lock another git can hold is held, and a fetch, reset and clean run beside the read; it answers, and leaves the checkout as it was
+  const inUse = clone("in-use");
+  const filesOf = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const f = join(e.parentPath ?? e.path, e.name), s = statSync(f); return [f, s.size, s.mtimeMs]; }).sort();
+  for (const l of ["index.lock", "HEAD.lock", "packed-refs.lock", "shallow.lock", "config.lock", "FETCH_HEAD.lock"]) writeFileSync(join(inUse, ".git", l), "");
+  const was = filesOf(inUse);
+  assert.equal((await ask(13, { repos: [inUse], main }))["rei/bell"].path, BELL);
+  assert.deepEqual(filesOf(inUse), was, "nothing in it is written, or touched");
+  const busy = clone("busy");
+  const pen = spawn("sh", ["-c", "for i in 1 2 3 4 5 6; do git fetch -q origin main && git reset -q --hard FETCH_HEAD && git clean -qfdx || exit 1; done"], { cwd: busy, stdio: "ignore" });
+  const done = new Promise((ok) => pen.on("close", ok));
+  let asked = 0;
+  while (pen.exitCode === null || !asked) { assert.equal((await ask(13, { repos: [busy], main }))["rei/bell"].path, BELL); asked += 1; await new Promise((ok) => setImmediate(ok)); }
+  assert.equal(await done, 0, "and the law pen's own refresh is never in its way");
+
+  // SLOW: past its time it is unread
+  assert.match(await unread(W, { within: 0, main: null }), /took too long/);
 });
 
-test("THE BOX HANDS THE CLEARING THE WORLD'S PAST: the checkout that keeps whole history, beside the one-commit one", () => {
+test("A GIT THAT NEVER ANSWERS IS STOPPED: the clearing holds the candle's lock while it asks", { skip: skip || (process.platform === "win32" ? "a stand-in git on the PATH needs a shebang" : false) }, async () => {
+  const bin = tempDir("saved-place-hung-git-"), was = process.env.PATH;
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${was}`;
+  const t0 = Date.now();
+  try {
+    const got = await savedPlacesOf(async () => ({ rows: [{ slug: "rei/bell", ref: "a".repeat(40) }] }), { window: 1, slugs: ["rei/bell"], repos: [bin, bin, bin], within: 400 });
+    assert.match(got.get("rei/bell").unread, /could not be read/);
+  } finally { process.env.PATH = was; }
+  assert.ok(Date.now() - t0 < 5000, "all the checkouts share the one limit");
+});
+
+test("A PLACE THAT COULDN'T BE READ IS A HOLD, never the rule's guess, and what continues the mark waits with it", () => {
+  const { holds, planPath } = filingHolds([note("rei/bell"), note("rei/on-the-bell", "rei/bell"), note("rei/new")], { publishedPathOf: (id) => (id === YARD ? at(YARD_DIR) : null), canonBytesAt: () => null, houseOf: (h) => HOUSES[h] ?? null,
+    savedPlaces: new Map([["rei/bell", { unread: "not read" }]]) });
+  assert.deepEqual([holds.get("rei/bell").crossing_output, holds.get("rei/bell").path, holds.has("rei/on-the-bell"), planPath(note("rei/new"))], ["saved-place-unread", null, true, at(`${YARD_DIR}/rei/new`)]);
+  assert.deepEqual(sealedFilingHeld([holds.get("rei/bell")].map((h) => ({ ...h, slug: h.id }))), [{ slug: "rei/bell", held: "saved-place-unread", path: null, declared_parent: YARD }]);
+  assert.match(filingHeldWords({ slug: "rei/bell", held: "saved-place-unread" }), /could not be read, so it is not filed on a guess/);
+  assert.match(registryRowRefusal({ slug: "rei/bell", path: null, household: null, held: [{ ...holds.get("rei/bell"), id: "rei/bell" }], returning: new Map([["rei/bell", { detail: "why" }]]) }).detail, /where it was last saved could not be read \(why\)/);
+});
+
+test("MAIN ITSELF UNREAD: with the last printout in neither checkout a returning mark is held, since something may stand at its place; every other mark is admitted unchecked, as before", async () => {
+  const q = async (sql) => { assert.match(sql, /FROM world_snapshots WHERE printout_sha IS NOT NULL/); return { rows: [{ sealed_settlement: 9, printout_sha: "f".repeat(40) }] }; };
+  const here = join(dirname(fileURLToPath(import.meta.url)), ".."), rows = [{ slug: "rei/bell" }, { slug: "rei/new" }];
+  const ask = (more) => filingHoldsBeforeSeal(q, { worldRepo: here, windowId: 5, rows, ...more });
+  for (const worldHistory of [null, join(here, "no-such-checkout")]) {
+    const { held, against, unchecked } = await ask({ worldHistory, restored: [{ slug: "rei/bell", left_window: 4 }] });
+    assert.deepEqual([[...held.keys()], held.get("rei/bell").crossing_output, against], [["rei/bell"], "saved-place-unread", null]);
+    assert.match(unchecked, /is not in/);
+  }
+  assert.equal((await ask({ worldHistory: null })).held.size, 0);
+});
+
+test("THE BOX HANDS THE CLEARING THE WORLD'S PAST, whether or not its own checkout refreshed, and says so when it has none", () => {
   const sh = (name) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "deploy", name), "utf8");
-  assert.match(sh("world2-clearing.sh"), /WORLD_REPO_ARG=\(--world-repo "\$WORLD_CLONE_DIR"\)[\s\S]*?WORLD_REPO_ARG\+=\(--world-history "\$WORLD2_LAB\/ingest-clones\/world-blessed"\)[\s\S]*?\nelse/);
+  const script = sh("world2-clearing.sh"), block = script.slice(script.indexOf('WORLD_HISTORY_DIR="'), script.indexOf("\nfi\n", script.indexOf('WORLD_HISTORY_DIR="')) + 4);
+  assert.ok(script.indexOf("WORLD_REPO_ARG=()") < script.indexOf(block) && script.indexOf(block) < script.indexOf('"${WORLD_REPO_ARG[@]}"'), "after the World's own refresh, before the clearing");
+  const lab = tempDir("saved-place-lab-").replace(/\\/g, "/");
+  const run = (args) => spawnSync("bash", ["-uo", "pipefail", "-c", `WORLD2_LAB="$1"; WORLD_REPO_ARG=(${args}); ${block}printf '[%s]' "\${WORLD_REPO_ARG[@]}"`, "x", lab], { encoding: "utf8" });
+  for (const args of ["", "--world-repo w"]) {
+    const none = run(args);
+    assert.deepEqual([none.status, none.stdout.includes("--world-history")], [0, false]);
+    assert.match(none.stderr, /no World checkout with its history at .*world-blessed: a mark a late stamp should bring back waits/);
+  }
+  mkdirSync(join(lab, "ingest-clones", "world-blessed", ".git"), { recursive: true });
+  for (const args of ["", "--world-repo w"]) assert.deepEqual([run(args).status, run(args).stderr, run(args).stdout.endsWith(`[--world-history][${lab}/ingest-clones/world-blessed]`)], [0, "", true]);
   assert.match(sh("world2-refresh-clone.sh"), /if \[ "\$1" = world-blessed \]; then DEPTH=\(--single-branch\)/);
 });

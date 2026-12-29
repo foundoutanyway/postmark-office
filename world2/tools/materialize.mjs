@@ -713,7 +713,9 @@ async function setReturnedDraftAside(q, m) {
  *
  * THE SAME ROW STANDS UP: its id, words, place, house and `locked_window` are as they
  * were. No claim, act or stamp is written. Its file goes back where it was last saved
- * (settlement-printout.mjs § savedPlacesOf). The two file numbers a seeded row carries
+ * (settlement-printout.mjs § savedPlacesOf, asked here as `placesOf`). When that can't be
+ * read the mark waits, exactly as when the ledger can't: it is never brought back to a
+ * place nobody could name, and the settlement goes on without it. The two file numbers a seeded row carries
  * (`_fileAt`, `_origin`) are dropped, as the carry and the hold printout drop them: the
  * printout writes that folder's numbers from the mark's world place, so if the folder's
  * centre has moved since, the mark still stands where it stood.
@@ -738,10 +740,10 @@ async function setReturnedDraftAside(q, m) {
  * @returns `{ late, drafts }`. `late` is the receipt's: `{ town_sha, restored,
  *   not_restored, unchecked }`, with `restored` `{ slug, id, left_window,
  *   left_town_sha, stamps }`, `not_restored` `{ slug, stamps, why }`, `unchecked`
- *   `{ slug, why }` (no new reading of its stamps here: the mark waits). `drafts` is
+ *   `{ slug, why }` (no new reading of its stamps here, or of its place: the mark waits). `drafts` is
  *   Map slug → "set_aside", or "kept" when the household still holds a draft of it.
  */
-export async function restoreLateBacked(q, { windowId, townSha, cause = "settlement-unpublish" }) {
+export async function restoreLateBacked(q, { windowId, townSha, placesOf = null, cause = "settlement-unpublish" }) {
   const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] }, drafts = new Map();
   const { rows: left } = await q(
     `WITH last AS MATERIALIZED (
@@ -766,6 +768,11 @@ export async function restoreLateBacked(q, { windowId, townSha, cause = "settlem
     return { slug: p?.slug ?? m.data?._parent_is_law ?? m.data?._explicitParent ?? m.data?._parentMarkId ?? null, out: !!p && p.status !== "standing" };
   };
   let waiting = left.filter((m) => !unread(m)).map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
+  if (placesOf && waiting.length) {
+    const places = await placesOf(waiting.map((m) => ({ slug: m.slug, left_window: Number(m.left_window) })));
+    out.unchecked.push(...waiting.filter((m) => places.get(m.slug)?.unread).map((m) => ({ slug: m.slug, why: places.get(m.slug).unread })));
+    waiting = waiting.filter((m) => !places.get(m.slug)?.unread);
+  }
   for (let went = true; went && waiting.length;) {   // a parent restored in this step frees the marks that continue it
     went = false;
     const still = [];

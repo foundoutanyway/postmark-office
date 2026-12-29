@@ -4275,8 +4275,14 @@ Box steps (Jetto's hand, never a lane's):
    sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_proc WHERE proname IN ('claims_update_guard', 'claims_insert_carry_only') AND prosrc LIKE '%set_aside%'"   # 2
    sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('clearing_job', 'claims', 'DELETE')"   # f
    ```
-2. **Deploy the code only once step 1's proof reads as above.**
-3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, and the stamps counted. `unchecked` names a mark still waiting, because that settlement couldn't read the stamps or read the ledger at the same commit as the one that took it. The clearing's own log says what became of the draft.
+2. **Deploy the code only once step 1's proof reads as above, and carry the clearing's script with it.** The clearing runs from the hand copy in `/srv/world2-lab/ops/`, which a tag deploy doesn't touch:
+   ```sh
+   scp deploy/world2-clearing.sh meepo-ec2:/srv/world2-lab/ops/
+   ssh meepo-ec2 'chmod +x /srv/world2-lab/ops/world2-clearing.sh; grep -c -- --world-history /srv/world2-lab/ops/world2-clearing.sh; test -d /srv/world2-lab/ingest-clones/world-blessed/.git && echo history'   # 1, then history
+   ```
+   - **What it adds:** the clearing is handed `/srv/world2-lab/ingest-clones/world-blessed`, the only World checkout there with its history, to read where a returning mark was last saved. The law pen (`world2-ingest.sh law`) owns and writes that checkout. The clearing only reads objects in it.
+   - **Either half without the other is safe.** The new script with the old code: the old code ignores the argument. The new code with the old script: a returning mark waits, settlement after settlement, and the clearing's log says `UNCHECKED` with why. Carry the script and the next settlement brings it back.
+3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, and the stamps counted. `unchecked` names a mark still waiting, because that settlement couldn't read the stamps, read the ledger at the same commit as the one that took it, or couldn't read where the mark was last saved. The clearing's own log says what became of the draft and where the file goes back to.
 4. **Rolling the code back** once a copy has been set aside takes one statement first. The rows stay private, but older code doesn't know the status: it would tell the owner's own house that the copy "went forward onto the docket". So, before the older code serves, hide those rows from every reader. Nothing else on the store changes:
    ```sh
    DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)

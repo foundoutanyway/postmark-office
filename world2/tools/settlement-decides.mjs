@@ -109,8 +109,9 @@ export async function worldRulesAt(worldRepo, lawSha) {
  *
  * A MARK A LATE STAMP BROUGHT BACK is asked at the place it was last saved (POS-1776; settlement-printout.mjs § savedPlacesOf), as the
  * printout will file it. That place is in the World's past, and the clearing's checkout holds one commit, so it is read in `worldHistory`,
- * the whole-history checkout the law is read from (deploy/world2-clearing.sh). A window with no such mark never opens that checkout, and
- * where the place can't be read nothing is checked, as above.
+ * the whole-history checkout the law is read from (deploy/world2-clearing.sh). A window with no such mark never opens that checkout. A
+ * mark whose place can't be read is held by name ("saved-place-unread"); the others are checked as ever. So is a returning mark when the
+ * last printout is in neither checkout: something may stand at its place, and admitted blind it would stop the whole printout there.
  */
 export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null, windowId = null, restored = [], rows }) {
   const none = (why) => ({ held: new Map(), against: null, unchecked: why });
@@ -119,11 +120,15 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
   const { rows: [last] } = await q("SELECT sealed_settlement, printout_sha FROM world_snapshots WHERE printout_sha IS NOT NULL ORDER BY sealed_settlement DESC LIMIT 1");
   if (!last) return none("no settlement has been printed yet, so there is no printout's main to check filings against");
   const head = String(last.printout_sha);
-  try { execFileSync("git", ["-C", worldRepo, "cat-file", "-e", `${head}^{commit}`], { stdio: "ignore" }); }
-  catch { return none(`the last printout ${head.slice(0, 12)} (S${last.sealed_settlement}) is not in ${worldRepo}, so its filings could not be read`); }
-  let savedPlaces = null;
-  try { if (windowId != null) savedPlaces = await savedPlacesOf(q, { window: windowId, slugs: rows.map((r) => r.slug), restored, repos: [worldRepo, worldHistory], main: { repo: worldRepo, sha: head } }); }
-  catch (e) { if (e?.code) throw e; return none(String(e?.message ?? e).slice(0, 300)); }
+  const has = (repo) => { try { execFileSync("git", ["-C", repo, "cat-file", "-e", `${head}^{commit}`], { stdio: "ignore", timeout: 5000 }); return true; } catch { return false; } };
+  if (!has(worldRepo)) {
+    const back = new Set(restored.map((r) => r.slug));
+    if (!back.size || !worldHistory || !has(worldHistory)) return { ...none(`the last printout ${head.slice(0, 12)} (S${last.sealed_settlement}) is not in ${worldRepo}, so its filings could not be read`),
+      held: new Map(rows.filter((r) => back.has(r.slug)).map((r) => [r.slug, { id: r.slug, path: null, held_by_filing_of: null, crossing_output: "saved-place-unread" }])) };
+    worldRepo = worldHistory;
+  }
+  const savedPlaces = windowId == null ? null
+    : await savedPlacesOf(q, { window: windowId, slugs: rows.map((r) => r.slug), restored, repos: [worldHistory, worldRepo], main: { repo: worldRepo, sha: head } });
   const canonBytesAt = (path) => {
     try { return execFileSync("git", ["-C", worldRepo, "show", `${head}:${path}`], { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }); }
     catch { return null; }
@@ -146,7 +151,8 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
  */
 // The holds with NO FILING, each sealed with its own cause. POS-1874 adds two from the maker-folder rule (world-journal.mjs § makerFolderRule): a note on
 // another household's mark whose house or parent's house cannot be told, and one whose `<parent dir>/<maker>/` folder is itself a record.
-const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder"]);
+const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder",
+  "saved-place-unread"]);   // POS-1776: a mark a late stamp brought back, and where it was last saved could not be read
 export function sealedFilingHeld(filingHeld, takenSlugs = new Set()) {
   return (filingHeld ?? []).filter((h) => !takenSlugs.has(h.slug)).map((h) => (NO_FILING_HOLDS.has(h.crossing_output)
     ? { slug: h.slug, held: h.crossing_output, path: null, ...(h.declared_parent ? { declared_parent: h.declared_parent } : {}) }
@@ -164,6 +170,8 @@ export function filingHeldWords(h, returned = new Set()) {
     return `  ⚑ held: ${h.slug} — its maker's folder under ${h.declared_parent ?? "(unnamed)"} is itself a mark, and filing there would change its parent (POS-1874); sealed not published, its store row kept`;
   if (h.held === "title-is-a-maker-folder")
     return `  ⚑ held: ${h.slug} — its title names a maker's folder under ${h.declared_parent ?? "(unnamed)"} that already holds notes, and filing there would change their parent (POS-1874); sealed not published, its store row kept`;
+  if (h.held === "saved-place-unread")
+    return `  ⚑ held: ${h.slug} — a late stamp brought it back, and where it was last saved could not be read, so it is not filed on a guess (POS-1776); sealed not published, its store row kept`;
   if (returned.has(h.held_by_filing_of))
     return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s, which a late stamp brings back to it in this same settlement (POS-1776); sealed not published, its store row kept`;
   return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s on main (WLD-230); sealed not published, its store row kept`;

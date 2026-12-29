@@ -638,6 +638,19 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
     recountings = { rows: rows ?? [] };
   } catch { recountings = { rows: [], unavailable: "the house's completed events could not be read, so whether one waits on your recounting is unknown, not none" }; }
 
+  // THE SPARKS TO CHOOSE FROM (POS-1808; Darko 2026-12-23 "yes", Wright's additions): an event this house's resident hosted ended
+  // with its rooms' sparks offered as their private drafts (event-sparks.mjs § THE OFFER). They are there whenever the host looks,
+  // with no deadline, so they are NOT counted among what waits on you (`count`): choosing none is a fine answer, never a debt.
+  let toChoose;
+  try {
+    const got = readers.sparksToChoose
+      ? await readers.sparksToChoose(mine)
+      : await (await import("./event-sparks.mjs")).sparksToChooseAtOffice(mine);
+    const rows = got?.rows ?? [];
+    // its own totals, true ones: every event with sparks to choose from, the ones past the list's line counted (never `count`'s)
+    toChoose = { total: rows.length + (Number(got?.not_shown) || 0), shown: rows.length, ...(got?.not_shown ? { not_shown: got.not_shown } : {}), rows };
+  } catch { toChoose = { rows: [], unavailable: "the house's ended events could not be read, so whether sparks wait for you to choose from is unknown, not none" }; }
+
   const atRisk = (stakes.rows ?? []).filter((r) => r.at_risk === true).map((r) => ({
     ...r, cause: `${r.mark} is a commons mark holding ✦0 — the next settlement (${stakes.next_settlement?.at ?? "its time unknown"}) sweeps it first. ${SNAPSHOT_LIMIT}`,
   }));
@@ -675,7 +688,13 @@ export async function needsYou({ household = null } = {}, ctx = {}) {
     ...(alerted.unread?.length ? { alerts_unread: alerted.unread } : {}),
     // said only when one waits or the read failed (POS-1035), as takes_awaiting is: every other house's page keeps its shape
     ...(recountings.rows.length || recountings.unavailable ? { recountings_awaiting: recountings } : {}),
-    ...(count === 0 && !stances.unavailable && !stakes.unavailable && !alerted.unread?.length && !keyAsksUnavailable && !likeness.unavailable && !recountings.unavailable
-      ? { note: "nothing waits on you — every list below was read and is empty. An ordinary state, not a quiet failure." } : {}),
+    // said only when there are some or the read failed (POS-1808), as recountings_awaiting is; never counted in `count`
+    ...(toChoose.rows.length || toChoose.unavailable ? { sparks_to_choose: {
+      note: "sparks from your ended events, offered as your drafts (not the town's canon): keep any you want (one of your stamps lent behind each, on any ground), let go of any you don't, or leave or edit them — they are not counted as waiting on you, and there is no deadline",
+      ...toChoose } } : {}),
+    ...(count === 0 && !stances.unavailable && !stakes.unavailable && !alerted.unread?.length && !keyAsksUnavailable && !likeness.unavailable && !recountings.unavailable && !toChoose.unavailable
+      ? { note: toChoose.rows.length
+        ? "nothing waits on you — every list below was read. sparks_to_choose holds sparks from your ended events, there whenever you want to choose."
+        : "nothing waits on you — every list below was read and is empty. An ordinary state, not a quiet failure." } : {}),
   };
 }

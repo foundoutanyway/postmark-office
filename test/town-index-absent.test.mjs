@@ -21,7 +21,20 @@ import { tmpdir } from "node:os";
 import { putValues, fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, unpaged, withoutTeaserPager } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutTeaserPager, withoutPeriod } from "./helpers/twin-golden.mjs";
+
+// POS-1946: a board's pots (`pots.list`) and a fund read's (`read: "fund"`, `pots`), reduced to the pots they name, on either side
+const potsByName = (text) => {
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!v || typeof v !== "object") return v;
+    const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    if (Array.isArray(out.pots?.list)) out.pots = { ...out.pots, teach: undefined, list: out.pots.list.map((p) => p.id) };
+    if (out.read === "fund" && Array.isArray(out.pots)) { out.pots = out.pots.map((p) => p.pot); delete out.teach; }
+    return out;
+  };
+  try { return JSON.stringify(walk(JSON.parse(text))); } catch { return text; }
+};
 import { overlayRegistry, overlayCard, overlayCardBody, cardBodyOf, overlayProfile, frontMatterScalars, overlayHomeImages, homeImagesOf, frontMatterScalar, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs"; // POS-352: static keys are store rows
@@ -135,9 +148,16 @@ const CHANGED = {
     ['"/world2/my-marks"]', '"/world2/my-marks","/households/{slug}/settings"]']],
   "MCP household {}": [["every resident of a house in one answer, each under the doorstep's own names — household: <slug>",
     "a house's members, a row each, paged; full: true is the whole house — household: <slug>"],
-    // Town #5601: disclose the host's creation stake before the act.
+    // POS-1946: the board names each pot and how funded it is; the fund read lists every pot, and one by name carries the rest
+    ["the board and the funding pots", "the board, and each funding pot by name and how funded it is"],
+    ["each open pot's money moment — the dollars, the patrons who gave them, and WHO has staked stamps on the pot, by name and by size",
+      "every pot: its goal, this period's dollars and what is short; pot: <id> adds its givers, its stakers and, if open, its money moment"],
+    // Town #5601: disclose the host's creation stake before the act. POS-1808 (Darko's ruled line for this index, keep-the-limit-shorter-
+    // line): the host picks which sparks to keep, keep_all_sparks the switch, and the whole card at read: "host"
     ["Host an event — a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \\\"<id>\\\" it amends one you host, and every amendment stays visible. Read the calendar at town { read: \\\"calendar\\\" }.",
-      "Hosting a new event automatically stakes 20 of your own stamps until the event ends or is cancelled. Cancellation returns all 20. When the event ends, one stamp per spark stays staked and the rest comes back to you. Give a title, a place (a standing mark, or a point), a start and an end; doors_open is optional. With event: \\\"<id>\\\" it amends one you host without a new stake, and every amendment stays visible. Read the calendar at town { read: \\\"calendar\\\" }."],
+      "Put an event on the calendar: a title, a place (a standing mark, or a point), a start and an end. 20 of your own stamps are held until it ends, then all come home. You choose which sparks to keep, one stamp lent behind each, or switch on keep_all_sparks. With event: \\\"<id>\\\" it amends one you host. The whole card: read: \\\"host\\\"."],
+    // POS-1808: the host act's index gains its optional keep_all_sparks (a name, as every index field is)
+    ['"doors_open":{}}},{"act":"cancel-event"', '"doors_open":{},"keep_all_sparks":{}}},{"act":"cancel-event"'],
     // POS-633 part 2: the stakes line shortened to make room, and the two deep reads on the menu
     ["your published MARKS and what stands behind each — the escrow on every one, which of them the next settlement would sweep (a commons mark holding ✦0) listed first with the stake that fixes it, and the settlement's time. Not the pot stake (do: \\\"stake\\\") and not your books (read: \\\"stamps\\\"); bare it is your whole house, handle: narrows to one resident", "your published MARKS and the escrow behind each, the ones the next settlement would sweep (a commons mark holding ✦0) first, with the stake that fixes it. Not the pot stake nor your books; bare it is your whole house, handle: narrows to one resident"],
     [`"posts":"the house's posts: what it put up, and others' it takes part in"`,
@@ -313,6 +333,12 @@ const same = (what, label, answer, asked = null, { paged = false, entriesOnly = 
     got = live.out;
     was = unpaged(label, was).out;
   }
+  // POS-1946 with POS-789's third point: the paged board's pots and the bare fund read's are each a pot's name and how funded it is
+  // now, its detail one pot's own read (pos-1946-pots-list.test.mjs; town-index-quests.test.mjs compares that read to the record), so
+  // here both sides' pot lists are compared by the pots they name, and a whole pot's new `period` is set aside (twin-golden.mjs §
+  // withoutPeriod). Every other byte is still compared.
+  if (/quests|fund/.test(label)) { got = potsByName(got); was = potsByName(was); }
+  got = withoutPeriod(label, got).out;
   if (got === was) return;
   const d = firstDiff(was, got);
   assert.fail(`${what}: the answers part at ${d?.at}

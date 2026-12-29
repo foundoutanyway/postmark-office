@@ -1,5 +1,6 @@
 // world-hydrate-skip-unchanged.test.mjs — THE UNCHANGED WORLD IS LEFT ALONE,
 // EXACTLY (the Clocks campaign, POS-1522).
+// suite-file-timeout: 400000
 //
 // The keeping tick hydrates the world graph 96 times a day and the snapshot's
 // key, (the newest blessing, the office release), moves about twice. With

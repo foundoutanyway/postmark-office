@@ -40,6 +40,7 @@ import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reas
 import { classNodeNameOf, kindFieldOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { importEngineAt } from "./world-branches.mjs"; // the doors' engine, at the newest blessing
 import { visitorBody } from "./harbor-gate.mjs"; // POS-739: a visitor enters, exits and rides as its berth body
+import { residentLens, actorsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's passages, read under the name they hold now
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -491,7 +492,9 @@ async function enterAct(worldClone, payload = {}, key = null, deps = {}) {
   const { service } = await actSpan("vessel_service", () => serviceFor(worldClone, w, deps));
   // The clock is read here, after every read above (POS-618): see passageInstant.
   const { at, iso, judgedMs } = passageInstant(thresholds, deps);
-  const acts = thresholds.parseEnterExitLedger(ledger).acts;
+  // POS-1908: the passages folded with each actor read through the rename relationship (a copy; the ledger is untouched), so a
+  // resident who entered under a name since renamed is inside it under the name they act with now
+  const acts = actorsThrough(thresholds.parseEnterExitLedger(ledger).acts, await residentLens());
   const occupancy = thresholds.occupancyAt(acts, at);
 
   // ── THE PORTAL BRANCH ─────────────────────────────────────────────────────
@@ -950,9 +953,11 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
   // The clock is read here, after the reads above (POS-618): see passageInstant.
   // Inside a dungeon two more reads follow it, because they need `held` first.
   const { at, iso } = passageInstant(thresholds, deps);
-  const acts = thresholds.parseEnterExitLedger(ledger).acts;
+  // POS-1908: as enterAct — a room entered under an old name is left under the new one
+  const lens = await residentLens();
+  const acts = actorsThrough(thresholds.parseEnterExitLedger(ledger).acts, lens);
   const occupancy = thresholds.occupancyAt(acts, at);
-  const held = occupancy.get(who) ?? [];
+  const held = occupancy.get(lens.current(who)) ?? [];
   // A bare call steps out of the innermost thing you are in, which is what
   // "leave" means when you are standing in one room of one boat.
   if (deps.flee === true && !held.length) return { handle: who, fled: false, note: "not within a dungeon: nothing to flee through" };
@@ -1101,7 +1106,8 @@ export async function occupancyViaOffice(worldClone, payload = {}, deps = {}) {
   const { thresholds } = await crossingLaw(worldClone);
   const at = Number.isFinite(payload.at) ? thresholds.stampAt(payload.at) : passageInstant(thresholds, deps).at;
   const { acts, unrecognized } = thresholds.parseEnterExitLedger(await deps.ledger());
-  const occupancy = thresholds.occupancyAt(acts, at);
+  // POS-1908: one stack, and one manifest entry, per resident behind a renamed handle's two names; `acts` below is the record's own count
+  const occupancy = thresholds.occupancyAt(actorsThrough(acts, await residentLens()), at);
   return {
     at,
     within: Object.fromEntries(occupancy),

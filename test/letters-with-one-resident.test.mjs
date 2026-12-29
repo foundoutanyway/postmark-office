@@ -96,7 +96,14 @@ before(async () => {
   letter("out-talks-about-it", "wright", "someone", "2026-06-05", "2026-06-05T12:00:00.000Z", { body: 'the field is called "toList": ["old-friend"]' });
   letter("out-nul", "wright", "nul-friend", "2026-06-06", "2026-06-06T12:00:00.000Z", { toList: ["nul-friend"], body: "a \u0000 in the words" });
   letter("out-nbsp", "wright", "someone,\u00a0nbsp-friend", "2026-06-07", "2026-06-07T12:00:00.000Z");
+  // a friend who was `quill`, then `wander`, and is `wanderer` now; `quillon` is somebody else, and `never-wrote` became `quiet-now`
+  const RENAMED = [["in-quill", "quill", "wright"], ["in-wander", "wander", "wright"], ["in-wanderer", "wanderer", "wright"], ["in-quillon", "quillon", "wright"],
+    ["out-quill", "wright", "quill"], ["out-wander", "wright", "someone", { toList: ["someone", "wander"] }], ["out-wanderer", "wright", "wanderer"], ["out-quillon", "wright", "quillon"]];
+  RENAMED.forEach(([id, from, to, extra], i) => letter(`ren-${id}`, from, to, `2026-07-0${i + 1}`, `2026-07-0${i + 1}T12:00:00.000Z`, extra));
   const w = await s.connect("law_ingester"); await seedTownIndex(w, db); await w.end();
+  const o = await s.connect("world2_owner");
+  for (const [old, now] of [["quill", "wander"], ["wander", "wanderer"], ["never-wrote", "quiet-now"]]) await o.query("INSERT INTO household_pins (handle, login, gh_id, retired, renamed_to) VALUES ($1, 'friend-gh', 7001, '2026-07-01', $2)", [old, now]);
+  await o.end();
   api = await s.connect("office_api");
   openOauthDb(join(tmp, "oauth.db")).close();
   const child = spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", "0", "--oauth-db", join(tmp, "oauth.db"), "--roles-db", join(tmp, "roles.db")], {
@@ -225,4 +232,37 @@ test("10 · the pair is found by the database: every shape of recipient, and no 
   assert.deepEqual((await store.lettersBetween(api, "nul-friend", "wright")).map((r) => r.id), ["out-nul"], "and a letter that never arrived is no correspondence");
   assert.deepEqual((await store.lettersBetween(api, "wright", "nbsp-friend")).map((r) => r.id), ["out-nbsp"]);
   assert.deepEqual((await store.mailList(api, "wright", "outbox", { with: "nbsp-friend" })).letters.map((l) => l.id), ["out-nbsp"]);
+});
+
+test("12 · a friend who was renamed is one friend: with: finds their letters under every name they have held, whichever name is asked", async (t) => {
+  if (skip) return t.skip(skip);
+  const { callTool } = await import("../src/mcp.mjs");
+  const { default: pg } = await import("pg");
+  const pen = await import("../src/world2-pen.mjs");
+  const { __clearHouseCache } = await import("../src/household-deriver.mjs");
+  for (const name of ["quill", "wander", "wanderer"]) {
+    const inbox = await store.mailList(api, "wright", "inbox", { with: name });
+    assert.deepEqual([inbox.with, inbox.total, inbox.letters.map((l) => l.id)], [name, 3, ["ren-in-wanderer", "ren-in-wander", "ren-in-quill"]], name);
+    const outbox = await store.mailList(api, "wright", "outbox", { with: name });
+    assert.deepEqual([outbox.total, outbox.letters.map((l) => l.id)], [3, ["ren-out-wanderer", "ren-out-wander", "ren-out-quill"]], name);
+  }
+  assert.deepEqual((await store.mailList(api, "wright", "inbox", { with: "quillon" })).letters.map((l) => l.id), ["ren-in-quillon"], "a longer name that starts the same is somebody else");
+  // both ends renamed: the owner's box under every name of theirs, narrowed to every name of the friend's
+  assert.deepEqual((await store.mailList(api, "wander", "outbox", { with: "wright" })).letters.map((l) => l.id), ["ren-in-wanderer", "ren-in-wander", "ren-in-quill"]);
+  // a former name with no letter under it belongs to somebody: an empty box, and no word about spelling
+  const pool = new pg.Pool({ connectionString: s.url("office_api"), max: 2 });
+  const keep = { WORLD_CLONE: process.env.WORLD_CLONE, WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  try {
+    Object.assign(process.env, { WORLD_CLONE: join(ROOT, "world-clone"), WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
+    pen.__setPoolForTest(pool); __clearHouseCache();
+    const ask = async (name) => { const r = await callTool("list_mail", { handle: "wright", with: name }, {}); return r?.content ? JSON.parse(r.content[0].text) : r; };
+    const former = await ask("never-wrote");
+    assert.deepEqual([former.total, "note" in former], [0, false]);
+    assert.match((await ask("never-lived")).note, /check the spelling/);
+  } finally {
+    pen.__setPoolForTest(null); __clearHouseCache(); await pool.end();
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  const web = await fetch(`${office.base}/mail/wright?with=never-wrote`);
+  assert.deepEqual([web.status, await web.json(), web.headers.get("x-postmark-note")], [200, [], null]);
 });

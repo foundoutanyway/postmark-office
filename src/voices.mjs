@@ -57,6 +57,7 @@ import { NONCE_MAX } from "./town-journal.mjs";
 // The ear's rule, shared with the store's say read (`/world2/say`, POS-693).
 import { hearable, roomOpen } from "./hearing-window.mjs";
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
+import { lensNow } from "./resident-rename.mjs"; // POS-1908: one resident behind a renamed handle's two names (the doors refresh it first)
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
 import { roomsOf, roomFor, roomsHeardFrom, roomIdOf, roomAtOf, roomKeyOf, isRoomId, knownGround, sameGround } from "./rooms.mjs"; // POS-1185: which room a say is in, decided once; POS-1836: from where
@@ -895,7 +896,8 @@ export function createVoices({
     if (carried) adoptSpeakerBook(carried.speakers ?? null); else await speakerBook(); // POS-1132: a worker takes the main thread's book; the main thread reads its own
     const t = carried?.t ?? now();
     const snap = carried ?? await snapshot(t);
-    const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && v.handle !== exclude;
+    const lens = lensNow();   // POS-1908: a listener does not hear their own says back under a name they have since left
+    const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && !(exclude != null && lens.same(v.handle, exclude));
     const heard = heardBy({ at, aboard, room: earRoom }, snap).filter(fresh);
     return heard.slice(-cap).map((v) => ({
       handle: v.handle, standing: standingOf(v.handle), said: v.text, ago: agoWords(t - v.at),
@@ -976,8 +978,11 @@ export function createVoices({
     const mine = roomFor({ x: here.at.x, y: here.at.y, aboard: Boolean(here.aboard) }, clusters, { earshotM, boundaries, at: t, ...(filed ? { eligible: filed.eligible } : {}) });
     if (!mine) return null;
     const voices = mine.voices;
+    // POS-1908: who took part, one name each — a resident renamed since they spoke is one participant, named as now. (threadOf's own
+    // participants stay literal: world2/tools/conversations.mjs vendors it, and both conversation readers apply the lens at their output.)
+    const lens = lensNow();
     const participants = [];
-    for (const v of voices) if (!participants.includes(v.handle)) participants.push(v.handle);
+    for (const v of voices) { const h = lens.current(v.handle); if (!participants.includes(h)) participants.push(h); }
     return {
       ...(boundaries.length ? {} : { settlement_disclosed: "settlements not yet read: until this office has read the last settlement from the world repo, every conversation here reads as open" }),
       started: agoWords(t - voices[0].at).replace(/^just now$/, "moments ago") + " (" + new Date(voices[0].at).toISOString() + ")",
@@ -1082,14 +1087,17 @@ export function createVoices({
     // home and listening. Each source knows someone the other cannot: presence
     // knows the walker who has gone quiet, the door map knows the listener who
     // has never walked. Being in earshot by either reckoning is being here.
-    const atTheDoor = listenersAround(here.at, t, here.room ?? null).filter((h) => h !== handle);
+    // POS-1908: one current name per resident in every people list, BEFORE it is deduplicated, capped or counted — a resident
+    // renamed since they were last at their door is one listener, named as now — and never the listener under a name they have left
+    const lens = lensNow();
+    const atTheDoor = [...new Set(listenersAround(here.at, t, here.room ?? null).map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort();
     let present = null;
     if (presentIn !== undefined) present = presentIn;
     else if (nearby) {
       stats.nearby += 1;
       try { present = await nearby(here.at, { aboard: Boolean(here.aboard), room: here.room ?? null }); } catch { present = null; }
     }
-    const here_ = present ? [...new Set([...present, ...atTheDoor])].filter((h) => h !== handle).sort() : atTheDoor;
+    const here_ = present ? [...new Set([...present, ...atTheDoor].map((h) => lens.current(h)))].filter((h) => !lens.same(h, handle)).sort() : atTheDoor;
     const out = {
       where: { place: here.place, x: Math.round(here.at.x), y: Math.round(here.at.y), ...(here.aboard ? { aboard: true } : {}) },
       // who ELSE is here (ruled 2026-08-08): the reply is addressed to the
@@ -1126,7 +1134,7 @@ export function createVoices({
     // voice's audience, so it counts nobody (`counted: false`). The human's say stands
     // WITH a housemate's body (standAs): that housemate is not an audience.
     if (spoke && counted) {
-      const heardBy = here_.filter((h) => h !== standAs).length;
+      const heardBy = here_.filter((h) => !lens.same(h, standAs)).length;
       out.heard_by = heardBy;
       if (!heardBy)
         out.heard_note = present
@@ -1411,7 +1419,7 @@ export function createVoices({
     if (chars > textMax)
       return refused(`that is ${chars} characters; a voice carries at most ${textMax}`,
         "speech, not letters — anything longer wants household { do: \"send\" }, which reaches the whole world");
-    const last = hydrate().filter((v) => v.handle === handle).at(-1);
+    const last = hydrate().filter((v) => lensNow().same(v.handle, handle)).at(-1);   // POS-1908: one voice behind both names
     if (last && t - last.at < speakEveryMs) {
       const wait = Math.ceil((speakEveryMs - (t - last.at)) / 1000);
       return refused("you just spoke", `a voice every ${Math.round(speakEveryMs / 1000)} seconds — try again in ${wait}s (listening is free: call with no arguments)`);
@@ -1606,12 +1614,17 @@ export function createVoices({
   // actually is, rather than wherever their handle list happens to start.
   function lastPresent(handles) {
     const t = now();
-    const want = new Set(handles ?? []);
+    // POS-1908: chosen and answered as the names the residents hold now, from presence under either spelling and from the
+    // log alike, so warm and cold agree whichever spellings were asked
+    const lens = lensNow();
+    const want = new Set((handles ?? []).map((h) => lens.current(h)));
     let best = null, bestAt = -Infinity;
     for (const h of want) {
-      const p = presence.get(h);
-      if (!p || t - p.at > presenceMs) continue;
-      if (p.at > bestAt) { bestAt = p.at; best = h; }
+      for (const s of lens.spellingsOf(h)) {
+        const p = presence.get(s);
+        if (!p || t - p.at > presenceMs) continue;
+        if (p.at > bestAt) { bestAt = p.at; best = h; }
+      }
     }
     if (best) return best;
     // The presence map is RAM: it is empty after every restart and forgets
@@ -1621,7 +1634,7 @@ export function createVoices({
     // (Party night: a deploy wiped presence mid-evening and the human of a
     // six-resident household kept landing on whoever happened to be first.)
     const log = hydrate();
-    for (let i = log.length - 1; i >= 0; i--) if (want.has(log[i].handle)) return log[i].handle;
+    for (let i = log.length - 1; i >= 0; i--) { const h = lens.current(log[i].handle); if (want.has(h)) return h; }
     return null;
   }
 

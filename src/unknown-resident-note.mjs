@@ -23,6 +23,7 @@
 import { admittedRecord } from "./ashore.mjs";
 import { publishedMarksOf } from "./town-marks.mjs";
 import { storeAnswer } from "./town-index-store.mjs";
+import { residentLens } from "./resident-rename.mjs"; // POS-1908: a name a resident used to hold is theirs, and is nobody's misspelling
 
 /** The one sentence, for a handle the deciding found nobody under. */
 export const unknownResidentNote = (handle) => `no resident goes by "${handle}"; check the spelling`;
@@ -118,6 +119,7 @@ export async function noResidentHere(handle, { env = process.env, index = indexR
   let ix;
   try { ix = await index(who, env); } catch { return false; }
   if (!ix || ix.resident || ix.letters || ix.stamps || ix.acts) return false;
+  if ((await residentLens(env)).renamed(who)) return false;   // renamed away: a resident goes by another name now
   let ashore;
   try { ashore = await admitted(who, env); } catch { return false; }
   if (ashore !== false) return false;   // admitted, or the store could not say

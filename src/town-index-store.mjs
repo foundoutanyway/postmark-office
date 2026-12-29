@@ -44,6 +44,7 @@ import {
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
+import { treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress
 import { lastActiveFor } from "./last-active.mjs"; // a resident's newest act, from acts and town_letters (POS-481)
 import { CROSSING_SEAL_SUBJECT, copyCrossing, notInCopyDefect } from "./crossings.mjs"; // the crossing's closing commit, and its words (POS-332)
 import { holdStoreProbe, UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
@@ -54,6 +55,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 import { TRIM_SET } from "./unknown-resident-note.mjs"; // what String.prototype.trim removes, for the database's btrim (read at call time: that module reads this one)
+import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -239,6 +241,10 @@ export async function potBoardRows(q) {
       receipts: (await q.query(`SELECT rail, usd, date, receipt, payer FROM town_pot_receipts WHERE pot = $1 ORDER BY date COLLATE "C", seq`, [r.id])).rows,
       staked: (await q.query("SELECT staked FROM town_pot_escrow WHERE pot = $1", [r.id])).rows[0]?.staked ?? 0,
       stakers: (await q.query(`SELECT handle, staked FROM town_pot_stakers WHERE pot = $1 ORDER BY staked DESC, handle COLLATE "C"`, [r.id])).rows,
+      // POS-1946: the epochs a close settled receipts in, as the index holds them (a close's holo rows, and the retired keeping rows):
+      // the label of the pot's period (funding.mjs § potPeriodOf)
+      closed: (await q.query(`SELECT DISTINCT epoch FROM town_funding_holo WHERE pot = $1 AND epoch IS NOT NULL
+        UNION SELECT DISTINCT epoch FROM town_funding_keeping_mint WHERE pot = $1 AND epoch IS NOT NULL ORDER BY 1`, [r.id])).rows.map((x) => x.epoch),
     });
   }
   return { pots: out, invalid: (await q.query("SELECT row_kind, line, reason FROM town_funding_invalid ORDER BY seq")).rows };
@@ -261,9 +267,9 @@ export async function potStakes(q, handles = []) {
   return out;
 }
 
-/** The pot board (queries.mjs § potBoardOf) over potBoardRows. */
-export async function potBoard(q, extraInvalid = []) {
-  return potBoardOf(await potBoardRows(q), extraInvalid);
+/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts.treasury` (POS-1946): the town's treasury handle, from the clone. */
+export async function potBoard(q, extraInvalid = [], opts = {}) {
+  return potBoardOf(await potBoardRows(q), extraInvalid, opts);
 }
 
 /** A handle's standing row, or null. */
@@ -329,7 +335,7 @@ export async function questIndexRows(q, handle) {
 }
 
 /** questBoardWith's reads, answered from rows already read. A handle the rows were not read for is a programming error, named. */
-function heldQuestSource(rows) {
+function heldQuestSource(rows, clone) {
   const take = (r) => { if (r.e) throw r.e; return r.v; };
   const ours = (h, what) => {
     if (h !== rows.handle) throw new Error(`the quest board's ${what} was read for ${JSON.stringify(rows.handle)}, not ${JSON.stringify(h)}`);
@@ -337,7 +343,7 @@ function heldQuestSource(rows) {
   return {
     progressRow: async (h) => { ours(h, "progress"); return take(rows.progress); },
     standing: async (h) => { ours(h, "standing"); return standingOfJson(take(rows.standing)); },
-    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid),
+    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, { treasury: treasuryOf(clone) }),
     potIds: async () => take(rows.potIds),
   };
 }
@@ -350,7 +356,7 @@ function heldQuestSource(rows) {
  * transaction has ended.
  */
 export async function questBoardOfRows(rows, clone, opts = {}) {
-  return questBoardWith(heldQuestSource(rows), rows.meta, rows.handle, clone, opts);
+  return questBoardWith(heldQuestSource(rows, clone), rows.meta, rows.handle, clone, opts);
 }
 
 /**
@@ -368,7 +374,7 @@ export const storeIndex = (q, clone) => ({
   // the index's board only: the gifts' households (POS-550) are a second read,
   // and a caller holding `q` must not ask the pool for one. The door's
   // storeIndexPooled adds them once its connection is back.
-  potBoard: (extraInvalid) => potBoard(q, extraInvalid),
+  potBoard: (extraInvalid) => potBoard(q, extraInvalid, { treasury: treasuryOf(clone) }),
 });
 
 /** Thrown by a pooled index method when the store cannot be reached; a door turns it into its 503. */
@@ -403,7 +409,7 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     potStakes: via((c, handles) => potStakes(c, handles)),
     questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts)),
     // the givers' households after the connection is back (queries.mjs § withGivers)
-    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid), (board) => withGivers(board)),
+    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, { treasury: treasuryOf(clone) }), (board) => withGivers(board)),
     // the doorstep's and the house's reads (group 3)
     asOf: via((c) => townIndexAsOf(c)),
     copy: via((c) => indexCopy(c)),
@@ -488,20 +494,26 @@ export async function mailPage(q, handle, box, opts = {}) {
 }
 
 /** The SQL half of mailPage: the box's total and its page of rows, unexcerpted. */
+//
+// BOTH NAMES, ONE MAILBOX (POS-1908). A letter keeps the `from:` and `to:` it was sent under, for life, so after a rename the resident's
+// old mail still names the old handle. The box is asked under EVERY NAME THIS RESIDENT HAS HELD, the rename relationship read from the
+// same store (resident-rename.mjs § THE LENS): never the household's or the account's other residents, whose mail stays theirs. With no
+// rename it is the one handle, as before.
 async function mailPageRows(q, handle, box, { since, until, with: other, limit, offset } = {}) {
-  const where = [`${box === "outbox" ? "from_h" : "to_h"} = $1`];
+  const where = [`${box === "outbox" ? "from_h" : "to_h"} = ANY($1::text[])`];
   if (box !== "outbox") where.push("(box = 'inbox' OR box IS NULL)");
-  const params = [handle];
+  const lens = await residentLensVia(q);
+  const params = [lens.spellingsOf(handle)];
   // Ingest stores UTC ISO timestamps, with NULL for deliveries missing from history.
   const filterDay = box === "outbox" ? "date" : "COALESCE(left(delivered_at, 10), date)";
   if (since) { params.push(box === "outbox" ? since : utcDayBound(since)); where.push(`${filterDay} COLLATE "C" >= $${params.length}`); }
   if (until) { params.push(box === "outbox" ? until : utcDayBound(until)); where.push(`${filterDay} COLLATE "C" <= $${params.length}`); }
-  // ONE CORRESPONDENT: who wrote it (inbox), or anyone it was written to (outbox).
+  // ONE CORRESPONDENT: who wrote it (inbox), or anyone it was written to (outbox), under every name THEY have held too, by the same lens.
   if (other != null) {
-    params.push(String(other).trim());
-    const p = `$${params.length}::text`;
-    if (box !== "outbox") where.push(`from_h = ${p}`);
-    else { params.push(TRIM_SET); where.push(writtenTo(p, `$${params.length}`)); }
+    params.push(lens.spellingsOf(String(other).trim()));
+    const names = `$${params.length}::text[]`;
+    if (box !== "outbox") where.push(`from_h = ANY(${names})`);
+    else { params.push(TRIM_SET); where.push(writtenTo(names, `$${params.length}`)); }
   }
   const clause = `WHERE ${where.join(" AND ")}`;
   const n = Math.min(Math.max(wholeNumber(limit) || MAIL_PAGE, 1), 200);
@@ -910,9 +922,13 @@ const recipientsSql = (trim) => {
     ELSE ARRAY(SELECT jsonb_array_elements_text(json::jsonb -> 'toList')) END`;
 };
 
-/** Was this letter written to `who`? Only a letter whose recipients could name them has its json opened; the CASE keeps that order, which a bare AND would not. */
-const writtenTo = (who, trim) =>
-  `CASE WHEN strpos(COALESCE(to_h, ''), ${who}) = 0 AND strpos(json, '"' || ${who} || '"') = 0 THEN false ELSE ${who} = ANY (${recipientsSql(trim)}) END`;
+/**
+ * Was this letter written to any of `names` (a text[], every name one resident has held)? Only a letter that could name them has its json opened; the CASE keeps
+ * that order, which a bare AND would not.
+ */
+const writtenTo = (names, trim) =>
+  `CASE WHEN NOT EXISTS (SELECT 1 FROM unnest(${names}) AS w WHERE strpos(COALESCE(to_h, ''), w) > 0 OR strpos(json, '"' || w || '"') > 0) THEN false
+    ELSE ${names} && ${recipientsSql(trim)} END`;
 
 /**
  * Every DELIVERED letter between two residents, either way, as the public letter index holds them (a letter that never arrived is no correspondence). A letter has
@@ -921,7 +937,7 @@ const writtenTo = (who, trim) =>
  */
 export async function lettersBetween(q, a, b) {
   return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
-    WHERE delivered_at IS NOT NULL AND ((from_h = $1 AND ${writtenTo("$2::text", "$3")}) OR (from_h = $2 AND ${writtenTo("$1::text", "$3")}))`, [a, b, TRIM_SET])).rows;
+    WHERE delivered_at IS NOT NULL AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */

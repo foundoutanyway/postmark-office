@@ -21,6 +21,30 @@ import { startStore } from "./embedded-store.mjs";
 
 const box = (at, ext) => `((${at.x - ext.w / 2},${at.y - ext.h / 2}),(${at.x + ext.w / 2},${at.y + ext.h / 2}))`;
 
+/**
+ * Stand these canon marks in a store as rows locked in `window` (a closed one), which is what the walk reads as ground. `c` is an owner
+ * connection, `keyOf` a maker's house key. For a suite whose own store already holds the roll and its windows.
+ */
+export async function standMarks(c, marks, { window, keyOf }) {
+  for (const m of marks) {
+    if (!m?.at || !m?.id || !m?.by) continue;
+    const extent = m.extent ?? { w: 1, h: 1 };
+    const id = randomUUID(), house = keyOf(m.by);
+    const geometry = JSON.stringify({ slug: m.id, at: m.at, extent, ...(Array.isArray(m.points) ? { points: m.points } : {}) });
+    const data = JSON.stringify({ ...(m.tier ? { tier: m.tier } : {}), ...(m.consent ? { consent: m.consent } : {}) });
+    try {
+      await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+                     VALUES ($1, $2, $3, $4, $5, 'locked', now(), $6, $7, $8::box, 0, $9, $10)`,
+        [id, window, m.kind ?? "sited", m.by, house, `${m.id}.`, geometry, box(m.at, extent), data, m.id]);
+      await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::box, 'standing', $9, $10)`,
+        [id, m.id, m.kind ?? "sited", m.by, house, `${m.id}.`, geometry, box(m.at, extent), window, data]);
+    } catch (e) {
+      throw new Error(`walk-store: ${m.id} could not stand in the store (${e.message})`);
+    }
+  }
+}
+
 export async function walkStore({ db, houses = {}, marks = [], window = 2 } = {}) {
   const store = await startStore({ db });
   if (store.skip) return { skip: store.skip, stop: () => store.stop() };
@@ -42,23 +66,7 @@ export async function walkStore({ db, houses = {}, marks = [], window = 2 } = {}
       for (const h of residents)
         await c.query(`INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, $2, '2026-08-01')`, [h, gh++]);
     }
-    for (const m of marks) {
-      if (!m?.at || !m?.id || !m?.by) continue;
-      const extent = m.extent ?? { w: 1, h: 1 };
-      const id = randomUUID(), house = keyOf(m.by);
-      const geometry = JSON.stringify({ slug: m.id, at: m.at, extent, ...(Array.isArray(m.points) ? { points: m.points } : {}) });
-      const data = JSON.stringify({ ...(m.tier ? { tier: m.tier } : {}), ...(m.consent ? { consent: m.consent } : {}) });
-      try {
-        await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
-                       VALUES ($1, $2, $3, $4, $5, 'locked', now(), $6, $7, $8::box, 0, $9, $10)`,
-          [id, window - 1, m.kind ?? "sited", m.by, house, `${m.id}.`, geometry, box(m.at, extent), data, m.id]);
-        await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::box, 'standing', $9, $10)`,
-          [id, m.id, m.kind ?? "sited", m.by, house, `${m.id}.`, geometry, box(m.at, extent), window - 1, data]);
-      } catch (e) {
-        throw new Error(`walk-store: ${m.id} could not stand in the store (${e.message})`);
-      }
-    }
+    await standMarks(c, marks, { window: window - 1, keyOf });
   } finally { await c.end(); }
   const { default: pg } = await import("pg");
   const pool = new pg.Pool({ connectionString: store.url("office_api") });

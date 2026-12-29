@@ -160,13 +160,14 @@ export const firstLive = (events) => liveOnes(events)[0] ?? null;
 export const offeredQuests = (read, today) =>
   (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
 
-/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. */
+/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. A `calendar` of null could not be read, and says so. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
+  if (calendar === null) out.push(item("the calendar could not be read just now", "town.calendar"));
   const [on, ...others] = liveOnes(calendar?.now), next = firstLive(calendar?.coming);
   if (on) {
     const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
@@ -241,7 +242,7 @@ async function doorstepAnswer(args, key, ctx) {
   const parts = {
     you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
-    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
+    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar ?? null, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
   const cursor = encodeDoorstepCursor(nowMs, all);

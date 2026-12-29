@@ -252,11 +252,13 @@ unsealed AS MATERIALIZED ( -- those no seal has, and their naming marks: is each
        WHERE x.as_it_left IS NOT TRUE AND c.slug = x.slug AND c.status = 'locked' AND e->>'slug' = x.slug AND (e->>'retired_window')::int <= x.first_seal
        ORDER BY 1 DESC, 2 LIMIT 1) o ON true),
 over AS MATERIALIZED (SELECT DISTINCT slug, locked_over FROM unsealed WHERE locked_over IS NOT NULL),
-named AS MATERIALIZED ( -- every version of those: one pass over the versions however many they are, and none at all when there are none
-  SELECT x.slug, v.digest, v.row FROM mark_versions v CROSS JOIN LATERAL (
-      -- a version's own name: cut out of its text, which is quick, or read properly where its data names a slug too
-      SELECT CASE WHEN split_part(v.row, '"slug": "', 3) = '' THEN split_part(split_part(v.row, '"slug": "', 2), '"', 1) ELSE v.row::jsonb->>'slug' END AS slug) x
-   WHERE (SELECT count(*) FROM over) > 0 AND x.slug = ANY (ARRAY(SELECT slug FROM over))),
+named AS MATERIALIZED ( -- every version of those. The pass hangs on the one row of names (LATERAL, OFFSET 0), so it is one however many they are, none when there
+  -- are none, and never handed to parallel workers, whose start alone cost more than the whole read
+  SELECT v.* FROM (SELECT array_agg(slug) AS slugs FROM over HAVING count(*) > 0) n CROSS JOIN LATERAL (
+      SELECT x.slug, m.digest, m.row FROM mark_versions m CROSS JOIN LATERAL (
+          -- a version's own name: cut out of its text, which is quick, or read properly where its data names a slug too
+          SELECT CASE WHEN split_part(m.row, '"slug": "', 3) = '' THEN split_part(split_part(m.row, '"slug": "', 2), '"', 1) ELSE m.row::jsonb->>'slug' END AS slug) x
+       WHERE x.slug = ANY (n.slugs) OFFSET 0) v),
 kept AS MATERIALIZED ( -- the row each lock kept: the one on no list. Only a seal made since that lock, or a decision saved since, can list the others
   SELECT DISTINCT ON (o.slug) o.slug, v.row::jsonb AS row FROM over o JOIN named v ON v.slug = o.slug
    WHERE NOT EXISTS (SELECT 1 FROM world_snapshots t JOIN world_snapshot_marks l ON l.marks_digest = t.marks_digest AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest)

@@ -752,5 +752,10 @@ test("B12 · a hold of the older kind, on a thing that left before the seals beg
       assert.equal(cost.read_whole, 1, `${ids.length} asked for: one pass`);
       assert.ok(cost.seals <= 1, `${cost.seals} seals asked, and only one was made since the lock`);
     }
+    // and it is never handed to parallel workers: starting them costs more than the read, every time it is asked. Here they are made free to the planner
+    const free = await owner(async (c) => { for (const set of ["parallel_setup_cost = 0", "parallel_tuple_cost = 0", "min_parallel_table_scan_size = 0"]) await c.query(`SET ${set}`);
+      return (await c.query("EXPLAIN (FORMAT JSON) " + LAST_WORLD_SQL, [over])).rows[0]["QUERY PLAN"][0].Plan; });
+    const under = (n) => [n, ...(n.Plans ?? []).flatMap(under)];
+    assert.deepEqual(under(under(free).find((n) => n["Subplan Name"] === "CTE named")).filter((n) => /Gather/.test(n["Node Type"])), []);
   });
 }

@@ -439,15 +439,19 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
  * THE RETURNS NO PRINTOUT HAS CARRIED YET (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
  * remain eligible"): the marks a late stamp brought back that S lists and doesn't hold, and that main doesn't file. Something stood at
  * their place, or it couldn't be read, when they came back. They are in no delta (they stood in P too), so each printout looks for them
- * itself, for as long as they stand. Eligible is S's to say: a mark that left, by its owner's word or for want of stamps, isn't in S.
+ * itself, for as long as they stand. One printed once is in the World's registry file, and is no longer looked for: if its file goes from
+ * main after that, it is gone like any mark's. Eligible is S's to say: a mark that left, by its owner's word or for want of stamps, isn't in S.
  */
 async function returnsOwed(q, { window, world, head, sRows, sHeld }) {
   const standing = new Set(sRows.map((r) => r.slug));
-  const ever = (await everReturned(q, { window })).filter((slug) => standing.has(slug) && !sHeld.has(slug));
+  let ever = (await everReturned(q, { window })).filter((slug) => standing.has(slug) && !sHeld.has(slug));
   if (!ever.length) return [];
   let at;
-  try { ({ at } = filedAt(world, head, ever, Date.now() + SAVED_PLACES_WITHIN_MS)); }
-  catch (e) { console.error(`[settlement-printout] whether a returning mark still waits to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`); return []; }
+  try {
+    const { published } = JSON.parse(git(world, ["show", `${head}:${REGISTRY_REL}`]));
+    ever = ever.filter((slug) => !Object.hasOwn(published ?? {}, slug));
+    ({ at } = filedAt(world, head, ever, Date.now() + SAVED_PLACES_WITHIN_MS));
+  } catch (e) { console.error(`[settlement-printout] whether a returning mark still waits to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`); return []; }
   return [...(await lateReturns(q, { window, slugs: ever.filter((slug) => !at.has(slug)) })).keys()];
 }
 

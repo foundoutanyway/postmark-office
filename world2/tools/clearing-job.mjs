@@ -713,7 +713,7 @@ try {
   let places = new Map();
   const placesOf = async (marks) => (places = await savedPlacesOf(q, { window: windowId, slugs: marks.map((m) => m.slug), restored: marks, repos: [worldHistory, worldRepo] }));
   const { late, drafts: lateDrafts } = await restoreLateBacked(q, { windowId, townSha, placesOf });
-  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}${places.get(r.slug)?.path ? `; its file goes back to ${places.get(r.slug).path}` : ""}`);
+  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}${places.get(r.slug)?.path ? `; its old place is ${places.get(r.slug).path}` : ""}`);
   for (const r of late.not_restored) console.log(`  ⚑ late stamp: ${r.slug} NOT restored (${r.stamps}✦ behind it) — ${r.why}`);
   for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out, and asked again at the next settlement — ${r.why}${places.get(r.slug)?.detail ? ` (${places.get(r.slug).detail})` : ""}`);
 
@@ -822,7 +822,7 @@ try {
       return takeawaysBeforeSeal(q, null, { unread: `the settlement could not be folded before its seal: ${String(e?.message ?? e).slice(0, 240)}` });
     }
   };
-  const decided = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, worldHistory, takeAway, restored: late.restored });
+  const { log: filed, ...decided } = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, worldHistory, takeAway, restored: late.restored });
   for (const s of decided.withdrawn) console.log(`  ⚑ settlement: ${s} withdrawn by its owner — retired (${WITHDRAW_CAUSE})${(decided.over_hold_printout ?? []).includes(s) ? ", over this window's hold printout (WLD-179: withdrawal wins)" : ""}`);
   for (const s of decided.unpublished) console.log(`  ⚑ settlement: ${s} a commons mark with no stamps behind it — retired (${UNPUBLISH_CAUSE}), back to its household's drafts`);
   for (const u of decided.unchecked ?? []) console.log(`  ⚑ settlement: ${u.slug} UNCHECKED for the commons rule (kept) — ${u.why}`);
@@ -877,7 +877,7 @@ try {
     day: townDate(decidedAt), townReturns: decided.town_returns ?? null, at: decidedAt, prepared });
   const header = sealed.header;
   for (const h of takenHeld) console.log(`  ⚑ held: ${h.slug} — taken away by the settlement (${h.held}${h.mark && h.mark !== h.slug ? `, with ${h.mark}` : ""}); not published, its store row kept`);
-  for (const h of filingHeld) console.log(filingHeldWords(h, new Set(late.restored.map((r) => r.slug))));
+  for (const h of filingHeld) console.log(filingHeldWords(h, filed.returning, filed.parentDirs.get(h.slug)));
   for (const r of decided.town_returns ?? []) console.log(`  ⚑ town return: ${r.mark} (${r.leaving.length} mark(s)) is S${sealed.settlement}'s removal, saved for the settlement crossing to pay on ${sealed.day}`);
   if (decided.takeaway?.unread) console.log(`  ⚑ takeaway: ${decided.takeaway.unread}; held the clearings' over-limit forecasts instead (${(decided.takeaway.withheld_by_forecast ?? []).length})`);
   console.log(`  ⚑ decision: ${header.marks} standing mark(s), ${sealed.new_versions} new version(s), register ${sealed.register_rows} row(s) (${sealed.new_register_versions} new), digest ${String(header.digest).slice(0, 12)}; settlement S${sealed.settlement}, saved for the settlement crossing to seal`);

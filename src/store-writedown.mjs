@@ -550,7 +550,8 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * savedPlacesOf). It is the same mark and not a new one, so it keeps that place, whatever today's rule would name. A mark that main
  * files is never in it: Gate A has answered. What the place must still be is what every filing must: under the parent the mark
  * declares, no record between the two, nothing filed beneath it since, and nobody else's file. A place that couldn't be read
- * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess.
+ * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess; and so is a parent filed in another folder since
+ * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically").
  */
 export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
@@ -586,6 +587,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   // own nested notes on the same parent, never the note it is judging. Neither check recurses into the other's subject, so the answer
   // does not depend on which is planned first.
   const holdWhy = new Map();
+  const movedFrom = new Map();   // POS-1776: a returning note whose parent is filed in another folder now: its old place, and that folder
   const ruleOn = typeof houseOf === "function";
   const makerOfParent = (pid) => byId.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null);
   const parentIdOf = (o) => o.fileRec?.parent_id ?? o.parent_id ?? null;
@@ -624,7 +626,8 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     const dir = path.replace(/\/mark\.md$/, "");
     if (takesNoteBranch(rec)) {   // its folder is the only thing that says whose note it is
       const parentDir = parentPathOf(rec.parent_id);
-      if (!parentDir || !dir.startsWith(`${parentDir}/`)) return null;
+      if (!parentDir) return null;
+      if (!dir.startsWith(`${parentDir}/`)) { holdWhy.set(m.id, "parent-filed-elsewhere"); movedFrom.set(m.id, { path, parent_dir: parentDir }); return null; }
       for (let d = dir.slice(0, dir.lastIndexOf("/")); d !== parentDir; d = d.slice(0, d.lastIndexOf("/")))
         if (isRecordDirFor(m, seen)(d) !== false) { holdWhy.set(m.id, "maker-folder-is-a-record"); return null; }
     }
@@ -668,7 +671,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
       rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
         path: null, held_by_filing_of: null, declared_parent: declared,
         // POS-1874: a note the maker-folder rule held says why ("household-unresolved" | "maker-folder-is-a-record")
-        crossing_output: holdWhy.get(m.id) ?? (declared ? "parent-unresolved" : "no-maker") });
+        crossing_output: holdWhy.get(m.id) ?? (declared ? "parent-unresolved" : "no-maker"), ...(movedFrom.get(m.id) ?? {}) });
       continue;
     }
     const c = p ? pathCollision(m, p, { publishedPathOf, canonBytesAt, returning: Boolean(savedOf(m)) }) : null;

@@ -47,7 +47,7 @@ const box = (at, ext) => `((${at.x - ext.w / 2},${at.y - ext.h / 2}),(${at.x + e
 async function seed({ from = null, acts = [], bagStands = false } = {}) {
   const c = await store.connect("world2_owner");
   try {
-    await c.query("TRUNCATE escrow_projection, claims, marks, windows, projection_heads, households, household_pins, acts CASCADE");
+    await c.query("TRUNCATE escrow_projection, claims, marks, mark_versions, windows, projection_heads, households, household_pins, acts CASCADE");
     for (const id of [WIN - 1, WIN]) {
       const opens = new Date(Date.UTC(2026, 9, 18, 0) + (id - WIN + 1) * 12 * 3600e3).toISOString();
       await c.query(
@@ -277,6 +277,133 @@ test("5b2. A THING THAT HAS LEFT THE WORLD FILLS NO SLOT (town #5753): the one s
   assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
   assert.equal((await coneRow()).data.held_by, "berthillon");
 });
+
+// ── POS-1805 · a holder keeps a thing that leaves the World ────────────────
+test("POS-1805 · ITS MAKER'S OWN WITHDRAWN THING FILLS NO SLOT EITHER: berthillon withdrew the spoon in berthillon's own hands, and the cone comes back to them", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
+  await withLaw({ capacity: 1, parcel: true, spoonHeld: true });
+  await retire(OTHER, "settlement-withdraw");
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /returned to its owner berthillon \(into their hands\)/, r.out.slice(-800));
+});
+
+/** The store retires a mark, by its own writer. */
+async function retire(slug, cause) {
+  const { retireMarks } = await import("../world2/tools/materialize.mjs");
+  const c = await store.connect("world2_owner");
+  try { assert.equal((await retireMarks((sql, p) => c.query(sql, p), { slugs: [slug], windowId: WIN - 1, cause })).retired.length, 1); } finally { await c.end(); }
+}
+/** The cone left the World in sb-ash's hands, sb-ash let it go (`dx`, `dy` as the act names a place, or none), and berthillon's returned draft goes forward on a stake: no act id rides it. */
+async function broughtBack({ dx = null, dy = null } = {}) {
+  await seed({ from: 100, acts: [take(101, "2026-10-18T20:00:00Z"), drop(103, "2026-10-19T01:00:00Z", dx, dy)] });
+  await withLaw();
+  await retire(CONE, "settlement-unpublish");
+  const c = await store.connect("world2_owner"), at = { x: 222, y: 96 }, extent = { w: 1, h: 1 };
+  try {
+    await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'A cone, put forward again.', $2, $3::box, 1, '{"tier":"home"}', $4)`, [WIN, JSON.stringify({ slug: CONE, at, extent }), box(at, extent), CONE]);
+    await c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 0)`, [TOWN_SHA, CONE]);
+  } finally { await c.end(); }
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  return { r, row: (await read("SELECT status, geometry, data FROM marks WHERE slug = $1", [CONE]))[0] };
+}
+test("POS-1805 · LET GO, THEN BROUGHT BACK BY ITS MAKER: it stands where its maker's claim puts it, in nobody's hands; the holder's letting-go moves nothing", { skip }, async () => {
+  const { row } = await broughtBack();
+  assert.equal(row.status, "standing");
+  assert.deepEqual([row.geometry.at, row.data.held_by], [{ x: 222, y: 96 }, undefined]);
+});
+test("POS-1805 · CONTROL: had the letting-go named the place the holder stood (as it did in #5753's fix), the settlement would print it there instead", { skip }, async () => {
+  const { row } = await broughtBack({ dx: 500, dy: 500 });
+  assert.deepEqual(row.geometry.at, { x: 500, y: 500 }, "which is why the act names none (the-holder-keeps-it.test.mjs, B7)");
+});
+test("POS-1805 · NOBODY'S HOLD BRINGS IT BACK: the cone was withdrawn in sb-ash's hands; the clearing prints nothing for it, and it stays retired", { skip }, async () => {
+  await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z")] });
+  await withLaw();
+  await retire(CONE, "settlement-withdraw");
+  const before = (await read("SELECT count(*)::int AS n FROM claims WHERE slug = $1", [CONE]))[0].n;
+  const r = clear();
+  assert.equal(r.code, 0, r.out);
+  assert.equal((await read("SELECT status FROM marks WHERE slug = $1", [CONE]))[0].status, "retired");
+  assert.equal((await read("SELECT count(*)::int AS n FROM claims WHERE slug = $1", [CONE]))[0].n, before, "and files no claim for it");
+});
+
+// GONE BEFORE THE FIRST SEAL, like the pistache cone, whose row was corrected by hand: no claim and no seal has its last words, only the row.
+// The real clearing locks its maker's new version over that row, and what the holder reads is still the row as it stood (the-holder-keeps-it.test.mjs, E).
+test("POS-1805 · THE LOCK KEEPS THE LAST WORDS OF WHAT NO SEAL HAS: the row as it stood is what the last World said, before the clearing, after it, and once that version is withdrawn unprinted", { skip }, async () => {
+  const { LAST_WORLD_SQL } = await import("../src/held.mjs"), at = { x: 222, y: 96 }, extent = { w: 1, h: 1 }, LAST = "A cone, eaten at the counter, in words only its row has.";
+  await seed({ from: 100, acts: [take(101, "2026-10-18T20:00:00Z")] });
+  await withLaw();
+  await retire(CONE, "settlement-unpublish");
+  const c = await store.connect("world2_owner"), office = await store.connect("office_api");
+  const said = async () => (await office.query(LAST_WORLD_SQL, [[CONE]])).rows.map((r) => [r.body, r.left_at?.toISOString()]);
+  const kept = async () => (await read("SELECT row::jsonb->>'body' AS body FROM mark_versions WHERE row::jsonb->>'slug' = $1 AND row::jsonb->>'body' = $2", [CONE, LAST])).length;
+  try {
+    await c.query("UPDATE marks SET body = $2 WHERE slug = $1", [CONE, LAST]);
+    assert.equal((await c.query("UPDATE settlements SET published_at = '2026-10-18T23:00:00Z', blessed_at = NULL, window_id = $1", [WIN - 1])).rowCount, 1);
+    await (await import("../world2/tools/world-snapshot-seal.mjs")).sealSnapshot((sql, p) => c.query(sql, p), { windowId: WIN - 1 }); // the first seal: the cone is already gone from it
+    const was = [[LAST, "2026-10-18T23:00:00.000Z"]];
+    assert.deepEqual([await said(), await kept()], [was, 0]);
+    await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'A cone, put forward again.', $2, $3::box, 1, '{"tier":"home"}', $4)`, [WIN, JSON.stringify({ slug: CONE, at, extent }), box(at, extent), CONE]);
+    await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 0)", [TOWN_SHA, CONE]);
+    const r = clear();
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(await read("SELECT status, body FROM marks WHERE slug = $1", [CONE]), [{ status: "standing", body: "A cone, put forward again." }], "control: the lock wrote over the row");
+    assert.deepEqual([await said(), await kept()], [was, 1], "locked, and not printed");
+    const { retireMarks } = await import("../world2/tools/materialize.mjs");
+    await retireMarks((sql, p) => c.query(sql, p), { slugs: [CONE], windowId: WIN + 1, cause: "settlement-withdraw" });
+    assert.deepEqual(await said(), was, "withdrawn, never printed: still what the World last said");
+  } finally { await c.end(); await office.end(); }
+});
+
+// LET GO, WHENEVER: before the clearing locks its maker's new version, or after it and before the World prints it (Truey's review, 2026-12-28).
+// The letting-go names no place; the thing stands where its maker's claim puts it, in nobody's hands. The real clearing job, twice.
+for (const holder of ["sb-ash", "berthe", "berthillon"]) for (const when of ["before the lock", "after the lock"])
+  test(`POS-1805 · LET GO ${when}, by ${{ "sb-ash": "a stranger", berthe: "a housemate", berthillon: "its maker" }[holder]}: it stands where its maker put it, in nobody's hands`, { skip }, async () => {
+    const at = { x: 222, y: 96 }, extent = { w: 1, h: 1 };
+    await seed({ from: 100, acts: [{ ...take(101, "2026-10-18T20:00:00Z"), actor: holder, holder }] });
+    await withLaw();
+    await retire(CONE, "settlement-withdraw");
+    const c = await store.connect("world2_owner");
+    const letGo = (id, t, crossing) => c.query(`INSERT INTO acts (id, at, crossing, actor, action, object, class, payload) OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, 'drop', $5, 'holding', $6)`,
+      [id, t, crossing, holder, CONE, JSON.stringify({ thing: CONE, holder: null, policy: "detach", made_by: "berthillon" })]);
+    try {
+      await c.query("UPDATE households SET residents = ARRAY['berthillon', 'berthe'] WHERE slug = 'berthillon'");
+      await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('berthe', 'berthillon', 301, '2026-08-01')");
+      await c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+                     VALUES ($1, 'thing', 'berthillon', 'hh:berthillon', 'pending', 'A cone, put forward again.', $2, $3::box, 1, '{"tier":"home"}', $4)`, [WIN, JSON.stringify({ slug: CONE, at, extent }), box(at, extent), CONE]);
+      await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'berthillon', 'hh:berthillon', 'hh:berthillon', 1, 0)", [TOWN_SHA, CONE]);
+      if (when === "before the lock") await letGo(103, "2026-10-18T21:00:00Z", WIN + 0.2);
+      const r = clear();
+      assert.equal(r.code, 0, r.out);
+      if (when === "after the lock") {
+        assert.deepEqual([(await coneRow()).geometry, (await coneRow()).data.held_by], [null, holder], "control: locked, and printed in its holder's hands");
+        await letGo(1500, "2026-10-19T13:00:00Z", WIN + 1.1);
+      }
+    } finally { await c.end(); }
+    const { receipts, out } = await clearNext();
+    const row = await coneRow();
+    assert.deepEqual([row.geometry?.at, row.geometry?.extent, row.data.held_by, row.data._placed], [at, extent, undefined, undefined]);
+    assert.doesNotMatch(out, /could not be placed/);
+    assert.ok(receipts);
+  });
+
+// WHAT FILLS A SLOT WHEN THE CLEARING BRINGS A THING HOME: one slot in berthillon's hands, and the spoon in it
+for (const [what, home, set] of [
+  ["left, and its maker's new version is held for review: it fills none", true, `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES (${WIN - 1}, 'thing', 'berthillon', 'hh:berthillon', 'held_review', 'A new spoon.', '{}', 1, '{}', '${OTHER}')`],
+  ["is a new one, picked up after the World let the old one go: it fills the slot", false, `UPDATE settlements SET published_at = '2026-10-18T19:00:00Z'`]])
+  test(`POS-1805 · the spoon ${what}`, { skip }, async () => {
+    await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });
+    await withLaw({ capacity: 1, parcel: true, spoonHeld: true });
+    await retire(OTHER, "settlement-withdraw");
+    const c = await store.connect("world2_owner");
+    try { await c.query(set); } finally { await c.end(); }
+    const r = clear();
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, home ? /returned to its owner berthillon \(into their hands\)/ : /returned to its owner berthillon \(onto berthillon\/home-ground\)/, r.out.slice(-800));
+  });
 
 test("5c. WAITS: hands full and no parcel: nothing is written, the receipt says why, and the next clearing tries again", { skip }, async () => {
   await seed({ from: 100, acts: [take(101, "2026-10-19T01:00:00Z"), word(102, 101, "2026-10-19T01:30:00Z")] });

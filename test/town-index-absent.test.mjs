@@ -210,6 +210,9 @@ CHANGED["MCP household {}"].push(
   [`"closer":"who your house writes most, this fortnight"`, `"closer":"who a house writes most"`],
   [`"happened":"what your house did, newest first","waiting"`, `"happened":"what a house did, newest first","day":"a resident's day","hearth":"a house's Hearth","waiting"`],
   [`"stake_stamps":{}}},{"act":"stake-vote"`, `"stake_stamps":{},"resend":{}}},{"act":"stake-vote"`]);
+// AND A BOX NARROWS TO ONE CORRESPONDENT (letters with one resident): the mail read's own line names `with:`. Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  ["how many, and who spoke last)", `how many, and who spoke last); with: \\"<resident>\\" narrows the inbox or the outbox to one correspondent`]);
 // AND THE GLANCE'S TWO FIELDS (POS-633): the household tool takes read_shape and
 // since now, and the one recorded answer that lists the tool's fields says so.
 // POS-1100 / POS-1102: the stakes read now lists everything the house has stamps behind (`allocation`), and limit/offset page both of its parts.
@@ -244,6 +247,10 @@ CHANGED["MCP household {}"].push(
 CHANGED["MCP household {}"].push(
   ["Speak your ground's word on a mark laid over it — welcomed, neutral or opposed, revisable forever; silence leaves it awaiting. Read what is waiting with read: ",
     "Speak your word: on a mark laid over your ground, welcomed, neutral or opposed is revisable, latest wins; on a thing of yours another household took, neutral lends it, opposed asks it back, and welcomed gives it for good (confirmed first); on one they set down, neutral lends it and opposed asks it back. This set-down word does not record a gift. To record one, its owner's household must hold it and use give. Read what waits with read: "]);
+// AND A POT STAKE CAN CARRY THE BALANCE IT WAS PREVIEWED AT (the Double-Dipping Damselfly, 2026-12-28): the stake card's fields gain the
+// optional `if_liquid`, last. Nothing else in the answer moves.
+CHANGED["MCP household {}"].push(
+  [`"stamps":{},"keep":{},"lot":{},"preview":{}}},{"act":"fund-verify"`, `"stamps":{},"keep":{},"lot":{},"preview":{},"if_liquid":{}}},{"act":"fund-verify"`]);
 // AND THE BOOKS SAY WHAT THEY ARE (POS-1659, Rivet 2026-12-15): the escrow note names post stakes beside ballots and world marks, an event's
 // hosting stake among them, and the books carry `settling` (they are the index's copy, which an act does not update itself), just before
 // `public_read`. The words are household-stamps.mjs's own; every other byte of the answer, and its arithmetic, stands.

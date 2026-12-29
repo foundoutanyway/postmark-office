@@ -283,6 +283,10 @@
     "stamps": {
      "description": "string",
      "type": "string"
+    },
+    "if_liquid": {
+     "description": "string",
+     "type": "string"
     }
    },
    "teaches": "string"

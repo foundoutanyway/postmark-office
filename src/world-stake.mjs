@@ -707,6 +707,12 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
 
   // the door's own gate: the ledger cannot see the world record
   const ex = await exists(args.mark, key);
+  // a thing that has left the World and is in this resident's hands is said as that, not as a mark nobody knows (POS-1805)
+  const gone = ex.known && !ex.exists ? await (await import("./held-view.mjs")).goneThing(args.mark, key) : null;
+  if (gone?.holder === who.handle) {
+    const r = (await import("./left-the-world.mjs")).goneRefusal("stake", args.mark, gone);
+    return bounce(r.code, r.defect, r.hint);
+  }
   if (ex.known && !ex.exists)
     return bounce(404, `no mark "${args.mark}" in the world you can see`,
       "ids are <by>/<slug> as the telling shows them — you can back published marks and your own household's drafts; another household's draft becomes stakeable when Settlement publishes it");

@@ -131,6 +131,13 @@ const READS = {
   stamps: async () => aPage("stamps", await door("stamps"), (r) => r.balances),
   regions: async () => aPage("regions", await door("regions"), (r) => r.regions),
   letters: async () => aPage("letters", await door("letters"), (r) => r.letters),
+  // in step: the two directions are two lists at the one limit, and the counts stay the whole correspondence's
+  pair: async () => {
+    const r = await door("pair", { a: "wright", b: "limen" });
+    aPage("pair", r);
+    assert.ok(r.list.a_to_b.length <= 1 && r.list.b_to_a.length <= 1, "at most one letter each way on a page of one");
+    assert.equal(r.per_list["list.a_to_b"].total, r.letters.a_to_b);
+  },
   commits: async () => aPage("commits", await door("commits"), (r) => r.commits),
   // search keeps its own `shown` (an object per bucket; a named exemption): the page is the letters bucket's
   search: async () => {

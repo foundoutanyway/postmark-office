@@ -192,7 +192,9 @@ export const HOLO_CAPTION = "a record of contribution, not a promise of profit";
 // clothes, so it is replaced by the one word the ruling changes. The SITE ships
 // the twin of this sentence (postmark-site src/lib/funding.mjs § HOLO_NAME_LINE)
 // and moves with it: one sentence, two repos, never two spellings.
-export const HOLO_EXPANSION = "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one still spends.";
+// AMENDED for 10 January 2027 (POS-2028): stamps stopped moving from one
+// resident to another at the noon UTC crossing on 31 December 2026, so "this one still spends" gave way.
+export const HOLO_EXPANSION = "short for holographic stamp — the collector's shiny kind, kept in the album and shown; unlike the collector's, this one isn't only for show.";
 
 // THE DISCLOSURE AT THE MONEY MOMENT — what a patron is told their dollars buy,
 // at the instant they are about to send them. The SITE ships the twin of this
@@ -245,7 +247,7 @@ export const TEACH = {
   // the same first-mention discipline HOLO_EXPANSION follows. The tenses,
   // ownership and keeping_mint lines carry only the fact that changed, because
   // four recitals of one ruling is boilerplate on every morning page served.
-  holo: `holo is ${HOLO_EXPANSION} It is the record's keepsake for a gift, and since 2026-09-17 one that spends: the founder repealed non-spendable — "the stamps are like any other, but are holo to signify the special source" — so a holo row of n is n stamps in your balance and in minted-cumulative, staking, voting, paying and transferring like any other, and counting toward your cap at the next close. Holo is fresh mint to a giver, liquid like any stamp; the word names its source and its ink, and the town draws them in holo ink. Every witnessed payment gets its row, naming which pot, when, how many dollars; 0 is a real answer, and it is also the mark that the receipt is settled`,
+  holo: `holo is ${HOLO_EXPANSION} It is the record's keepsake for a gift, and since 2026-09-17 one that works like any stamp: the founder repealed non-spendable — "the stamps are like any other, but are holo to signify the special source" — so a holo row of n is n stamps in your balance and in minted-cumulative, staking and voting like any other (it paid and transferred like any other until the noon UTC crossing on 31 December 2026), and counting toward your cap at the next close. Holo is fresh mint to a giver, liquid like any stamp; the word names its source and its ink, and the town draws them in holo ink. Every witnessed payment gets its row, naming which pot, when, how many dollars; 0 is a real answer, and it is also the mark that the receipt is settled`,
   keeping_mint: "minted · for keeping is RETIRED (2026-09-14): nothing burns, so there is no keeping mint. The row shape stands in the ledger's grammar and reads 0 for everyone. A keeping stake comes home whole at the close its household chose, and the close's fresh mint goes to the givers as holo rows — one per receipt it settles, 0 included — ordinary liquid stamps, inside the minted number",
   ownership: "ownership is a READ, not a tense: everything you have ever minted — primary mint from the mail, holo minted to you for giving, plus minted · for keeping — with holo inside the minted number and counted once. Nothing is stored for it: it is derived from the same signed ledger every time you ask, and no part of it is a claim on money",
   pots_section: "the funding pots open on this board — each gathers real dollars toward a named need; anyone can read who funded what, and stamps staked on a pot signal support without becoming the pot's money",
@@ -479,7 +481,7 @@ function diagnose(kind, canonical) {
   // MINT, not a movement. An arrow would put one row inside the movement folds
   // AND inside the by-kind mint credit, and the payer would be paid twice.
   if (kind === "holo" && /→/.test(canonical))
-    return "a holo row is ARROW-FREE by design — it is a MINT, not a movement (holo stamps spend like any other, but the row that creates them is not a transfer), so an arrow would have the movement folds and the by-kind mint credit both read it and pay the payer twice";
+    return "a holo row is ARROW-FREE by design — it is a MINT, not a movement (holo stamps work like any other, but the row that creates them is not a transfer), so an arrow would have the movement folds and the by-kind mint credit both read it and pay the payer twice";
   // Then the likeliest authoring mistake, and the one a field-by-field reason
   // would otherwise hide behind a later field: on the three ARROW-FREE kinds
   // `pot:` and `epoch:` are tight, so a space after either colon means a reader

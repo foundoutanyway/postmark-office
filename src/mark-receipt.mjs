@@ -317,6 +317,9 @@ export function refusalCheckOf(causeRow) {
   catch { return null; }
 }
 
+/** A private draft replaces nothing on the docket (POS-241), so an answer about the draft says what is still posted. */
+export const STILL_POSTED = "the version you posted is still on the docket as it was, and the next settlement rules on that one";
+
 /**
  * THE DERIVATION, pure over the records.
  *
@@ -552,6 +555,11 @@ export function receiptFrom(records = {}) {
   }
 
   // 4 · DRAFT. Private, and it rides nothing until it is staked.
+  const posted = row?.status === "draft" ? rows.find((r) => r.status === "pending") : null;
+  if (posted) {
+    return { ...base, status: "draft", still_posted: { window: posted.window_id ?? null },
+      says: `draft — this change is on no docket and lives only in your own reading of the world, but ${STILL_POSTED} (candle ${posted.window_id}). Staking the change puts it forward in place of the posted one.` };
+  }
   if (row?.status === "draft" || sketchbook) {
     return {
       ...base, status: "draft",

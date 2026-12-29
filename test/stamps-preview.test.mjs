@@ -365,6 +365,38 @@ test("THE IDENTICAL BLOCK, THE POT DOOR: preview then act, same numbers, and the
   assert.deepEqual(await heldFor(fx.repo, "tester"), receipt.stamps.after);
 });
 
+test("THE DOUBLE-DIPPING DAMSELFLY: one stake sent twice lands once when it carries its preview's if_liquid, through the real exec", { skip: SKIP }, async () => {
+  const env = { STAMP_KEY: process.env.STAMP_KEY, BOT_NAME: process.env.BOT_NAME, BOT_EMAIL: process.env.BOT_EMAIL, TOWN_PUSH: process.env.TOWN_PUSH };
+  const fx = townFixture({ mints: [{ handle: "tester", n: 10 }], pots: [{ pot: "keep" }] });
+  process.env.STAMP_KEY = fx.keyFile; process.env.BOT_NAME = "t"; process.env.BOT_EMAIL = "t@t"; delete process.env.TOWN_PUSH;
+  try {
+    const args = { from: "tester", pot: "keep", stamps: 3 };
+    const preview = await potStakeViaOffice(fx.repo, { ...args, preview: true }, KEY);
+    assert.equal(preview.if_liquid, 10, "the preview answers the condition by name");
+    assert.equal(preview.if_liquid, preview.stamps.you_hold.liquid, "and it is the balance it showed");
+    // and the call it tells its caller to make carries it: followed to the letter, that call is the guarded one
+    const told = preview.stamps.to_confirm.match(/args: (\{.*?\}) \}/)[1], sent = JSON.parse(told.replace(/(\w+):/g, '"$1":'));
+    assert.deepEqual(sent, { ...args, if_liquid: 10 }); assert.match(preview.stamps.to_confirm, /this call without preview: true, carrying the if_liquid it answered/);
+    assert.match(preview.nothing_written, /make the call in stamps\.to_confirm/); assert.doesNotMatch(JSON.stringify(preview), /the same call without preview/);
+    // together, as a browser that sends a dropped request again does; and once more after
+    const [a, b] = await Promise.all([potStakeViaOffice(fx.repo, sent, KEY, { channel: null }), potStakeViaOffice(fx.repo, sent, KEY, { channel: null })]);
+    const landed = [a, b].filter((r) => !r.error), refused = [a, b].filter((r) => r.error);
+    assert.equal(landed.length, 1, JSON.stringify([a, b])); assert.equal(landed[0].applied, 3);
+    assert.equal(refused[0].code, 409); assert.match(refused[0].defect, /holds 7 liquid now, not 10/);
+    const third = await potStakeViaOffice(fx.repo, sent, KEY, { channel: null }); assert.equal(third.code, 409);
+    assert.deepEqual(await heldFor(fx.repo, "tester"), { liquid: 7, staked: 3 }, "three on the pot, once");
+    // the preview runs every check the stake runs, this one too
+    assert.equal((await potStakeViaOffice(fx.repo, { ...sent, preview: true }, KEY)).code, 409);
+    // a fresh look, then a second stake that is meant
+    const again = await potStakeViaOffice(fx.repo, { ...args, preview: true }, KEY); assert.equal(again.if_liquid, 7);
+    assert.equal((await potStakeViaOffice(fx.repo, { ...args, if_liquid: again.if_liquid }, KEY, { channel: null })).applied, 3);
+    assert.deepEqual(await heldFor(fx.repo, "tester"), { liquid: 4, staked: 6 });
+    // CONTROL: without the condition two sendings stake twice, which is the bug
+    await potStakeViaOffice(fx.repo, { ...args, stamps: 1 }, KEY, { channel: null }); await potStakeViaOffice(fx.repo, { ...args, stamps: 1 }, KEY, { channel: null });
+    assert.deepEqual(await heldFor(fx.repo, "tester"), { liquid: 2, staked: 8 });
+  } finally { for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+});
+
 test("THE CLIP CASE previews the CLIPPED number, and the receipt agrees with it", { skip: SKIP }, async () => {
   // The founder's own case: an agent asks for more than it holds, and the point
   // of asking first is to be told so BEFORE the ledger says it in past tense.

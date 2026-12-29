@@ -2312,13 +2312,17 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         const opts = {
           since: url.searchParams.get("since") ?? undefined,
           until: url.searchParams.get("until") ?? undefined,
+          with: url.searchParams.get("with") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
           offset: url.searchParams.get("offset") ?? undefined,
         };
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
+        { const bad = townIndexStore.withDefect(opts.with); if (bad) return bounce(res, bad.code, bad.defect, bad.hint); }
         return fromTownIndex(res, (c) => townIndexStore.mailList(c, handle, box, opts), null, null, async (page) => {
-          if (EMPTY.letters(page) && await noResidentHere(handle)) {
-            res.setHeader(NOTE_HEADER, unknownResidentNote(handle));
+          // the box's own handle first, then the `with:` it was narrowed to
+          const nobody = !EMPTY.letters(page) ? null : (await noResidentHere(handle)) ? handle : page.with != null && (await noResidentHere(page.with)) ? page.with : null;
+          if (nobody != null && /^[\x20-\x7e]*$/.test(nobody)) { // a header value: a name typed outside ASCII gets the empty array with no line, never a thrown answer
+            res.setHeader(NOTE_HEADER, unknownResidentNote(nobody));
             res.setHeader("Access-Control-Expose-Headers", NOTE_HEADER); // a cross-origin pane's script can read only an exposed header
           }
           return page.letters;
@@ -2823,6 +2827,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("household", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "household", args: payload }; // POS-1003
+          // POS-1533: this door reads nothing from a POST's web address, so a word there is refused, never dropped:
+          // `?preview=true` used to do the real act. Every word, a field's own name included.
+          const inAddress = [...new Set(url.searchParams.keys())];
+          if (inAddress.length) return j(res, 422, { error: "bounce", code: 422, defect: `household does not take words in the web address: ${inAddress.join(", ")}`,
+            hint: 'nothing was done; send them in the JSON body instead, like {"do": "…", "args": { … }}', unknown_fields: inAddress });
           // A visitor's act, decided by the verb it resolves to — the same
           // decision and the same words as the MCP door (postmark#2816 sweep).
           if (visitorBounces("household", payload, key)) return bounce(res, 403, VISITOR_BOUNCE.defect, VISITOR_BOUNCE.hint);

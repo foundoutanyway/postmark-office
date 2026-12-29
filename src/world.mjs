@@ -1610,7 +1610,9 @@ async function placeWordsBoth({ x, y } = {}) {
 // Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
 // `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
 // followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
-// house, stay as they are.
+// house, stay as they are. Words of two names, "inner, outer", ask it of each: a shared inner name is followed by its own household
+// before the outer one ("the Porch, Gael (Mama / the Lighthouse), the Town Centre"; Emily and Kogane, Shard House, 29 December 2026),
+// unless the outer place is the same household's, which already says whose it is.
 //
 // CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
 // conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
@@ -1656,14 +1658,15 @@ export function currentPlacePrep(w, verbs) {
 }
 
 /**
- * May these held place words name a mark whose name is shared? Words END with the name of the mark they name (wordsOfPlaceMarks:
- * "inner, outer", "near X", or the one name), so words that end with no shared name can never be qualified: this only spares the
- * point derivation for them, and never turns one away that currentPlaceFrom would qualify.
+ * May these held place words name a mark whose name is shared? Words begin and end with the names of the marks they name
+ * (wordsOfPlaceMarks: "inner, outer", "near X", or the one name), so words that neither begin nor end with a shared name can never
+ * be qualified: this only spares the point derivation for them, and never turns one away that currentPlaceFrom would qualify. A name
+ * may hold a comma of its own, so each comma is tried.
  */
 export function mayNameShared(place, shared) {
   if (typeof place !== "string" || !shared?.size) return false;
   if (shared.has(place) || (place.startsWith("near ") && shared.has(place.slice(5)))) return true;
-  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(i + 2))) return true;
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(0, i)) || shared.has(place.slice(i + 2))) return true;
   return false;
 }
 
@@ -1689,15 +1692,22 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
   const nameOfMark = (m) => nameById.get(m.id) ?? markName(m, marks);
   const { spine, near } = placeMarksOnGround(ground, { x, y }, verbs);
   const words = wordsOfPlaceMarks({ spine, near }, nameOfMark);
-  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
-  // no `declared_household`, so the household is read off the published mark of that id
-  const hit = spine.length ? spine[0] : near;
-  const named = hit ? byId.get(hit.id) ?? hit : null;
-  if (!named || typeof nameOf !== "function") return { words, qualified: null };
-  if ((counts.get(nameOfMark(named)) ?? 0) < 2) return { words, qualified: null };
-  const house = nameOf(named);
-  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
-  return { words, qualified: `${words}, ${house}` };
+  // the marks the words name, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries no
+  // `declared_household`, so the household is read off the published mark of that id. The words end with `last`'s name, and begin
+  // with `first`'s where they are two.
+  const published = (m) => (m ? byId.get(m.id) ?? m : null);
+  const last = published(spine.length ? spine[0] : near);
+  if (!last || typeof nameOf !== "function") return { words, qualified: null };
+  const first = spine.length > 1 && words !== nameOfMark(last) ? published(spine[spine.length - 1]) : null;
+  const isShared = (m) => m != null && (counts.get(nameOfMark(m)) ?? 0) >= 2;
+  const parts = words.split(", ");
+  const house = (m) => { const h = nameOf(m); return h && !parts.includes(h) ? h : null; };
+  const lastHouse = isShared(last) ? house(last) : null;
+  const firstHouse = isShared(first) ? house(first) : null;
+  const says = firstHouse && firstHouse !== nameOf(last) ? firstHouse : null; // the outer place, if it is the same household's, says it
+  if (!says && !lastHouse) return { words, qualified: null };
+  const said = says ? `${nameOfMark(first)}, ${says}, ${nameOfMark(last)}` : words;
+  return { words, qualified: lastHouse ? `${said}, ${lastHouse}` : said };
 }
 
 /**
@@ -1812,7 +1822,7 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   if (!nameOf || !shared) return body;   // no household is guessed
   for (const t of threads) {
     const v = latest.get(t.id);
-    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that end with no shared name keep themselves
+    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that name no shared name keep themselves
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;
   }

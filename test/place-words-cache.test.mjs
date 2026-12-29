@@ -251,11 +251,12 @@ test("POS-1839 · once the office listens, the world is prepared in the backgrou
   } finally { world.__setWorldForTest(null); }
 });
 
-test("POS-1839 · the shared-name gate turns away only words that end with no shared name", () => {
+test("POS-1839 · the shared-name gate turns away only words that neither begin nor end with a shared name", () => {
   const shared = new Set(["The Hall", "Porch Bowl", "Odd, Comma House"]);
-  for (const w of ["The Hall", "near The Hall", "the Annex, The Hall", "Back Room, the Annex, Porch Bowl", "Odd, Comma House", "Nook, Odd, Comma House"])
+  for (const w of ["The Hall", "near The Hall", "the Annex, The Hall", "Back Room, the Annex, Porch Bowl", "Odd, Comma House", "Nook, Odd, Comma House",
+    "The Hall, the Garden", "Odd, Comma House, the Garden", "Porch Bowl, the Annex, Back Room"])   // the inner name shared, before the outer one
     assert.equal(world.mayNameShared(w, shared), true, w);
-  for (const w of ["The Porch", "The Hall Annex", "The Hall, the Garden", "open ground", "near the Garden", ""])
+  for (const w of ["The Porch", "The Hall Annex", "The Hall Annex, the Garden", "Odd, the Garden", "open ground", "near the Garden", ""])
     assert.equal(world.mayNameShared(w, shared), false, w);
   assert.equal(world.mayNameShared("The Hall", new Set()), false, "no shared name, nothing to qualify");
 });
@@ -280,4 +281,63 @@ test("POS-1839 · the words, the mark and the household are one derivation: curr
   const declared = { marks: MARKS_1839.map((m) => (m.id === "solange/the-hall" ? { ...m, declared_household: "hh:brick-row" } : m)) };
   const byDeclared = (m) => (m.declared_household === "hh:brick-row" ? "Brick Row" : nameOf(m));
   assert.equal(world.currentPlaceFrom(declared, P1839.hallA, verbs, byDeclared).qualified, "The Hall, Brick Row", "a declared house, never its author's");
+});
+
+// Emily and Kogane (Shard House), 29 December 2026, walking week 54 on the Testing site: a conversation on the Porch read "the Porch, the Town Centre", though
+// six places are called the Porch. The words are "inner, outer", and it is the INNER name that is shared. Invented marks, on one stretch of the town's own ground.
+const S1839 = { ground: { x: 20000, y: 0 }, porchG: { x: 19900, y: 0 }, porchB: { x: 20000, y: 0 }, porchLost: { x: 20100, y: 0 }, bench: { x: 20200, y: 0 },
+  keep: { x: 21000, y: 0 }, keepPorch: { x: 21000, y: 0 }, wingOne: { x: 22000, y: 0 }, wingTwo: { x: 23000, y: 0 } };
+const MARKS_INNER = [FRAME,
+  ...placeMark("the-town/the-square", "sited", S1839.ground, 600, "the Square"),
+  ...placeMark("gael/the-porch", "sited", S1839.porchG, 20, "the Porch"),
+  ...placeMark("brick/the-porch", "sited", S1839.porchB, 20, "the Porch"),
+  ...placeMark("stray/the-porch", "sited", S1839.porchLost, 20, "the Porch"),    // its maker stands in no household the registry holds
+  ...placeMark("brick/the-bench", "sited", S1839.bench, 20, "the Bench"),
+  ...placeMark("solange/castle-solange", "sited", S1839.keep, 200, "Castle Solange's Keep"),
+  ...placeMark("solange-jr/the-porch", "sited", S1839.keepPorch, 20, "the Porch"), // in the keep, by a housemate of its maker
+  ...placeMark("brick/the-wing", "sited", S1839.wingOne, 200, "the Wing"),
+  ...placeMark("gael/another-porch", "sited", S1839.wingOne, 20, "the Porch"),
+  ...placeMark("solange/the-wing", "sited", S1839.wingTwo, 200, "the Wing"),
+  ...placeMark("solange/the-porch", "sited", S1839.wingTwo, 20, "the Porch"),
+];
+const HOUSE_INNER = { gael: "Gael (Mama / the Lighthouse)", brick: "Brick Row", solange: "Castle Solange", "solange-jr": "Castle Solange" };
+const atInner = (p, nameOf = (m) => HOUSE_INNER[m.by] ?? null, marks = MARKS_INNER) => world.currentPlaceFrom({ marks }, p, verbs, nameOf);
+
+test("POS-1839 · a shared inner name says whose it is, before the outer one", { skip: NO_WORLD || false }, () => {
+  assert.deepEqual(atInner(S1839.porchG), { words: "the Porch, the Square", qualified: "the Porch, Gael (Mama / the Lighthouse), the Square" });
+  assert.deepEqual(atInner(S1839.porchB), { words: "the Porch, the Square", qualified: "the Porch, Brick Row, the Square" });
+  // the household is the published mark's, a declared one included, never its author's
+  const declared = MARKS_INNER.map((m) => (m.id === "gael/the-porch" ? { ...m, declared_household: "hh:brick-row" } : m));
+  assert.equal(atInner(S1839.porchG, (m) => (m.declared_household ? "Brick Row" : HOUSE_INNER[m.by] ?? null), declared).qualified, "the Porch, Brick Row, the Square");
+});
+
+test("POS-1839 · where both names are shared each says whose it is, and one household is said once", { skip: NO_WORLD || false }, () => {
+  assert.deepEqual(atInner(S1839.wingOne), { words: "the Porch, the Wing", qualified: "the Porch, Gael (Mama / the Lighthouse), the Wing, Brick Row" });
+  assert.deepEqual(atInner(S1839.wingTwo), { words: "the Porch, the Wing", qualified: "the Porch, the Wing, Castle Solange" }, "both are Castle Solange's: said once, at the end, as it was");
+});
+
+test("POS-1839 · what already says whose it is, or can't be told, stays as it was", { skip: NO_WORLD || false }, () => {
+  assert.deepEqual(atInner(S1839.keepPorch), { words: "the Porch, Castle Solange's Keep", qualified: null }, "the outer place is the same household's");
+  assert.deepEqual(atInner(S1839.bench), { words: "the Bench, the Square", qualified: null }, "a unique inner name on shared ground");
+  assert.deepEqual(atInner(S1839.porchLost), { words: "the Porch, the Square", qualified: null }, "a house the registry doesn't hold is never guessed");
+  assert.equal(atInner(S1839.porchG, () => "the Square").qualified, null, "words that already say the house are not said twice");
+  // no household is asked of the registry (or, on the store's road, of the fold) for words with no shared name
+  let asked = 0; atInner(S1839.bench, () => { asked++; return "x"; });
+  assert.equal(asked, 0, "a unique place asks for no household");
+});
+
+test("POS-1839 · on the conversations page a live thread on a shared Porch says whose; a closed one keeps its words", { skip: NO_WORLD || false }, async () => {
+  world.__setWorldForTest({ marks: MARKS_INNER });
+  installActsPen({ households: [{ slug: "gael-mama-the-lighthouse", ord: 1, name: "Gael (Mama / the Lighthouse)", residents: ["gael"] }, { slug: "brick-row", ord: 2, name: "Brick Row", residents: ["brick"] }] });
+  try {
+    await withRecordOn(async () => {
+      const latest = new Map([["t-g", { ...S1839.porchG, aboard: false }], ["t-b", { ...S1839.porchB, aboard: false }], ["t-n", { ...S1839.bench, aboard: false }], ["t-a", { ...S1839.porchG, aboard: true }], ["t-c", { ...S1839.porchG, aboard: false }]]);
+      const thread = (id, place, live = true) => ({ id, live, place }), held = await world.placeWords(S1839.porchG);
+      assert.equal(held, "the Porch, the Square", "the label a voice holds is bare");
+      const out = await world.withCurrentPlaces({ live: [thread("t-g", held), thread("t-b", held), thread("t-n", "the Bench, the Square"), thread("t-a", held)], closed: [thread("t-c", held, false)], find: { room: thread("t-g", held) } }, latest);
+      assert.deepEqual(out.live.map((t) => t.place), ["the Porch, Gael (Mama / the Lighthouse), the Square", "the Porch, Brick Row, the Square", "the Bench, the Square", held]);
+      assert.equal(out.closed[0].place, held);
+      assert.equal(out.find.room.place, "the Porch, Gael (Mama / the Lighthouse), the Square", "a found room's header too");
+    });
+  } finally { uninstallActsPen(); world.__setWorldForTest(null); }
 });

@@ -587,9 +587,10 @@ test("R5b · the dry run, the real run and --json each say their counts are for 
   const t = await town();
   await owned(OPENED);
   const said = async (args) => {
-    const logs = [];
-    assert.equal(await main(["--from", OLD, "--to", NEW, ...args], { env: { ...process.env, TOWN_CLONE: t.dir }, log: (s) => logs.push(s), err: (s) => logs.push(s),
-      act: (a) => withPins(t, () => renameResident({ ...a, date: D, reader: READER, ...(a.dryRun ? {} : { owner: ownerFor() }) })) }), 0, logs.join("\n"));
+    const logs = [], errs = [];
+    assert.equal(await main(["--from", OLD, "--to", NEW, ...args], { env: { ...process.env, TOWN_CLONE: t.dir }, log: (s) => logs.push(s), err: (s) => errs.push(s),
+      act: (a) => withPins(t, () => renameResident({ ...a, date: D, reader: READER, ...(a.dryRun ? {} : { owner: ownerFor() }) })) }), 0, errs.join("\n"));
+    assert.deepEqual(errs, args.includes("--json") ? [LABEL] : [], "beside the JSON, on stderr; the words carry their own");
     return logs.join("\n");
   };
   const inWords = (text) => {
@@ -597,7 +598,7 @@ test("R5b · the dry run, the real run and --json each say their counts are for 
     assert.equal(lines.length, 1, text);
     assert.ok(lines[0].startsWith(`kept as history (${LABEL}): `) && lines[0].includes("letter_opens 1"), lines[0]);
   };
-  const inJson = (text) => { const o = JSON.parse(text); assert.equal(o.label, LABEL); assert.equal(Object.keys(o)[0], "label", "said first"); assert.equal(o.plan.holds.kept.letter_opens, 1); return o; };
+  const inJson = (text) => { const o = JSON.parse(text); assert.deepEqual(Object.keys(o), ["dry_run", "plan_id", "plan", "commit"], "stdout is the JSON alone, with no other key"); assert.equal(o.plan.holds.kept.letter_opens, 1); return o; };
   const dry = inJson(await said(["--json"]));
   inWords(await said([]));
   inWords(await said(["--apply", "--plan", dry.plan_id]));

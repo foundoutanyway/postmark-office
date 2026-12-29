@@ -13,7 +13,8 @@
 //
 //   node tools/rename-resident.mjs --from <old> --to <new>                        the dry run (always first)
 //   node tools/rename-resident.mjs --from <old> --to <new> --apply --plan <id>    the real run, of that plan only
-//     [--json]   one JSON object on stdout: { label, dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } }
+//     [--json]   one JSON object on stdout: { dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } };
+//                with a plan, one line on stderr says its counts are for the operator alone, not for a letter
 //
 // Run it on the box under the town lock, as move-resident runs, with the
 // office's env (the store as the office reads it, the pen key, TOWN_CLONE,
@@ -576,8 +577,10 @@ export async function main(argv = process.argv.slice(2), { env = process.env, lo
       err(`rename-resident: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`);
       return 1;
     }
-    if (json) log(JSON.stringify({ label: FOR_YOU, dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
-    else {
+    if (json) {
+      log(JSON.stringify({ dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
+      err(FOR_YOU);
+    } else {
       log(describe(out.plan, out));
       if (out.commit) log(`commit: ${out.commit}`);
     }

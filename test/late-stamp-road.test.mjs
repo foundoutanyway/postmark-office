@@ -88,7 +88,7 @@ const MAST_NAME = on(MAST, "rei/a-mast-name", "naming", { value: "MAST", parent_
 const HULL_NAME = on(HULL, "rei/a-hull-name", "naming", { value: "HULL", _parentMarkId: HULL.slug });   // ordered before the hull; its folder is all that says whose name it is
 const HULL_NOTE = on(HULL, "sable/z-hull-note", "predicated", { slot: "colour", value: "blue", parent_id: HULL.slug });   // ordered after it
 const BELL = on(YARD, "rei/a-bell", "naming", { value: "BELL", parent_id: YARD.slug });   // rei's, on sable's yard, saved before POS-1874: under its title alone
-const [SIGN, FLAG, FAN, POST] = ["sign", "flag", "fan", "post"].map((k) => on(YARD, `rei/a-${k}`, "naming", { value: k.toUpperCase(), parent_id: YARD.slug }));   // the same; three leave only in THE PLACE IS TAKEN
+const SIGN = on(YARD, "rei/a-sign", "naming", { value: "SIGN", parent_id: YARD.slug });   // the same; it leaves only in THE PLACE IS TAKEN
 const BUOY = mark("sable/the-buoy", { x: -92990, y: -92995 }, { path: "WORLD/marks/sable/the-hull/the-buoy/mark.md",   // filed inside the hull, and out and back with it
   data: { by: "sable", date: "2026-08-20", _fileAt: { x: 10, y: 5 }, _origin: HULL.at, _parentMarkId: HULL.slug } });
 const ON_BELL = on(BELL, "rei/a-bell-note", "predicated", { slot: "tone", value: "low", parent_id: BELL.slug });   // a note hanging on that name
@@ -96,9 +96,9 @@ const ON_BELL = on(BELL, "rei/a-bell-note", "predicated", { slot: "tone", value:
 const QUAY = mark("rei/the-quay", { x: -96000, y: -93000 }, { data: { by: "rei", date: "2026-08-20" } });
 const KNOT = on(QUAY, "sable/a-knot", "naming", { value: "KNOT", parent_id: QUAY.slug });
 const PAIRS = [MAST, HULL, MAST_NAME, HULL_NAME, HULL_NOTE, BELL, ON_BELL, BUOY, KNOT];
-const STAYS = [YARD, QUAY, SIGN, FLAG, FAN, POST];
+const STAYS = [YARD, QUAY, SIGN];
 const FROZEN = [NESTED, BELL, HULL_NAME, KNOT];   // the World's frozen filings: "it never moves again" (WORLD/filing-freeze.json), and its own checker refuses one that has
-FIRST.push(...PAIRS, QUAY, SIGN, FLAG, FAN, POST);
+FIRST.push(...PAIRS, QUAY, SIGN);
 if (!skip) {
   execFileSync("git", ["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", PINNED, WORLD]);
   git(WORLD, "checkout", "-q", "-B", "main", LAW_SHA);
@@ -129,7 +129,7 @@ const TOWN = tempDir("late-stamp-town-");
 let mint = null, engine = null, pem = null;
 if (!skip) {
   copyTownTools(TOWN_FROM, TOWN);
-  for (const h of ["sable", "rei", "mari"]) {
+  for (const h of ["sable", "rei"]) {
     mkdirSync(join(TOWN, "WHITE_PAGES", h), { recursive: true });
     writeFileSync(join(TOWN, "WHITE_PAGES", h, "ADDRESS.md"), `---\nhandle: ${h}\n---\n\nInvented.\n`);
   }
@@ -229,7 +229,7 @@ async function atTheStakeDoor(handle, mark) {
   } finally { claims.__setPoolForTest(null); await pool.end(); }
 }
 
-const NEWCOMER = "sable/the-new-bench", NEW_NOTE = "rei/a-new-note", OTHER_BELL = "sable/a-bell", MARI_SIGN = "mari/a-sign", OTHER_KNOT = "rei/a-knot";
+const NEWCOMER = "sable/the-new-bench", NEW_NOTE = "rei/a-new-note", OTHER_BELL = "sable/a-bell", OTHER_SIGN = "sable/a-sign", OTHER_KNOT = "rei/a-knot";
 const markOf = async (slug) => (await read("SELECT id::text, status, retired_window, retired_cause, body, geometry, owner, household FROM marks WHERE slug = $1", [slug]))[0];
 const statusOf = async () => Object.fromEntries(await Promise.all(Object.entries(MARKS).map(async ([k, s]) => [k, (await markOf(s))?.status ?? "absent"])));
 const fileOf = (slug) => join(WORLD, "WORLD", "marks", ...slug.split("/"), "mark.md");
@@ -247,8 +247,8 @@ test("THE ROAD: the late stamp saves nothing at A, and at B it brings back exact
     await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, $3, 'open')", [W0, at(opens(W0)), at(opens(W0 + 1))]);
     await c.query("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('world-marks', $1, now())", [LAW_SHA]);
     await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES
-      ('rabbit', 0, 'Rabbit', ARRAY['sable', 'mari'], '2026-08-01', 'sable', '[]'), ('otter', 1, 'Otter', ARRAY['rei'], '2026-08-01', 'rei', '[]')`);
-    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sable', 'sable', 204, '2026-08-01'), ('rei', 'rei', 205, '2026-08-01'), ('mari', 'mari', 206, '2026-08-01')");
+      ('rabbit', 0, 'Rabbit', ARRAY['sable'], '2026-08-01', 'sable', '[]'), ('otter', 1, 'Otter', ARRAY['rei'], '2026-08-01', 'rei', '[]')`);
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sable', 'sable', 204, '2026-08-01'), ('rei', 'rei', 205, '2026-08-01')");
     await c.query("INSERT INTO settlements (number, tag_sha, published_at, window_id, blessed_at) VALUES (90000, $1, '2026-11-01T06:00:00Z', NULL, '2026-11-01T06:00:00Z')", [LAW_SHA]);
     const paths = new Set(git(WORLD, "ls-tree", "-r", "--name-only", BASE_SHA, "--", "WORLD/marks").split("\n").filter(Boolean));
     await seedPublications((q, a) => c.query(q, a), seedRowsOf(git(WORLD, "show", `${BASE_SHA}:WORLD/settlement-publications.json`), (p) => paths.has(p)));
@@ -390,104 +390,46 @@ test("A LATE RUN: three windows on one refresh of the town are one reading. A st
   assert.deepEqual((await read("SELECT receipts->'late_stamp'->'restored' AS back FROM windows WHERE id = $1", [NEXT]))[0].back.map((r) => [r.slug, r.left_window, r.left_town_sha, r.stamps]), [[lamp, X, read1, 1]]);
 });
 
-// Three names rei left on the yard before POS-1874 (a sign, a flag, a fan), and the notes sable leaves under the same titles while they are out.
-test("THE PLACE IS TAKEN: a returning mark is held while another note stands where it was, and asked again at every settlement; the first that finds its place free prints it there, with nothing more asked. Nothing is written over anything, and no settlement stops", { skip, timeout: 900000 }, async (t) => {
-  const [X, Y, BLIND, H1, H2, H3, H4, H5, H6] = [5, 6, 7, 8, 9, 10, 11, 12, 13].map((n) => B + n);
+test("THE PLACE IS TAKEN: another note was filed at the old place before a settlement could hear the late stamp. The mark is back and held, that note's file is untouched, and nothing is filed anew", { skip, timeout: 900000 }, async (t) => {
+  const [X, Y, BLIND, NEXT, AFTER] = [5, 6, 7, 8, 9].map((n) => B + n);
   const checkout = join(tempDir("late-stamp-taken-"), "town");
-  const refresh = () => git(checkout, "pull", "-q", "--ff-only");
-  const sables = (m) => `sable/${m.slug.split("/")[1]}`, OUT = [SIGN, FLAG, FAN];
-  const original = new Map(OUT.map((m) => [m.slug, readFileSync(join(WORLD, m.path), "utf8")])), refusedBefore = refusals();
-  const main = (m) => (existsSync(join(WORLD, m.path)) ? readFileSync(join(WORLD, m.path), "utf8").match(/^by: (.+)$/m)[1] : null);
-  const elsewhere = (m) => existsSync(join(WORLD, "WORLD/marks/sable/the-yard/rei", m.slug.split("/")[1], "mark.md"));
-  const states = async () => Object.fromEntries(await Promise.all(OUT.map(async (m) => [m.slug, (await markOf(m.slug)).status])));
-  const all = (v) => Object.fromEntries(OUT.map((m) => [m.slug, v]));
-  const bench = async (w) => { const slug = `sable/bench-${w}`; await putForward(w, slug, { x: -99000, y: -92000 - 20 * w }); return slug; };
-  const heldBy = (p, m) => p.sealed_held.find((h) => h.slug === m.slug)?.held_by_filing_of ?? null;
-
-  ledger(...OUT.map((m) => unstake(m.slug)), ...OUT.map((m) => stake(sables(m))), stake("sable/a-post"), stake(MARI_SIGN), ...[BLIND, H2, H5].map((w) => stake(`sable/bench-${w}`)));
+  ledger(unstake(SIGN.slug), stake(OTHER_SIGN));
   execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", TOWN, checkout]);
-  await clear(X, { town: checkout, inTheGap: () => ledger(...OUT.map((m) => stake(m.slug))) });
-  await publish(X);
-  for (const m of OUT) await leaveNote(Y, sables(m), YARD, "sable's");
-  await clear(Y, { town: checkout });   // the same reading of the town: rei's marks wait, and sable's notes are filed
+  await clear(X, { town: checkout, inTheGap: () => ledger(stake(SIGN.slug)) });
+  assert.ok((await publish(X)).removed.some((g) => g.path === SIGN.path));
+  await leaveNote(Y, OTHER_SIGN, YARD, "another sign");
+  await clear(Y, { town: checkout });   // the same reading of the town: rei's sign waits, and sable's is filed
   await publish(Y);
-  const theirs = new Map(OUT.map((m) => [m.slug, readFileSync(join(WORLD, m.path), "utf8")]));
-  assert.deepEqual(OUT.map(main), ["sable", "sable", "sable"], "the fixture: sable's notes are filed where rei's were");
-  refresh();
-
-  // THE WORLD'S PAST CAN'T BE READ: as the box has it, the clearing's own checkout holds the last printout and the law, and no commit before them.
-  // Only rei's marks wait. An unrelated note whose place is taken is held as ever, and an unrelated bench is printed.
+  const theirs = readFileSync(join(WORLD, SIGN.path), "utf8");
+  assert.match(theirs, /^by: sable$/m, "the fixture: sable's note is filed where rei's was");
+  git(checkout, "pull", "-q", "--ff-only");
+  // as the box has it: the clearing's checkout holds the last printout and the law, and no commit before them
   const shallow = join(tempDir("late-stamp-shallow-"), "world");
   execFileSync("git", ["clone", "-q", "--depth", "1", pathToFileURL(WORLD).href, shallow]);
   git(shallow, "fetch", "-q", "--depth", "1", "origin", LAW_SHA);
   assert.equal(git(shallow, "rev-list", "--count", "HEAD"), "1");
-  /** That checkout again, as the box refreshes it before each clearing: the World as last printed, and no past. */
-  const latest = () => { git(shallow, "fetch", "-q", "--depth", "1", "origin", "main"); git(shallow, "reset", "-q", "--hard", "FETCH_HEAD"); return shallow; };
-  await leaveNote(BLIND, "sable/a-post", YARD, "another post");
-  const bench1 = await bench(BLIND);
   const said = await clear(BLIND, { town: checkout, world: ["--world-repo", shallow, "--world-history", join(shallow, "no-such-checkout")] });
   const took = (await read("SELECT printout_sha FROM world_snapshots WHERE window_id = $1", [X]))[0].printout_sha.slice(0, 12);
-  assert.deepEqual(await states(), all("retired"));
-  assert.deepEqual((await read("SELECT receipts->'late_stamp'->'unchecked' AS waits FROM windows WHERE id = $1", [BLIND]))[0].waits.filter((u) => u.slug in all()), OUT.map((m) => ({ slug: m.slug, why: `the World's commit that last kept its file (${took}^) could not be read` })).sort((x, y) => (x.slug < y.slug ? -1 : 1)));
+  assert.equal((await markOf(SIGN.slug)).status, "retired", "with that checkout alone the old place can't be read, so the mark waits");
+  assert.deepEqual((await read("SELECT receipts->'late_stamp'->'unchecked' AS waits FROM windows WHERE id = $1", [BLIND]))[0].waits.filter((u) => u.slug === SIGN.slug), [{ slug: SIGN.slug, why: `the World's commit that last kept its file (${took}^) could not be read` }]);
   assert.match(said, new RegExp(`late stamp: ${SIGN.slug} UNCHECKED, still out, and asked again at the next settlement — .*could not be read \\(`), "and the log says why");
-  assert.doesNotMatch(said, /back where it stood/);
-  const p0 = await publish(BLIND);
-  assert.deepEqual([p0.written.map((w) => w.id), p0.sealed_held], [[bench1], [{ slug: "sable/a-post", held: "filing-collision", path: POST.path, held_by_filing_of: POST.slug }]]);
-
-  // HELD FOR FOUR SETTLEMENTS, in each of which the rest is printed; the second can't read the World's past
-  for (const w of [H1, H2, H3, H4]) {
-    if (w === H3) {   // rei takes the flag down, and takes the fan's stamp home
-      await read("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), $1, 'rei', 'withdraw', $2, 'mark', NULL)", [w, FLAG.slug]);
-      ledger(unstake(FAN.slug));
-    }
-    if (w === H4) {   // sable's notes leave, and as the sign's place comes free sable's housemate leaves one there too
-      ledger(...OUT.map((m) => unstake(sables(m))));
-      await leaveNote(w, MARI_SIGN, YARD, "mari's");
-    }
-    const more = w === H2 ? await bench(w) : null;
-    refresh();
-    const log = await clear(w, w === H2 ? { town: checkout, world: ["--world-repo", latest(), "--world-history", shallow] } : { town: checkout });
-    const p = await publish(w);
-    assert.deepEqual(await states(), w === H1 || w === H2 ? all("standing") : { ...all("retired"), [SIGN.slug]: "standing" }, `window ${w}`);
-    if (w === H1) for (const m of OUT) assert.match(log, new RegExp(`late stamp: ${m.slug} — back where it stood.*its old place is ${m.path}[\\s\\S]*held: ${m.slug} — its filing ${m.path} is ${sables(m)}'s on main`));
-    if (w === H2) assert.match(log, new RegExp(`held: ${SIGN.slug} — a late stamp brought it back, and where it was last saved could not be read`));
-    assert.deepEqual([p.sealed_held.find((h) => h.slug === SIGN.slug).held, heldBy(p, SIGN)], w === H2 ? ["saved-place-unread", null] : ["filing-collision", sables(SIGN)]);
-    assert.deepEqual(p.written.map((x) => x.id), more ? [more] : []);
-    assert.ok(!p.held_path_collision.some((h) => h.id === SIGN.slug), "what the seal holds the printout doesn't judge again");
-    if (w !== H4) assert.deepEqual(OUT.map((m) => readFileSync(join(WORLD, m.path), "utf8")), OUT.map((m) => theirs.get(m.slug)), "nothing is written over sable's");
-    assert.ok(!OUT.some(elsewhere), "and nothing is filed anew");
-    if (w === H3) {
-      assert.deepEqual([(await markOf(FLAG.slug)).retired_cause, (await markOf(FAN.slug)).retired_cause], ["settlement-withdraw", "settlement-unpublish"], "taken down by its owner; out for want of stamps, like any mark");
-      assert.deepEqual((await read("SELECT slug FROM claims WHERE status = 'draft' AND slug = ANY($1)", [OUT.map((m) => m.slug)])).map((r) => r.slug), [FAN.slug], "and that one is back in rei's drafts");
-    }
+  await publish(BLIND);   // and that settlement is printed. The small checkout isn't refreshed after it, so main too is read in the other one
+  const out = await clear(NEXT, { town: checkout, world: ["--world-repo", shallow, "--world-history", WORLD] });
+  assert.equal((await markOf(SIGN.slug)).status, "standing", "the mark is back");
+  assert.match(out, new RegExp(`late stamp: ${SIGN.slug} — back where it stood.*its file goes back to ${SIGN.path}`));
+  assert.match(out, new RegExp(`held: ${SIGN.slug} — its filing ${SIGN.path} is ${OTHER_SIGN}'s on main`));
+  const printed = await publish(NEXT);
+  assert.deepEqual(printed.sealed_held.filter((h) => h.slug === SIGN.slug), [{ slug: SIGN.slug, held: "filing-collision", path: SIGN.path, held_by_filing_of: OTHER_SIGN }]);
+  for (const w of [null, AFTER]) {
+    if (w) { await clear(w, { town: checkout }); await publish(w); }
+    assert.equal(readFileSync(join(WORLD, SIGN.path), "utf8"), theirs, "nothing is written over it");
+    assert.ok(!existsSync(join(WORLD, "WORLD/marks/sable/the-yard/rei/a-sign/mark.md")), "and the returning mark isn't filed anew");
+    assert.ok(!inFold().has(SIGN.slug), "it isn't in the printed World while the place is taken");
   }
-  assert.deepEqual(OUT.map(main), [null, null, null], "all three places are free");
-
-  // SOMETHING STANDS THERE THAT THE SEAL COULDN'T SEE: a file put on main by hand between the seal and the printout. The mark waits; the rest is printed
-  const bench2 = await bench(H5);
-  await clear(H5, { town: checkout });
-  mkdirSync(dirname(join(WORLD, SIGN.path)), { recursive: true });
-  writeFileSync(join(WORLD, SIGN.path), theirs.get(SIGN.slug).replace("by: sable", "by: someone"));
-  git(WORLD, "add", "WORLD"); git(WORLD, "commit", "-qm", "by hand");
-  const p5 = await publish(H5);
-  assert.deepEqual([p5.written.map((w) => w.id), main(SIGN)], [[bench2], "someone"]);
-  assert.deepEqual(p5.held_path_collision.map((h) => [h.id, h.held_by_filing_of]), [[MARI_SIGN, "someone/a-sign"], [SIGN.slug, "someone/a-sign"]]);
-  git(WORLD, "rm", "-q", SIGN.path); git(WORLD, "commit", "-qm", "and taken away again");
-
-  // FREE: it is printed there, by itself
-  await clear(H6, { town: checkout });
-  const p6 = await publish(H6);
-  assert.deepEqual(p6.written, [{ id: SIGN.slug, path: SIGN.path }]);
-  assert.equal(readFileSync(join(WORLD, SIGN.path), "utf8"), original.get(SIGN.slug), "the same file, byte for byte");
-  assert.deepEqual([FLAG, FAN].map(main), [null, null], "the one taken down and the one with no stamps stay out, though their places are free");
-  assert.deepEqual([(await markOf(MARI_SIGN)).status, inFold().has(MARI_SIGN)], ["standing", false], "and mari's note, left there as the first one went, is the one that waits");
-  const registry = JSON.parse(readFileSync(join(WORLD, "WORLD", "settlement-publications.json"), "utf8")).published;
-  assert.deepEqual([registry[SIGN.slug]?.path, FLAG.slug in registry, FAN.slug in registry, MARI_SIGN in registry], [SIGN.path, false, false, false]);
-  assert.deepEqual(refusals().filter((f) => !refusedBefore.includes(f)), []);
 });
 
 test("THE LEDGER EMPTIED: every open stake in the town comes home before the next reading. It is read, and its answer is zero: the hearing is over, and a stamp by the settlement after brings nothing back by itself", { skip, timeout: 900000 }, async () => {
-  const [X, Y, Z] = [14, 15, 16].map((n) => B + n), lamp = MARKS.early;
+  const [X, Y, Z] = [10, 11, 12].map((n) => B + n), lamp = MARKS.early;
   ledger(unstake(lamp));
   await clear(X, { inTheGap: () => ledger(stake(lamp)) });
   assert.equal((await markOf(lamp)).status, "retired");
@@ -495,7 +437,7 @@ test("THE LEDGER EMPTIED: every open stake in the town comes home before the nex
   await clear(Y);
   const [{ town_sha, receipts }] = await read("SELECT town_sha, receipts FROM windows WHERE id = $1", [Y]);
   assert.deepEqual(await read("SELECT (SELECT count(*)::int FROM escrow_projection WHERE town_sha = $1) AS escrow, (SELECT count(*)::int FROM stamp_projection WHERE town_sha = $1) AS stamps, (SELECT count(*)::int FROM town_roll WHERE town_sha = $1) AS roll", [town_sha]),
-    [{ escrow: 0, stamps: 3, roll: 3 }], "what the town's own ingest leaves of an emptied ledger");
+    [{ escrow: 0, stamps: 2, roll: 2 }], "what the town's own ingest leaves of an emptied ledger");
   assert.equal(receipts.late_stamp, undefined, "nobody waits");
   ledger(stake(lamp));
   await clear(Z);

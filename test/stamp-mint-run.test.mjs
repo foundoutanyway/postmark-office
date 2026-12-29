@@ -564,7 +564,7 @@ function trustFile(afterSeal) {
 const lastSealOf = (dir) => engine.sealChain(engine.parseStampLedger(LEDGER_AT(dir)).map((e) => e.canonical)).at(-1);
 const noTrustHere = () => assert.equal(process.env[UAT_TRUST_ENV], undefined, "this process's own env carries no trust: only the caller's does");
 // The handoff rule (POS-1213's stampKeyPlan) is in the town code the office ships (src/town-pins), which the town-clone this
-// fixture is built from predates. So the UAT cases run on a copy of the fixture town carrying the office's pinned stamp tools.
+// fixture is built from predated until CORE-311's pin (town 3cf7469f holds it). So the UAT cases run on a copy of the fixture town carrying the office's pinned stamp tools.
 const SHIPPED = await import(pathToFileURL(join(PIN_ROOT, "tools", "stamp-verify.mjs")).href);
 const noHandoff = typeof SHIPPED.stampKeyPlan === "function" ? false
   : "the office's own pins (src/town-pins) carry no stampKeyPlan: they predate POS-1213's handoff";
@@ -579,7 +579,10 @@ async function withUatTown(fn) {
     const U = join(tmp, "uat-town");
     execFileSync("git", ["clone", "-q", "-c", "core.autocrlf=false", A, U]);
     copyTownModule(PIN_ROOT, U, "stamp-verify.mjs"); // the closure brings the shipped stamp-mint.mjs with it; the fixture's own key stands
-    git(U, "add", "tools"); git(U, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the office's pinned stamp tools");
+    // --allow-empty (CORE-311): the suite's town clone at 3cf7469f already holds the office's pinned stamp tools byte for byte, so
+    // the copy changes nothing there; the commit is still made, so U's history reads the same on either town. Until 2026-12-23
+    // the clone predated POS-1213's handoff and the copy always differed.
+    git(U, "add", "tools"); git(U, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "the office's pinned stamp tools");
     assert.equal(git(U, "status", "--porcelain").trim(), "", "the UAT town is clean: its ledger is A's committed one");
     uatTownAt = U;
   }

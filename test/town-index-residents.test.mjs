@@ -28,6 +28,7 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
 import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
 import { overlayStakes, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
+import { withPinnedStops } from "./helpers/pinned-timetable.mjs";
 import { INVENTED_WORLD, INVENTED_STAKE_ROWS } from "./fixtures/pos896-invented-world.mjs";   // POS-896: a made-up world for two asks, below
 import { PSA_SLUG } from "../src/queries.mjs";
 import * as store from "../src/town-index-store.mjs";
@@ -143,6 +144,7 @@ const inRecordForm = async (text) => {
 // and the expectation excludes it); it is not a falsifier of the live ask (the detector that pushes such a row works on a synthetic
 // answer only).
 const INVENTED_WORLD_ASKS = new Set(["ask 3", "ask 7"]);
+const PINNED_STOPS_ASKS = new Set(["ask 8"]);
 const expectedFor = (label) => (INVENTED_WORLD_ASKS.has(label) ? overlayStakes(TWINS.of(label), { rows: INVENTED_STAKE_ROWS }) : TWINS.of(label));
 /** One doorstep ask, answered in a child over the invented world, with the suite's store and the same injected pool (see the fixture). */
 function inventedWorldAsk(which) {
@@ -170,7 +172,10 @@ const TEASER_LABEL = (label) => /^(doorstep |residentSegments |houseBundle|ask [
 const same = async (label, newAnswer) => {
   let n = await inRecordForm(steady(bytes(await newAnswer) ?? "undefined"));
   if (TEASER_LABEL(label) && n.includes('"entries"')) n = withoutTeaserPager(label, n);
-  const o = expectedFor(label);
+  let o = expectedFor(label);
+  // CORE-311: `ask 8` (wright's home) carries the Post Office's transport line, whose stop count is the pinned World's timetable
+  // (helpers/pinned-timetable.mjs); every other byte is the record's
+  if (PINNED_STOPS_ASKS.has(label)) o = await withPinnedStops(label, o, (await import("./fixture-paths.mjs")).worldClone());
   if (n !== o) assert.fail(`${label}: ${firstDiff(JSON.parse(n), JSON.parse(o))}`);
 };
 

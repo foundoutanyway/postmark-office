@@ -1105,6 +1105,20 @@ money address), so one pot nearly filled a page and a bare read answered one pot
   `lifetime_received_usd`, and for an open pot only the money moment with its address. An unknown pot is a **404** naming the
   town's pots. The address still publishes only beside one named open pot, never in the list.
 
+**A retired pot (CORE-307).** A pot retires at one of its closes, by a `pot-retire` row in the stamp ledger, never by its file's
+status. From then on every pot row here (the list, the named pot, the quest board, `GET /quests/{h}`) reads `status: "retired"`.
+The first, second and last also carry `retired_at` (the epoch of that close) and `retired_note`, one sentence by the
+status in the pot's file. While that says open: a gift which reaches it now can still be recorded (up to its old need), but earns no thank-you stamps. Once
+the file is closed: the pot takes no more dollars, and whoever has just sent some writes to the Postmaster. Its
+`target_usd_per_epoch`, `first_close` and every figure priced against a need (`goal_usd`, `short_usd`, `funded_fraction`) are
+null, because a retired pot asks for nothing more. The named pot carries `money_moment: null` and `stakeable: null`, and `GET /fund/intake?pot=<id>`
+answers `address: null` with a `why`. When the ledger cannot be read, no pot's address is published and `why` says that. A new
+stake on it is refused (409) at `household { do: "stake" }`, with a choice or without. While the file says open, a
+payment that still arrives is witnessed as before, and `POST /fund/verify` answers with the same `retired_at` and
+`retired_note`, and with no `headroom_before`, `headroom_after` or `what_this_buys`. A gift past what the pot can still record is
+refused (409) as at any pot; that answer says how much it can still record and sends the giver to the Postmaster, and never asks for
+a smaller gift. Once the file is closed, that door refuses the payment (409), as it does for any closed pot.
+
 The quest board's pots, on `household { read: "quests" }` and `read_quests` / `town { read: "quests" }` (POS-789's third
 point, Darko, 2026-10-25), are each `{ id, title, status, funded_fraction, read }`: the pot by name and how funded it
 is in its period (`period.funded_fraction` above), with its detail behind the fund read. `GET /quests/{h}` still reads the board whole, each pot gaining `period`.

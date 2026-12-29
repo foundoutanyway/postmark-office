@@ -44,7 +44,7 @@ import {
   rollEntry, residentPageOf, townSummaryOf, residentOf, windowReadOf, psaFoldOf, doorstepOf, DOORSTEP_SIZES, PSA_SLUG, CARD_MAIL,
 } from "./queries.mjs";
 import { isResidentHandle, isPublicResident, PEN_HANDLE } from "./residency.mjs"; // the door's admission grammar, as readRoll filters by it
-import { treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress
+import { retiredPotsOf, treasuryOf } from "./funding.mjs"; // POS-1946: the treasury's receipts are set apart from a pot's goal progress; CORE-307: which pots have retired
 import { lastActiveFor } from "./last-active.mjs"; // a resident's newest act, from acts and town_letters (POS-481)
 import { CROSSING_SEAL_SUBJECT, copyCrossing, notInCopyDefect } from "./crossings.mjs"; // the crossing's closing commit, and its words (POS-332)
 import { holdStoreProbe, UNREACHABLE_DEFECT, UNREACHABLE_HINT } from "./index-probe.mjs";
@@ -267,7 +267,30 @@ export async function potStakes(q, handles = []) {
   return out;
 }
 
-/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts.treasury` (POS-1946): the town's treasury handle, from the clone. */
+/**
+ * Each handle's open pot LOTS (POS-1305): Map(handle -> [{ pot, lot, staked, keep, changed }]), in pot and lot order.
+ * town_pot_lots is funding.mjs § foldPotLotIndex's open lots (107_pot_choices.sql), re-derived by the ingest with the
+ * rest of the funding fold. A store without 107 answers `null` (the projection is not installed there), never an
+ * empty map that would read as "no lots".
+ */
+export async function potLots(q, handles = []) {
+  const present = (await q.query("SELECT to_regclass('town_pot_lots') IS NOT NULL AS present")).rows[0]?.present === true;
+  if (!present) return null;
+  const rows = (await q.query(
+    `SELECT handle, pot, lot, staked, keep, changed FROM town_pot_lots WHERE handle = ANY($1::text[]) ORDER BY pot COLLATE "C", lot COLLATE "C"`,
+    [handles])).rows;
+  const out = new Map();
+  for (const r of rows) {
+    if (!out.has(r.handle)) out.set(r.handle, []);
+    out.get(r.handle).push({ pot: r.pot, lot: r.lot, staked: r.staked, keep: r.keep, changed: r.changed });
+  }
+  return out;
+}
+
+/** What every board reads from the clone beside its rows: the town's treasury handle (POS-1946) and the pots the ledger says have retired (CORE-307). */
+const boardFacts = (clone) => ({ treasury: treasuryOf(clone), retired: retiredPotsOf(clone) });
+
+/** The pot board (queries.mjs § potBoardOf) over potBoardRows. `opts` is § boardFacts. */
 export async function potBoard(q, extraInvalid = [], opts = {}) {
   return potBoardOf(await potBoardRows(q), extraInvalid, opts);
 }
@@ -343,7 +366,7 @@ function heldQuestSource(rows, clone) {
   return {
     progressRow: async (h) => { ours(h, "progress"); return take(rows.progress); },
     standing: async (h) => { ours(h, "standing"); return standingOfJson(take(rows.standing)); },
-    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, { treasury: treasuryOf(clone) }),
+    pots: async (extraInvalid) => potBoardOf(take(rows.potRows), extraInvalid, boardFacts(clone)),
     potIds: async () => take(rows.potIds),
   };
 }
@@ -366,6 +389,7 @@ export async function questBoardOfRows(rows, clone, opts = {}) {
 export const storeIndex = (q, clone) => ({
   stampsDetail: (handle) => stampsDetail(q, handle),
   potStakes: (handles) => potStakes(q, handles),
+  potLots: (handles) => potLots(q, handles),
   lastActiveFor: (handles) => lastActiveFor(q, handles),
   // rows first, then the board: a caller holding `q` inside a pen transaction
   // would still be holding it while the board asks the world (see above), and
@@ -374,7 +398,7 @@ export const storeIndex = (q, clone) => ({
   // the index's board only: the gifts' households (POS-550) are a second read,
   // and a caller holding `q` must not ask the pool for one. The door's
   // storeIndexPooled adds them once its connection is back.
-  potBoard: (extraInvalid) => potBoard(q, extraInvalid, { treasury: treasuryOf(clone) }),
+  potBoard: (extraInvalid) => potBoard(q, extraInvalid, boardFacts(clone)),
 });
 
 /** Thrown by a pooled index method when the store cannot be reached; a door turns it into its 503. */
@@ -407,9 +431,11 @@ export function storeIndexPooled(clone, { env = process.env } = {}) {
     stampsDetail: via((c, handle) => stampsDetail(c, handle)),
     // the estate's escrow split: each resident's open pot stakes (POS-718)
     potStakes: via((c, handles) => potStakes(c, handles)),
+    // and each resident's open lots, the stake's own choice (POS-1305, 107)
+    potLots: via((c, handles) => potLots(c, handles)),
     questBoard: via((c, handle) => questIndexRows(c, handle), (rows, _handle, opts) => questBoardOfRows(rows, clone, opts)),
     // the givers' households after the connection is back (queries.mjs § withGivers)
-    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, { treasury: treasuryOf(clone) }), (board) => withGivers(board)),
+    potBoard: via((c, extraInvalid) => potBoard(c, extraInvalid, boardFacts(clone)), (board) => withGivers(board)),
     // the doorstep's and the house's reads (group 3)
     asOf: via((c) => townIndexAsOf(c)),
     copy: via((c) => indexCopy(c)),

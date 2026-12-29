@@ -50,7 +50,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { importTownTool } from "../src/town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy
 
-import { foldFunding, readPots, parseLedgerText, TREASURY_POT } from "../src/funding.mjs";
+import { foldFunding, foldRetiredPots, readPots, parseLedgerText, TREASURY_POT } from "../src/funding.mjs";
 import { readWalletRegistry } from "../src/wallet-registry.mjs";
 import { payerRegistry } from "../src/fund-holder.mjs";
 import { townLoginHands } from "../src/household-logins.mjs";
@@ -232,7 +232,7 @@ export function stripeQueue({ journal, engine, entries, clone, households, login
 
 // ── the render ──────────────────────────────────────────────────────────────
 
-export function render({ now, pots, potsInvalid, fold, rails, anomalyRows, stripe, usdcReport, registry, ready = [] }) {
+export function render({ now, pots, potsInvalid, fold, rails, anomalyRows, stripe, usdcReport, registry, ready = [], retired = new Map() }) {
   const L = [];
   const p = (s = "") => L.push(s);
 
@@ -317,7 +317,9 @@ export function render({ now, pots, potsInvalid, fold, rails, anomalyRows, strip
   p(`## The pots`);
   p();
   for (const pot of pots) {
-    const d = pot.data;
+    // a retired pot asks for nothing (CORE-307): neither a need nor a first close to come, whatever its file says
+    const retiredAt = retired.get(pot.id);
+    const d = retiredAt ? { ...pot.data, target_usd_per_epoch: null, first_close: null } : pot.data;
     const receipts = fold.receiptsByPot.get(pot.id) ?? [];
     const roll = fold.rollByPot.get(pot.id) ?? [];
     const settledRefs = new Set(roll.map((x) => x.receipt));
@@ -328,8 +330,8 @@ export function render({ now, pots, potsInvalid, fold, rails, anomalyRows, strip
 
     p(`### ${d.title ?? pot.id} \`${pot.id}\``);
     p();
-    p(`- status **${d.status}**${pot.close ? ` · close word **${pot.close}**${pot.min_close_usd ? ` (floor ${usd(pot.min_close_usd)})` : ""}` : ""}${d.first_close ? ` · first close ${d.first_close}` : ""}`);
-    p(`- posted need: ${target == null ? `_none — ${pot.close === "elastic" ? "elastic: the need is whatever arrived" : "no target"}_` : `${usd(target)} per ${d.epoch_cadence ?? "epoch"}`}`);
+    p(`- status **${retiredAt ? `retired** at its ${retiredAt} close (its file says ${d.status})` : `${d.status}**`}${pot.close ? ` · close word **${pot.close}**${pot.min_close_usd ? ` (floor ${usd(pot.min_close_usd)})` : ""}` : ""}${d.first_close ? ` · first close ${d.first_close}` : ""}`);
+    p(`- posted need: ${target == null ? `_none — ${retiredAt ? "it has retired" : pot.close === "elastic" ? "elastic: the need is whatever arrived" : "no target"}_` : `${usd(target)} per ${d.epoch_cadence ?? "epoch"}`}`);
     p(`- witnessed this epoch (receipts no close has settled): **${usd(received)}**${target != null ? ` — ${Math.min(100, Math.round((received / target) * 100))}% of the posted need` : ""}`);
     p(`- the pot file's \`received_usd\` says ${usd(d.received_usd ?? 0)}. ${d.received_usd === received ? "The two clocks agree." : "**The two clocks differ** — the ledger's rows are authoritative; the file is display and is refreshed by the recording tool."}`);
     p(`- stamps escrowed on this pot: **${escrow}**`);
@@ -512,7 +514,7 @@ async function main() {
   const ready = readyToWitness({ stripe, usdcReport, date: townDay() });
 
   const md = render({
-    now, pots, potsInvalid, fold, rails, anomalyRows, stripe, usdcReport, ready,
+    now, pots, potsInvalid, fold, rails, anomalyRows, stripe, usdcReport, ready, retired: foldRetiredPots(entries),
     registry: { addresses: byAddress.size, path: registryPath, present: registryPresent, mapped_pots: map.size },
   });
 

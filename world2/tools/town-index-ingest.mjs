@@ -58,7 +58,13 @@ import {
   ledgerLines, mailStateRows, stampFold, stampTipOf, fundingRows, questRows, atlasRows,
   rowDigest, discoveryRevisionOf, discoverySourcesOf,
 } from "../../src/town-index.mjs";
-import { DISCOVERY_TABLES } from "../../src/town-tables.mjs";
+import { DISCOVERY_TABLES, POT_LOT_TABLES } from "../../src/town-tables.mjs";
+
+/** Does this store hold 107's lot table (POS-1305)? A store without it writes no lots and its snapshot names none. */
+export async function potLotsIn(client) {
+  return (await client.query("SELECT to_regclass('town_pot_lots') IS NOT NULL AS present")).rows[0]?.present === true;
+}
+const POT_LOTS_ABSENT = "  pot lots: 107_pot_choices.sql is not applied; the per-lot projection (town_pot_lots) was not written";
 import {
   discoveryRowsOf, discoveryTablesIn, DISCOVERY_EPOCH, isFingerprint, fingerprintAdd, fingerprintRemove,
   digestOfChunk, digestOfEdge, digestOfResident,
@@ -191,8 +197,10 @@ async function setHead(client, sha) {
 export async function tableFingerprints(client) {
   const counts = {}, digests = {};
   const discovery = await discoveryTablesIn(client); // a store without 097 has neither of discovery's tables, and its snapshot names neither
+  const lots = await potLotsIn(client); // nor, without 107, the lot table (POS-1305)
   for (const name of Object.keys(TOWN_TABLES)) {
     if (DISCOVERY_TABLES.has(name) && !discovery) continue;
+    if (POT_LOT_TABLES.has(name) && !lots) continue;
     const t = tableOf(name);
     const q = hasDigest(name)
       ? `SELECT count(*)::int n, md5(coalesce(string_agg(digest, '' ORDER BY ${keyCols(name).map((c) => (c === "seq" ? c : `${c} COLLATE "C"`)).join(", ")}), '')) d FROM ${t}`
@@ -339,8 +347,11 @@ export async function seed(client, { townRepo, sha, log = quiet }) {
   ms.derive = Date.now() - t0; t0 = Date.now();
   const discovery = await discoveryTablesIn(client);
   if (!discovery) log.warn(DISCOVERY_ABSENT);
+  const lots = await potLotsIn(client);
+  if (!lots) log.warn(POT_LOTS_ABSENT);
   for (const name of Object.keys(TOWN_TABLES)) {
     if (DISCOVERY_TABLES.has(name) && !discovery) continue;
+    if (POT_LOT_TABLES.has(name) && !lots) continue;
     const r = await client.query(`DELETE FROM ${tableOf(name)}`);
     tally[name] = { inserted: 0, deleted: r.rowCount };
     const rows = name === "meta" && !discovery ? tables.meta.filter(([k]) => !DISCOVERY_META.includes(k)) : tables[name];
@@ -839,6 +850,9 @@ export async function applyDelta(client, { townRepo, head, sha, log = quiet, aud
   const funding = await fundingRows(townRepo, { log });
   for (const name of ["pots", "funding_roll", "funding_holo", "funding_keeping_mint", "pot_receipts", "pot_escrow", "pot_stakers", "funding_invalid"])
     await diffTable(client, name, funding[name], tally);
+  // POS-1305: the per-lot projection, re-derived whole with the rest of the funding fold, where 107 has landed
+  if (await potLotsIn(client)) await diffTable(client, "pot_lots", funding.pot_lots, tally);
+  else log.warn(POT_LOTS_ABSENT);
   lap("funding");
   // The mint inputs before the quests: with STAMP_LINES=store the quests fold
   // on the store's key base (POS-341 part 4), which reads this sha's rooms.

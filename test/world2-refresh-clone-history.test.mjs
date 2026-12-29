@@ -17,16 +17,21 @@
 // The flip: put `--depth 1` back on the world-blessed arm and the move tests go
 // red (held, "this checkout cannot place the pin").
 //
+// The clearing's `world` checkout keeps whole history too (POS-1875, its section
+// below): the law it folds at must be in it, whichever commit main has moved to.
+//
 //   node --test test/world2-refresh-clone-history.test.mjs
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ancestryIn, pinMove } from "../world2/tools/law-ingest.mjs";
+import { materializeAtRef } from "../src/world-branches.mjs";
+import { ancestorOfWorldPin } from "../src/world-tool.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(ROOT, "deploy", "world2-refresh-clone.sh");
@@ -136,6 +141,128 @@ test("ancestryIn: a shallow checkout that holds the old pin, cut off from it, sa
   const v = pinMove(s1, s2, ancestryIn(dir));
   assert.equal(v.move, false);
   assert.match(v.why, /this checkout cannot place the pin/, "git answered 1 at the cut, which is not a fact about the law");
+});
+
+// ── THE CLEARING'S WORLD CHECKOUT HOLDS THE LAW IT FOLDS AT (POS-1875, 2026-12-29) ──
+// The clearing folds at the previous settlement's commit, read from `world` through
+// world-branches.mjs § materializeAtRef. At --depth 1 that checkout held only main's tip
+// at its last refresh, so an evening settlement's commit, never the tip when anything
+// refreshed, was never in it: every morning clearing from 20 to 25 December fell back
+// ("rev-parse 6ec6f64231ca…^{commit}" failed). Here the box's day is replayed on an
+// invented origin: the morning settlement is refreshed while it is the tip, the evening
+// settlement and the midnight crossing land on top unrefreshed, and the next morning's
+// refresh must still hold the evening's law, for the clearing's extraction and for the
+// World pins' ancestry question (world-tool.mjs § ancestorOfWorldPin).
+//
+// The flips: put `--depth 1` back on the world arm (the old `DEPTH` line) and the
+// world tests go red, while the town control stays green. Put it back on the first
+// clone alone, with the fetch arms left whole-history, and the cold-start test goes
+// red while the two fetch-arm tests stay green.
+
+/** A world origin on `main` whose every commit has tools/law.mjs saying its own name. */
+function lawOrigin() {
+  const dir = tempDir("w2-world-history-");
+  const src = join(dir, "origin");
+  const g = (...a) => execFileSync("git", ["-C", src, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "-b", "main", src]);
+  mkdirSync(join(src, "tools"));
+  const commit = (n) => { writeFileSync(join(src, "tools", "law.mjs"), `export const LAW = ${JSON.stringify(n)};\n`); g("add", "tools/law.mjs"); g("commit", "-qm", n); return g("rev-parse", "HEAD"); };
+  return { dir, src, commit, lab: join(dir, "lab"), cache: join(dir, "engine-cache") };
+}
+
+/**
+ * The shipped script for `which`, with both URLs pointed at the invented origin; its last line, the checkout's HEAD.
+ * As a file:// URL, never a raw path: git ignores --depth on a clone from a local path, so a raw path would make every
+ * first clone full whatever the script asked, and a first-clone depth could never fail here.
+ */
+function refreshFrom(o, which) {
+  const url = pathToFileURL(o.src).href;
+  const r = spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, W2_WORLD_URL: url, W2_TOWN_URL: url } });
+  assert.equal(r.status, 0, `the refresh script failed for ${which}: ${r.stderr}`);
+  return r.stdout.trim().split("\n").pop();
+}
+
+/** What the clearing extracts at `law` from `repo`: tools/law.mjs's bytes, through the clearing's own materializeAtRef. */
+const lawAt = (o, repo, law) => readFileSync(join(materializeAtRef(repo, law, "tools", o.cache), "tools", "law.mjs"), "utf8");
+
+/** The World pins' ancestry exit for `sha` against pins whose commit is `pin` (0 inside, 1 after, 128 git cannot tell). */
+function ancestryToPin(o, repo, sha, pin) {
+  const root = join(o.dir, `pins-${pin.slice(0, 12)}`);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "PINS.json"), JSON.stringify({ world_commit: pin }));
+  return ancestorOfWorldPin(repo, sha, { root });
+}
+
+test("EXECUTED: a cold start: the first clone of a world origin that already carries the evening's law holds it, for the extraction and the pins' ancestry", { skip }, () => {
+  // a fresh or rebuilt lab: the first refresh is a clone, made after the evening's law and the crossing exist
+  const o = lawOrigin();
+  const dir = join(o.lab, "ingest-clones", "world");
+  const morning = o.commit("S1 morning");
+  const evening = o.commit("S2 evening");
+  const crossing = o.commit("crossing 1");
+  assert.equal(refreshFrom(o, "world"), crossing, "the first clone lands on main's tip");
+  assert.equal(lawAt(o, dir, evening), 'export const LAW = "S2 evening";\n', "straight after the first clone, the clearing extracts the evening's law");
+  assert.equal(lawAt(o, dir, morning), 'export const LAW = "S1 morning";\n', "and the morning's");
+  assert.equal(ancestryToPin(o, dir, evening, crossing), 0, "the evening's law is inside pins at the crossing: git can tell");
+  assert.ok(!existsSync(join(dir, ".git", "shallow")), "the first clone is not shallow");
+});
+
+test("EXECUTED: a fresh world checkout keeps the evening's law through successive main advances, for the extraction and the pins' ancestry", { skip }, () => {
+  const o = lawOrigin();
+  const dir = join(o.lab, "ingest-clones", "world");
+  const morning = o.commit("S1 morning");
+  assert.equal(refreshFrom(o, "world"), morning, "the morning settlement is refreshed while it is the tip");
+  const evening = o.commit("S2 evening");          // never the tip when anything refreshes
+  const crossing = o.commit("crossing 1");
+  assert.equal(refreshFrom(o, "world"), crossing, "the next morning's refresh lands on the crossing");
+  assert.equal(lawAt(o, dir, evening), 'export const LAW = "S2 evening";\n', "the clearing extracts the evening's law at its own commit");
+  assert.equal(ancestryToPin(o, dir, evening, crossing), 0, "the evening's law is inside pins at the crossing: git can tell");
+  assert.ok(!existsSync(join(dir, ".git", "shallow")), "the world checkout is not shallow");
+  // a second day: another evening and crossing on top, and every older law stays readable
+  const evening2 = o.commit("S4 evening");
+  const crossing2 = o.commit("crossing 2");
+  assert.equal(refreshFrom(o, "world"), crossing2);
+  for (const [law, name] of [[morning, "S1 morning"], [evening, "S2 evening"], [evening2, "S4 evening"]]) {
+    assert.equal(lawAt(o, dir, law), `export const LAW = ${JSON.stringify(name)};\n`, `${name} is still extractable`);
+    assert.equal(ancestryToPin(o, dir, law, crossing2), 0, `${name} is inside pins at the second crossing`);
+  }
+  assert.equal(ancestryToPin(o, dir, crossing2, evening), 1, "and a later commit is after older pins, not 'cannot tell'");
+});
+
+test("EXECUTED: a world checkout the box left shallow is unshallowed once, then holds every law main carried", { skip }, () => {
+  const o = lawOrigin();
+  const dir = join(o.lab, "ingest-clones", "world");
+  const morning = o.commit("S1 morning");
+  const evening = o.commit("S2 evening");
+  const crossing = o.commit("crossing 1");
+  // the box today: the old script's --depth 1 checkout at main's tip
+  execFileSync("git", ["clone", "-q", "--depth", "1", "--branch", "main", pathToFileURL(o.src).href, dir]);
+  assert.ok(existsSync(join(dir, ".git", "shallow")), "the fixture starts shallow, as the box does");
+  assert.throws(() => lawAt(o, dir, evening), "a shallow checkout cannot give the clearing the evening's law: the bug");
+  assert.equal(ancestryToPin(o, dir, evening, crossing), 128, "nor can it tell the pins' ancestry");
+  const evening2 = o.commit("S4 evening");
+  const crossing2 = o.commit("crossing 2");
+  assert.equal(refreshFrom(o, "world"), crossing2);
+  for (const [law, name] of [[morning, "S1 morning"], [evening, "S2 evening"], [evening2, "S4 evening"]]) {
+    assert.equal(lawAt(o, dir, law), `export const LAW = ${JSON.stringify(name)};\n`, `${name} is extractable`);
+    assert.equal(ancestryToPin(o, dir, law, crossing2), 0, `${name} is inside pins at the crossing`);
+  }
+  assert.ok(!existsSync(join(dir, ".git", "shallow")), "the refresh unshallowed it");
+});
+
+test("EXECUTED, the control: town stays --depth 1 across main advances", { skip }, () => {
+  const o = lawOrigin();
+  const dir = join(o.lab, "ingest-clones", "town");
+  o.commit("town 1");
+  const second = o.commit("town 1b");
+  assert.equal(refreshFrom(o, "town"), second);
+  assert.ok(existsSync(join(dir, ".git", "shallow")), "the town checkout is shallow straight after its first clone");
+  const between = o.commit("town 2");
+  const tip = o.commit("town 3");
+  assert.equal(refreshFrom(o, "town"), tip, "the town checkout lands on main's tip");
+  assert.ok(existsSync(join(dir, ".git", "shallow")), "the town checkout is still shallow");
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "--verify", "-q", `${between}^{commit}`], { encoding: "utf8" });
+  assert.notEqual(r.status, 0, "a commit no refresh landed on is not fetched into the town checkout");
 });
 
 // ── W2_*_URL: A BOX THAT IS NOT PROD READS ITS OWN REPOS (CORE-165, 2026-11-28) ──

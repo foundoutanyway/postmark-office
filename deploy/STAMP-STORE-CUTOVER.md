@@ -23,7 +23,7 @@ there (the ferry's unit, the index timer, the credential) are already done on pr
   ledger line none of them carried is refused, never committed raw and never handed to `stamp-land.mjs` under
   the lock), the ballot, award and quest passes, and the monthly close.
 - **A town verb run by hand is landed with `tools/stamp-land.mjs`, never `git commit`.** After
-  `stamp-mint.mjs --gift`, `epoch-close.mjs --unstake`, `ballot.mjs --close` or any other town verb that
+  `stamp-mint.mjs --gift`, `epoch-close.mjs --close --retire`, `ballot.mjs --close` or any other town verb that
   writes `WHITE_PAGES/stamp-ledger.md`, under the town lock:
   ```sh
   sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p WorkingDirectory=/srv/postmark-office --pipe --wait \
@@ -102,6 +102,52 @@ sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p Work
   `date-in-future`. Any other refusal is a blocker to clear before the 1st: `store-not-on` (the switch is
   off), `store-unverified` or `store-unreachable` (§ 1 and § 2), `ledger-unsettled` (the town's verifier
   is red), `clone-dirty`, `provisional-unreadable`, `town-pin-mismatch`.
+- **If a pot is to be retired this month, retire it before the plan and the apply below** (CORE-307;
+  Darko, 2026-12-18: "retire happens at a close"). A pot closes once a month and this command never retires
+  one, so if it closes the pot first, the retirement waits a month. Retiring is the town's own act, on or
+  after the 1st, by the founder's word, landed as any town verb run by hand is (above):
+  ```sh
+  # 1. the dry run: read what it would write
+  sudo -u meepo node /srv/postmark-office/town-clone/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --dry-run
+  # 2. the act and its landing, under one hold of the town lock
+  sudo systemd-run --uid=meepo -p EnvironmentFile=/etc/postmark-office.env -p WorkingDirectory=/srv/postmark-office --pipe --wait \
+    /usr/bin/flock -w 300 /srv/postmark-office/town.lock \
+    /bin/sh -c 'node town-clone/tools/epoch-close.mjs --close --retire --pot <pot> --epoch <the month just ended> --date <today> --key stamp-key.pem && node tools/stamp-land.mjs --clone /srv/postmark-office/town-clone --message "retire <pot> at its <the month just ended> close"'
+  ```
+  A refused act lands nothing. **If the act passes and `stamp-land` says `NOT LANDED`, or `FATAL` (the store can't be reached), finish it before the next
+  crossing** (00:00 and 12:00 UTC): a crossing starts by putting the clone back to its last commit, so the retirement would be
+  gone without a word. Until then every stake is refused. Read the reason, then look at the ledger in the clone:
+  `sudo -u meepo git -C /srv/postmark-office/town-clone status --short`.
+  - **The ledger is changed:** the act's lines are still there. Clear the reason, then run `stamp-land` alone, by the locked
+    command at the top of this page. Don't run the act again over them: the town refuses it, as already closed.
+  - **Nothing is changed:** the lines were put back. Clear the reason, then run the whole command again.
+
+  Once it has landed, the plan reads that pot `already-complete`. Give it no Starforge attestation that month: the plan
+  refuses one on a pot already closed.
+- **When the town refuses the retirement.** It writes nothing, and says which of these it is:
+  - `has nothing to close`: no stake is in the pot and no gift waits for a close, so it can't retire this month. Leave its
+    file open and retire it after a month that brings a stake or a gift. Or, on the founder's word, close its file without a
+    retirement: nothing is waiting in it. It then reads `closed`, not `retired`.
+  - `has rolled $N of the $M its close needs`: an elastic pot under its floor closes no month, and so can't retire in one.
+    Leave its file open and retire it once what it has gathered since its last close reaches the floor. Don't close its
+    file instead: the town closes only an open pot, so its stakes would stay in it.
+- **Leave a retired pot's file open; close the file later.** The town retires and closes a monthly pot only
+  while its file says `open`. A file closed too early leaves the staying stakes in the pot, and leaves any
+  payment still on its way with no close to answer it. Close the file once a plan reads the pot `empty`
+  and no payment to it is still on its way. **First open its page on the site, `/fund/<pot>/`, and check that it says
+  RETIRED.** If the site's data step has failed, the old page still has its pay buttons, and a gift made there after the
+  file closes is charged and not recorded. A late payment closes in the ordinary way, at 0 holo. Once the
+  file is closed, every door refuses a payment to that pot, and the pot's reads say it takes no more dollars.
+- **Never close an older month after a newer one, once a stake is staying.** A close for a month before
+  the stake choice's first one (`ECONOMY-DIALS.json` § `law_side.keeping.stake_choices.from_epoch`) follows
+  the old rule: it sends every stake home, the staying ones too, and the town's verifier accepts it. If an
+  older month was missed, leave it unclosed and report it.
+- **Leave Starforge's attestation out for a pot whose every stake stays and which has no receipts to settle.**
+  That pot has nothing to close, and an attestation on it is refused `attested-empty-pot`, which refuses the
+  whole plan: no pot closes that month. Without it, the pot is skipped as `empty` and the others close. What
+  is lost: Starforge's dollars for that pot that month never reach the public record. One stake that comes
+  home, or one receipt, and the pot closes with its attestation as usual. This line goes once the close can
+  record an attestation on such a pot.
 - **On or after the 1st,** the plan prints each keeping pot's rows and a fingerprint. The apply is a
   separate invocation bound to that fingerprint (`apply … --fingerprint <hex>`), and it refuses
   `plan-changed` if any input moved since the review: run a fresh plan and review again. A stop after a

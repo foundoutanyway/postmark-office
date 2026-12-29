@@ -3316,7 +3316,7 @@ sets it:
 
 The default was `world-2` until this change, and `world-2` is the retired tree:
 on 2026-09-05 `main` stood at `a23a8d1` and `world-2` at `cba817d`. Because the
-refresh does `fetch --depth 1 origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
+refresh does `fetch origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
 the old default did not merely name the wrong branch — the next automatic run
 would have pulled the persisted checkout back off the law and gone on reporting a
 sha for it. `test/world2-refresh-clone-branch.test.mjs` holds the default and
@@ -3324,6 +3324,19 @@ executes the shipped dispatch to prove it.
 
 `W2_WORLD_BRANCH` still wins, and should: reading the retired tree by hand (a
 bisect, a comparison) is a legitimate call.
+
+**The world checkout keeps whole history (POS-1875, 2026-12-29); town stays
+`--depth 1`.** The clearing folds at the previous settlement's commit, read from
+`ingest-clones/world`. At depth one that checkout held only main's tip at its
+last refresh, and an evening settlement's commit was never the tip when anything
+refreshed. So every morning clearing from 20 to 25 December fell back: "the
+settlement could not be folded before its seal: Command failed: git -C
+/srv/world2-lab/ingest-clones/world rev-parse 6ec6f64231ca…^{commit}". The world
+arm now takes `world-blessed`'s policy (POS-635): a shallow checkout is
+unshallowed once on its next refresh, and every fetch after that brings only the
+new commits. `test/world2-refresh-clone-history.test.mjs` replays the morning,
+the evening and the crossing on an invented origin, for a fresh and for an
+already-shallow checkout, with town as the control.
 
 **The box's copy of the script is stale until it is carried.** The ops directory
 is a plain file copy of this repo's `deploy/`, exactly like `/srv/postmark-office`,

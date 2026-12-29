@@ -21,7 +21,9 @@ import { tmpdir } from "node:os";
 import { fixtureTown } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady } from "./helpers/twin-golden.mjs";
+import { withPinnedStops } from "./helpers/pinned-timetable.mjs";
+import { worldClone } from "./fixture-paths.mjs";
 import { openOauthDb } from "../src/oauth.mjs";
 
 // THE OFFICE'S SIGN-IN FILE EXISTS before it boots (POS-271's boot guard): an
@@ -124,6 +126,9 @@ test("the MCP twins (list_commits, list_regions, read_bulletin, read_home, read_
       const label = `${tool} ${JSON.stringify(args)}`;
       const answer = await callTool(tool, args, {});
       if (tool === "read_bulletin" && !args.slug && args.limit == null) TWINS.equal(label, JSON.stringify(answer.entries));
+      // CORE-311: wright's home carries the Post Office's transport line, whose stop count is the pinned World's timetable
+      // (helpers/pinned-timetable.mjs); every other byte is the record's
+      else if (tool === "read_home" && args.handle === "wright") assert.equal(steady(JSON.stringify(answer)), await withPinnedStops(label, TWINS.of(label), worldClone()), label);
       else (PAGED(tool, args) ? TWINS.equalUnpaged : TWINS.equal)(label, JSON.stringify(answer));
     }
   } finally {

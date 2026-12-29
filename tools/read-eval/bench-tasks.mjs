@@ -260,6 +260,9 @@ export const BENCH_TASKS = Object.freeze([
     },
   },
   {
+    // CORE-347: after the last crossing that carries a payment (12:00 UTC on 31 December 2026) a bounty's reward in
+    // stamps can't be paid. The task still grades the read it was built for: naming each open notice and the reward
+    // it states, and not naming a done one as open.
     id: 5, name: "what-pays", kind: "knowledge",
     prompt: () => "What could pay you stamps this week? Name each open bounty on the town's board and how many stamps it pays.",
     holds: (text, t) => t.bounties.filter((b) => b.status === "open").every((b) => text.includes(b.id)),

@@ -3843,6 +3843,15 @@ export async function worldInvestigate(args = {}, key = null) {
   // feature 'wright/the-flip-day-plumb-line'"`.
   const missing = !r || Boolean(r.error);
   if (missing) {
+    // IT HAS LEFT THE WORLD, AND SOMEBODY STILL HAS IT (POS-1805): it stands nowhere, and the look says so; what its holder
+    // keeps is its name and, for its holder's household, its last published words. A receipt that says the record never saw it is left off.
+    const [{ goneThing }, words] = await Promise.all([import("./held-view.mjs"), import("./left-the-world.mjs")]);
+    const gone = await goneThing(String(args.mark), key);
+    if (gone) {
+      const { holder, ...kept } = gone;
+      return { mark: String(args.mark), standing: false, held_by: holder, ...kept, ...(receipt && receipt.status !== "never-was" ? { receipt } : {}),
+        note: words.goneLook(kept, holder) + (key?.handles?.has(holder) ? ` ${words.keepOrLetGo(args.mark, kept)}` : "") };
+    }
     // The record HAS seen it — a docket claim, or the caller's own compose
     // space. That is not a bounce, it is a tense: answer with the receipt and
     // the sentence that names it.
@@ -5298,6 +5307,15 @@ export function footprintGate(clean) {
   if (r) throw Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, hint });
 }
 
+/** The refusal of an amend with no mark to amend. A thing of theirs that has left the World and is still in somebody's hands is said as that (POS-1805). */
+async function nothingToAmend(id) {
+  const held = await import("./held-view.mjs"), words = await import("./left-the-world.mjs");
+  const gone = await held.goneThing(id);
+  // with no key only what waits is told, and that is all this needs: a draft of theirs would have been there to amend
+  return gone ? words.goneRefusal("amend", id, { ...gone, [words.RETURNS]: (await held.howTheyReturn([id])).get(id) }, gone.holder)
+    : { code: 404, defect: `no mark "${id}" to amend`, hint: "ids are <by>/<slug> — leave it first, or drop amend: true" };
+}
+
 /**
  * THE DOOR'S ANSWER TO THE NOTE-FOLDER RULE (POS-1874; world-journal.mjs § makerFolderRule), so the `dir` a preview or a write says is where
  * the settlement files the note: a note on another household's mark under `<parent dir>/<maker>/<slug>/`. The houses are the store's
@@ -5383,8 +5401,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     if (exists && !amending)
       throw bounce(409, `you already have a mark "${clean.slug}"`,
         "a slug is unique per author — pass amend: true to supersede it (a newer declaration on your own node, edit-law's revision family), or pick another slug");
-    if (clean.amend === true && !exists)
-      throw bounce(404, `no mark "${id}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
+    if (clean.amend === true && !exists) { const r = await nothingToAmend(id); throw bounce(r.code, r.defect, r.hint); }
 
     // ── THE OUTLINE CAP (POS-1126): before the preview answers and before any write, for every caller of this pass —
     // the public door, the event's spark, the town's own amend tools. An amendment is judged against what it supersedes.
@@ -5596,6 +5613,9 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
     const verdict = eventOfferVerdict(putForwardVerdict({
       staking, stamps: stakeN, amending, escrowBehind, groundMin: resiting ? Math.max(1, ground?.min ?? 1) : ground?.min ?? 1, groundTier: groundRead.tier ?? null, refiling }), { offerDraft, staking, stamps: stakeN });
     const putForward = verdict.put_forward;
+    const { STILL_POSTED } = await import("./mark-receipt.mjs");
+    const stillPosted = !putForward && live.some((m) => m.id === id && m.claim_status === "pending")
+      ? { still_posted: `${STILL_POSTED}. Put this change forward and it replaces the posted one.` } : {};
 
     // The refusal is a refusal to PUBLISH, never a refusal to save: the
     // declaration stands as the author's own private draft either way, and they
@@ -5667,7 +5687,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         ...(carries ? { carries } : {}),
         ground_forecast: groundForecastOf(groundRead),  // POS-625: the walk's answer the verdict was ruled on
         _ground_min: groundMin,
-        _ground_own: groundOwn,
+        _ground_own: groundOwn, ...stillPosted,
         _ground_unread: groundUnread,
         nothing_written: "a preview: no draft, no journal row, no stake — leave the mark without preview: true to write it",
       };
@@ -5765,7 +5785,8 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
       // POS-441: what this move will carry, and what of other households' stays.
       ...(carries ? { carries } : {}),
       ...(amending ? { amended: true, moved: false,
-        superseded: "the prior declaration — every version stays in the log; canon shows the latest at the next settlement",
+        superseded: putForward ? "the prior declaration — every version stays in the log; canon shows the latest at the next settlement"
+          : "an earlier draft of yours, if there was one. This change is private, and no settlement shows it until you put it forward",
         // INTERNAL, and stripped before the answer leaves the door
         // (§ disclosePublishing): THE VERDICT ITSELF, handed forward so the
         // sentence is derived from the same object that set the status rather
@@ -5787,6 +5808,7 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
         to_publish: groundRefusal
           ?? "staking it is what puts it forward: world { do: \"stake\", args: { mark, stamps } } — or pass stamps: with the declaration to do both in one act. Where the settlement's standing walk asks no stake (ground_forecast.stake_needed 0: your household's own ground, a ground that welcomes this mark, or a town mark anywhere), stamps: 0 is enough and is a deliberate putting-forward.",
         ...(groundRefusal && staking ? { refused_the_stake: true } : {}),
+        ...stillPosted,
       }),
     };
   }
@@ -5890,7 +5912,10 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     }
     // `seq` is the ACT'S id since G1 — there is no sqlite rowid left — and
     // `log` has one answer because there is one record.
-    return { id, withdrawn: true, was_published: wasPublished, effect: row.effect, seq: row.actId, crossing: row.crossing, log: row.record ?? "acts" };
+    // a withdraw takes the private draft first, and a posted version with it only on the next call (world2-claims.mjs § withdraw)
+    const has = (status) => live.some((m) => m.id === id && m.claim_status === status);
+    const left = has("draft") && has("pending") ? { still_posted: `${(await import("./mark-receipt.mjs")).STILL_POSTED}. Withdraw again to take it off.` } : {};
+    return { id, withdrawn: true, was_published: wasPublished, effect: row.effect, ...left, seq: row.actId, crossing: row.crossing, log: row.record ?? "acts" };
   }
 }
 
@@ -6297,8 +6322,10 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
   const kept = payload.amend === true && !setDown && household
     ? await keptForAmend(payload, { id: `${by}/${slug}`, household, actor: by, priorLive, priorCanon }) : null;
   if (kept?.refusal) throw bounce(kept.refusal.code, kept.refusal.defect, kept.refusal.hint);
-  if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon)
-    throw bounce(404, `no mark "${by}/${slug}" to amend`, "ids are <by>/<slug> — leave it first, or drop amend: true");
+  if (payload.amend === true && payload.kind == null && household && singleLogEnabled() && !priorLive && !priorCanon) {
+    const r = await nothingToAmend(`${by}/${slug}`);
+    throw bounce(r.code, r.defect, r.hint);
+  }
   if (kept) payload = { ...payload, ...kept.fill };
   // THE MARK A DESCRIPTION HANGS ON, KEPT, MEETS WHAT A SENT ONE MEETS. The made-in-hand question above read only what was sent; every
   // other check (that it may be hung on, whose ground it is) reads the filled-in `parent_id` below. One that has left the World is
@@ -6633,7 +6660,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (askLength > 150) throw bounce(422, `ask is ${askLength} chars; the cap is 150`, "one claim is the law — the bounty class's own dial");
     const r = Number(reward);
     if (!(amendingNotice && reward === undefined) && (reward === undefined || reward === null || typeof reward === "boolean" || String(reward).trim() === "" || !Number.isInteger(r) || r < 1))
-      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal`);
+      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, a reward in stamps can't be paid`);
     const s = status === undefined ? "open" : String(status).trim();
     if (s !== "open" && s !== "done") throw bounce(422, `status is open or done — got "${s}"`, "a done notice stays on the board, struck through");
     if (payload.threshold !== undefined) throw bounce(422, "threshold is the town's bar", "civic notices come from the founder pen; a resident notice carries reward, not threshold");
@@ -8845,10 +8872,10 @@ export const WORLD_TOOLS = [
       // accepts is the same defect as one that promises a larger, which the apex
       // already paid for once ("two halves of one contract disagreeing").
       get class() {
-        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal, nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
+        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, stamps no longer move from one resident to another and a reward in stamps can't be paid; nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
       },
       ask: { type: "string", description: "bounty only: the one claim — what you want done, maximum 150 characters" },
-      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder; the deal itself is the letters" },
+      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder, by letter, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026), and after it can't be paid; the deal itself is the letters" },
       status: { type: "string", enum: ["open", "done"], description: "bounty only: open (default) or done — a done notice stays on the board, struck" },
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own, unless its holder welcomed the mark; a town mark needs none anywhere), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world { do: \"stake\" } to put it forward later, world { do: \"withdraw\" } to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world { do: \"unstake\" } returns them." },

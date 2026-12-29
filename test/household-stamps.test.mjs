@@ -242,8 +242,10 @@ test("a pot whose word is `epoch` gets the contract stated, in the pot file's ow
   const ec2 = await named(potDb([EPOCH_POT]), "keeping-ec2");
   const pc = ec2.stakeable.published_close;
   assert.equal(pc.word, "epoch", "the door says the word the record speaks");
+  // POS-1305 (CORE-307): until 2026-12-18 this asserted the close-only sentence ("…every stake comes home whole, and the
+  // stakes size the reward: …"); the pot file's sentence at the Town the office pins (CORE-306's candidate) names the choice.
   assert.equal(pc.says,
-    "At each month's close every stake comes home whole, and the stakes size the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
+    "At each month's close every stake comes home whole unless its household chose, when it staked, to keep it in the pot month to month (from January 2027's close; no choice means it comes home), and every open stake, staying or not, sizes the reward: the share of the staked mass that the month's dollars funded is minted fresh to the givers by dollar share, per the keeping law (ECONOMY-DIALS.json law_side.keeping)",
     "and states the contract in the pot file's own sentence, never a paraphrase of it (amended 2026-09-14: nothing burns)");
   // and the warning for a silent record is GONE from this pot, which is the
   // whole of what the resident found
@@ -435,7 +437,7 @@ test("the door quotes the planted mark bodies VERBATIM, from the world record it
 test("the stake answer and the fund read carry the menu and the mode, not a summary", () => {
   const src = readFileSync(new URL("../src/household-stamps.mjs", import.meta.url), "utf8");
   // the answer quotes both axes: the object's menu and the edge's mode
-  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
+  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the next close, or later if its household set it to stay", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
   // BOTH surfaces carry the mode — the stake's answer and the fund read's
   // consent payload. Counting matters: a single-match check stayed green when
   // the stake answer dropped its copy and the fund read kept one.
@@ -472,6 +474,20 @@ test("the stake answer and the fund read carry the menu and the mode, not a summ
   assert.match(fundRead, /\bpublished_close: publishedClose\(p\)/);
 });
 
+// THE CONDITION (the Double-Dipping Damselfly): a stake whose answer got lost, sent again, must not stake twice.
+test("if_liquid: the stake is made only while the balance is the one the caller was shown, and the refusal says what it is now", () => {
+  const at = (balance, extra) => clipPotStake({ state: state({ wright: balance }), pots: POTS, handle: "wright", pot: "darko-fund", n: 3, date: "2026-08-23", ...extra });
+  assert.equal(at(10, { if_liquid: 10 }).applied, 3, "the balance stands: the stake is made");
+  const moved = at(7, { if_liquid: 10 });
+  assert.equal(moved.error.code, 409); assert.match(moved.error.defect, /holds 7 liquid now, not 10/); assert.match(moved.error.hint, /this call moved nothing/); assert.doesNotMatch(moved.error.hint, /nothing was staked/, "a twin sent before it may have staked");
+  assert.equal(moved.applied, undefined, "a refusal, never a clip");
+  assert.equal(at(12, { if_liquid: 10 }).error.code, 409, "a balance that rose is another number too");
+  assert.equal(at(7, {}).applied, 3, "left off, the act is exactly what it was");
+  assert.equal(at(0, { if_liquid: 0 }).applied, 0, "zero is a balance: the empty purse answers its own reason"); assert.match(at(0, { if_liquid: 0 }).reason, /no stamps free/);
+  for (const v of [null, "10", 1.5, -1, NaN, true, {}]) assert.equal(at(10, { if_liquid: v }).error?.code, 422, `if_liquid ${JSON.stringify(v)} is refused, never read as no condition`);
+  assert.equal(at(7, { if_liquid: 10, pot: "nope" }).error.code, 404, "the pot is judged first, in its own words");
+});
+
 test("the stake's fields, read off the door: from, pot, stamps — and no mode", async () => {
   // The behavioural half of the claim above. THE TAXONOMY (world main 3af43f61):
   // the OBJECT publishes the menu and the EDGE records the choice, so every
@@ -488,9 +504,15 @@ test("the stake's fields, read off the door: from, pot, stamps — and no mode",
   // that moves nothing, and a flat key list cannot tell that apart from a mode
   // argument sneaking in. So: the three that are required are still exactly
   // these three, and the only other field is the one that writes nothing.
+  //
+  // POS-1305 (Darko, 2026-12-17): until that ruling this asserted exactly three required fields, from, pot and stamps, and
+  // four fields in all. The household now chooses at stake (`keep`) and may change a staying stake once (`lot` with keep
+  // "back"), a form that forbids stamps, so the card marks only from and pot; the provider still requires stamps of a new
+  // stake (test/pot-consent.test.mjs). `keep` is the stake's own choice, not a mode: the pot's menu is still sealed to pot-mode.
   const required = Object.entries(stake.fields).filter(([, f]) => f.required).map(([k]) => k).sort();
-  assert.deepEqual(required, ["from", "pot", "stamps"]);
-  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "pot", "preview", "stamps"]);
+  assert.deepEqual(required, ["from", "pot"]);
+  assert.deepEqual(Object.keys(stake.fields).sort(), ["from", "if_liquid", "keep", "lot", "pot", "preview", "stamps"]);
+  assert.equal(stake.fields.if_liquid.required, undefined, "a condition a caller may ask for, never one it must");
   assert.equal(stake.fields.preview.required, undefined, "the founder ruled opt-in — a required preview would be the forced two-step he refused");
   assert.equal("mode" in stake.fields, false, "a mode argument would contradict the taxonomy");
 });

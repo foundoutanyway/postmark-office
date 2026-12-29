@@ -11,8 +11,14 @@
 // WHICH LETTERS: every DELIVERED letter between the two, either way, as the public letter index holds them (a letter that never arrived is no
 // correspondence). A letter to several counts for each recipient, so a multi-recipient letter from a to (b, c) is a→b. The order is the public letter
 // index's own (NEWEST: `delivered_at` as text, a bare date as that day's midnight, ties on id ascending), which also supplies "latest" and its tie-break.
+//
+// THE LAST FEW EACH WAY: `limit` (and `offset`) add `list`, the pair's letters as two lists, newest first, paged in step by the one pager (page-rows.mjs
+// § pageInStep): `limit: 5` is the last five each way. This read already held every one of these rows and answered only the newest, so a resident who wanted
+// five letters with one friend had to page both of their own boxes for them. A row is the letter's id, its dates and the letter it answers, and no first line:
+// it says which letters to open, and the opening is town { read: "letter" }. Asked for no page, the answer has no `list` and no pager fields.
 
 import { apiUrl } from "./public-base.mjs";
+import { pageInStep } from "./page-rows.mjs";
 import { recipientsOf } from "./town-index-store.mjs";
 
 const bounce = (code, defect, hint) => ({ error: "bounce", code, defect, hint });
@@ -48,7 +54,7 @@ export function pairMilestones(boards, a, b) {
  * The read. `ix` is the door's pooled index; `{ a, b }` are two different residents the index holds. Returns the answer or `{ error: "bounce", ... }`.
  * A store that cannot be reached throws TownIndexUnreachable (the door's 503), never an empty pair.
  */
-export async function pairRead({ a, b } = {}, { ix } = {}) {
+export async function pairRead({ a, b, limit, offset } = {}, { ix } = {}) {
   const A = typeof a === "string" ? a.trim() : "";
   const B = typeof b === "string" ? b.trim() : "";
   if (!A || !B) return bounce(422, "which pair?", 'town { read: "pair", args: { a: "<resident>", b: "<resident>" } } — two residents\' handles');
@@ -76,7 +82,7 @@ export async function pairRead({ a, b } = {}, { ix } = {}) {
     try { boards.set(h, await ix.questBoard(h)); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; milestonesUnavailable = "the quest board could not be read for every side, so the milestones below may be short: unknown, not none"; }
   }
 
-  return {
+  const answer = {
     read: "pair", a: A, b: B,
     first: oldest ? { id: oldest.id, date: oldest.date ?? null, delivered_at: oldest.delivered_at ?? null, from: oldest.from_h, href: apiUrl(`/letters/${oldest.id}`) } : null,
     letters: { a_to_b: mine.a_to_b.length, b_to_a: mine.b_to_a.length },
@@ -87,4 +93,7 @@ export async function pairRead({ a, b } = {}, { ix } = {}) {
     letters_from: "the public letter index: delivered letters only, newest first (delivered_at, a bare date as that day's midnight, ties on id)",
     as_of: await ix.asOf(),   // the index's own head: the same answer for the same record, however many times it is asked
   };
+  if (limit == null && offset == null) return answer;
+  const listed = (r) => ({ id: r.id, date: r.date ?? null, delivered_at: r.delivered_at ?? null, thread: r.thread ?? null });
+  return pageInStep({ ...answer, list: { a_to_b: mine.a_to_b.map(listed), b_to_a: mine.b_to_a.map(listed) } }, ["list.a_to_b", "list.b_to_a"], { limit, offset }, { noun: "letter", keeping: (n) => `a: "${A}", b: "${B}" and limit: ${n}` });
 }

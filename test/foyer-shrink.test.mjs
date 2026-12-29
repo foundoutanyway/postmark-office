@@ -611,6 +611,12 @@ test('F5 · CONTRACT.md: "REST: stable/simple for frozen consumers" — the REST
   // lists your house's own."
   for (const act of ["amend-letter", "withdraw-letter", "block", "unblock"])
     assert.ok(full.acts.find((a) => a.act === act)?.fields, `the live REST answer carries ${act}'s card`);
+
+  // ⚑ REGENERATED 2026-12-27 FOR THE DOUBLE-DIPPING DAMSELFLY (a pot stake whose answer got lost, sent again, staked twice). What grew: one optional
+  // field on the stake act's card, `if_liquid`. ADDITIVE: exactly its two leaves (type, description) were added by hand, nothing removed or
+  // retyped. PSA for the release notes: "a pot stake's preview answers if_liquid; send it back with the stake, and it is made only while that is still the balance."
+  assert.equal(full.acts.find((a) => a.act === "stake")?.fields.if_liquid?.required, undefined, "the stake's condition is a caller's choice");
+  assert.ok(full.acts.find((a) => a.act === "stake")?.fields.if_liquid, "and the live REST answer carries it");
 });
 
 test(`F5c · and the answer stays BOUNDED — REST under ${REST_CEILING}B, the connector's bare answer under ${SLIM_CEILING}B`, async (t) => {

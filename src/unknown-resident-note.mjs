@@ -22,7 +22,8 @@
 
 import { admittedRecord } from "./ashore.mjs";
 import { publishedMarksOf } from "./town-marks.mjs";
-import { storeAnswer } from "./town-index-store.mjs";
+import { storeAnswer, writtenTo } from "./town-index-store.mjs";
+import { residentLens } from "./resident-rename.mjs"; // POS-1908: a name a resident used to hold is theirs, and is nobody's misspelling
 
 /** The one sentence, for a handle the deciding found nobody under. */
 export const unknownResidentNote = (handle) => `no resident goes by "${handle}"; check the spelling`;
@@ -56,23 +57,13 @@ const RECORD_SQL = `SELECT
 // comma-separated `to_h`, the two shapes town-index-store.mjs § recipientsOf reads. The scalar match above misses them, so when
 // nothing else is found, the DATABASE answers whether any letter names the handle there, as one boolean: no letter crosses to the
 // office (Jetto's merge fit, 25 December: the first shape sent `the` 31,866 whole letters, 61.3 MB, on a read that needs no key).
-// The precedence is recipientsOf's: a json holding `"toList"` whose toList is a non-empty array names exactly that list; any other
-// letter names its column's comma-split, trimmed handles. A substring only narrows the rows asked (a list element is quoted in the
-// json, a column handle is in to_h); a word in a letter's body is never a recipient. The json is cast as the residents' github read
-// casts it (town-index-store.mjs § RESIDENT_GITHUB_SQL): the ingest writes it. A cast that fails is a statement that fails: no line.
+// The asking is town-index-store.mjs § writtenTo, the one copy of recipientsOf's precedence and trim in SQL (the pair read and a box
+// narrowed to one correspondent ask it too): a substring only narrows the letters opened, and a word in a letter's body is never a
+// recipient. Built at the call and not at load, because that module reads this one's TRIM_SET. A statement that fails: no line.
 // THE COLUMN'S TRIM IS recipientsOf's OWN (Rivet's FIX at 1658fa33): String.prototype.trim, whose whitespace is wider than ASCII
 // (NBSP, the Unicode spaces, the line and paragraph separators, the BOM). `$2` is that set, read from trim itself at load, so the
-// database trims exactly what the normalizer trims: `wright, copied-in` names copied-in in both.
-const LATER_RECIPIENT_SQL = `SELECT EXISTS (SELECT 1 FROM town_letters
-    WHERE (strpos(to_h, $1) > 0 OR strpos(json, '"' || $1 || '"') > 0)
-      AND $1 = ANY (CASE
-        WHEN strpos(json, '"toList"') = 0
-          OR jsonb_typeof(json::jsonb -> 'toList') IS DISTINCT FROM 'array'
-          THEN ARRAY(SELECT btrim(t, $2) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
-        WHEN jsonb_array_length(json::jsonb -> 'toList') = 0
-          THEN ARRAY(SELECT btrim(t, $2) FROM unnest(string_to_array(COALESCE(to_h, ''), ',')) AS t)
-        ELSE ARRAY(SELECT e FROM jsonb_array_elements_text(json::jsonb -> 'toList') AS e)
-      END)) AS letters`;
+// database trims exactly what the normalizer trims: `wright, copied-in` names copied-in in both.
+const laterRecipientSql = () => `SELECT EXISTS (SELECT 1 FROM town_letters WHERE ${writtenTo("ARRAY[$1::text]", "$2")}) AS letters`;
 
 /** Every character String.prototype.trim removes, as one string for btrim (no astral character is JS whitespace). */
 export const TRIM_SET = (() => {
@@ -94,7 +85,7 @@ async function indexRecordOf(handle, env) {
     const r = await storeAnswer(async (c) => {
       const found = (await c.query(RECORD_SQL, [handle])).rows[0];
       if (!found || found.resident || found.letters || found.stamps || found.acts) return found;
-      return { ...found, letters: (await c.query(LATER_RECIPIENT_SQL, [handle, TRIM_SET])).rows[0]?.letters === true };
+      return { ...found, letters: (await c.query(laterRecipientSql(), [handle, TRIM_SET])).rows[0]?.letters === true };
     }, { env, statementTimeoutMs: PRESENCE_STATEMENT_MS });
     return r.refused ? null : r.out ?? null;
   } catch { return null; }
@@ -118,6 +109,7 @@ export async function noResidentHere(handle, { env = process.env, index = indexR
   let ix;
   try { ix = await index(who, env); } catch { return false; }
   if (!ix || ix.resident || ix.letters || ix.stamps || ix.acts) return false;
+  if ((await residentLens(env)).renamed(who)) return false;   // renamed away: a resident goes by another name now
   let ashore;
   try { ashore = await admitted(who, env); } catch { return false; }
   if (ashore !== false) return false;   // admitted, or the store could not say

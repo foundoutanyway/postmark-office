@@ -120,7 +120,13 @@ test("mailList answers as its office.db twin did, in either box, on every page",
   for (const h of ["wright", "limen", "Zed", "nobody"])
     for (const box of ["inbox", "outbox"])
       for (const o of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { since: "2026-07-10" }, { until: "2026-07-03" }, { since: "2026-07-05", until: "2026-07-10", limit: 1, offset: 1 }])
-        await same(`mailList ${h} ${box} ${JSON.stringify(o)}`, store.mailList(api, h, box, o));
+      {
+        // letters with one resident: an unfinished box's note says one thing more than the twin's did, that it can be narrowed to one correspondent
+        const r = await store.mailList(api, h, box, o);
+        const more = '; with: "<resident>" keeps only one correspondent\'s';
+        if (!r.complete) { assert.ok(r.more_note.endsWith(more), r.more_note); r.more_note = r.more_note.slice(0, -more.length); }
+        await same(`mailList ${h} ${box} ${JSON.stringify(o)}`, r);
+      }
 });
 
 test("letterList answers as its office.db twin did, under every filter", async (t) => {

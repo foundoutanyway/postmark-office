@@ -289,6 +289,7 @@ const COVERAGE = {
   // older suites that now hold the read at Starforge's scale and at 10×, each beside the read's own tests
   "household stances": "household-read-page.test.mjs", "household stakes": "pos1100-house-stakes-doors.test.mjs",
   "town posts": STORE, "town quest": STORE, "town marks": "wld-12-global-marks-read.test.mjs", "town discover": "town-discovery.test.mjs",
+  "town pair": "letters-with-one-resident.test.mjs",
   "world say": "voices.test.mjs", "world declare-stance-on": "household-read-page.test.mjs",
 };
 const PENDING = new Set([]);   // empty: every paged read names its size test (POS-732, 2026-12-11)

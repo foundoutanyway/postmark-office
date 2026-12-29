@@ -260,6 +260,10 @@
      "required": "boolean",
      "type": "string"
     },
+    "if_liquid": {
+     "description": "string",
+     "type": "string"
+    },
     "pot": {
      "description": "string",
      "required": "boolean",

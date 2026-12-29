@@ -55,6 +55,9 @@ import { renderedMark } from "./mark-render.mjs";
 import { publishedPathReader } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
+import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
+import { noteHouseIn } from "../../src/households.mjs";
+import { marksBeneathAt } from "../../src/world-journal.mjs";
 import { escrowPresenceAt } from "./escrow-presence.mjs";
 import { WITHDRAWN_OWED_SELECT, isHoldPrintout } from "./fold-delta.mjs";
 import { recordFromRow } from "./mark-render.mjs";
@@ -119,7 +122,11 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, rows }) {
   };
   const marks = rows.map((row) => normalizeMark({ slug: row.slug, kind: row.kind, by: row.owner, household: row.household ?? row.owner,
     ...renderedMark({ ...row, first_claimed: null, first_claim_submitted_at: null }) }));
-  const { holds } = filingHolds(marks, { publishedPathOf: publishedPathReader(worldRepo, head), canonBytesAt });
+  // POS-1874: a note's folder over the register this decision saves (the one S seals and the printout reads back), never a live
+  // `marks.household` or today's standing rows; and main's marks beneath a plain note's folder (the reverse maker-folder case)
+  const { registry, pins } = await registerOfVersions(await registerRowsNow({ query: q }));
+  const { holds } = filingHolds(marks, { publishedPathOf: publishedPathReader(worldRepo, head), canonBytesAt,
+    houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(worldRepo, head) });
   return { held: holds, against: { settlement: Number(last.sealed_settlement), printout_sha: head }, unchecked: null };
 }
 
@@ -129,8 +136,11 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, rows }) {
  * (a declared parent the planner cannot find, or no maker) is sealed with its cause (`held: "parent-unresolved" | "no-maker"`) and the parent it declared, never as
  * a collision with null words. A slug already held for another reason (`takenSlugs`) is not sealed twice.
  */
+// The holds with NO FILING, each sealed with its own cause. POS-1874 adds two from the maker-folder rule (world-journal.mjs § makerFolderRule): a note on
+// another household's mark whose house or parent's house cannot be told, and one whose `<parent dir>/<maker>/` folder is itself a record.
+const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder"]);
 export function sealedFilingHeld(filingHeld, takenSlugs = new Set()) {
-  return (filingHeld ?? []).filter((h) => !takenSlugs.has(h.slug)).map((h) => (h.crossing_output === "parent-unresolved" || h.crossing_output === "no-maker"
+  return (filingHeld ?? []).filter((h) => !takenSlugs.has(h.slug)).map((h) => (NO_FILING_HOLDS.has(h.crossing_output)
     ? { slug: h.slug, held: h.crossing_output, path: null, ...(h.declared_parent ? { declared_parent: h.declared_parent } : {}) }
     : { slug: h.slug, held: "filing-collision", path: h.path, held_by_filing_of: h.held_by_filing_of, ...(h.held_under ? { held_under: h.held_under } : {}) }));
 }
@@ -140,6 +150,12 @@ export function filingHeldWords(h) {
   if (h.held === "parent-unresolved")
     return `  ⚑ held: ${h.slug} — it declares parent ${h.declared_parent ?? "(unnamed)"}, which cannot be found, so it has no filing (POS-1212); sealed not published, its store row kept`;
   if (h.held === "no-maker") return `  ⚑ held: ${h.slug} — it has no maker, so it has no filing (POS-1212); sealed not published, its store row kept`;
+  if (h.held === "household-unresolved")
+    return `  ⚑ held: ${h.slug} — a note on ${h.declared_parent ?? "(unnamed)"} whose maker's or parent's household cannot be told, so it is not filed under the maker's name on a guess (POS-1874); sealed not published, its store row kept`;
+  if (h.held === "maker-folder-is-a-record")
+    return `  ⚑ held: ${h.slug} — its maker's folder under ${h.declared_parent ?? "(unnamed)"} is itself a mark, and filing there would change its parent (POS-1874); sealed not published, its store row kept`;
+  if (h.held === "title-is-a-maker-folder")
+    return `  ⚑ held: ${h.slug} — its title names a maker's folder under ${h.declared_parent ?? "(unnamed)"} that already holds notes, and filing there would change their parent (POS-1874); sealed not published, its store row kept`;
   return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s on main (WLD-230); sealed not published, its store row kept`;
 }
 

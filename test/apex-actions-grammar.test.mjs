@@ -158,7 +158,11 @@ test("every act's fields are generated, never empty-by-accident", async () => {
   // The apex-only acts have no flat tool to borrow from — their own schema is
   // the source, and it must describe rather than merely exist.
   const stake = at("stake").fields;
-  assert.deepEqual(Object.keys(stake).sort(), ["from", "pot", "preview", "stamps"]);
+  assert.deepEqual(Object.keys(stake).sort(), ["from", "if_liquid", "pot", "preview", "stamps"]);
+  // the condition its preview answers (the Double-Dipping Damselfly): offered, never required, and taught
+  assert.equal(stake.if_liquid.type, "number");
+  assert.equal(stake.if_liquid.required, undefined);
+  assert.ok(stake.if_liquid.description.length > 0, "a field with no description teaches nothing");
   assert.equal(stake.stamps.type, "number");
   assert.equal(stake.from.required, true);
   assert.ok(stake.pot.description.length > 0, "a field with no description teaches nothing");

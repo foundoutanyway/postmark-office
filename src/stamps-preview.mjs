@@ -195,8 +195,8 @@ export function stampsBlock({ held, moves, requested, direction, rule, to_confir
 
 /** The `to_confirm` sentence — the y of the y/n, and the n said out loud, because
  *  "not calling" is the one instruction a caller can misread as "do nothing yet". */
-export const toConfirm = (call) =>
-  `${call} — the same call without preview: true. Not calling is the no; nothing is written either way until you make it.`;
+export const toConfirm = (call, how = "the same call without preview: true") =>
+  `${call} — ${how}. Not calling is the no; nothing is written either way until you make it.`;
 
 /** The line a preview answer carries so no reader has to infer it from an absence.
  *  The mark preview's own words (world.mjs § PREVIEW), pointed at the ledger. */

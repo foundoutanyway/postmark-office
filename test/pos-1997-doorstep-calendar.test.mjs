@@ -12,7 +12,7 @@
 //
 // FLIPS. Take `calendar` out of what mcp.mjs hands the doorstep, or out of what it hands the World's part; stop house-doorstep.mjs passing it on, to either
 // part; drop the World's own bound: § 2 counts a second wait, or one as long as the hold. Drop the statement_timeout: § 3 finds the connections still held.
-// Wait for the read itself instead of the bound: § 4 waits out the line.
+// Wait for the read itself instead of the bound: § 4 waits out the line. Let a late turn go on: § 4 sees what it sends. Any other wait than two seconds: § 2.
 //
 //   node --test --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --import ./test/helpers/world-pins-env.mjs test/pos-1997-doorstep-calendar.test.mjs
 
@@ -131,6 +131,8 @@ test("§ 1 a calendar that cannot be read is said on both doorsteps, never left 
 });
 
 test("§ 2 a held calendar costs each doorstep ONE wait of about two seconds, and the World's own read the same", { skip }, async (t) => {
+  const { CALENDAR_WAIT_MS } = await import("../src/events-store.mjs");
+  assert.equal(CALENDAR_WAIT_MS, 2_000, "the wait is the two seconds that were approved (POS-1995); the times below are too loose to hold it");
   const usual = { ...(await readable()), w: await world() };
   const now = {};
   for (const [k, name, ask] of [["d", "the doorstep", doorstep], ["h", "the house's doorstep", house], ["w", "the World's read", world]]) {
@@ -159,17 +161,25 @@ test("§ 3 a read given up on is over: nothing of it is left on the store, and t
   await readable();
 });
 
-test("§ 4 a read still in the pool's line is given up on at its bound, and leaves nothing behind", { skip }, async () => {
+test("§ 4 a read still in the pool's line is given up on at its bound, and a turn that comes too late asks the calendar nothing", { skip }, async (t) => {
   const { calendarAtOffice } = await import("../src/events-store.mjs");
   const { officeRead } = await import("../src/world2-pen.mjs");
   const env = { ...process.env, ...IX.env };
   const pens = Array.from({ length: 6 }, () => officeRead((c) => c.query("SELECT pg_sleep(4)"), { env })); // every connection the pen has
   for (let i = 0; i < 30 && (await busy()).length < 6; i++) await sleep(100);
   assert.equal((await busy()).length, 6, "the pen is not full: nothing below waits in its line");
+  const { default: pg } = await import("pg");
+  const sent = [], query = pg.Client.prototype.query; // every statement this process sends from here on
+  t.after(() => { pg.Client.prototype.query = query; });
+  pg.Client.prototype.query = function (...a) { if (this !== watcher) sent.push(String(a[0]?.text ?? a[0])); return query.apply(this, a); };
   const from = Date.now();
   await assert.rejects(calendarAtOffice({}, { env, withinMs: 300 }), (e) => e.code === 503 && /cannot be read/.test(e.defect));
   assert.equal((await busy()).length, 6, `given up on after ${Date.now() - from} ms, once its turn came: the line held it`);
   await Promise.all(pens);
+  const closed = () => sent.filter((q) => /^(COMMIT|ROLLBACK)$/.test(q)).length;
+  for (let i = 0; i < 50 && closed() < 7; i++) await sleep(100);
+  assert.deepEqual([sent.filter((q) => q === "BEGIN READ ONLY").length, closed()], [1, 7], "its turn, after the six, never came: nothing below is a claim about a late one");
+  assert.deepEqual(sent.filter((q) => !/^(BEGIN READ ONLY|COMMIT|ROLLBACK)$|'application_name'/.test(q)), [], "the late turn opened, asked nothing and closed");
   assert.deepEqual(await stillBusy(), []);
   assert.equal((await calendarAtOffice({}, { env, withinMs: 2_000 })).now[0].id, "wright/lantern-walk", "the pen is whole again");
 });

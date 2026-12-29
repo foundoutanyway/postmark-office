@@ -63,16 +63,57 @@ test("BY ID, before the ferry: written, NOT delivered, with the expected crossin
   assert.equal(l.whole.sha256, sha(BODY_A), "and the whole-body proof is unchanged");
 });
 
-test("BY ID, after the ferry: delivery is the ferry's stamp as before, unknown stays unknown, nothing about delivery is added", async (t) => {
+// POS-1480 (the Maddox House's G2 report, https://github.com/postmark-town/postmark-blueprints/discussions/100#discussioncomment-20266552:
+// "After crossing, the response contains delivered_at and box: "inbox", but no explicit delivery: "delivered" field"): a delivered letter
+// says so in the same field a written one uses, on the by-id read alone, and only where its delivery time is known. CAN FAIL: a delivered claim with no known time, none with one, or a list row that grew it.
+test("BY ID, after the ferry: a known delivery says delivered in the field a written letter uses; unknown stays unknown", async (t) => {
   if (skip) return t.skip(skip);
   const ferried = await store.letter(api, IN);
-  assert.equal(ferried.delivered_at, FERRIED);
-  assert.equal("delivery" in ferried, false, "an inbox copy's answer is exactly what it was");
+  assert.equal(ferried.delivered_at, FERRIED, "the ferry's stamp, as before");
+  assert.deepEqual(ferried.delivery, { state: "delivered", delivered: true }, "and one field says it, as `written` does for a waiting letter");
   assert.equal("written_at" in ferried, false);
+  assert.equal(ferried.whole.sha256, sha(BODY_B), "the body and its proof are untouched");
   const unknown = await store.letter(api, UNKNOWN);
   assert.equal(unknown.delivered_at ?? null, null, "no delivery time known: none claimed");
-  assert.equal("delivery" in unknown, false);
+  assert.equal("delivery" in unknown, false, "and no delivered state either: it is never taken from `date` or a crossing");
   assert.equal(unknown.whole.sha256, sha(BODY_B));
+});
+
+// The doors themselves, over the same store: the household's own read (household-apex.mjs § your own letter, by id) and the town's public
+// read_letter (mcp.mjs, which town { read: "letter" } and GET /town/apex reach). Both answer letterAnswer, then answerOpening.
+test("the DOORS: the household's read and the town's read say delivered for a ferried copy, written for an outbox letter, nothing for an unknown time", async (t) => {
+  if (skip) return t.skip(skip);
+  const keep = { on: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
+  Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
+  try {
+    const { householdApex } = await import("../src/household-apex.mjs");
+    const { callTool } = await import("../src/mcp.mjs");
+    const MARI = { household: "mari-house", handles: new Set(["mari"]) };
+    const SARAH = { household: "sarah-house", handles: new Set(["sarah"]) };
+    const ctx = { asOf: "fixturesha", clone: null };
+    const house = (key, id) => householdApex({ read: "letter", id }, key, ctx);
+    const town = async (id) => { const r = await callTool("read_letter", { id }, { key: null, asOf: null, canWrite: false, clone: null, pen: null, odb: null }); return r?.content ? JSON.parse(r.content[0].text) : r; };
+    for (const read of [(id) => house(MARI, id), town]) {
+      const ferried = await read(IN);
+      assert.deepEqual(ferried.delivery, { state: "delivered", delivered: true });
+      assert.equal(ferried.delivered_at, FERRIED);
+      assert.equal(Object.keys(ferried)[0], "reading_law", "the reading-law line still comes first");
+      const unknown = await read(UNKNOWN);
+      assert.equal(unknown.delivery, undefined, "an inbox copy with no known time says nothing about delivery");
+    }
+    const out = await house(SARAH, OUT);
+    assert.equal(out.delivery.state, "written", "the sender's own outbox letter is written, as before");
+    assert.equal(out.delivery.delivered, false);
+    assert.equal(out.delivered_at, null);
+    assert.equal((await town(OUT)).delivery.state, "written", "and the town's read says the same");
+    const stranger = await house({ household: "nobody-house", handles: new Set(["nobody"]) }, IN);
+    assert.equal(stranger.code, 403, "another household's letter is still refused at the household door");
+    const missing = await town("pos1480-never-crossed");
+    assert.equal(missing.delivery, undefined, "a letter not in the record is refused, and no delivery is made up for it");
+    assert.match(JSON.stringify(missing), /not|no /i);
+  } finally {
+    for (const [k, v] of [["WORLD2_PG", keep.on], ["WORLD2_PG_URL", keep.url]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });
 
 test("the LISTINGS agree: an outbox row says written and not delivered, an inbox row is unchanged, and the totals still count every published letter", async (t) => {
@@ -153,9 +194,12 @@ test("the DTO itself: an outbox row never claims a delivery; an inbox or box-les
   assert.equal(excerpt(row("inbox", FERRIED)).delivered_at, FERRIED);
   assert.equal(excerpt(row("inbox", null)).delivered_at, null);
   assert.equal(excerpt(row(null, FERRIED)).delivered_at, FERRIED, "a row with no box says what it said before");
-  assert.equal("delivery" in excerpt(row("inbox", FERRIED)), false);
-  assert.equal(deliveryOf(row("inbox", FERRIED)), null);
-  assert.equal(deliveryOf(row(null, FERRIED)), null);
+  assert.equal("delivery" in excerpt(row("inbox", FERRIED)), false, "a list row is unchanged (POS-1480 is the by-id read's alone)");
+  // POS-1480: the by-id read's own statement, for an inbox copy with a known time, and for nothing else
+  assert.deepEqual(deliveryOf(row("inbox", FERRIED)), { delivery: { state: "delivered", delivered: true } });
+  assert.equal(deliveryOf(row("inbox", null)), null, "unknown time: nothing said");
+  assert.equal(deliveryOf(row("inbox", "")), null);
+  assert.equal(deliveryOf(row(null, FERRIED)), null, "a row with no box says what it said before");
   const said = deliveryOf(row("outbox", WRITTEN), { asOf: "abc", now: Date.parse("2026-11-20T15:00:00Z") });
   assert.equal(said.delivery.expected_crossing, "2026-11-21T00:00:00.000Z", "the next crossing after that moment");
   assert.equal(said.delivery.as_of, "abc");

@@ -263,6 +263,9 @@ export async function escrowPresenceAt(q, { townSha } = {}) {
   return new Map(rows.map((r) => [r.mark, Number(r.n)]));
 }
 
+/** From here on, every ingest of the town's stamps read its escrow too. 014 and its pen came together on 2026-09-08; the first escrow kept was days later. */
+export const ESCROW_KEPT_SINCE = "2026-10-01T00:00:00Z";
+
 /**
  * The same open stamps, for the one question that must tell an EMPTY ledger from
  * an unread one: whether a late stamp's hearing has been held (POS-1776,
@@ -276,10 +279,12 @@ export async function escrowPresenceAt(q, { townSha } = {}) {
  * commit, or none of them):
  *   · this commit has rows in `stamp_projection` AND in `town_roll`, all of one
  *     instant, which is that transaction's own (both columns default to `now()`);
- *   · the store already kept escrow by then: some escrow row is no younger. An
- *     ingest from before 014 wrote the other two and never asked for escrow.
- * Rows are kept per commit and the head is not asked, so a later ingest changes
- * no answer here.
+ *   · that instant is after `ESCROW_KEPT_SINCE`. An ingest from before 014 wrote
+ *     the other two and never asked for escrow; since then the one pen can't
+ *     write them without it (writeStamps refuses, or the whole transaction fails).
+ * So the answer is this commit's own. The head is not asked, and nor is any other
+ * commit's row: a pin ingested again replaces its rows with younger ones, so what
+ * another commit's row says of this one could change after the fact.
  *
  * THE GATES KEEP `escrowPresenceAt` AND ITS REFUSAL. There a NULL keeps every
  * mark and locks every claim, by name; an empty Map would take every commons mark
@@ -291,11 +296,10 @@ export async function escrowReadingAt(q, { townSha } = {}) {
   const { rows: [table] } = await q("SELECT to_regclass('public.escrow_projection') IS NOT NULL AS ok");
   if (!table?.ok) return null;
   const { rows: [ingest] } = await q(
-    `SELECT i.stamps > 0 AND i.roll > 0 AND i.first = i.last
-            AND EXISTS (SELECT 1 FROM escrow_projection e WHERE e.ingested_at <= i.last) AS whole
+    `SELECT i.stamps > 0 AND i.roll > 0 AND i.first = i.last AND i.first >= $2::timestamptz AS whole
        FROM (SELECT count(*) FILTER (WHERE of = 'stamps') AS stamps, count(*) FILTER (WHERE of = 'roll') AS roll, min(at) AS first, max(at) AS last
                FROM (SELECT 'stamps' AS of, ingested_at AS at FROM stamp_projection WHERE town_sha = $1
-                     UNION ALL SELECT 'roll', ingested_at FROM town_roll WHERE town_sha = $1) written) i`, [townSha]);
+                     UNION ALL SELECT 'roll', ingested_at FROM town_roll WHERE town_sha = $1) written) i`, [townSha, ESCROW_KEPT_SINCE]);
   return ingest?.whole === true ? new Map() : null;
 }
 

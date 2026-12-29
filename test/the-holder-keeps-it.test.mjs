@@ -74,12 +74,31 @@ const STATES = ["in the World", "retired, and the World still shows it", "left",
 const GONE = (i) => i >= 2 && i <= 6;
 /** One more in a housemate's hands and in the maker's: the maker leaves it again, and it is a draft (C2). */
 const AGAIN = (h) => `sbx-fay/${h}-left-again`, AGAINS = ["gil", "fay"].map(AGAIN);
+/**
+ * D's histories, one letter a settlement: P it is printed, h a version of it is locked and held back (what the World showed stays), - the World
+ * has let it go. `after`: the settlement it is picked up after. `keeps`: the settlement whose words its holder keeps, or null where what they
+ * hold is their house's own new version, never the thing that left (only its maker's household can pick that up).
+ */
+const HISTORIES = [
+  { is: "a change held back, then withdrawn; taken while the old one stood", then: "Ph-", after: 2, keeps: 1 },
+  { is: "the same, taken before the hold-back", then: "Ph-", after: 1, keeps: 1 },
+  { is: "held back twice, then withdrawn; taken between the two", then: "Phh-", after: 2, keeps: 1 },
+  { is: "held back twice, then withdrawn; taken after both", then: "Phh-", after: 3, keeps: 1 },
+  { is: "held back, then accepted, then withdrawn; taken while held back", then: "PhP-", after: 2, keeps: 3 },
+  { is: "held back, then accepted, then withdrawn; taken once accepted", then: "PhP-", after: 3, keeps: 3 },
+  { is: "withdrawn, published again, withdrawn again; taken the first time", then: "P-P-", after: 1, keeps: 3 },
+  { is: "withdrawn, published again, withdrawn again; taken the second time", then: "P-P-", after: 3, keeps: 3 },
+  { is: "withdrawn, then a new version locked, held back, and withdrawn too; taken before any of it", then: "P-h-", after: 1, keeps: 1 },
+  { is: "a change held back, then withdrawn; the house's new version of it picked up after", then: "Ph-", after: 3, keeps: null },
+];
+const HISTORY = (h, j) => `sbx-fay/${h}-history-${j}`;
+const HISTORIC = Object.keys(HOLDERS).flatMap((h) => HISTORIES.flatMap((x, j) => (h === "eve" && x.keeps == null ? [] : [{ ...x, h, id: HISTORY(h, j) }])));
 const LATE = "sbx-fay/picked-up-late", NEW_ONE = "sbx-fay/picked-up-new";
 /** Per holder: two kept throughout, one leaving by each door, and one to let go in each state. */
 const KEPT = (h) => [`sbx-fay/${h}-withdrawn`, `sbx-fay/${h}-let-fall`], LET_GO = (h, i) => `sbx-fay/${h}-goes-${i}`;
 const TABLE = [...Object.keys(HOLDERS).flatMap((h) => [...KEPT(h), ...STATES.map((_, i) => LET_GO(h, i))]), LATE, NEW_ONE];
 const LAMP = "sbx-dee/a-lamp", CONE = "sbx-dee/a-cone", CUP = "sbx-dee/a-cup", ROPE = "sbx-dee/a-rope", SKETCH = "sbx-dee/a-sketch", BOX = "sbx-cy/a-box";
-const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", ...Object.fromEntries([...TABLE, ...AGAINS].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
+const WORDS = { [LAMP]: "The lamp, trimmed twice.", [CONE]: "A paper cone of pistache.", [CUP]: "A cup with a chip in it.", [ROPE]: "Forty feet of rope.", [BOX]: "A box with a lid.", ...Object.fromEntries([...TABLE, ...AGAINS, ...HISTORIC.map((x) => x.id)].map((id) => [id, `The first words of ${id.split("/")[1]}.`])) };
 const PRIVATE = "Words dee has told nobody.";
 
 let pool, walk, hold, kinds, world, apex, stake, resetLawSnapshot, resetWorldGraph;
@@ -434,6 +453,7 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       await go([...TABLE.filter((id) => !fall.includes(id)), ...AGAINS, ...Object.keys(HOLDERS).map(namer)], "settlement-withdraw");
       await go(fall, "settlement-unpublish");
       await q("UPDATE windows SET cleared_at = now() WHERE id = 301");
+      await seal(301);
       await act("take", { thing: LATE }, HEW); // the store has let it go; the World still shows it, on the ground, and hew picks that up
     },
     async () => { print((ms) => ms.filter((m) => ![...TABLE, ...AGAINS].includes(m.id))); await settled(301); },
@@ -541,4 +561,49 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
       assert.deepEqual([mark.held_by, mark.at], [undefined, AT], `let go by ${h} while ${STATES[j]}`);
     }
   }));
+
+  // ── D · WHEN IT LEFT ─────────────────────────────────────────────────────
+  //
+  // THE WORLD HAS A THING FROM THE SETTLEMENT THAT PRINTS IT TO THE FIRST THAT NO LONGER LISTS IT. One that holds a new version back takes
+  // nothing down (settlement-printout.mjs § printedDelta), so a hold begun after it is a hold on what then leaves (Rivet's review).
+  test("D · a hold is on what left if it began before the World let it go, whatever was held back on the way: a stranger's, a housemate's and the maker's", { skip }, async () => {
+    const { retireMarks } = await import("../world2/tools/materialize.mjs");
+    const place = { at: AT, extent: EXT }, said = (id, n) => `${id.split("/")[1]} in the words of settlement ${n}.`;
+    const last = Math.max(...HISTORIES.map((x) => x.then.length)), at = (x, n) => x.then[n - 1] ?? "";
+    const handsBefore = Object.fromEntries(await Promise.all(Object.keys(HOLDERS).map(async (h) => [h, (await inHand(`sbx-${h}`)).length])));
+    for (let n = 1; n <= last; n += 1) {
+      const w = 303 + n;
+      if (n === 3) await settled(null); // a settlement no seal is filed for says nothing of what it took down
+      await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT $1, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = $1 - 1", w);
+      // the clearing: it locks the new version of each, or retires it
+      for (const x of HISTORIC.filter((y) => "Ph".includes(at(y, n) || "."))) {
+        const by = await heldBy(x.id);
+        await q("UPDATE marks SET status = 'standing', retired_window = NULL, body = $2, locked_window = $3, geometry = $4, data = $5 WHERE slug = $1", x.id, said(x.id, n), w, by ? null : JSON.stringify(place), JSON.stringify(by ? { held_by: by, _placed: place } : {}));
+      }
+      const out = HISTORIC.filter((x) => at(x, n) === "-").map((x) => x.id);
+      const r = await owner((c) => retireMarks((sql, p) => c.query(sql, p), { slugs: out, windowId: w, cause: "settlement-withdraw" }));
+      assert.equal(r.retired.length, out.length);
+      await seal(w, HISTORIC.filter((x) => at(x, n) === "h").map((x) => ({ slug: x.id, held: "its filing met another" })));
+      // the settlement: what it prints and what it takes down, by the printout's own rule over the two seals
+      const { printedDelta, heldSlugsOf } = await import("../world2/tools/settlement-printout.mjs");
+      const sealed = async (id) => (await q("SELECT m.slug, m.digest FROM world_snapshots s JOIN world_snapshot_marks m USING (marks_digest) WHERE s.window_id = $1", id)).rows;
+      const held = async (id) => heldSlugsOf((await q("SELECT held FROM world_snapshots WHERE window_id = $1", id)).rows[0]);
+      const { changed, removed } = printedDelta(await sealed(w - 1), await sealed(w), { pHeld: await held(w - 1), sHeld: await held(w) });
+      const rows = (await q("SELECT slug, body, geometry, data FROM marks WHERE slug = ANY($1)", changed.filter((id) => HISTORIC.some((x) => x.id === id)))).rows;
+      print((ms) => [...ms.filter((m) => !removed.includes(m.id) && !rows.some((y) => y.slug === m.id)),
+        ...rows.map((y) => ({ id: y.slug, by: "sbx-fay", slug: y.slug.split("/")[1], kind: "sited", class: "thing", body: y.body, ...(y.data.held_by ? { held_by: y.data.held_by } : y.geometry) }))]);
+      await settled(w);
+      for (const x of HISTORIC.filter((y) => y.after === n)) {
+        if (x.keeps == null) await q(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) VALUES ($1, 'thing', 'sbx-fay', 'hh:sbx-fay', 'pending', $2, $3, 1, '{}', $4)`, w, NEW, JSON.stringify(place), x.id);
+        assert.equal((await act("take", { thing: x.id }, HOLDERS[x.h])).did, "take", `${x.h}, ${x.is}`);
+      }
+    }
+    for (const [h, k] of Object.entries(HOLDERS)) {
+      const rows = await holdings(k), mine = HISTORIC.filter((x) => x.h === h);
+      const reads = mine.map((x) => { const r = rows.find((y) => y.thing === x.id); return [x.is, r?.left_the_world ?? false, r?.body ?? null]; });
+      assert.deepEqual(reads, mine.map((x) => [x.is, x.keeps != null, x.keeps == null ? null : said(x.id, x.keeps)]), `in ${h}'s hands`);
+      const theirs = mine.filter((x) => x.keeps == null).length;
+      assert.equal(await slots(`sbx-${h}`), `${handsBefore[h] + theirs} of 24 slots · ${handsBefore[h] + mine.length} things in all`, `${h}: ${RULED}`);
+    }
+  });
 }

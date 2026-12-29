@@ -219,11 +219,12 @@ export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
 
 /**
  * THE LAST WORLD THAT HAD EACH OF THESE (`$1`): `{ slug, body, names, retired_cause, left_at }`, one row for each the World ever
- * had. The World is the published settlements: what one held is its seal's list (054), less what the seal says it held back
- * (095, `held`). So the words and the names are the last that were printed, whatever has been locked since, and `left_at` is
- * when the next settlement was published without it: null while none has been. The walk back starts at the window the store
- * let it go in, or locked it again in: no later World can have had it. Before the seals began (POS-357), the
- * retired row is what the store has.
+ * had. The World is the published settlements, and it has a thing FROM THE SETTLEMENT THAT PRINTS IT (its seal lists it, 054, and
+ * doesn't hold it back, 095 `held`) TO THE FIRST AFTER THAT WHOSE SEAL NO LONGER LISTS IT. One that holds a new version back does
+ * neither: what stood there stays (settlement-printout.mjs § printedDelta). So the words and the names are the last that were
+ * printed, whatever has been locked since, and `left_at` is when the settlement that took it down was published: null while none
+ * has been. The walk back starts at the window the store let it go in, or locked it again in: no later World can have had it.
+ * Before the seals began (POS-357), the retired row is what the store has.
  */
 export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_at,
     CASE WHEN had.number IS NULL THEN m.body ELSE had.row::jsonb->>'body' END AS body,
@@ -240,8 +241,10 @@ export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_a
      WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
      ORDER BY s.number DESC LIMIT 1) had ON true
   LEFT JOIN LATERAL (
-    SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s
-     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= m.retired_window ELSE s.number > had.number END
+    SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s LEFT JOIN world_snapshots ws ON ws.window_id = s.window_id
+     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= m.retired_window
+       ELSE s.number > had.number AND ws.id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks sm WHERE sm.marks_digest = ws.marks_digest AND sm.slug = i.slug) END
      ORDER BY s.number LIMIT 1) next ON true
  WHERE had.number IS NOT NULL OR m.status = 'retired'`;
 

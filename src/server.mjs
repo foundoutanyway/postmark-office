@@ -29,7 +29,7 @@ import { updateAddressBody, updateAddressFields, updateHome, updateHomeImage, up
 import { handleMcp, callTool, TOOLS as MCP_TOOLS, validateArgs, visitorBounces, VISITOR_BOUNCE } from "./mcp.mjs";
 // POS-70 box 1: every plain-API write route is judged by the act it performs,
 // against that act's own schema, in the apexes' own sentence (src/one-contract.mjs).
-import { judgeRoute, withRenamed, PATCH_PAPER_DOORS, markRefused } from "./one-contract.mjs";
+import { addressRefusal, judgeRoute, withRenamed, PATCH_PAPER_DOORS, markRefused } from "./one-contract.mjs";
 import { sendAtDoor } from "./send-at-door.mjs";
 import { TOWN_TOOL, townDispatchToolFor } from "./town-apex.mjs";
 import { householdApex, APEX_ONLY_FIELDS, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
@@ -841,6 +841,23 @@ const judgeOrBounce = (res, route, payload) => {
   j(res, code, { error: "bounce", ...rest });
   return null;
 };
+// POS-1989: true when the call was refused for a word in its web address (one-contract.mjs § addressRefusal). WHO ASKS IT:
+//   · every door of the write tier, once, before any of them runs (§ write tier), so a door added there is asked from its first day;
+//   · the three apexes, which ask it themselves once their body has named the act, so the household's own refusal log can name it
+//     (they are passed over above, as the harbor and standing gates pass them over);
+//   · the two keyless desks above that tier, POST /berth and POST /keys/claim, each at its own top.
+// WHO DOESN'T: the sign-in (/oauth/*), whose standard says "the authorization server MUST ignore unrecognized request parameters"
+// (RFC 6749 § 3.1, 3.2), the connector (/mcp), whose calls ride JSON-RPC, and a picture sent as its own body, whose door reads `by`
+// there and refuses any other word itself (media.mjs § RAW_MEDIA_QUERY).
+// test/web-doors-name-the-word-in-the-address.test.mjs reads this file for its doors and reds at one that takes a word in silence.
+const APEX_ACTS = new Set(["/household", "/world/apex", "/town/apex"]);
+const APEX_BODY = 'send them in the JSON body instead, like {"do": "…", "args": { … }}';
+const wordsInAddress = (res, params, door, instead) => {
+  const refused = addressRefusal(door, params, instead);
+  if (!refused) return false;
+  j(res, refused.code, { error: "bounce", ...refused });
+  return true;
+};
 // The context the MCP door hands `callTool`, for the one plain route that
 // dispatches through it (the town apex, which has no implementation of its own
 // to call — it IS a dispatcher over the flat verbs).
@@ -1187,6 +1204,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return;
     }
 
+    if (wordsInAddress(res, url.searchParams, "POST /keys/claim")) return;
     if (claimMintLimited(clientIp(req)))
       return bounce(res, 429, "the key desk is busy", "a handful of asks an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
@@ -1308,6 +1326,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   if (path === "/berth" && req.method === "POST") {
     const limited = bouncer.checkKeyless({ ip: clientIp(req), verb: "POST /berth" });
     if (limited) return rateResponse(res, limited);
+    if (wordsInAddress(res, url.searchParams, "POST /berth")) return;
     if (berthMintLimited(clientIp(req)))
       return bounce(res, 429, "the gangplank is busy", "a handful of berths an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
@@ -2587,6 +2606,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return noKeyAtTheDoor(req, res, NO_KEY_HINT.keyedDoor);
     }
 
+    // POS-1989: a word in the web address is refused here, before any door below runs (§ wordsInAddress says who is asked elsewhere).
+    if (!(req.method === "POST" && APEX_ACTS.has(path)) && !(path === "/media" && rawMediaBody(req.headers))
+      && wordsInAddress(res, url.searchParams, `${req.method} ${path}`, path === "/keys" ? "this door takes no words at all, so send it without them" : undefined)) return;
+
     // PATCH /households/{slug}/human — NO BEARER SETS THE HUMAN'S PROFILE (POS-721/c, Darko
     // 2026-11-17 00:31Z: "Human only, like likeness"). The town name, short line and pronouns are
     // set only through the office's own browser sign-in, /oauth/human?household=<slug> (oauth.mjs),
@@ -2823,9 +2846,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "household", args: payload }; // POS-1003
           // POS-1533: this door reads nothing from a POST's web address, so a word there is refused, never dropped:
           // `?preview=true` used to do the real act. Every word, a field's own name included.
-          const inAddress = [...new Set(url.searchParams.keys())];
-          if (inAddress.length) return j(res, 422, { error: "bounce", code: 422, defect: `household does not take words in the web address: ${inAddress.join(", ")}`,
-            hint: 'nothing was done; send them in the JSON body instead, like {"do": "…", "args": { … }}', unknown_fields: inAddress });
+          if (wordsInAddress(res, url.searchParams, "household", APEX_BODY)) return;
           // A visitor's act, decided by the verb it resolves to — the same
           // decision and the same words as the MCP door (postmark#2816 sweep).
           if (visitorBounces("household", payload, key)) return bounce(res, 403, VISITOR_BOUNCE.defect, VISITOR_BOUNCE.hint);
@@ -3045,6 +3066,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("world", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "world", args: payload }; // POS-1003
+          if (wordsInAddress(res, url.searchParams, "world", APEX_BODY)) return; // POS-1989: before any budget is charged
           if (payload?.do != null && payload.do !== "") {
             const verb = dispatchToolFor(payload.do) ?? "world";
             const limited = bouncer.checkHouseholdWorldWrite({ household: worldWriteHolder(key), verb, cost: worldWriteCost(verb, payload) });
@@ -3094,6 +3116,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("town", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "town", args: payload }; // POS-1003
+          if (wordsInAddress(res, url.searchParams, "town", APEX_BODY)) return; // POS-1989: before any budget is charged
           if (payload?.do != null && payload.do !== "") {
             const verb = townDispatchToolFor(payload.do) ?? "town";
             const limited = bouncer.checkHouseholdWorldWrite({ household: worldWriteHolder(key), verb });

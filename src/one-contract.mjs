@@ -170,13 +170,33 @@ export function aliasFields(tool, fields, declared = null) {
   return { fields: out, renamed };
 }
 
+/**
+ * WHICH NAMES THIS PLACE DOESN'T TAKE: the names in `fields` that `declared` doesn't hold as its OWN, less `also`. A name every
+ * object inherits (`constructor`, `toString`) is a word like any other here, never a known one (POS-1533, POS-1989).
+ */
+export function unknownNames(fields, declared, also = []) {
+  const known = new Set(also);
+  return Object.keys(fields ?? {}).filter((k) => !Object.hasOwn(declared, k) && !known.has(k));
+}
+
+/**
+ * A WORD IN THE WEB ADDRESS OF A DOOR THAT CHANGES SOMETHING (POS-1989; Darko, 29 December 2026: "yes"): the refusal, or null when
+ * the address carries none. Such a door reads its call from the body alone, so `?preview=true` used to be dropped and the real act
+ * done. `door` is the name the sentence uses, `params` the address's URLSearchParams, `instead` where the words go. A GET is never
+ * judged here: a read ignores a word it doesn't know, as it always has.
+ */
+export function addressRefusal(door, params, instead = "send them in the JSON body instead") {
+  const words = unknownNames(Object.fromEntries(params), {});
+  return words.length ? { code: 422, defect: `${door} does not take words in the web address: ${words.join(", ")}`,
+    hint: `nothing was done; ${instead}`, unknown_fields: words } : null;
+}
+
 export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   const aliased = aliasFields(tool, fields, declared);
   if (aliased.bounce) return aliased;
   const { fields: out, renamed } = aliased;
   if (declared) {
-    const skip = new Set([...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
-    const unknown = Object.keys(out).filter((k) => !Object.hasOwn(declared, k) && !skip.has(k));
+    const unknown = unknownNames(out, declared, [...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
     if (unknown.length) {
       return { bounce: { code: 422, defect: `${tool} does not take: ${unknown.join(", ")}`,
         hint: `the fields it takes: ${Object.keys(declared).join(", ")}`,

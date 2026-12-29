@@ -42,7 +42,7 @@ import { RSVP_HINT } from "./events.mjs";
 // `law.unavailable` / `law.stale`, and returns no affordances. (The deriver's
 // law — refuse or disclose absent inputs, never quietly substitute.)
 
-import { renamedRow, DOOR_FIELDS, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
+import { renamedRow, DOOR_FIELDS, unknownNames, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did; POS-1989: the one own-name check
 import { actUnderNonce, nonceDefect } from "./act-nonce.mjs"; // POS-246: a world act's retry key
 import { noteActWritten } from "./act-watch.mjs"; // POS-637: the crossing pass's row, told to the act door's creatures
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act's phases, timed under its request (measurement only)
@@ -3288,7 +3288,7 @@ export async function dispatchCreatureVerb(action, args, key, { kept = null, doo
   // published (a schema is public text: Wright, 2026-10-21); the apex reaches this only once the law knows them
   const doorOwn = new Set([...(DOOR_FIELDS.world_creature ?? []), ...(ENCOUNTER_VERBS.includes(action) ? ["resident"] : []),
     ...(action === SPEAK_FOR ? ["resident", "text", "tempts"] : [])]);
-  const unknown = Object.keys(envelope ?? {}).filter((k) => !(k in declared) && !doorOwn.has(k));
+  const unknown = unknownNames(envelope, declared, doorOwn);
   if (unknown.length) return bounce(422, `world { do: "${action}" } does not take: ${unknown.join(", ")}`, `the fields it takes: ${[...Object.keys(declared), ...doorOwn].join(", ")}`);
   // ONE ACTOR PER CALL (POS-1394): this early route flattens the envelope over the top level just as the ordinary path does, so the same refusal
   // applies here, after the checks above and before the merge, the retry key and the door. (apexDo has already refused a human-companioned act before
@@ -3667,7 +3667,7 @@ async function apexDo(args, key, ctx = {}) {
       // The door's own fields (one-contract.mjs § DOOR_FIELDS) are the door's to
       // read, not the act's to declare — today the retry key (POS-246).
       const doorOwn = new Set(DOOR_FIELDS[handler.tool] ?? []);
-      const unknown = declared ? Object.keys(toFlatFields(action, envelope)).filter((k) => !(k in declared) && !doorOwn.has(k)) : [];
+      const unknown = declared ? unknownNames(toFlatFields(action, envelope), declared, doorOwn) : [];
       if (unknown.length) {
         const near = didYouMean(action, unknown, declaredNames);
         const guessed = Object.keys(near).length

@@ -1,5 +1,7 @@
 // late-stamp-road.test.mjs — A STAMP THAT LANDS JUST AFTER THE SETTLEMENT READ THE LEDGER BRINGS A STANDING
 // MARK BACK AT THE NEXT ONE (POS-1776).
+// suite-file-timeout: 600000
+// (four roads in one file, each the real clearing, seal and printout over a full checkout of the World: about 200 s on GitHub)
 //
 //   LAW: Darko, 2026-12-22, POS-1776/a: "yes, at the next settlement". "If the stamp is still behind the mark by then,
 //   the mark goes back where it stood, with nothing more asked."

@@ -245,8 +245,9 @@ fi
 
 # ── THE WORLD'S PAST, for one question (POS-1776) ───────────────────────────
 #
-# A mark a late stamp brings back goes where it was last saved, and that is a commit the one-commit checkout above doesn't hold. The
-# law pen's checkout keeps whole history up to the newest settlement (world2-refresh-clone.sh § THE BLESSED CHECKOUT KEEPS ITS HISTORY).
+# A mark a late stamp brings back goes where it was last saved, and that is a commit of the World's past. The checkout above holds it
+# (POS-1875), but only in a run where it refreshed. The law pen's holds it whether or not that one did: it keeps whole history up to the
+# newest settlement (world2-refresh-clone.sh § THE BLESSED CHECKOUT KEEPS ITS HISTORY).
 #
 # IT STAYS THE LAW PEN'S. This script never refreshes it, and the clearing only reads objects in it by commit: no lock, no write, no
 # network, and at most twenty seconds each of the two times it asks (settlement-printout.mjs § filedAt). So nothing here can stop a

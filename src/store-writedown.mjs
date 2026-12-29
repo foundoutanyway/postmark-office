@@ -387,6 +387,8 @@ export function normalizeMark(m) {
     // number is left alone. `null` is a supplier that did not say, and at a
     // nested path that refuses rather than guessing — see § THE ONE FRAMER.
     at_frame: m.at_frame === "world" || m.at_frame === "file" ? m.at_frame : null,
+    // Its place is where somebody set it down, not its author's word (settlement-printout.mjs § setDownByHand; POS-2044).
+    set_down: m.set_down === true,
   };
 }
 
@@ -800,7 +802,10 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       // is in world coordinates exactly as this row's numbers are.
       const declared = typeof toFileFrame.declaredParentOf === "function" ? toFileFrame.declaredParentOf(path) : null;
       const standing = typeof toFileFrame.standingMark === "function" ? toFileFrame.standingMark(m.id) : null;
-      const outside = declared && declaredParentRefusal({
+      //
+      // A THING SET DOWN IS NOT AN AMENDMENT (POS-2044). Its folder says where it was first filed, and nothing about where hands may leave it.
+      // Nobody declared it inside, so there is nothing to disagree with: it is filed where it is, at the place it was set down.
+      const outside = declared && !m.set_down && declaredParentRefusal({
         id: m.id, prior: standing, next: rec,
         parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,

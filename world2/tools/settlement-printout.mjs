@@ -242,6 +242,24 @@ async function firstSealedWindows(q, S, versions) {
   return new Map(rows.map((r) => [r.slug, Number(r.window_id)]));
 }
 
+/**
+ * THE MARKS WHOSE PLACE HANDS GAVE THEM (POS-2044), of `slugs`: those whose last change of place, as the locked claims up to S's window record
+ * it, is one the clearing wrote from a hold act (hold-through.mjs: `_held_through`). A later amendment of the words keeps the place, and one
+ * that says a place of its own takes it back: then the place is its author's word again. A locked claim is never rewritten, so this reads S's
+ * past, not today.
+ */
+async function setDownByHand(q, S, slugs) {
+  if (!slugs.length) return new Set();
+  const { rows } = await q(
+    `WITH said AS (
+       SELECT slug, window_id, submitted_at, geometry->'at' AS at, data ? '_held_through' AS by_hand,
+              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at) AS was
+         FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[])),
+     placed AS (SELECT DISTINCT ON (slug) slug, at, by_hand FROM said WHERE at IS DISTINCT FROM was ORDER BY slug, window_id DESC, submitted_at DESC)
+     SELECT slug FROM placed WHERE by_hand AND at IS NOT NULL`, [S.window_id, slugs]);
+  return new Set(rows.map((r) => r.slug));
+}
+
 /** The write-down's mark entries for the changed slugs, rendered and FILED from S alone (never the live table). */
 async function entriesOf(q, S, sRows, changed) {
   if (!changed.length) return [];
@@ -250,8 +268,9 @@ async function entriesOf(q, S, sRows, changed) {
   const houseOf = await sealedHouseOf(q, S);
   const sealedIn = await firstSealedWindows(q, S, versions);
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
+  const setDown = await setDownByHand(q, S, versions.map((v) => v.slug));
   return versions.map(({ slug, row }) => ({
-    slug, kind: row.kind, by: row.owner, household: houseOf(row.owner),
+    slug, set_down: setDown.has(slug), kind: row.kind, by: row.owner, household: houseOf(row.owner),
     locked_window: sealedIn.get(slug) ?? null,
     founder_commit: row.data?.founder_commit ?? null,
     ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }),

@@ -298,5 +298,15 @@ test("THE BOX HANDS THE CLEARING THE WORLD'S PAST, whether or not its own checko
   }
   mkdirSync(join(lab, "ingest-clones", "world-blessed", ".git"), { recursive: true });
   for (const args of ["", "--world-repo w"]) assert.deepEqual([run(args).status, run(args).stderr, run(args).stdout.endsWith(`[--world-history][${lab}/ingest-clones/world-blessed]`)], [0, "", true]);
-  assert.match(sh("world2-refresh-clone.sh"), /if \[ "\$1" = world-blessed \]; then DEPTH=\(--single-branch\)/);
+  // and that checkout holds the whole past: the refresh script's own choice for it, run, and its cure for one that was cut short before
+  const refresh = sh("world2-refresh-clone.sh"), depth = refresh.split("\n").filter((l) => /^if .*DEPTH=\(/.test(l));
+  assert.equal(depth.length, 1);
+  const chosen = (which) => spawnSync("bash", ["-uo", "pipefail", "-c", `${depth[0]}\nprintf '%s ' "\${DEPTH[@]}"`, "x", which], { encoding: "utf8" });
+  assert.deepEqual([chosen("world-blessed").status, chosen("world-blessed").stdout], [0, "--single-branch "], "no --depth: every commit of the branch");
+  const cut = refresh.split("\n").find((l) => l.includes('.git/shallow" ]')), asked = (which) => spawnSync("bash", ["-uo", "pipefail", "-c", `DIR="$2"\n${cut}\necho unshallow\nfi`, "x", which, lab], { encoding: "utf8" }).stdout.trim();
+  mkdirSync(join(lab, ".git"), { recursive: true });
+  assert.equal(asked("world-blessed"), "");
+  writeFileSync(join(lab, ".git", "shallow"), "x\n");
+  assert.equal(asked("world-blessed"), "unshallow");
+  assert.match(refresh.slice(refresh.indexOf(cut)), /^[^\n]*\n\s*git -C "\$DIR" fetch --quiet --unshallow origin/);
 });

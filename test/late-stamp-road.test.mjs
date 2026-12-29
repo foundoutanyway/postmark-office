@@ -112,7 +112,7 @@ if (!skip) {
   const PINS = join(ROOT, "src", "world-pins", "tools");
   for (const f of readdirSync(PINS)) copyFileSync(join(PINS, f), join(WORLD, "tools", f));
   git(WORLD, "add", "tools");
-  git(WORLD, "commit", "-qm", "the World engine the office pinned");
+  git(WORLD, "commit", "--allow-empty", "-qm", "the World engine the office pinned");   // empty when the suite's World clone already holds every pinned file
   for (const m of FIRST) {
     mkdirSync(dirname(join(WORLD, m.path)), { recursive: true });
     writeFileSync(join(WORLD, m.path), renderRecord({ slug: m.slug, kind: m.kind ?? "sited", owner: m.slug.split("/")[0], body: m.body, geometry: m.at ? { at: m.at, extent: m.extent } : null, data: m.data }));

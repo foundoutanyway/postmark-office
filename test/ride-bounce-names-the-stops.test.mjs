@@ -133,7 +133,7 @@ test("do: ride from open ground names the stops nearest first, never the vehicle
   assert.doesNotMatch(r.hint, /do: "enter"/, "an enter from out here is refused 409");
   assert.doesNotMatch(r.hint, /walks you to its threshold/, "an enter does not bundle a walk (R15)");
   assert.ok(Array.isArray(r.affordable_here) && r.affordable_here.includes("walk"), "and walk is open from where she stands");
-  assert.match(r.hint, /her own berth \(the-town\/the-post-office\) is one while she is alongside/);
+  assert.match(r.hint, /wherever her hull is, her own berth \(the-town\/the-post-office\) included/);
 });
 
 test("read: ride from open ground answers the same doors", { skip: !HAVE_CLONE && WHY_NOT }, async () => {

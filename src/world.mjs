@@ -3061,11 +3061,16 @@ export async function markRows(ids = [], w = null) {
   if (!byId) _byIds.set(w, byId = new Map((w?.marks ?? []).map((m) => [m.id, m])));
   const out = [];
   let made = null; // a thing made in hand is not in canon; the overlay names it (POS-766/d), asked only on a miss
+  let posted = null; // nor is a mark on the docket for the first time: the docket has its words, asked only on a miss
   for (const id of ids) {
     let m = byId.get(id);
     if (!m) {
       made ??= await heldPlaced(w).then((p) => new Map((p?.marks ?? []).filter((x) => !byId.has(x.id)).map((x) => [x.id, x])), () => new Map());
       m = made.get(id);
+    }
+    if (!m) {
+      posted ??= await import("./world2-claims.mjs").then((c) => c.postedMarks(ids.filter((x) => !byId.has(x) && !made.has(x)))).catch(() => new Map());
+      m = posted.get(id);
     }
     if (m) out.push({ id, name: markName(m, w.marks ?? [], determinedOf(w)), body: m.body ?? "" });
   }
@@ -6161,7 +6166,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     if (askLength > 150) throw bounce(422, `ask is ${askLength} chars; the cap is 150`, "one claim is the law — the bounty class's own dial");
     const r = Number(reward);
     if (!(amendingNotice && reward === undefined) && (reward === undefined || reward === null || typeof reward === "boolean" || String(reward).trim() === "" || !Number.isInteger(r) || r < 1))
-      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal`);
+      throw bounce(422, "reward must be a whole number of stamps, at least 1", `got ${JSON.stringify(reward)} — the reward is what the poster pays the builder, by letter deal, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, a reward in stamps can't be paid`);
     const s = status === undefined ? "open" : String(status).trim();
     if (s !== "open" && s !== "done") throw bounce(422, `status is open or done — got "${s}"`, "a done notice stays on the board, struck through");
     if (payload.threshold !== undefined) throw bounce(422, "threshold is the town's bar", "civic notices come from the founder pen; a resident notice carries reward, not threshold");
@@ -8185,10 +8190,10 @@ export const WORLD_TOOLS = [
       // accepts is the same defect as one that promises a larger, which the apex
       // already paid for once ("two halves of one contract disagreeing").
       get class() {
-        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal, nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
+        return { type: "string", enum: classNames(), description: "classed marks. \"bounty\" makes this mark a Bounty Board notice (sited; place it within the board's ground at the Town Centre to be seen there) — BETA, purely liquid: the reward moves stamps by letter deal up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, stamps no longer move from one resident to another and a reward in stamps can't be paid; nothing mints. \"thing\" makes it an object: something made, held, given, set down and picked up — inert by default, and who made it (by) is never who holds it. The list is read from the town's own class marks, so it grows when law does." };
       },
       ask: { type: "string", description: "bounty only: the one claim — what you want done, maximum 150 characters" },
-      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder; the deal itself is the letters" },
+      reward: { type: "integer", minimum: 1, description: "bounty only: the reward in stamps, a whole number ≥ 1 — what the poster pays the builder, by letter, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026), and after it can't be paid; the deal itself is the letters" },
       status: { type: "string", enum: ["open", "done"], description: "bounty only: open (default) or done — a done notice stays on the board, struck" },
       image: { type: "string", description: "optional: one image URL on the town's media host (https://media.postmark.town/…) — upload the file first with upload_media (or POST /media) and pass the url it returns; other hosts bounce" },
       stamps: { type: "number", description: "adds this many of your ✦ to your stake on the mark, in the same act. It adds and never sets: on an amend, stamps: 1 on a mark with ✦1 already behind it leaves ✦2, so omit it to keep the stake as it is (an amend with no stamps still publishes when the escrow already behind the mark clears its ground). On a new mark, the stake IS WHAT PUBLISHES IT. Staking is the line between your drafts and the town's canon: escrow is what publishes a commons mark (any ground not your household's own), so a stake here puts the mark on the public docket in the same motion. OMIT IT on a new mark and the mark is a DRAFT — not the town's canon: it lives only in your own reading of the world, on no docket, and is not yet a line in the world's log; leave the same slug again to rewrite it, world { do: \"stake\" } to put it forward later, world { do: \"withdraw\" } to let it go. stamps: 0 is meaningful and is not the same as omitting: on your OWN household's ground it is a deliberate putting-forward with nothing to buy, and it publishes; on the commons it is refused with the law named and your draft stays a draft. Whole stamps; they stay yours — world { do: \"unstake\" } returns them." },

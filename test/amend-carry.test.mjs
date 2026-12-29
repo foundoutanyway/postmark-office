@@ -250,6 +250,8 @@ test("a bounty notice is judged on the composed record (#1354): kept ask and rew
   assert.equal(r.declaration.status, "done", "an unsent status is kept, never defaulted back to open");
   assert.equal(bountyRefusal({ ...notice, ask: undefined }).defect, "a bounty needs an ask");
   assert.match(bountyRefusal({ ...notice, reward: 0 }).defect, /reward must be/);
+  // CORE-347: the refusal names the last crossing that carries a payment, in the words the door's own check uses (src/world.mjs)
+  assert.match(bountyRefusal({ ...notice, reward: 0 }).hint, /up to the last crossing that carries a payment \(12:00 UTC on 31 December 2026\); after it, a reward in stamps can't be paid$/);
   assert.match(bountyRefusal({ ...notice, status: "maybe" }).defect, /status is open or done/);
   assert.equal(bountyRefusal({ kind: "thing", body: "x" }), null, "not a notice, not judged here");
 });

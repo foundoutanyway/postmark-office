@@ -1176,6 +1176,7 @@ export async function callTool(name, args, ctx) {
         steps: async (h) => (await nextStepsFor(h, clone, { own: Boolean(key?.handles?.has?.(h)), key, ix, odb, asOf }))?.steps ?? null,
         residentOrder: (handles) => residentOrder(handles), // POS-1094: a bare doorstep's "first" is the house's own first resident
         marksOf: async (ids) => (await import("./world.mjs")).markRows(ids), // a mark a line names, whole (Darko 22:33)
+        calendar: async () => (await import("./events-store.mjs")).calendarAtOffice(), // whole, in one read: the door's own pages it
       });
     }
     case "town": {

@@ -343,7 +343,7 @@ export function questBoardPots(board) {
 // contract, same bounce shape. One pen, one law, never a second writer.
 export async function potStakeViaOffice(clone, { from, pot, stamps, preview, keep, lot, if_liquid }, key, { channel } = {}) {
   // POS-1305: naming a lot is the one change a staying stake may take, never a new stake
-  if (lot !== undefined) return potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel });
+  if (lot !== undefined) return potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot, if_liquid }, key, { channel });
   const { execUnderTownLock, lockTimedOut, LOCK_BUSY } = await import("./town-lock.mjs");
   const { townDay } = await import("./votes.mjs");
   const { join, dirname } = await import("node:path");
@@ -462,11 +462,16 @@ export async function potStakeViaOffice(clone, { from, pot, stamps, preview, kee
 // home (POS-1305/the-rest-of-the-shape). The writer is pot-keep-exec.mjs, under
 // the same flock and pen as the stake; its `by:` is the lot's own staker,
 // resolved there and required in this key (pot-keep-exec.mjs § WHOSE CHANGE IT IS).
-export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot }, key, { channel } = {}) {
+export async function potKeepViaOffice(clone, { from, pot, stamps, preview, keep, lot, if_liquid }, key, { channel } = {}) {
   const how = `household { do: "stake", args: { from: "…", pot: "…", lot: "…", keep: "back" } }`;
   if (stamps !== undefined) {
     return bounce(422, "a change names a lot and moves no stamps",
       `leave stamps out: ${how} sets a staying stake to come back at the next close, and nothing leaves the pot now (no act takes staked stamps out by hand)`);
+  }
+  // a guard somebody asked for is never dropped in silence: this change moves no stamps, so there is no balance for it to hold to
+  if (if_liquid !== undefined) {
+    return bounce(422, "a change names a lot and takes no if_liquid",
+      `leave if_liquid out: it guards a new stake's balance, and ${how} moves no stamps now. A change sent twice lands once: the second is refused`);
   }
   if (keep !== "back") {
     return bounce(422, `a lot changes only to keep: "back", got ${JSON.stringify(keep ?? null)}`,

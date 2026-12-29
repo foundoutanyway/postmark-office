@@ -582,6 +582,44 @@ test("a change refused: a lot that is not there, a lot already coming back, a se
   assert.equal((await verify(t)).ok, true, "and every row the door did write is lawful");
 });
 
+test("A STAYING STAKE SENT TWICE LANDS ONCE: the preview answers the balance and says to send it back with the choice; the second is refused and moves nothing", async () => {
+  const t = await town();
+  const ask = { from: "ana", pot: "keep", stamps: 3, keep: "stay" };
+  const p = await act(t, { ...ask, preview: true }, KEY("ana"));
+  assert.equal(p.if_liquid, 20, "the balance it was judged by");
+  assert.match(JSON.stringify(p.stamps.to_confirm), /keep: \\"stay\\", if_liquid: 20/, "the call to make carries the choice and the balance, so neither is lost");
+  const first = await act(t, { ...ask, if_liquid: p.if_liquid }, KEY("ana"));
+  assert.deepEqual([first.error, first.applied, first.keep], [undefined, 3, "stay"], JSON.stringify(first));
+  const after = t.ledgerText();
+  const second = await act(t, { ...ask, if_liquid: p.if_liquid }, KEY("ana"));
+  assert.deepEqual([second.code, second.defect], [409, "ana holds 17 liquid now, not 20"]);
+  assert.equal(t.ledgerText(), after, "not a line was signed");
+  assert.deepEqual([open(t, "keep", "ana"), balance(t, "ana")], [3, 17]);
+  // control: without the condition the same call stakes again, as a second lot of its own
+  const third = await act(t, ask, KEY("ana"));
+  assert.equal(third.applied, 3);
+  assert.notEqual(third.lot, first.lot);
+  assert.equal(open(t, "keep", "ana"), 6);
+});
+
+test("A CHANGE REFUSES if_liquid BY NAME, at the preview and the act, and writes nothing; without it the change lands, and lands once", async () => {
+  const t = await town();
+  const s = await act(t, { from: "ana", pot: "keep", stamps: 2, keep: "stay" }, KEY("ana"));
+  const change = { from: "ana", pot: "keep", lot: s.lot, keep: "back" }, before = t.ledgerText();
+  // the true balance, a wrong one, and one no preview could answer: all three are refused as the field, not judged
+  for (const if_liquid of [18, 5, "18"]) for (const preview of [true, undefined]) {
+    const r = await act(t, { ...change, if_liquid, ...(preview ? { preview } : {}) }, KEY("ana"));
+    assert.deepEqual([r.code, r.defect], [422, "a change names a lot and takes no if_liquid"], JSON.stringify(r));
+    assert.match(r.hint, /leave if_liquid out/);
+  }
+  assert.equal(t.ledgerText(), before, "nothing was written");
+  assert.equal((await act(t, change, KEY("ana"))).error, undefined, "control: the same change without it lands");
+  const landed = t.ledgerText();
+  assert.notEqual(landed, before);
+  assert.equal((await act(t, change, KEY("ana"))).code, 409, "and the hint is true: sent again, it is refused");
+  assert.equal(t.ledgerText(), landed);
+});
+
 test("PREVIEW AND ACT AGREE, for a choice and for a change; the preview writes nothing and names no lot", async () => {
   const t = await town();
   const ledger = t.ledgerText();

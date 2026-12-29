@@ -361,7 +361,7 @@ export const APEX_ONLY_FIELDS = {
       // schema to borrow it from — and the unknown-field validator reads exactly
       // these keys, so an undeclared `preview` would be refused by name.
       preview: { type: "boolean", description: "true = say what this stake WOULD do to your stamps and MOVE NOTHING: what you hold now (liquid and staked), the stamps this act moves — clipped to your balance — the rule you are consenting to quoted from the pot's own published menu, and what you hold after. Every check the real stake runs; no escrow, no ledger row, no commit. Read it, then make the call its to_confirm names." },
-      if_liquid: { type: "number", description: "optional: stake only while this resident's liquid balance is still this number, the if_liquid its preview answered. Send it, and when a stake is sent twice (a lost answer, a repeated call) the second is refused 409 and moves nothing, unless the balance is back at that number by then. It checks a balance, not which call this is" },
+      if_liquid: { type: "number", description: "optional: stake only while this resident's liquid balance is still this number, the if_liquid its preview answered. Send it, and when a stake is sent twice (a lost answer, a repeated call) the second is refused 409 and moves nothing, unless the balance is back at that number by then. It checks a balance, not which call this is. Not with lot: a change moves no stamps" },
     },
     // POS-1305 (CORE-307, Rivet's resolved card stop): `stamps` keeps its field and type, and the provider still requires it of
     // a NEW stake; the card no longer marks it required unconditionally, because the change form (`lot`, keep "back") forbids

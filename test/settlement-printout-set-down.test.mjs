@@ -61,7 +61,8 @@ const SHOP = mark("sable/the-shop", "sited", { x: 578, y: -1504.5 }, { w: 6.5, h
 const PORCH = mark("moth/the-porch", "sited", { x: 1128, y: -794.5 }, { w: 10, h: 10 });
 const CHEST = mark("rei/the-chest", "thing", { x: 1085, y: -797 }, { w: 1, h: 1 }, HOUSE), LETTER = mark("rei/the-letter", "thing", { x: 1085, y: -797 }, { w: 0.1, h: 0.1 }, CHEST);
 const TABLE = mark("moth/the-table", "thing", { x: 1500, y: -300 }, { w: 2, h: 1 }), BOAT = mark("moth/the-boat", "thing", { x: 1500.5, y: -300 }, { w: 0.2, h: 0.1 }, TABLE);
-const ALL = [HOUSE, LANTERN, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT];
+const BELL = mark("rei/the-bell", "thing", { x: 1091, y: -797 }, { w: 0.3, h: 0.3 }, HOUSE);
+const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT];
 const HOUSES = { rei: "otter", sable: "rabbit", moth: "heron" };
 
 let open = 800, act = 100;
@@ -73,7 +74,7 @@ const take = (m, actor = "moth") => hold(actor, "take", m), drop = (m, place, ac
 /** Its maker's amendment, put forward: `body` new words, `at` the place it says. */
 async function amend(m, { body = "Said again.", at }) {
   const [row] = await read("SELECT id::text, data, geometry FROM marks WHERE slug = $1", [m.slug]);
-  const { _fileAt, _origin, _placed, _held_through, held_by, ...data } = row.data;
+  const { _fileAt, _origin, _placed, _held_through, _carried_by, held_by, ...data } = row.data;   // the door writes none of the clearing's own words
   await read(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
     VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7::box, 1, $8, $9, $10)`, [open, m.kind, m.by, `hh:${HOUSES[m.by]}`, body, JSON.stringify({ at, extent: m.extent }), box(at, m.extent), JSON.stringify({ ...data, _act_id: String(++act) }), m.slug, row.id]);
 }
@@ -271,31 +272,38 @@ test("THE LETTER IN THE CHEST IN THE HOUSE: both set down outside in one settlem
 
 // A house that moves takes its household's things with it (carry.mjs). That move is the house's, and gives none of them a place of its own:
 // whose word a thing's place is stays what it was.
-test("THE HOUSE MOVES IN THE SETTLEMENT THE LANTERN IS SET DOWN OUTSIDE IN: it prints where it was set down, and new words keep it there", { skip }, async () => {
-  await take(LANTERN); await drop(LANTERN, INSIDE); clean(await settle(), [LANTERN]);
-  await amend(HOUSE, { at: { x: 1087, y: -794 } }); await take(LANTERN); await drop(LANTERN, OUTSIDE);
-  const p = await settle();
-  assert.deepEqual(p.refused.filter((f) => !refusedAtFirst.includes(f)), []);
+const nothingNew = (p) => assert.deepEqual(p.refused.filter((f) => !refusedAtFirst.includes(f)), []);
+test("THE HOUSE MOVES IN THE SETTLEMENT THE BELL IS SET DOWN OUTSIDE IN: it prints where it was set down, and new words keep it there", { skip }, async () => {
+  await take(LANTERN); await drop(LANTERN, INSIDE); clean(await settle(), [LANTERN]);   // out of hands: a house can't take along what somebody holds
+  await amend(HOUSE, { at: { x: 1087, y: -794 } }); await take(BELL); await drop(BELL, OUTSIDE);
+  nothingNew(await settle());
   assert.deepEqual(folded(HOUSE).at, { x: 1087, y: -794 });
-  assert.deepEqual(where(LANTERN), [OUTSIDE, PORCH.slug]);
-  // once more, never printed by itself, then said again
+  assert.deepEqual(where(BELL), [OUTSIDE, PORCH.slug]);
+  // once more, never printed by itself, then said again. The move's claim and the hands' have one time: the store may hand them back in either order
   const there = { x: 1126, y: -793 };
-  await amend(HOUSE, { at: { x: 1088, y: -794.5 } }); await take(LANTERN); await drop(LANTERN, there);
+  await amend(HOUSE, { at: { x: 1088, y: -794.5 } }); await take(BELL); await drop(BELL, there);
   await clear();
-  await amend(LANTERN, { body: "Lit.", at: there });
-  await settle();
-  assert.deepEqual([folded(LANTERN).at, folded(LANTERN).body], [there, "Lit."]);
+  const both = await read("SELECT id, submitted_at::text AS t, geometry->'at' AS at FROM claims WHERE slug = $1 AND window_id = $2", [BELL.slug, open - 1]);
+  assert.deepEqual([both.length, new Set(both.map((c) => c.t)).size], [2, 1]);
+  await as("world2_owner", async (q) => {   // the same row written once more, so the move's claim is the last on the page
+    for (const s of ["BEGIN", "ALTER TABLE claims DISABLE TRIGGER USER"]) await q(s);
+    await q("UPDATE claims SET stake = stake WHERE id = $1", [both.find((c) => c.at.x !== there.x).id]);
+    for (const s of ["ALTER TABLE claims ENABLE TRIGGER USER", "COMMIT"]) await q(s);
+  });
+  await amend(BELL, { body: "Rung.", at: there });
+  nothingNew(await settle());
+  assert.deepEqual([folded(BELL).at, folded(BELL).body], [there, "Rung."]);
 });
 
 test("SET DOWN OUTSIDE, SAID AGAIN, AND THEN THE HOUSE MOVES, by numbers that don't come out even", { skip }, async () => {
-  const there = { x: 1129.37, y: -794.5 };
+  const there = { x: 2129.37, y: -2794.6 }, dx = 1088 + 0.1 - 1088, dy = -794.5 + 0.7 + 794.5;
+  assert.ok(there.x + dx - there.x !== dx || there.y + dy - there.y !== dy, "the lantern's own numbers move by a hair more or less than the house's");
   await take(LANTERN); await drop(LANTERN, there); clean(await settle(), [LANTERN]);
   await amend(LANTERN, { body: "Trimmed.", at: there }); clean(await settle(), [LANTERN]);
   await amend(HOUSE, { at: { x: 1088 + 0.1, y: -794.5 + 0.7 } });
-  const p = await settle();
-  assert.deepEqual(p.refused.filter((f) => !refusedAtFirst.includes(f)), []);
+  nothingNew(await settle());
   await standsAt(HOUSE, { x: 1088.1, y: -793.8 });
-  await standsAt(LANTERN, { x: 1129.47, y: -793.8 });
+  await standsAt(LANTERN, { x: 2129.47, y: -2793.9 });
 });
 
 test("AN AMENDMENT IS ASKED AS BEFORE: its author's own word can't put a mark outside the mark its folder names, whether or not hands ever moved it", { skip }, async () => {

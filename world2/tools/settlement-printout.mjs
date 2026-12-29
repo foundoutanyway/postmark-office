@@ -248,18 +248,19 @@ async function firstSealedWindows(q, S, versions) {
  * that says a place of its own takes it back: then the place is its author's word again. A mark carried along when the mark around it moved
  * (`_carried_by`, clearing-job.mjs § 6.1) got its new numbers from that move, which is nobody's word about it: such a claim is never the last
  * change of place, and the ones after it are still compared with where it left the mark. The clearing writes the carry and then the hands in
- * one transaction, at one `submitted_at`: the hands are the later. A locked claim is never rewritten, so this reads S's past, not today.
+ * one transaction, at one `submitted_at`: the hands are the later, and name the later hold act (a carried mark keeps the one its place came
+ * from). A locked claim is never rewritten, so this reads S's past, not today.
  */
 async function setDownByHand(q, S, slugs) {
   if (!slugs.length) return new Set();
   const { rows } = await q(
     `WITH said AS (
-       SELECT slug, window_id, submitted_at, geometry->'at' AS at, data ? '_held_through' AS by_hand,
+       SELECT slug, window_id, submitted_at, geometry->'at' AS at, data->'_held_through' AS through, data ? '_held_through' AS by_hand,
               data ? '_carried_by' AND NOT data ? '_held_through' AS carried,
-              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at, data ? '_held_through') AS was
+              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at, data->'_held_through' NULLS FIRST) AS was
          FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[])),
      placed AS (SELECT DISTINCT ON (slug) slug, at, by_hand FROM said WHERE at IS DISTINCT FROM was AND NOT carried
-                 ORDER BY slug, window_id DESC, submitted_at DESC, by_hand DESC)
+                 ORDER BY slug, window_id DESC, submitted_at DESC, through DESC NULLS LAST)
      SELECT slug FROM placed WHERE by_hand AND at IS NOT NULL`, [S.window_id, slugs]);
   return new Set(rows.map((r) => r.slug));
 }

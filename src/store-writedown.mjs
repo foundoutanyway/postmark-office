@@ -387,6 +387,8 @@ export function normalizeMark(m) {
     // number is left alone. `null` is a supplier that did not say, and at a
     // nested path that refuses rather than guessing — see § THE ONE FRAMER.
     at_frame: m.at_frame === "world" || m.at_frame === "file" ? m.at_frame : null,
+    // Its place is where somebody set it down, not its author's word (settlement-printout.mjs § setDownByHand; POS-2044).
+    set_down: m.set_down === true,
   };
 }
 
@@ -513,6 +515,19 @@ export function normalizeFoldInput(input) {
 
 /** A record's frontmatter block (between its opening `---` line and the next one), or null when it has none. The same fence the writer emits. */
 const frontmatterOf = (bytes) => String(bytes ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? null;
+
+/**
+ * Where this write-down puts a mark, in the World's numbers: a point; null for a mark written with no place (a thing taken up); undefined when
+ * what is written can't say (a file's own numbers, in a folder). A town mark handed on is bytes alone (§ handOffPrint): outside a folder its
+ * numbers are the World's.
+ */
+function placeWritten(m, path) {
+  if (m.fileRec) return !m.fileRec.at ? null : m.at_frame === "world" ? m.fileRec.at : undefined;
+  const line = frontmatterOf(m.bytes)?.match(/^at:(.*)$/m);
+  if (!line) return null;
+  const [, x, y] = line[1].match(/^\s*\{\s*x:\s*(-?[\d.]+),\s*y:\s*(-?[\d.]+)\s*\}\s*$/) ?? [];
+  return x === undefined || isNestedFiling(path) ? undefined : { x: Number(x), y: Number(y) };
+}
 
 /** The id a published file stands for: its `by:` plus its directory leaf, as the loader derives it. Null when the file names no author. */
 export function filingOccupantId(path, bytes) {
@@ -745,10 +760,12 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // world-framed records say a world place; a file-framed one is its file's own
   // numbers and did not move. Each written one says its path too: a frame and a
   // mark filed inside it can both come back in one crossing (POS-1776), and main
-  // files neither. A held one is not written, so it frames nothing.
+  // files neither. A held one is not written, so it frames nothing. One written with
+  // NO place (a thing taken up) is handed in as that: nothing is measured from where
+  // it was (POS-2044).
   if (typeof toFileFrame?.batch === "function")
-    toFileFrame.batch(marks.filter((m) => m.at_frame === "world" && m.fileRec?.at && !holds.has(m.id))
-      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null, path: planPath(m) })), { tree });
+    toFileFrame.batch(marks.filter((m) => !holds.has(m.id)).map((m) => ({ m, path: planPath(m) })).map(({ m, path }) => ({ id: m.id, at: placeWritten(m, path),
+      extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null, path })).filter((r) => r.at !== undefined), { tree });
 
   // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
   // rest is planned again without it.
@@ -893,7 +910,10 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       // is in world coordinates exactly as this row's numbers are.
       const declared = typeof toFileFrame.declaredParentOf === "function" ? toFileFrame.declaredParentOf(path) : null;
       const standing = typeof toFileFrame.standingMark === "function" ? toFileFrame.standingMark(m.id) : null;
-      const outside = declared && declaredParentRefusal({
+      //
+      // A THING SET DOWN IS NOT AN AMENDMENT (POS-2044). Its folder says where it was first filed, and nothing about where hands may leave it.
+      // Nobody declared it inside, so there is nothing to disagree with: it is filed where it is, at the place it was set down.
+      const outside = declared && !m.set_down && declaredParentRefusal({
         id: m.id, prior: standing, next: rec,
         parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
@@ -902,9 +922,9 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
-      // NOTHING PLACED STANDS ABOVE IT (POS-2044): the framer has read the tree this printout leaves and found none, because the mark whose
-      // folder it is has left the World. The loader then reads the file from the World's own centre, as it reads a mark filed at its id, so
-      // the world number IS the file number. Without the tree that can't be told from a frame the framer couldn't read, and it refuses.
+      // NOTHING PLACED STANDS ABOVE IT (POS-2044): the framer has read the tree this printout leaves and found none: each mark whose folder it is
+      // in has left the World, or is in somebody's hands. The loader then reads the file from the World's own centre, as it reads a mark filed at
+      // its id, so the world number IS the file number. Without the tree that can't be told from a frame the framer couldn't read, and it refuses.
       if (tree && !Object.keys(shifted ?? {}).length) shifted = { ...(rec.at ? { at: rec.at } : {}), ...(rec.points ? { points: rec.points } : {}) };
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(

@@ -775,7 +775,8 @@ export async function fileFramer(repo) {
   // first. The fold's own composition is the rule this keeps: a nested file's
   // numbers are an offset from where its frame stands NOW.
   const moved = new Map();
-  const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
+  // A record the batch writes with no place (a thing taken up) has none now, wherever the last fold had it (POS-2044).
+  const centreOf = (id) => (moved.has(id) ? moved.get(id).at : centre.get(id)) ?? null;
   const batchFiles = new Map();   // the file each record of the batch is written at → its id: an ancestor main doesn't file yet
   // THE TREE ITSELF, WHEN THE CALLER HAS IT (POS-2044): `{ files, leaving }`, each mark file as the World's own loader reads it (path →
   // `{ id, at }`, `at` its composed centre or null) and the files this same crossing takes away. A folder keeps its name when its mark has
@@ -827,8 +828,9 @@ export async function fileFramer(repo) {
   const toFileFrame = ({ at, points, parent_id, path = null }) => {
     // THE PATH FIRST. It is where the record is actually going, so it is what
     // the fold will compose it against; `parent_id` is a claim the payload makes
-    // and only predicated/naming marks make it at all.
-    const origin = (path ? originForPath(path) : null) ?? (parent_id ? centreOf(parent_id) : null);
+    // and only predicated/naming marks make it at all. The loader never reads a
+    // file's numbers by it, so with the tree in hand the folders are the whole answer.
+    const origin = (path ? originForPath(path) : null) ?? (parent_id && !tree ? centreOf(parent_id) : null);
     if (!origin) return {};
     return {
       ...(at ? { at: fold.worldToFile(at, origin) } : {}),
@@ -868,8 +870,8 @@ export async function fileFramer(repo) {
     moved.clear();
     batchFiles.clear();
     for (const r of records) {
-      if (!r?.id || !r.at) continue;
-      moved.set(String(r.id), { at: r.at, ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
+      if (!r?.id) continue;
+      moved.set(String(r.id), { at: r.at ?? null, ...(r.at ? {} : { points: null }), ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
       if (r.path) batchFiles.set(r.path, String(r.id));
     }
     return moved.size;

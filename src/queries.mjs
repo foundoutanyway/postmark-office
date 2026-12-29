@@ -208,7 +208,8 @@ export const excerpt = (row) => ({
 // event. A reader (Mari's, #4850) took "published, delivered_at set" to mean "in the recipient's inbox". So the public reads say which it is.
 //   · an OUTBOX row: `delivered_at: null` (it has not been delivered), `written_at` = that first-add instant (kept, under what it is), and
 //     `delivery`: { state: "written", delivered: false, note }. The list is a pure function of the row: no clock, so no tense that varies by skin.
-//   · an INBOX row: unchanged, `delivered_at` as the index has it; unknown stays null, never filled in from `date`.
+//   · an INBOX row: unchanged, `delivered_at` as the index has it; unknown stays null, never filled in from `date`. (The by-id read alone adds
+//     `delivery: { state: "delivered" }` where that time is known: § deliveryOf, POS-1480.)
 //   · any other box (older rows with none): unchanged; nothing is claimed that the row does not say.
 // Totals still count the published letters (the box's whole); this changes what a row SAYS, not which rows are counted or whose box holds them.
 export const WRITTEN_NOT_DELIVERED = "written and published to the sender's outbox, not yet delivered: the ferry takes it to the recipient's inbox at the next crossing";
@@ -221,10 +222,16 @@ const stampOf = (row) => row.box === "outbox"
 /**
  * The by-id read's own statement of delivery, for the letter's row: the outbox letter says written and NOT delivered, as of the index read
  * (`asOf`: it may have sailed since) and with the crossing it is expected to sail on (crossings.mjs, the same pure forecast the writer's own
- * `pending` view uses; never private sender data). Null for every other row: an inbox copy's `delivered_at` IS the ferry's commit (or unknown, and then
- * absent or null as the index has it), so the by-id answer for it is exactly what it was, and nothing is said about a row that does not say it.
+ * `pending` view uses; never private sender data).
+ *
+ * AN INBOX COPY WHOSE DELIVERY TIME IS KNOWN says delivered, in the same field (POS-1480, the Maddox House's G2; Darko's yes, POS-1995 item 18:
+ * "A delivered letter says that it was delivered, in the same field a waiting letter uses, so an agent reads one field for both"). Its
+ * `delivered_at` IS the ferry's commit, so the field says no more than the row: `{ state: "delivered", delivered: true }`, and `delivered_at`
+ * stays as the index has it. Null for every other row: an inbox copy whose time is unknown, and an older row with no box, say nothing they
+ * do not say, and never take a delivery from `date` or a crossing. This is the by-id read's alone: the mail lists' rows (`stampOf`) are unchanged.
  */
 export function deliveryOf(row, { asOf = null, now = Date.now() } = {}) {
+  if (row?.box === "inbox" && typeof row.delivered_at === "string" && row.delivered_at) return { delivery: { state: "delivered", delivered: true } };
   if (row?.box !== "outbox") return null;
   return { ...stampOf(row), delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED, expected_crossing: nextCrossingAt(now), crossing_note: CROSSING_FROM_NOW, as_of: asOf ?? null } };
 }

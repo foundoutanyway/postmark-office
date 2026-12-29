@@ -3,8 +3,9 @@
 // THE LAW, and it is a fact about the world rather than a preference: the world
 // law lives on `main`. `world-2` is the retired tree, and on 2026-09-05 the two
 // stood at different shas (main a23a8d1, world-2 cba817d). The ingest poll
-// re-derives its persisted checkout with `fetch --depth 1 origin "$BRANCH"` and
-// then `reset --hard FETCH_HEAD`, so the branch this script defaults to is not
+// re-derives its persisted checkout with `fetch origin "$BRANCH"` (whole history
+// for the world since POS-1875; town at --depth 1) and then `reset --hard
+// FETCH_HEAD`, so the branch this script defaults to is not
 // advisory — it is the tree every pen on that lane reads, and a wrong default
 // silently pulls the checkout off the law and keeps reporting a sha for it.
 //

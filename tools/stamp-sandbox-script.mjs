@@ -250,6 +250,18 @@ export function scenario(ctx) {
   const day = (n) => ctx.clock.addDays(ctx.clock.start, n - 1);
   const at = (n) => () => ctx.setDate(day(n));
   const state = {};
+  // TRANSFERS END (CORE-347; Darko, 2026-12-23, "1 yes to both"): from 1 January 2027 stamps no longer move between
+  // households. The day is the town's own (tools/stamp-mint.mjs § TRANSFERS_END_DATE); a town from before it has none.
+  // A crossing on that day or later is 00:00 UTC or later (the ferry's --date), so its pays: letters come back.
+  const TRANSFERS_END = ctx.engine?.TRANSFERS_END_DATE ?? null;
+  const endedOn = (date) => TRANSFERS_END != null && date >= TRANSFERS_END;
+  const ended05 = endedOn(day(2));
+  // the town's bounce reason (tools/envelope.mjs § TRANSFERS_ENDED_DEFECT) in the words Wright ruled on 2026-12-24
+  const BOUNCED = "pays refused: stamps no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026";
+  const bouncedHere = (from, idPrefix) => {
+    const ledger = readFileSync(join(ctx.town, "WHITE_PAGES", "mail-ledger.md"), "utf8");
+    return new RegExp(`^- \\d{4}-\\d{2}-\\d{2} · BOUNCE · WHITE_PAGES/${from}/outbox/${idPrefix}[^ ]*\\.md \\(from ${from}\\): ${BOUNCED}`, "m").test(ledger);
+  };
   const quest = async (handles) => {
     const { foldQuestProgress } = await ctx.importTown("tools/quest-progress.mjs");
     const prog = foldQuestProgress(ctx.town, { today: ctx.clock.date });
@@ -427,18 +439,25 @@ export function scenario(ctx) {
     },
     {
       id: "05", event: "deliveries", verify: true,
-      title: "crossing 2: a letter that pays 2 moves 2; one that pays more than its sender holds voids and moves nothing; the bound house's bundle pays once",
+      title: ended05
+        ? "crossing 2, past 1 January 2027: a letter carrying pays: comes back to its sender with the reason and moves nothing; the plain letters mint; the bound house's bundle pays once"
+        : "crossing 2: a letter that pays 2 moves 2; one that pays more than its sender holds voids and moves nothing; the bound house's bundle pays once",
       run: () => {
         ctx.letter(H("bea"), H("ada"), { pays: 2 });
-        ctx.letter(H("cid"), H("ada"), { pays: 50 });   // rule 6: cid holds 6, so the transfer voids
+        // rule 6: cid holds 6, so the transfer voids. Past the cut cid writes plainly, so its send stamp
+        // (which step 10's stake of 2 relies on) still lands.
+        ctx.letter(H("cid"), H("ada"), ended05 ? {} : { pays: 50 });
         ctx.letter(H("ada"), H("bea"));
         return ctx.crossing();
       },
-      // mints: bea send+receive, ada 2 receives + 1 send, cid 1 send; transfer bea→ada 2; void cid→ada; welcome sbx-dov ✦5
-      expect: {
-        lines: { mint: 6, transfer: 1, void: 1, welcome: 1 },
-        bal: { [H("ada")]: 3 + 2, [H("bea")]: 2 - 2, [H("cid")]: 1, [H("dov")]: 5 },
-      },
+      // before the cut — mints: bea send+receive, ada 2 receives + 1 send, cid 1 send; transfer bea→ada 2; void cid→ada; welcome sbx-dov ✦5
+      // past the cut — bea's pays: letter bounces, never delivered (envelope.mjs § transfers end): mints ada 1 receive (cid) + 1 send,
+      //   bea 1 receive, cid 1 send; no transfer, no void; welcome sbx-dov ✦5
+      expect: ended05
+        ? { lines: { mint: 4, welcome: 1 }, bal: { [H("ada")]: 2, [H("bea")]: 1, [H("cid")]: 1, [H("dov")]: 5 } }
+        : { lines: { mint: 6, transfer: 1, void: 1, welcome: 1 }, bal: { [H("ada")]: 3 + 2, [H("bea")]: 2 - 2, [H("cid")]: 1, [H("dov")]: 5 } },
+      check: () => (!ended05 || bouncedHere(H("bea"), `${H("bea")}-${day(2)}-to-${H("ada")}-`) ? []
+        : [`past ${TRANSFERS_END}, sbx-bea's pays: letter did not come back with "${BOUNCED}"`]),
     },
 
     // ── day 3 ──────────────────────────────────────────────────────────────
@@ -896,6 +915,51 @@ export function scenario(ctx) {
         if (!/nothing owed/.test(r.reapply.out)) p.push(`the rerun did not say nothing owed: ${r.reapply.out.trim().split("\n").slice(-2).join(" | ")}`);
         if (ctx.git("status", "--porcelain")) p.push("the pass left the town clone dirty: it lands its own commit");
         return p;
+      },
+    },
+
+    // ── transfers end (CORE-347) ─────────────────────────────────────────────
+    // From 1 January 2027 stamps no longer move between households. The ferry sends a pays: letter back to its sender
+    // (tools/envelope.mjs § transfers end), and the mint's one settlement decision voids, as transfers-ended, any pays:
+    // delivery dated on or after the day that ever reached the mail ledger (tools/stamp-mint.mjs § settlementDecision).
+    {
+      id: "29", event: "deliveries", verify: true,
+      title: "a crossing on or after 1 January 2027: a letter carrying pays: comes back to its sender with the reason, is never delivered, and writes no stamp line",
+      run: () => {
+        // the next day, or 1 January 2027 if that is later: a crossing past the cut
+        ctx.setDate([ctx.clock.addDays(ctx.clock.date, 1), TRANSFERS_END ?? ""].sort().at(-1));
+        state.endedLetter = ctx.letter(H("bea"), H("ada"), { slug: "the-last-stamp", pays: 1 });
+        return ctx.crossing();
+      },
+      // nothing is delivered, so nothing mints and nothing settles
+      expect: { lines: {} },
+      check: () => {
+        if (TRANSFERS_END == null) return ["the town carries no TRANSFERS_END_DATE in tools/stamp-mint.mjs: the office pins a town from before CORE-347"];
+        const p = [];
+        if (!bouncedHere(H("bea"), state.endedLetter)) p.push(`sbx-bea's pays: letter did not come back with "${BOUNCED}"`);
+        if (!readFileSync(join(ctx.town, "WHITE_PAGES", "mail-ledger.md"), "utf8").split("\n").every((l) => !l.includes(` · ${state.endedLetter} · `)))
+          p.push("the pays: letter has a delivery line: it reached its recipient");
+        return p;
+      },
+    },
+    {
+      id: "29b", event: "deliveries", verify: true,
+      title: "the backstop: a pays: delivery dated on or after 1 January 2027 written onto the mail ledger around the ferry settles as a transfers-ended void and moves nothing; the letter's two mints still land",
+      run: async () => {
+        const id = `${H("bea")}-${ctx.clock.date}-to-${H("ada")}-around-the-ferry`;
+        const ml = join(ctx.town, "WHITE_PAGES", "mail-ledger.md");
+        writeFileSync(ml, `${readFileSync(ml, "utf8").replace(/\n?$/, "\n")}- ${ctx.clock.date} · ${id} · ${H("bea")} → ${H("ada")} · pays: 1 · thread: new\n`);
+        ctx.commit(`sandbox: a pays: delivery past the cut, written around the ferry (${id})`);
+        state.aroundId = id;
+        await ctx.ingest();
+        return ctx.mintPass("mint: crossing pass");
+      },
+      // mints: bea 1 send, ada 1 receive; the settlement is a void (transfers-ended), so no stamp moves between them
+      expect: { lines: { mint: 2, void: 1 }, bal: { [H("bea")]: 1, [H("ada")]: 1 } },
+      check: () => {
+        if (TRANSFERS_END == null) return ["the town carries no TRANSFERS_END_DATE in tools/stamp-mint.mjs"];
+        const v = ctx.entries().map((e) => e.canonical).find((c) => c.includes(` · void · mail:${state.aroundId} · `));
+        return v && / · transfers-ended$/.test(v) ? [] : [`the settlement for ${state.aroundId} is ${v ?? "absent"}, not a transfers-ended void`];
       },
     },
   ];

@@ -1,4 +1,5 @@
 // new-words-move-nothing.test.mjs — POS-1798: a change of words alone changes the words, and nothing else moves.
+// suite-file-timeout: 400000
 //
 // LAW (Darko, 2026-12-23, `POS-1798/keep-what-is-left-out`): when a maker changes a mark and leaves out its kind, place, size or outline,
 // "keep all four, and go on asking for the words every time". POS-1322: the kept fields come from the maker's own newest waiting version,

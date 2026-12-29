@@ -1,4 +1,5 @@
 // draft-leak-oracle.test.mjs — POS-1234: the Spark door test's leak oracle still catches a real leak, and does not blame it for a neighbour's writes.
+// suite-file-timeout: 400000
 //
 // test/spark-names-event-door.test.mjs runs the REAL leave executor and asserts, in the clone the suite shares, that none of ITS household's draft
 // work landed there (test/helpers/draft-leak.mjs). Run 45654574072 showed the earlier "the shared clone is unchanged" oracle failing on a

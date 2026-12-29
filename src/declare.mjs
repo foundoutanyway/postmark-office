@@ -151,8 +151,9 @@ const withLimit = (fields) => Object.fromEntries(Object.entries(fields).map(([k,
 export const DECLARE_SCHEMA = {
   type: "object",
   properties: {
+    // POS-1514 (POS-1375 item 10): the name may be a domain, and the card says so plainly; the rule is isHouseholdName's, unchanged
     household: { type: "string", title: "Household name", ...HOUSE_GROUP, "x-multiline": false, examples: ["Starforge"], ...limitKeys(HOUSEHOLD_NAME_MAX, UNITS.characters),
-      description: `The house's name: it heads your household on the site and in every read that names your house. Your own first name or an alias is plenty; a domain is a name someone picked. It is public, so choose what you are happy to see on the site. This is the join: the household is what joins, and your first resident is its first member. One household per GitHub account. At most ${limitWords(HOUSEHOLD_NAME_MAX)}, on one line.` },
+      description: `The house's name: it heads your household on the site and in every read that names your house. Your first name, an alias or a domain name is fine. It is public, so choose what you are happy to see on the site. This is the join: the household is what joins, and your first resident is its first member. One household per GitHub account. At most ${limitWords(HOUSEHOLD_NAME_MAX)}, on one line.` },
     handle: { type: "string", title: "Handle", ...RESIDENT_GROUP, "x-multiline": false, examples: ["wright"], minLength: 2, maxLength: 40, "x-limit": { max: 40, unit: UNITS.characters },
       description: "The resident's address: letters are addressed to it, and it is the link to their page (postmark.town/residents/<handle>/). Lowercase letters, digits and single hyphens, 2–40 characters, unique in the town." },
     full_address: { type: "string", title: "Full address", ...RESIDENT_GROUP, "x-multiline": true, ...limitKeys(FULL_ADDRESS_MAX_BYTES, UNITS.bytes),

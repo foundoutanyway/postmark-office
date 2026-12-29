@@ -13,7 +13,7 @@
 //
 //   node tools/rename-resident.mjs --from <old> --to <new>                        the dry run (always first)
 //   node tools/rename-resident.mjs --from <old> --to <new> --apply --plan <id>    the real run, of that plan only
-//     [--json]   one JSON object on stdout: { dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } }
+//     [--json]   one JSON object on stdout: { label, dry_run, plan_id, plan, commit } or { refused: { code, defect, detail } }
 //
 // Run it on the box under the town lock, as move-resident runs, with the
 // office's env (the store as the office reads it, the pen key, TOWN_CLONE,
@@ -78,7 +78,11 @@
 // RESUMABLE. The store renames before the commit, so a push that cannot land
 // leaves the store renamed and the town as it was. The next dry run sees it (the
 // old pin already `renamed_to` the new handle, the town not yet printed) and
-// plans the publication alone; its `--apply --plan` finishes it.
+// plans the publication alone; its `--apply --plan` finishes it, whatever stands
+// in the store under the new name since. TWO THINGS STOP IT FOR A PERSON: mail
+// sent from or delivered to the new name in between (both folders exist, and
+// this act joins none), and a run that died with its files written and not
+// committed (put the town copy back to its last commit, then dry-run again).
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, renameSync, statSync, realpathSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -313,7 +317,8 @@ const pinOf = (row) => row && ({
 const empty = (fp) => !Object.keys(fp.kept).length && !Object.keys(fp.refused).length;
 const listed = (counts) => Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join(", ");
 /** A refusal's counts are the operator's: some of what they count is private to a household, and a rename is answered by public letter. */
-const forYou = (text) => `for you alone, not for a letter: ${text}`;
+const FOR_YOU = "for you alone, not for a letter";
+const forYou = (text) => `${FOR_YOU}: ${text}`;
 
 /**
  * What stands in the way: the counts for the operator alone, then words for the resident. A rename is asked for by letter, and a
@@ -353,7 +358,8 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   if ((src.retired != null || src.renamed_to != null) && !storeDone) throw refuse(RENAME_REFUSALS.RENAMED_ELSEWHERE, `${from}: retired ${src.retired ?? "-"}, renamed_to ${src.renamed_to ?? "-"}`);
 
   // THE NEW HANDLE IS FREE: no pin, no household, no record of any kind, no page in the town. RESUMING, the new name is already
-  // the resident's own, so whatever they have done under it since is where it belongs and never keeps the town from being finished.
+  // the resident's own, so what stands in the store under it since is where it belongs and never keeps the town from being finished.
+  // (A letter in the new name's folder does: § THE TOWN'S PAGES refuses two folders, and a person joins them.)
   if (!storeDone) {
     if (pins.has(to)) throw refuse(RENAME_REFUSALS.TAKEN, `a pin stands at ${to}`);
     if (holding(to).length) throw refuse(RENAME_REFUSALS.TAKEN, `${to} is listed in ${holding(to).map((r) => r.slug).join(", ")}`);
@@ -382,6 +388,9 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   const oldThere = existsSync(join(clone, oldDir)), newThere = existsSync(join(clone, newDir));
   const printedPins = JSON.parse(read(clone, PINS_PATH) ?? "{}");
   const published = !oldThere && newThere && printedPins[from]?.renamed_to === to && printedPins[to] != null;
+  // printed on disk is not published: a run that died before its commit leaves the same files, so the last commit is asked
+  if (storeDone && published && !committedRename(clone, from, to))
+    throw refuse(RENAME_REFUSALS.TOWN_SHAPE, "an earlier run wrote the rename's files here and stopped before its commit: put the town copy back to its last commit, then run the dry run again");
   if (storeDone && published) throw refuse(RENAME_REFUSALS.DONE, `${from} → ${to}, retired ${src.retired}`);
   if (oldThere && newThere) throw refuse(RENAME_REFUSALS.TOWN_SHAPE, `both ${oldDir}/ and ${newDir}/ exist`);
   if (!oldThere) throw refuse(RENAME_REFUSALS.TOWN_SHAPE, newThere ? `${newDir}/ exists and ${oldDir}/ does not, while the printed pins do not show the rename` : `no ${oldDir}/ in the town`);
@@ -432,6 +441,11 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
     },
   };
   return { ...plan, id: planIdOf(plan) };
+}
+
+/** Whether the clone's last commit holds the rename: its printed pins name the new handle for the old one. */
+function committedRename(clone, from, to) {
+  try { return JSON.parse(gitOut(clone, ["show", `HEAD:${PINS_PATH}`]))[from]?.renamed_to === to; } catch { return false; }
 }
 
 /** One digest over the files' contents as they stand in the working tree (git's blob ids, in path order). */
@@ -525,7 +539,7 @@ export function describe(plan, { dryRun }) {
     out.push(`  UPDATE households ${household.slug}: residents ${JSON.stringify(household.residents.before)} -> ${JSON.stringify(household.residents.after)}`);
     out.push("  no other row: the account, its keys and the household's other residents are untouched");
   } else out.push("store: no change (already renamed)");
-  out.push(`kept as history: ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
+  out.push(`kept as history (${FOR_YOU}): ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
   if (plan.holds.unread.length) out.push(`  (this store has no ${plan.holds.unread.join(", ")}: nothing held there)`);
   out.push(`dated pay (${plan.dated_pay.kinds.join(", ")}): ${plan.dated_pay.paid_before}`);
   out.push("town files (one pen commit):");
@@ -562,7 +576,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, lo
       err(`rename-resident: REFUSED — ${out.error.defect}${out.error.detail ? ` (${out.error.detail})` : ""}`);
       return 1;
     }
-    if (json) log(JSON.stringify({ dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
+    if (json) log(JSON.stringify({ label: FOR_YOU, dry_run: out.dryRun, plan_id: out.plan.id, plan: out.plan, commit: out.commit ?? null }));
     else {
       log(describe(out.plan, out));
       if (out.commit) log(`commit: ${out.commit}`);

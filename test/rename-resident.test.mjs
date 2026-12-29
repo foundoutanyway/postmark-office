@@ -560,6 +560,8 @@ test("R5 · THE RENAME: one pin added as a copy, the old one kept, the house nam
   assert.equal(plan.resume, false);
 });
 
+const OPENED = "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')";
+
 test("R5b · OPENED LETTERS never refuse a rename: they are named in the plan as history, and every row stays as it was, under the old name and the household it was written for", { skip: SKIP }, async () => {
   const t = await town();
   // two ways a letter is opened, two spellings of the one household, and a housemate's own
@@ -572,7 +574,7 @@ test("R5b · OPENED LETTERS never refuse a rename: they are named in the plan as
   assert.deepEqual(before.map((r) => [r.handle, r.household]), [["ink-b", "hh:inkwell"], [OLD, "gh:7101"], [OLD, "hh:inkwell"]]);
   const { plan: dry } = await dryRun(t);
   assert.equal(dry.holds.kept.letter_opens, 2, "theirs, and not the housemate's");
-  assert.match(describe(dry, { dryRun: true }), /^kept as history: .*letter_opens 2/m);
+  assert.match(describe(dry, { dryRun: true }), /^kept as history \(for you alone, not for a letter\): .*letter_opens 2/m);
   assert.deepEqual(await rows(), before, "the dry run");
   const { out } = await applied(t);
   assert.match(String(out.commit), /^[0-9a-f]{40}$/);
@@ -580,11 +582,40 @@ test("R5b · OPENED LETTERS never refuse a rename: they are named in the plan as
   assert.ok(FOOTPRINT_RELATIONS.includes("letter_opens"), "and still among the tables the recount holds");
 });
 
+test("R5b · the dry run, the real run and --json each say their counts are for the operator alone", { skip: SKIP }, async () => {
+  const LABEL = "for you alone, not for a letter";
+  const t = await town();
+  await owned(OPENED);
+  const said = async (args) => {
+    const logs = [];
+    assert.equal(await main(["--from", OLD, "--to", NEW, ...args], { env: { ...process.env, TOWN_CLONE: t.dir }, log: (s) => logs.push(s), err: (s) => logs.push(s),
+      act: (a) => withPins(t, () => renameResident({ ...a, date: D, reader: READER, ...(a.dryRun ? {} : { owner: ownerFor() }) })) }), 0, logs.join("\n"));
+    return logs.join("\n");
+  };
+  const inWords = (text) => {
+    const lines = text.split("\n").filter((l) => /letter_opens|refused_acts/.test(l));
+    assert.equal(lines.length, 1, text);
+    assert.ok(lines[0].startsWith(`kept as history (${LABEL}): `) && lines[0].includes("letter_opens 1"), lines[0]);
+  };
+  const inJson = (text) => { const o = JSON.parse(text); assert.equal(o.label, LABEL); assert.equal(Object.keys(o)[0], "label", "said first"); assert.equal(o.plan.holds.kept.letter_opens, 1); return o; };
+  const dry = inJson(await said(["--json"]));
+  inWords(await said([]));
+  inWords(await said(["--apply", "--plan", dry.plan_id]));
+  // and the real run's own JSON, on a town of its own
+  await owned("TRUNCATE letter_opens");
+  Object.assign(t, await town());
+  await owned(OPENED);
+  const again = inJson(await said(["--json"]));
+  assert.equal(inJson(await said(["--apply", "--plan", again.plan_id, "--json"])).dry_run, false);
+});
+
 test("R5b · a draft beside an opened letter: only the draft is in the way, so the resident is told the way out", { skip: SKIP }, async () => {
   const t = await town();
   await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
-  await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')");
-  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && WAY_OUT.test(e.detail) && !/letter_opens/.test(e.detail) && !/letter/.test(toTell(e.detail)));
+  const heard = async () => { let d; await assert.rejects(() => dryRun(t), (e) => { d = e.detail; return refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && WAY_OUT.test(d); }); return d; };
+  const unopened = await heard();
+  await owned(OPENED);
+  assert.equal(await heard(), unopened, "word for word the same: nothing in it shows that anybody opened their mail");
 });
 
 // ── R6 after it ─────────────────────────────────────────────────────────────
@@ -780,7 +811,7 @@ test("R8 · RESUMABLE: a push that cannot land leaves the store renamed; the nex
   await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
 });
 
-test("R8b · what the resident has done under the new name since never keeps a half-finished rename from being finished, and stays as it is", { skip: SKIP }, async () => {
+test("R8b · a draft, a waiting mark, an opened letter and a word under the new name since never keep a half-finished rename from being finished, and stay as they are", { skip: SKIP }, async () => {
   const t = await town();
   const { plan } = await dryRun(t);
   await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER,
@@ -805,6 +836,32 @@ test("R8b · what the resident has done under the new name since never keeps a h
   const fresh = await town();
   await withPen((mark) => mark(NEW, "leave-mark", "a-private-note"));
   await assert.rejects(() => dryRun(fresh), (e) => refusedBy(RENAME_REFUSALS.TAKEN)(e) && e.detail === "for you alone, not for a letter: wanderer already holds claims.draft: 1");
+});
+
+test("R8c · what stops a half-finished rename for a person: files written and never committed are not called done, and a letter in the new name's folder is not joined", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  const h0 = head(t.dir);
+  const back = () => { git(t.dir, "checkout", "-q", "--", "."); git(t.dir, "clean", "-qfd", "WHITE_PAGES"); __clearHouseCache(); };
+  // the run dies after it wrote the registers, and nothing puts the town copy back
+  await assert.rejects(() => withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: plan.id, owner: ownerFor(), reader: READER,
+    commit: () => { throw new Error("invented: the process died"); } })), /the process died/);
+  assert.equal(JSON.parse(readFileSync(join(t.dir, PINS_PATH), "utf8"))[OLD].renamed_to, NEW, "control: on disk it looks finished");
+  assert.equal(head(t.dir), h0);
+  __clearHouseCache();
+  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TOWN_SHAPE)(e) && /stopped before its commit: put the town copy back to its last commit, then run the dry run again$/.test(e.detail));
+  back();
+  // a letter delivered to the new name in between
+  mkdirSync(join(t.dir, "WHITE_PAGES", NEW, "inbox"), { recursive: true });
+  writeFileSync(join(t.dir, "WHITE_PAGES", NEW, "inbox", "zed-2026-12-27-to-wanderer-later.md"), letterText("zed", NEW, "zed-2026-12-27-to-wanderer-later"));
+  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.TOWN_SHAPE)(e) && e.detail === `both WHITE_PAGES/${OLD}/ and WHITE_PAGES/${NEW}/ exist`);
+  back();
+  // the copy put back, the rest is planned and finished, and only then is it done
+  const { plan: rest } = await dryRun(t);
+  assert.equal(rest.resume, true);
+  const out = await withPins(t, () => renameResident({ from: OLD, to: NEW, clone: t.dir, date: D, dryRun: false, planId: rest.id, reader: READER, owner: NEVER("the owner"), write: NEVER("the store") }));
+  assert.equal(out.commit, head(t.dir));
+  await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
 });
 
 // ── R9 the command ──────────────────────────────────────────────────────────

@@ -231,7 +231,7 @@ test("THE FAILURE CONTROL: the frozen-only lookup (the door's old rule) finds no
     "so the old rule and the shared reader answer differently on this fixture");
 });
 
-test("THE REPEATED LEAF: each maker's `the-uphill-firepit` is its own file; slug alone, or `filedPathOfAt`, loses one", { skip: WHY_SKIP }, (t) => {
+test("THE REPEATED LEAF: each maker's `the-uphill-firepit` is its own file; slug alone loses one, `filedPathOfAt` (maker plus leaf, POS-1874) keeps both", { skip: WHY_SKIP }, (t) => {
   const { repo, sha } = postFreezeWorld(t);
   const source = markFilingSource(repo, sha);
   assert.deepEqual(source.declaredParentOf(FIREPIT), { path: FIREPIT_FILE, parentId: MANOR });
@@ -242,9 +242,11 @@ test("THE REPEATED LEAF: each maker's `the-uphill-firepit` is its own file; slug
     .split("\n").filter((p) => p.endsWith("/the-uphill-firepit/mark.md"));
   assert.equal(paths[0], ALDER_FIREPIT_FILE, "the control: the other maker's file comes first in the tree");
   assert.equal(paths.length, 2);
-  // And `filedPathOfAt` (the manifest, then the id-shaped paths, then an UNAMBIGUOUS slug) answers nothing for either.
-  assert.equal(filedPathOfAt(repo, sha)(FIREPIT), null, "a repeated nested leaf is ambiguous to the slug index, so it is lost");
-  assert.equal(filedPathOfAt(repo, sha)("alder/the-uphill-firepit"), null);
+  // And `filedPathOfAt` (the manifest, then the id-shaped paths, then a nested leaf picked by its maker, POS-1874) answers each
+  // id with its own maker's file, as the writer's maker-plus-leaf lookup does (world-drain.mjs § findMarkPath). It used to lose both.
+  assert.equal(filedPathOfAt(repo, sha)(FIREPIT), FIREPIT_FILE, "kinofire's id, kinofire's file, though alder's comes first in the tree");
+  assert.equal(filedPathOfAt(repo, sha)("alder/the-uphill-firepit"), ALDER_FIREPIT_FILE);
+  assert.equal(filedPathOfAt(repo, sha)("nobody/the-uphill-firepit"), null, "a maker with no file of that leaf finds none");
 });
 
 test("THE PRINTOUT'S READER AGREES: the settlement printout's own copy of the rule files every fixture id where the shared reader does", { skip: WHY_SKIP }, (t) => {

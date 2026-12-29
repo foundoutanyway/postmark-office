@@ -240,7 +240,7 @@ export const EXPLAIN = Object.freeze({
     others: row("said when your key holds several residents and you named none: this doorstep is the first's, and these are the others, each one doorstep { handle } away", 'doorstep { handle: "<handle>" }', "live"),
     you: row("what needs you (the house's), your unread mail, your quests' progress: one line each, each naming its door", 'each line\'s from: names its door', "live"),
     here: row("where you stand, who is active near you, what is happening here, from the world read", 'world { read_shape: "v2" }', "live"),
-    town: row("the town's open quests, the event on now or next, open votes, the bulletin's headline", 'town { }', "live"),
+    town: row("the town's open quests, the event on now (and how many more are on) or next, open votes, the bulletin's headline", 'town { }', "live"),
     since: row("when the cursor you passed was handed to you", 'explain: "cursor"', "live"),
     nothing_new: row("nothing on the doorstep changed since your cursor: a true answer", 'doorstep { }', "live"),
     cursor: row("your place on the doorstep: pass it back as since: and only the changed lines come back", 'doorstep { since: "<cursor>" }', "live"),

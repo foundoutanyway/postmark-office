@@ -846,9 +846,13 @@ const judgeOrBounce = (res, route, payload) => {
 //   · the three apexes, which ask it themselves once their body has named the act, so the household's own refusal log can name it
 //     (they are passed over above, as the harbor and standing gates pass them over);
 //   · the two keyless desks above that tier, POST /berth and POST /keys/claim, each at its own top.
-// WHO DOESN'T: the sign-in (/oauth/*), whose standard says "the authorization server MUST ignore unrecognized request parameters"
-// (RFC 6749 § 3.1, 3.2), the connector (/mcp), whose calls ride JSON-RPC, and a picture sent as its own body, whose door reads `by`
-// there and refuses any other word itself (media.mjs § RAW_MEDIA_QUERY).
+// WHO DOESN'T:
+//   · the sign-in's /oauth/authorize and /oauth/token: "the authorization server MUST ignore unrecognized request parameters" (RFC
+//     6749 § 3.1, 3.2). /oauth/register is told the same of what a client sends it (RFC 7591 § 2), and /oauth/consent answers only
+//     the form this office itself drew, at the address it wrote;
+//   · the connector (/mcp), whose calls ride JSON-RPC;
+//   · a picture sent as its own body, whose door reads `by` there and refuses any other word itself (media.mjs § RAW_MEDIA_QUERY);
+//   · the two doors that refuse every call that reaches them, each in its own words (§ refusesEveryone).
 // test/web-doors-name-the-word-in-the-address.test.mjs reads this file for its doors and reds at one that takes a word in silence.
 //
 // WHERE THE WORD GOES is the door's own field list to say (one-contract.mjs § addressRefusal): a flat route's is the one its body is
@@ -865,6 +869,10 @@ const APEX_FIELDS = {
     ...TOWN_DISPATCHABLE.flatMap((act) => toolNames(townDispatchToolFor(act)))],
 };
 const apexFields = new Map(); // each door's names, read once
+const refusesEveryone = (method, path) => (method === "POST" && path === "/blessings") || (method === "PATCH" && /^\/households\/[a-z0-9-]+\/human$/.test(path));
+/** Does the write tier's one check judge this call's address? Asked where it stands, and where a world write is counted: a refused call costs none. */
+const addressJudged = (req, path) => req.method !== "GET" && !(req.method === "POST" && Object.hasOwn(APEX_ACTS, path))
+  && !(path === "/media" && rawMediaBody(req.headers)) && !refusesEveryone(req.method, path);
 const wordsInAddress = (req, res) => {
   const url = new URL(req.url, "http://localhost"), path = url.pathname.replace(/\/+$/, "") || "/";
   if (!url.searchParams.size) return false;
@@ -872,7 +880,8 @@ const wordsInAddress = (req, res) => {
   if (apex && !apexFields.has(path)) apexFields.set(path, new Set(APEX_FIELDS[path]()));
   const route = apex ? null : routeOf(req.method, path);
   const refused = addressRefusal(apex ?? `${req.method} ${path}`, url.searchParams, {
-    instead: apex ? 'send them in the JSON body instead, like {"do": "…", "args": { … }}' : undefined,
+    instead: apex ? 'send them in the JSON body instead, like {"do": "…", "args": { … }}'
+      : route === "POST /media" ? "send them in the JSON body instead; by is read in the address only when the picture itself is the body" : undefined,
     takes: apex ? (word) => apexFields.get(path).has(word) : route ? (word) => routeTakes(route, word, { schemas: contractSchemas() }) : null });
   j(res, refused.code, { error: "bounce", ...refused });
   return true;
@@ -1447,7 +1456,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     const limited = IN_READ_WORKER ? null : checkCredentialed({
       verb: worldVerb ?? req.method ?? "UNKNOWN",
       write: req.method !== "GET",
-      worldVerb,
+      worldVerb: url.searchParams.size && addressJudged(req, path) ? null : worldVerb, // POS-1989: refused below for its address, so no world write is spent
     });
     if (limited) return rateResponse(res, limited);
 
@@ -2626,7 +2635,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     }
 
     // POS-1989: a word in the web address is refused here, before any door below runs (§ wordsInAddress says who is asked elsewhere).
-    if (!(req.method === "POST" && Object.hasOwn(APEX_ACTS, path)) && !(path === "/media" && rawMediaBody(req.headers)) && wordsInAddress(req, res)) return;
+    if (addressJudged(req, path) && wordsInAddress(req, res)) return;
 
     // PATCH /households/{slug}/human — NO BEARER SETS THE HUMAN'S PROFILE (POS-721/c, Darko
     // 2026-11-17 00:31Z: "Human only, like likeness"). The town name, short line and pronouns are

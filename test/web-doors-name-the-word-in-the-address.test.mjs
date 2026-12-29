@@ -8,7 +8,9 @@
 // WHAT IS READ: the town's signed ledger, the town clone's HEAD, every table of the store and every table of the office's own
 // paperwork (its keys, berths and town log), before and after.
 // THE DOORS COME FROM THE SERVER'S OWN SOURCE: every path it names is asked by every method that can change something. A door
-// added to src/server.mjs, in the write tier or above it, reds here the day it takes a word in silence.
+// added to src/server.mjs, in the write tier or above it, reds here the day it takes a word in silence. A door written in a way this
+// can't read a path from (a prefix, a list, a pattern kept under a name) is held to a named few, so a new one reds too. WHAT IT CAN'T
+// SEE: a door outside src/server.mjs. The one there is, the sign-in (src/oauth.mjs), is left out on purpose (server.mjs § wordsInAddress).
 //
 // FLIPS (each reds the named tests; restore with `git checkout HEAD -- <file>`):
 //   · server.mjs § write tier: drop the one check                         → "each door", "every path"
@@ -17,6 +19,7 @@
 //   · server.mjs: add a door above the tier that answers a POST           → "every path"
 //   · one-contract.mjs § addressRefusal: say the first sentence always   → "each door", "both kinds", "the two keyless desks", "every path"
 //   · one-contract.mjs § routeTakes: drop the path's own names             → "both kinds"
+//   · server.mjs § checkCredentialed: count the world write whatever the address → "a refused call spends none"
 //   · server.mjs § APEX_FIELDS: empty one door's                          → "each door", "both kinds"
 //   · one-contract.mjs § unknownNames: `k in declared`                    → "a name every object has"
 //   · world-apex.mjs: either own check back to `k in declared`            → "a name every object has"
@@ -47,6 +50,7 @@ const { PATCH_PAPER_DOORS, ROUTE_ACTS, ROUTE_BODY_FIELDS, unknownNames } = await
 
 let O = null;
 const STAMPS = 400;
+const WORLD_WRITES = 25; // few enough an hour that a refused call which spent one would show
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", windowsHide: true, maxBuffer: 1 << 28 }).trim();
 
 before(async () => {
@@ -116,7 +120,7 @@ before(async () => {
       BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid", WORLD_CLONE: world, WORLD_GRAPH_ROWS: rowsFile, WORLD_STORE_DB: join(dir, "no-world.db"), VOICES_LOG: join(dir, "voices.jsonl"),
       WORLD_SINGLE_LOG: "1", TOWN_SINGLE_LOG: "1", WORLD_POSITIONS: "1", WORLD_MOVEMENT_V2: "1", WORLD_PRESENCE: "1", W2_PEN: "stance,hold,say,walk,frame,mark", W2_GUARDS: "1",
       PUBLIC_BASE: `http://127.0.0.1:${p}`, POSTMARK_OAUTH_GITHUB_CLIENT_ID: "stand-in", POSTMARK_OAUTH_GITHUB_CLIENT_SECRET: "stand-in",
-      OFFICE_BOUNCER_KEY_WRITE_PER_MINUTE: "10000", OFFICE_BOUNCER_WORLD_WRITES_PER_HOUR: "10000" },
+      OFFICE_BOUNCER_KEY_WRITE_PER_MINUTE: "10000", OFFICE_BOUNCER_WORLD_WRITES_PER_HOUR: String(WORLD_WRITES) },
     stdio: ["ignore", "pipe", "pipe"],
   }), { budgetMs: 60_000 });
   const tables = (await owner.query("SELECT relname FROM pg_class WHERE relkind IN ('r','p') AND NOT relispartition AND relnamespace = 'public'::regnamespace ORDER BY 1")).rows
@@ -218,7 +222,7 @@ test("both kinds of word at every door: one its body takes is sent there; one it
     const [method, path] = route.replace("{handle}", p.handle).replace("{slug}", p.house).split(" ");
     const hint = async (query) => { const r = await send(method, `${path}?${query}`, p.token, {}); assert.equal(r.status, 422, `${route}: ${short(r)}`); return r.body.hint; };
     assert.equal(await hint("zz_probe=1"), NOWHERE("zz_probe"), route);
-    if (takes) assert.match(await hint(`${takes}=1`), IN_BODY, `${route} takes ${takes}`);
+    if (takes) assert.match(await hint(`${takes}=1`), route === "POST /media" ? /^nothing was done; send them in the JSON body instead; by is read/ : IN_BODY, `${route} takes ${takes}`);
     if (/\{handle\}/.test(route)) assert.equal(await hint("handle=1"), NOWHERE("handle"), `${route}: the path names the resident, and a body's handle is not read`);
   }
   // a word some act of an apex takes is sent to the body, whichever act was meant; two words of neither kind are both named
@@ -264,13 +268,31 @@ test("every path the server names, by every method that can change something: a 
     // sent to the body only where nothing could be done there: a new door says what its body takes (one-contract.mjs § ROUTE_BODY_FIELDS)
     if (named && IN_BODY.test(r.body.hint)) {
       const without = await send(method, path, token, {});
-      if (![401, 404, 405].includes(without.status) && !/^not-yet-open$|not with a key$/.test(without.body.defect)) unsaid.push(`${method} ${path}: ${without.status} ${without.body.defect ?? short(without)}`);
+      if (![401, 404, 405].includes(without.status)) unsaid.push(`${method} ${path}: ${without.status} ${without.body.defect ?? short(without)}`);
     }
-    if (!(named || r.status === 405 || (token === null && r.status === 401))) silent.push(`${method} ${path} ${token ? "with a key" : "with none"}: ${r.status} ${r.body.defect ?? short(r)}`);
+    const everyone = token && (/^not-yet-open$/.test(r.body.defect) && path === "/blessings" || r.status === 403 && /never through a key$/.test(r.body.defect)); // refused whoever calls, in their own words
+    if (!(named || everyone || r.status === 405 || (token === null && r.status === 401))) silent.push(`${method} ${path} ${token ? "with a key" : "with none"}: ${r.status} ${r.body.defect ?? short(r)}`);
   }
   assert.deepEqual(silent, [], "a door took a word in its web address and did not name it: ask § wordsInAddress there");
   assert.deepEqual(unsaid, [], "a door sends a word it may not know to its body");
   assert.deepEqual(await settled(), at, "one of them wrote");
+});
+
+test("a door written in a way the reading above can't follow is one of a named few", () => {
+  const src = readFileSync(join(ROOT, "src", "server.mjs"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const ways = [...src.matchAll(/path\.(?:startsWith|endsWith|match|includes|slice|split)\([^)]*\)|[\w.]+\.(?:includes|has|some|find|get)\(path\)|\b[A-Z][\w]*\.(?:exec|test)\(path\)|\b[A-Z][A-Z_]+\[path\]|hasOwn\([A-Z_]+, path\)|case "\/[^"]*"/g)].map((m) => m[0]);
+  assert.deepEqual([...new Set(ways)].sort(), [
+    "APEX_ACTS[path]", "APEX_DOORS[path]", "APEX_FIELDS[path]", "MAIL_DOOR.exec(path)", "PAPER.exec(path)", "QUESTS_DOOR.exec(path)", "apexFields.get(path)", "apexFields.has(path)", "hasOwn(APEX_ACTS, path)",
+    'path.startsWith("/.well-known/oauth-")', 'path.startsWith("/.well-known/openid-configuration")', 'path.startsWith("/oauth")', 'path.startsWith("/world2/")',
+  ].sort(), "a door is written a new way: does it refuse a word in its address (server.mjs § wordsInAddress)? Then name it here, and add its path to a test above");
+});
+
+test("a refused call spends none of the household's world writes for the hour", { skip: SKIP }, async () => {
+  const [, , , d] = O.people;
+  for (const path of ["/world/stake", "/world/unstake", "/world/marks", "/world/walks", "/world/notes", "/world/hold", "/world/apex"])
+    for (let i = 0; i < 6; i++) refused(await send("POST", `${path}?zz_probe=1`, d.token, { do: "say", args: {} }), path === "/world/apex" ? "world" : `POST ${path}`, ["zz_probe"]);
+  const real = await send("POST", "/world/notes", d.token, { body: "An invented note." });
+  assert.equal(real.status, 200, `${7 * 6} refused calls, against ${WORLD_WRITES} world writes an hour: ${short(real)}`);
 });
 
 test("a picture sent as its own body keeps by in the address, and only by; sent as JSON, by belongs in the body", { skip: SKIP }, async () => {
@@ -283,7 +305,7 @@ test("a picture sent as its own body keeps by in the address, and only by; sent 
   assert.doesNotMatch(String(by.body.defect), /web address|does not take/, `by is taken: what it says is about the picture: ${short(by)}`);
   const json = await send("POST", `/media?by=${p.handle}`, p.token, { image_url: "https://pictures.test/a.png" });
   refused(json, "POST /media", ["by"]);
-  assert.match(json.body.hint, IN_BODY);
+  assert.equal(json.body.hint, "nothing was done; send them in the JSON body instead; by is read in the address only when the picture itself is the body");
   assert.deepEqual(await settled(), at);
 });
 

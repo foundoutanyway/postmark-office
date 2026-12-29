@@ -339,6 +339,22 @@ function filedAt(repo, ref, slugs, until) {
   return { at, paths: files.map((f) => f.path) };
 }
 
+/**
+ * WHAT THE LAST PRINTOUT LEFT ON MAIN, of `slugs`: `{ filed, listed }`, those with a file, and those its registry file lists (POS-1776); or
+ * null when its commit is in none of `repos`, or can't be read whole.
+ */
+export async function lastPrintedOf(q, { repos, slugs }) {
+  const { rows: [last] } = await q("SELECT printout_sha FROM world_snapshots WHERE printout_sha IS NOT NULL ORDER BY sealed_settlement DESC LIMIT 1");
+  for (const repo of last ? repos.filter(Boolean) : []) {
+    try {
+      const published = JSON.parse(git(repo, ["show", `${last.printout_sha}:${REGISTRY_REL}`], { timeout: SAVED_PLACES_WITHIN_MS })).published ?? {};
+      const { at } = filedAt(repo, last.printout_sha, slugs, Date.now() + SAVED_PLACES_WITHIN_MS);
+      return { filed: new Set(at.keys()), listed: new Set(slugs.filter((slug) => Object.hasOwn(published, slug))) };
+    } catch { /* the next checkout, if there is one */ }
+  }
+  return null;
+}
+
 /** Every mark a late stamp has brought back by `window`, by slug, as the clearings' receipts name them (POS-1776). */
 export async function everReturned(q, { window }) {
   const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1 ORDER BY 1", [window]);
@@ -435,24 +451,41 @@ export async function savedPlacesOf(q, { window, slugs, restored = [], repos, ma
   return out;
 }
 
+/** The mark a version row continues, by slug, or null for one that stands on its own (its file is not in another's folder for that). */
+const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row?.kind) ? row.data?.parent_id ?? row.data?._parentMarkId ?? null : null);
+
 /**
- * THE RETURNS NO PRINTOUT HAS CARRIED YET (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
- * remain eligible"): the marks a late stamp brought back that S lists and doesn't hold, and that main doesn't file. Something stood at
- * their place, or it couldn't be read, when they came back. They are in no delta (they stood in P too), so each printout looks for them
- * itself, for as long as they stand. One printed once is in the World's registry file, and is no longer looked for: if its file goes from
- * main after that, it is gone like any mark's. Eligible is S's to say: a mark that left, by its owner's word or for want of stamps, isn't in S.
+ * THE RETURNING MARKS IN PLAY AT THIS PRINTOUT (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
+ * remain eligible"): `{ waiting, back, owed, hangsOn }`.
+ *
+ *   waiting   the marks a late stamp brought back that S lists and no printout has carried yet: main doesn't file them, and the World's
+ *             registry file never took them in. Something stood at their place, or it couldn't be read or written.
+ *   back      every mark a late stamp ever brought back that S lists.
+ *   owed      what this printout looks for besides its delta (they stood in P too, so they are in none): the waiting ones S doesn't hold, and
+ *             the marks S registered that hang on a returned one and were left out with it.
+ *   hangsOn   `(slug, set)`: is it in the set, or does it continue, however far up, a mark that is?
+ *
+ * A mark printed once is no longer looked for: if its file goes from main after that, it is gone like any mark's. Eligible is S's to say: a
+ * mark that left, by its owner's word or for want of stamps, isn't in S. A World that can't be read here leaves every return waiting.
  */
-async function returnsOwed(q, { window, world, head, sRows, sHeld }) {
-  const standing = new Set(sRows.map((r) => r.slug));
-  let ever = (await everReturned(q, { window })).filter((slug) => standing.has(slug) && !sHeld.has(slug));
-  if (!ever.length) return [];
-  let at;
+async function returnsInPlay(q, { window, world, head, sRows, sHeld, listed, registered }) {
+  const rowOf = new Map(sRows.map((r) => [r.slug, r]));
+  const back = new Set((await everReturned(q, { window })).filter((slug) => rowOf.has(slug)));
+  if (!back.size) return { waiting: back, back, owed: [], hangsOn: () => false };
+  const parentOf = (slug) => { const r = rowOf.get(slug); return r ? continuedBy(JSON.parse(r.row)) : null; };
+  const hangsOn = (slug, set) => { for (let s = slug, seen = new Set(); s && !seen.has(s); s = parentOf(s)) { if (set.has(s)) return true; seen.add(s); } return false; };
+  let waiting = new Set((await lateReturns(q, { window, slugs: [...back].filter((slug) => !listed.has(slug)) })).keys());
+  let left = [...registered].filter((slug) => rowOf.has(slug) && !listed.has(slug) && !waiting.has(slug) && hangsOn(slug, back));
+  if (!waiting.size && !left.length) return { waiting, back, owed: [], hangsOn };
   try {
-    const { published } = JSON.parse(git(world, ["show", `${head}:${REGISTRY_REL}`]));
-    ever = ever.filter((slug) => !Object.hasOwn(published ?? {}, slug));
-    ({ at } = filedAt(world, head, ever, Date.now() + SAVED_PLACES_WITHIN_MS));
-  } catch (e) { console.error(`[settlement-printout] whether a returning mark still waits to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`); return []; }
-  return [...(await lateReturns(q, { window, slugs: ever.filter((slug) => !at.has(slug)) })).keys()];
+    const { at } = filedAt(world, head, [...waiting, ...left], Date.now() + SAVED_PLACES_WITHIN_MS);
+    waiting = new Set([...waiting].filter((slug) => !at.has(slug)));
+    left = left.filter((slug) => !at.has(slug));
+  } catch (e) {
+    console.error(`[settlement-printout] which returning marks still wait to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`);
+    return { waiting, back, owed: [], hangsOn };
+  }
+  return { waiting, back, owed: [...waiting, ...left].filter((slug) => !sHeld.has(slug)), hangsOn };
 }
 
 /**
@@ -628,10 +661,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const { S, P } = await printoutPair(q, { window, sinceWindow, dryRun });
 
   const [sRows, pRows] = await Promise.all([snapshotRows({ query: q }, S.marks_digest), snapshotRows({ query: q }, P.marks_digest)]);
-  const delta = printedDelta(pRows, sRows, { sHeld: heldSlugsOf(S), pHeld: heldSlugsOf(P) }), removed = delta.removed;
-  const owed = await returnsOwed(q, { window, world, head, sRows, sHeld: heldSlugsOf(S) });
-  const changed = [...new Set([...delta.changed, ...owed])].sort();
-  const entries = await entriesOf(q, S, sRows, changed);
+  const sHeld = heldSlugsOf(S);
+  const delta = printedDelta(pRows, sRows, { sHeld, pHeld: heldSlugsOf(P) }), removed = delta.removed;
 
   // the write-down's readers of main, and the world's framer over the same clone
   const publishedPathOf = publishedPathReader(world, head);
@@ -643,6 +674,15 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     canonCache.set(path, b);
     return b;
   };
+  // the registry, as sealed at S's window, over the last printout's file
+  const sealedRegistry = await registryAt(q, window);
+  const prevText = canonBytesAt(REGISTRY_REL);
+  const prev = prevText ? JSON.parse(prevText) : { version: 1, published: {} };
+  // POS-1776: the returning marks still to be printed, beside the delta
+  const { waiting, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
+    listed: new Set(Object.keys(prev.published ?? {})), registered: sealedRegistry.keys() });
+  const changed = [...new Set([...delta.changed, ...owed])].sort();
+  const entries = await entriesOf(q, S, sRows, changed);
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
   const marks = entries.map((m) => {
     if (!isTheTown(m.household, m.by)) return m;
@@ -710,10 +750,6 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     throw e;
   }
 
-  // the registry, as sealed at S's window, over the last printout's file
-  const sealedRegistry = await registryAt(q, window);
-  const prevText = canonBytesAt(REGISTRY_REL);
-  const prev = prevText ? JSON.parse(prevText) : { version: 1, published: {} };
   const wall = wallRegistryAt(world, head);
   const householdOf = new Map(entries.map((m) => [m.slug, m.household]));
   const registryChange = { added: [], removed: [], set: [], reclassed: [] };
@@ -730,13 +766,14 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
       registryChange.reclassed.push(slug);
     } else published[slug] = row;
   }
+  const stillOut = new Set([...waiting].filter((slug) => !printedPath.has(slug)));
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
     const household = householdOf.has(slug) ? sketchbookNameFor(householdOf.get(slug), wall) : null;
-    // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): held here, after its seal, it is left out of the file, named in the holds
-    // below, and looked for again at the next printout (§ returnsOwed)
-    if (!path && savedPlaces.has(slug) && plan.held.some((h) => h.id === slug)) continue;
+    // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
+    // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
+    if (!path && hangsOn(slug, stillOut)) continue;
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };

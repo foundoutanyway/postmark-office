@@ -52,7 +52,7 @@ import { execFileSync } from "node:child_process";
 
 import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { everReturned, lateReturns, publishedPathReader, savedPlacesOf } from "./settlement-printout.mjs";
+import { everReturned, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
 import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
@@ -274,8 +274,9 @@ export async function takeawaysBeforeSeal(q, t, { unread = null } = {}) {
  * Each is `{ slug, left_window }`, as the receipt names it.
  *
  * AND THE ONES STILL WAITING FOR THEIR PLACE (Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they remain
- * eligible"): brought back at an earlier window, standing since, and in no registry row, because the seal held them. Each is asked again
- * here at every settlement, so it is admitted at the first that finds its place free. And it is asked first whether it still stands by
+ * eligible"): brought back at an earlier window, standing since, and not printed: in no registry row, because the seal held them, or in one
+ * the World's file never took in, because the printout did. Each is asked again here at every settlement, with every note that hangs on it
+ * and waits with it, so they are admitted at the first that finds the place free. And it is asked first whether it still stands by
  * the commons rule, like any mark: with no row the rule never saw it, and a mark whose stamps went home while it waited isn't owed a place.
  *
  * @returns `log` (the clearing takes it off), and the window receipt's `settlement` account: `{ withdrawn, unpublished, drafts, deferred,
@@ -307,9 +308,20 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
 
   // ── the returns still waiting for their place (POS-1776) ──
   const now = new Set(restored.map((r) => r.slug));
-  const ever = (await everReturned(q, { window: windowId })).filter((slug) => !before.has(slug) && !now.has(slug) && !locked.has(slug) && !gone.has(slug));
-  const still = [...(await lateReturns(q, { window: windowId, slugs: ever })).keys()];
-  const waiting = still.length ? (await q("SELECT slug, data->>'tier' AS tier FROM marks WHERE status = 'standing' AND slug = ANY($1::text[]) ORDER BY slug", [still])).rows : [];
+  const free = (slug) => !now.has(slug) && !locked.has(slug) && !gone.has(slug);
+  const ever = (await everReturned(q, { window: windowId })).filter(free);
+  const onMain = ever.length || now.size ? await lastPrintedOf(q, { repos: [worldRepo, worldHistory], slugs: ever }) : null;
+  const still = [...(await lateReturns(q, { window: windowId, slugs: ever.filter((slug) => !before.has(slug) || (onMain && !onMain.listed.has(slug) && !onMain.filed.has(slug))) })).keys()];
+  // a note hangs on a mark by its own word (`parent_id`) or, from the old filing, by the row it continues; only one with no file of its own waits
+  const hanging = still.length || now.size ? (await q(
+    `WITH RECURSIVE hang AS (
+       SELECT id, slug FROM marks WHERE status = 'standing' AND slug = ANY($1::text[])
+       UNION SELECT m.id, m.slug FROM marks m JOIN hang h ON m.parent = h.id OR m.data->>'parent_id' = h.slug
+        WHERE m.status = 'standing' AND m.kind IN ('naming', 'predicated', 'predicate'))
+     SELECT slug FROM hang WHERE NOT slug = ANY($1::text[]) ORDER BY slug`, [[...still, ...now]])).rows.map((r) => r.slug).filter(free) : [];
+  const theirs = hanging.length ? await lastPrintedOf(q, { repos: [worldRepo, worldHistory], slugs: hanging }) : null;
+  const unprinted = [...still, ...(theirs ? hanging.filter((slug) => !theirs.filed.has(slug) && !theirs.listed.has(slug)) : [])];
+  const waiting = unprinted.length ? (await q("SELECT slug, data->>'tier' AS tier FROM marks WHERE status = 'standing' AND slug = ANY($1::text[]) ORDER BY slug", [unprinted])).rows : [];
 
   // ── the commons unpublish: the world's rule, at the pinned law ──
   const unchecked = [];
@@ -317,7 +329,7 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   // POS-1293: the World's own candidate list (commons and home, WLD-51 G2), so a home row now walking market is asked the walk too;
   // its standing, held state, backing and path still decide. Unread rules keep the commons-only list the receipt always named.
   const isCandidate = rules?.isCandidateRow ?? ((e) => e.class === "commons");
-  const candidates = [...before.values(), ...waiting.map((w) => ({ slug: w.slug, class: rules ? rules.rowClassOf(w.tier) : "commons", stale: false }))].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const candidates = [...before.values(), ...waiting.filter((w) => !before.has(w.slug)).map((w) => ({ slug: w.slug, class: rules ? rules.rowClassOf(w.tier) : "commons", stale: false }))].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const escrow = candidates.length ? await escrowPresenceAt(q, { townSha }) : new Map();
   if (candidates.length) {
     const { rows: standingRows } = await q(
@@ -403,7 +415,7 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
 
   return {
     // for the clearing's log, never its receipt: the marks going back to their places, and where a returning note's parent is filed now
-    log: { returning: back, parentDirs: new Map([...filing.held].filter(([, h]) => h.parent_dir).map(([slug, h]) => [slug, h.parent_dir])) },
+    log: { returning: new Set([...now, ...still]), parentDirs: new Map([...filing.held].filter(([, h]) => h.parent_dir).map(([slug, h]) => [slug, h.parent_dir])) },
     withdrawn: withdrawn.retired.map((r) => r.slug),
     unpublished: unpublished.retired.map((r) => r.slug),
     drafts,

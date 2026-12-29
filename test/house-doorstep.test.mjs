@@ -60,6 +60,7 @@ function world({ members, harbor = [], overrides = {} } = {}) {
     unread: async (handles) => { calls.unread.push([...handles]); if (overrides.unread) throw new Error("store down"); return new Map(handles.map((h, i) => [h, Array.from({ length: i }, () => ({}))])); },
     steps: async (h) => { calls.steps.push(h); if (overrides.steps?.[h] === "boom") throw new Error("x"); return [{ kind: "quest", id: "q-letters", title: "Send letters", what: "Send a letter. (1/5 today)" }, { kind: "paper", id: "p" }]; },
   };
+  readers.calendar = () => readers.call("town", { read: "calendar" }, { asKey: false });
   const ix = { hasResident: async (h) => members.includes(h) };
   return { calls, readers, ix, ask: (key, extra = {}) => houseDoorstep({ household: SLUG, key, ...extra }, { clone: null, odb: null, asOf: "as-of", ix, readers }) };
 }
@@ -245,4 +246,22 @@ test("PAGED VOTES: `open` counts every open ballot over every page of the votes 
 test("THE CARRIER: `doorstep` is an additive, declared field; the Hearth's parts never ask for it", () => {
   assert.equal(HOUSEHOLD_READ_FIELDS.house.doorstep.type, "boolean", "declared on the house read, so the connector's strict fields take it");
   assert.deepEqual(HEARTH_PARTS.house(SLUG).args, { household: SLUG, full: true }, "the public Hearth's house part is the keyless full house, with no projection asked");
+});
+
+test("POS-1893: the house's doorstep says how many more events are on now, over every page, and agrees with the doorstep's own line", async () => {
+  const { calendarPage } = await import("../src/events.mjs");
+  const ev = (n, over = {}) => ({ id: `ev-${n}`, host: "wright", title: `Event ${n}`, starts: "2026-12-05T20:00:00.000Z", place: { mark: "the-town/quay", name: "quay" }, ...over });
+  const at = async (now) => {
+    const facts = await townFacts({ call: async (_t, a) => (a.read === "calendar" ? calendarPage({ now, coming: [], ended: [], total: now.length }, { limit: 1, ...a.args }) : null), marksOf: async (ids) => ids.map((id) => ({ id, name: "the Quay", body: "a quay" })) });
+    return [facts.event.now?.id ?? null, facts.event.more_on_now, facts.lines.find((l) => l.from === "town.calendar")?.what];
+  };
+  const off = ev(5, { cancelled: true });
+  assert.deepEqual(await at([off]), [null, undefined, undefined]);
+  assert.deepEqual(await at([ev(1), off]), ["ev-1", undefined, "on now: Event 1, at the Quay"]);
+  assert.deepEqual(await at([ev(1), ev(2)]), ["ev-1", 1, "on now: Event 1, at the Quay (1 more on now)"]);
+  assert.deepEqual(await at([ev(1), ev(2), ev(3), ev(4), off]), ["ev-1", 3, "on now: Event 1, at the Quay (3 more on now)"]);
+  // given the calendar whole, as the office gives it, the paged read is never asked
+  let paged = 0;
+  const whole = await townFacts({ calendar: async () => ({ now: [ev(1), ev(2)], coming: [] }), call: async (_t, a) => { if (a.read === "calendar") paged++; return null; } });
+  assert.deepEqual([whole.event.more_on_now, paged], [1, 0]);
 });

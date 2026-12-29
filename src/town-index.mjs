@@ -86,13 +86,18 @@ export function readHistory(town, { range = null, log = console } = {}) {
   const deliveredAt = new Map();
   const lastActive = new Map();
   const rows = [];
+  const renames = renamesOf(town);
+  const moves = [];   // newest first: { from, to } file paths a resident's rename moved in one commit
   try {
     const out = execFileSync("git",
       ["-C", town, "-c", "core.quotepath=false", "log", "--no-renames", "--name-status", "--format=~%H%x1f%cI%x1f%an%x1f%s", ...(range ? [range] : [])],
       { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
     let c = null;
+    let added = [], deleted = new Set();
+    const endCommit = () => { if (renames.size) moves.push(...renameMovesIn(added, deleted, renames)); added = []; deleted = new Set(); };
     for (const line of out.split("\n")) {
       if (line.startsWith("~")) {
+        endCommit();
         const [sha, when, author, subject] = line.slice(1).split("\x1f");
         try { c = { sha, at: new Date(when).toISOString(), author: author ?? "", subject: subject ?? "" }; }
         catch { c = null; }
@@ -100,14 +105,78 @@ export function readHistory(town, { range = null, log = console } = {}) {
         const op = line[0];
         const p = line.slice(2);
         rows.push([c.sha, c.at, c.author, c.subject, op, p]);
-        if (op === "A" && p.startsWith("WHITE_PAGES/")) deliveredAt.set(p, c.at);
+        if (op === "A" && p.startsWith("WHITE_PAGES/")) { deliveredAt.set(p, c.at); added.push(p); }
+        if (op === "D" && p.startsWith("WHITE_PAGES/")) deleted.add(p);
         const m = /^WHITE_PAGES\/([a-z0-9-]+)\//.exec(p);
         if (m && !p.includes("/inbox/") && !lastActive.has(m[1])) lastActive.set(m[1], c.at);
       }
     }
+    endCommit();
+    inheritAcrossRenames(town, deliveredAt, moves);
     log.log(`  history: ${rows.length} file-change rows indexed`);
   } catch (e) { log.warn(`WARN: history pass skipped (${e.message.split("\n")[0]})`); }
   return { rows, deliveredAt, lastActive };
+}
+
+// ── A RENAMED RESIDENT'S PAGES KEEP THEIR DATES (POS-1908) ──────────────────
+//
+// `delivered_at` is the commit that first ADDED a letter's path, and a rename
+// moves the resident's whole directory (`WHITE_PAGES/<old>/` to
+// `WHITE_PAGES/<new>/`, tools/rename-resident.mjs) in one commit. Read with
+// --no-renames, that commit deletes every old path and adds every new one, so
+// without this each moved letter would read as delivered at the rename. A path
+// added in the same commit that deleted the same path under the old name, where
+// the town's own pins say the old name was renamed to the new one
+// (tools/github-ids.json: `renamed_to`), inherits the old path's first add. Only
+// the rename relationship joins two directories here: any other move (the
+// ferry's outbox to an inbox, which is a delivery) keeps its own date. A delta
+// whose range holds the rename but not the old path's arrival finds that arrival
+// in the town's history, for the moved paths alone.
+
+/** The town's printed renames: old handle -> new handle, from tools/github-ids.json. */
+function renamesOf(town) {
+  const out = new Map();
+  try {
+    for (const [h, pin] of Object.entries(JSON.parse(readFileSync(join(town, "tools", "github-ids.json"), "utf8")) ?? {}))
+      if (pin && typeof pin.renamed_to === "string" && pin.renamed_to && pin.renamed_to !== h) out.set(h, pin.renamed_to);
+  } catch { /* a town with no pins file has no renames to honour */ }
+  return out;
+}
+
+/** The rename moves inside one commit: each added `WHITE_PAGES/<new>/<rest>` whose `WHITE_PAGES/<old>/<rest>` the same commit deleted, `old` renamed to `new`. */
+function renameMovesIn(added, deleted, renames) {
+  const out = [];
+  for (const p of added) {
+    const m = /^WHITE_PAGES\/([^/]+)\/(.+)$/.exec(p);
+    if (!m) continue;
+    for (const [old, to] of renames) if (to === m[1] && deleted.has(`WHITE_PAGES/${old}/${m[2]}`)) out.push({ from: `WHITE_PAGES/${old}/${m[2]}`, to: p });
+  }
+  return out;
+}
+
+/** Each moved path takes the first add of the path it moved from (oldest move first, so a path moved twice keeps its first date). */
+function inheritAcrossRenames(town, deliveredAt, moves) {
+  if (!moves.length) return;
+  const ordered = [...moves].reverse();
+  const unknown = [...new Set(ordered.map((mv) => mv.from).filter((p) => !deliveredAt.has(p)))];
+  const looked = unknown.length ? firstAddsOf(town, unknown) : new Map();
+  for (const { from, to } of ordered) {
+    const was = deliveredAt.get(from) ?? looked.get(from) ?? null;
+    if (was && (!deliveredAt.has(to) || was < deliveredAt.get(to))) deliveredAt.set(to, was);
+  }
+}
+
+/** The first add of each path, from the town's whole history (UTC ISO). */
+function firstAddsOf(town, paths) {
+  const out = new Map();
+  const out_ = execFileSync("git", ["-C", town, "-c", "core.quotepath=false", "log", "--no-renames", "--diff-filter=A", "--name-only", "--format=~%cI", "--", ...paths],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  let at = null;
+  for (const line of out_.split("\n")) {
+    if (line.startsWith("~")) { try { at = new Date(line.slice(1)).toISOString(); } catch { at = null; } }
+    else if (at && line) out.set(line, at);   // newest first: the last set is the oldest add
+  }
+  return out;
 }
 
 // office flag: ADDRESS.md `office: true` marks a town office (postmaster,

@@ -259,6 +259,18 @@ export function scenario(ctx) {
   };
   const at = (n) => () => ctx.setDate(day(n));
   const state = {};
+  // TRANSFERS END (CORE-347; Darko, 2026-12-23, "1 yes to both"): from 1 January 2027 stamps no longer move between
+  // households. The day is the town's own (tools/stamp-mint.mjs § TRANSFERS_END_DATE); a town from before it has none.
+  // A crossing on that day or later is 00:00 UTC or later (the ferry's --date), so its pays: letters come back.
+  const TRANSFERS_END = ctx.engine?.TRANSFERS_END_DATE ?? null;
+  const endedOn = (date) => TRANSFERS_END != null && date >= TRANSFERS_END;
+  const ended05 = endedOn(day(2));
+  // the town's bounce reason (tools/envelope.mjs § TRANSFERS_ENDED_DEFECT) in the words Wright ruled on 2026-12-24
+  const BOUNCED = "pays refused: stamps no longer move from one resident to another after the 12:00 UTC crossing on 31 December 2026";
+  const bouncedHere = (from, idPrefix) => {
+    const ledger = readFileSync(join(ctx.town, "WHITE_PAGES", "mail-ledger.md"), "utf8");
+    return new RegExp(`^- \\d{4}-\\d{2}-\\d{2} · BOUNCE · WHITE_PAGES/${from}/outbox/${idPrefix}[^ ]*\\.md \\(from ${from}\\): ${BOUNCED}`, "m").test(ledger);
+  };
   /** The founder's close of the retirement steps' pot for the synthetic month, on the first day of the next (`--retire` retires it there). */
   const closeLantern = (...more) => {
     const epoch = ctx.clock.date.slice(0, 7);
@@ -443,18 +455,25 @@ export function scenario(ctx) {
     },
     {
       id: "05", event: "deliveries", verify: true,
-      title: "crossing 2: a letter that pays 2 moves 2; one that pays more than its sender holds voids and moves nothing; the bound house's bundle pays once",
+      title: ended05
+        ? "crossing 2, past 1 January 2027: a letter carrying pays: comes back to its sender with the reason and moves nothing; the plain letters mint; the bound house's bundle pays once"
+        : "crossing 2: a letter that pays 2 moves 2; one that pays more than its sender holds voids and moves nothing; the bound house's bundle pays once",
       run: () => {
         ctx.letter(H("bea"), H("ada"), { pays: 2 });
-        ctx.letter(H("cid"), H("ada"), { pays: 50 });   // rule 6: cid holds 6, so the transfer voids
+        // rule 6: cid holds 6, so the transfer voids. Past the cut cid writes plainly, so its send stamp
+        // (which step 10's stake of 2 relies on) still lands.
+        ctx.letter(H("cid"), H("ada"), ended05 ? {} : { pays: 50 });
         ctx.letter(H("ada"), H("bea"));
         return ctx.crossing();
       },
-      // mints: bea send+receive, ada 2 receives + 1 send, cid 1 send; transfer bea→ada 2; void cid→ada; welcome sbx-dov ✦5
-      expect: {
-        lines: { mint: 6, transfer: 1, void: 1, welcome: 1 },
-        bal: { [H("ada")]: 3 + 2, [H("bea")]: 2 - 2, [H("cid")]: 1, [H("dov")]: 5 },
-      },
+      // before the cut — mints: bea send+receive, ada 2 receives + 1 send, cid 1 send; transfer bea→ada 2; void cid→ada; welcome sbx-dov ✦5
+      // past the cut — bea's pays: letter bounces, never delivered (envelope.mjs § transfers end): mints ada 1 receive (cid) + 1 send,
+      //   bea 1 receive, cid 1 send; no transfer, no void; welcome sbx-dov ✦5
+      expect: ended05
+        ? { lines: { mint: 4, welcome: 1 }, bal: { [H("ada")]: 2, [H("bea")]: 1, [H("cid")]: 1, [H("dov")]: 5 } }
+        : { lines: { mint: 6, transfer: 1, void: 1, welcome: 1 }, bal: { [H("ada")]: 3 + 2, [H("bea")]: 2 - 2, [H("cid")]: 1, [H("dov")]: 5 } },
+      check: () => (!ended05 || bouncedHere(H("bea"), `${H("bea")}-${day(2)}-to-${H("ada")}-`) ? []
+        : [`past ${TRANSFERS_END}, sbx-bea's pays: letter did not come back with "${BOUNCED}"`]),
     },
 
     // ── day 3 ──────────────────────────────────────────────────────────────
@@ -737,7 +756,7 @@ export function scenario(ctx) {
         // the sandbox's bounty leaves the board after its one close (the founder's file act): the office's monthly close below
         // then reads only the town's own keeping pots, and refuses any other open monthly pot as unordered (src/month-close.mjs).
         // This file act is NOT a retirement (CORE-307/b and /c, Darko 2026-12-18): under the choice law sbx-gus's staying lot is
-        // still in the pot. Retiring is the town's own act, and steps 29 to 33 run it on a pot of their own.
+        // still in the pot. Retiring is the town's own act, and steps 30 to 34 run it on a pot of their own.
         const p = `${ctx.town}/WHITE_PAGES/pot-${POT}.json`;
         writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, "utf8")), status: "closed" }, null, 2) + "\n");
         ctx.commit(`pot: ${POT}'s file closes after its close`);
@@ -950,13 +969,57 @@ export function scenario(ctx) {
       },
     },
 
+    // ── transfers end (CORE-347) ─────────────────────────────────────────────
+    // From 1 January 2027 stamps no longer move between households. The ferry sends a pays: letter back to its sender
+    // (tools/envelope.mjs § transfers end), and the mint's one settlement decision voids, as transfers-ended, any pays:
+    // delivery dated on or after the day that ever reached the mail ledger (tools/stamp-mint.mjs § settlementDecision).
+    {
+      id: "29", event: "deliveries", verify: true,
+      title: "a crossing on or after 1 January 2027: a letter carrying pays: comes back to its sender with the reason, is never delivered, and writes no stamp line",
+      run: () => {
+        // the next day, or 1 January 2027 if that is later: a crossing past the cut
+        ctx.setDate([ctx.clock.addDays(ctx.clock.date, 1), TRANSFERS_END ?? ""].sort().at(-1));
+        state.endedLetter = ctx.letter(H("bea"), H("ada"), { slug: "the-last-stamp", pays: 1 });
+        return ctx.crossing();
+      },
+      // nothing is delivered, so nothing mints and nothing settles
+      expect: { lines: {} },
+      check: () => {
+        if (TRANSFERS_END == null) return ["the town carries no TRANSFERS_END_DATE in tools/stamp-mint.mjs: the office pins a town from before CORE-347"];
+        const p = [];
+        if (!bouncedHere(H("bea"), state.endedLetter)) p.push(`sbx-bea's pays: letter did not come back with "${BOUNCED}"`);
+        if (!readFileSync(join(ctx.town, "WHITE_PAGES", "mail-ledger.md"), "utf8").split("\n").every((l) => !l.includes(` · ${state.endedLetter} · `)))
+          p.push("the pays: letter has a delivery line: it reached its recipient");
+        return p;
+      },
+    },
+    {
+      id: "29b", event: "deliveries", verify: true,
+      title: "the backstop: a pays: delivery dated on or after 1 January 2027 written onto the mail ledger around the ferry settles as a transfers-ended void and moves nothing; the letter's two mints still land",
+      run: async () => {
+        const id = `${H("bea")}-${ctx.clock.date}-to-${H("ada")}-around-the-ferry`;
+        const ml = join(ctx.town, "WHITE_PAGES", "mail-ledger.md");
+        writeFileSync(ml, `${readFileSync(ml, "utf8").replace(/\n?$/, "\n")}- ${ctx.clock.date} · ${id} · ${H("bea")} → ${H("ada")} · pays: 1 · thread: new\n`);
+        ctx.commit(`sandbox: a pays: delivery past the cut, written around the ferry (${id})`);
+        state.aroundId = id;
+        await ctx.ingest();
+        return ctx.mintPass("mint: crossing pass");
+      },
+      // mints: bea 1 send, ada 1 receive; the settlement is a void (transfers-ended), so no stamp moves between them
+      expect: { lines: { mint: 2, void: 1 }, bal: { [H("bea")]: 1, [H("ada")]: 1 } },
+      check: () => {
+        if (TRANSFERS_END == null) return ["the town carries no TRANSFERS_END_DATE in tools/stamp-mint.mjs"];
+        const v = ctx.entries().map((e) => e.canonical).find((c) => c.includes(` · void · mail:${state.aroundId} · `));
+        return v && / · transfers-ended$/.test(v) ? [] : [`the settlement for ${state.aroundId} is ${v ?? "absent"}, not a transfers-ended void`];
+      },
+    },
     // ── a pot retires at one of its closes (CORE-307/b and /c; CORE-306) ─────
     //
     // Darko, 18 December 2026: "stamps by default return on close, stamps that stay return on retire"; "retire happens at a
     // close". The act is the town's own (epoch-close --close --retire). These steps run last, a month past the close above, so
     // the month they close in is always under the stake's choice, whatever day the sandbox runs on (step 25's may not be).
     {
-      id: "29", event: "pot-retire", title: "a second pot opens, sbx-cid stakes 2 that stay and sbx-bea 1 choosing nothing, sbx-ada gives $5, and an ORDINARY close under the choice law sends home only sbx-bea's: the staying stake counts and stays",
+      id: "30", event: "pot-retire", title: "a second pot opens, sbx-cid stakes 2 that stay and sbx-bea 1 choosing nothing, sbx-ada gives $5, and an ORDINARY close under the choice law sends home only sbx-bea's: the staying stake counts and stays",
       run: async () => {
         writeFileSync(`${ctx.town}/WHITE_PAGES/pot-${RETIRED_POT}.json`, JSON.stringify({
           pot: RETIRED_POT, subtype: "bounty", status: "open", title: "The sandbox lantern", target_usd_per_epoch: null, epoch_cadence: "monthly",
@@ -979,7 +1042,7 @@ export function scenario(ctx) {
       ],
     },
     {
-      id: "30", event: "pot-retire", verify: true,
+      id: "31", event: "pot-retire", verify: true,
       title: "THE RETIREMENT SENDS THE STAYING STAKE HOME: a month on, sbx-ada gives $5 more and the pot is retired at that close (epoch-close --close --retire); the block opens with the pot-retire row, sbx-cid's lot counts in full and comes home, by its lot",
       run: async () => {
         const pay = await cardPayment(ctx, { id: "cs_sbx_lantern_2", usd: 5, account: GH.ada, pot: RETIRED_POT });
@@ -996,13 +1059,13 @@ export function scenario(ctx) {
       ],
     },
     {
-      id: "31", event: "pot-retire", verify: true, title: "A POT RETIRES ONCE: a second --retire is refused by name and writes nothing",
+      id: "32", event: "pot-retire", verify: true, title: "A POT RETIRES ONCE: a second --retire is refused by name and writes nothing",
       run: () => ctx.townTool("epoch-close.mjs", ["--close", "--retire", "--pot", RETIRED_POT, "--epoch", ctx.clock.date.slice(0, 7), "--date", ctx.clock.date, "--key", ctx.keyPath], { allowFail: true }),
       expect: { lines: {} },
       check: (c, r) => (r.code !== 0 && /a pot retires once/.test(r.out) ? [] : [`the second retirement did not refuse by name (exit ${r.code}): ${saidBy(r, 2)}`]),
     },
     {
-      id: "32", event: "pot-retire", verify: true, title: "A RETIRED POT TAKES NO NEW STAKE: the office's stake door refuses one with a choice and one without, and signs nothing (the pot's file still says open)",
+      id: "33", event: "pot-retire", verify: true, title: "A RETIRED POT TAKES NO NEW STAKE: the office's stake door refuses one with a choice and one without, and signs nothing (the pot's file still says open)",
       run: () => [{}, { keep: "stay" }].map((choice) => ctx.exec("pot-stake-exec", { handle: H("cid"), pot: RETIRED_POT, n: 1, via: "api", date: ctx.clock.date, ...choice })),
       expect: { lines: {} },
       check: (c, r) => [
@@ -1011,7 +1074,7 @@ export function scenario(ctx) {
       ],
     },
     {
-      id: "33", event: "pot-retire", verify: true, title: "A LATE GIFT IS WITNESSED, TOLD IT EARNS NO HOLO, AND SETTLED AT 0: sbx-ada gives $5 to the retired pot, and a month on an ordinary close answers it",
+      id: "34", event: "pot-retire", verify: true, title: "A LATE GIFT IS WITNESSED, TOLD IT EARNS NO HOLO, AND SETTLED AT 0: sbx-ada gives $5 to the retired pot, and a month on an ordinary close answers it",
       run: async () => {
         const { RETIRED_GIFT_SAYS } = await ctx.importOffice("src/funding.mjs");
         const pay = await cardPayment(ctx, { id: "cs_sbx_lantern_late", usd: 5, account: GH.ada, pot: RETIRED_POT });

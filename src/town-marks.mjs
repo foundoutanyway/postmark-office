@@ -73,6 +73,7 @@ import { holdByLimit, holdPage, keepOrder, pageRows, pageWindow } from "./page-r
 import { publishedState } from "./world-branches.mjs";
 import { unplaceHeld } from "./held.mjs";
 import { WORLD_CLONE } from "./world-store.mjs";
+import { WITHDRAWAL_STANDING } from "./mark-receipt.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 const bounce = (code, defect, hint, extra = {}) => ({ error: "bounce", code, defect, hint, ...extra });
@@ -98,6 +99,8 @@ const publicRow = (m) => ({
   ...(m.held_by ? { held_by: m.held_by } : {}),
   stamps: Number(m.stamps ?? 0),
   weight: Number(m.weight ?? 0),
+  // only the house's own live layer has this status: a published mark on its way out rides there beside the drafts
+  ...(m.status === "deleted" ? { withdrawal_standing: WITHDRAWAL_STANDING } : {}),
 });
 
 /** The hold record as it stands now, or null when the store cannot say. */
@@ -306,7 +309,7 @@ export async function marksRead(handle, {
     // PUT FORWARD, NOT YET JUDGED. Public: a docket entry is a claim standing
     // in the open, which is what a docket is for.
     ...(docket.readable
-      ? { docket: docket.rows }
+      ? { docket: withWords(docket.rows, drafts?.pending) }
       : { docket: null, docket_unreadable: docket.reason ?? DOCKET_UNREADABLE }),
     ...(own
       ? (drafts.readable
@@ -357,7 +360,23 @@ export function holdMarks(answer) {
  */
 export async function liveDocketFor(handle, { docket: read = null } = {}) {
   const docket = read ?? await liveDocket();
-  return docket.readable ? { readable: true, rows: docket.rows.filter((c) => c?.claimant === handle) } : docket;
+  // a row's `id` is the docket's own number, so `mark` names the mark
+  return docket.readable ? { readable: true, rows: docket.rows.filter((c) => c?.claimant === handle).map((c) => ({ ...c, mark: c.geometry?.slug ?? null })) } : docket;
+}
+
+/** Docket rows with their words, which the docket doesn't carry and the maker's own live layer does. */
+export function withWords(rows, pending = []) {
+  const words = new Map(pending.map((m) => [m.id, m.body]));
+  return rows.map((r) => (words.has(r.mark) ? { ...r, body: words.get(r.mark) } : r));
+}
+
+/** One resident's live marks, split as the World's own list splits them (world.mjs § worldMyMarks): a draft is on no docket. */
+export function splitLive(marks, handle) {
+  const theirs = (marks ?? []).filter((m) => m?.by === handle);
+  return {
+    rows: theirs.filter((m) => m.claim_status === "draft" || m.claim_status == null).map(publicRow),
+    pending: theirs.filter((m) => m.claim_status === "pending").map(publicRow),
+  };
 }
 
 /**
@@ -386,7 +405,7 @@ export async function liveDraftsFor(handle, { repo = WORLD_CLONE, key = null } =
     const { guardedDraftsForKey } = await import("./world2-guards.mjs");
     const delta = await guardedDraftsForKey(repo, key);
     if (delta?.error) return { readable: false, reason: delta.defect ?? "the draft overlay refused this read" };
-    return { readable: true, rows: (delta.marks ?? []).filter((m) => m?.by === handle).map(publicRow) };
+    return { readable: true, ...splitLive(delta.marks, handle) };
   } catch (e) {
     return { readable: false, reason: `your sketchbook could not be read (${plainReason(e, "files", "a household's sketchbook")})` };
   }

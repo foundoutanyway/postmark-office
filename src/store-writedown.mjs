@@ -669,15 +669,17 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
     toFileFrame.batch(marks.filter((m) => !hasPlace(m) || (m.at_frame === "world" && m.fileRec?.at))
       .map((m) => ({ id: m.id, at: m.fileRec?.at ?? null, extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null })));
 
-  // Does any mark whose folder encloses `path` have a place, as this write-down leaves them? The floor is the framer's (world-drain.mjs § originForPath).
+  // Is `path` filed in marks that ALL have no place, as this write-down leaves them? A folder above it that holds no mark is not known, and is
+  // no yes. The floor is the framer's (world-drain.mjs § originForPath).
   const writtenAt = new Map(marks.filter((m) => !holds.has(m.id)).map((m) => [planPath(m), m]));
-  const underAPlace = (path) => {
+  const noPlaceAbove = (path) => {
     const parts = path.split("/");
     for (let depth = parts.length - 2; depth > 3; depth--) {
       const above = `${parts.slice(0, depth).join("/")}/mark.md`;
-      if (hasPlace(writtenAt.get(above) ?? { bytes: canonBytesAt?.(above) })) return true;
+      const m = writtenAt.get(above) ?? { bytes: canonBytesAt?.(above) ?? null };
+      if (!(m.fileRec || m.bytes) || hasPlace(m)) return false;
     }
-    return false;
+    return true;
   };
 
   const unchanged = [];
@@ -828,8 +830,8 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
-      // Every mark above it is in somebody's hands, or gone: the World reads its numbers from its own centre, so they are written from there (POS-2044).
-      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && typeof canonBytesAt === "function" && !underAPlace(path))
+      // Every mark above it is in somebody's hands: the World reads its numbers from its own centre, so they are written from there (POS-2044).
+      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && noPlaceAbove(path))
         shifted = toFileFrame.fromRoot({ at: rec.at ?? null, points: rec.points ?? null });
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(

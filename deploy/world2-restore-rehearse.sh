@@ -338,9 +338,9 @@ if [ -d "$LAWDIR/.git" ] && [ -d "$TOWNDIR/.git" ]; then
   TSHA=$(psql_owner --dbname "$SCRATCH" -tAc "SELECT sha FROM projection_heads WHERE repo='town'")
   say "   restored heads: world-law $LSHA / town $TSHA"
   # A copy at each pinned sha in the rehearsal's own temp dir, never the ingest clones themselves (STAR-118, 11-04):
-  # those clones are shallow at the timers' newest fetch, so a restored head behind them was missing ("NOT-RUN: the
-  # shallow checkouts do not contain the pinned shas"), and checking them out in place moved the ingest timers' own
-  # trees (as root, when this runs under sudo). Each copy is one depth-1 fetch of that sha from the clone's own remote
+  # the town clone is shallow at the timers' newest fetch, so a restored head behind it was missing ("NOT-RUN: the
+  # shallow checkouts do not contain the pinned shas"; the world clone keeps whole history since POS-1875), and
+  # checking either out in place would move the ingest timers' own trees (as root, when this runs under sudo). Each copy is one depth-1 fetch of that sha from the clone's own remote
   # (public HTTPS repos, no credential).
   at_sha() { # <ingest clone> <sha> <dest>
     local url; url=$(git -C "$1" remote get-url origin) || return 1

@@ -397,6 +397,28 @@ test("B10 · a gone thing's name: the one it was given, or its slug in words whe
   assert.equal(goneRow(CONE, { body: "b", names: ["The Green One", "The Blue One"] }, nameOf).name, "A Cone");
 });
 
+// THE PISTACHE CONE'S OWN CASE. The first holds came in from the World's journal as rows of an older kind: class `legacy`, no object, the thing named
+// inside the payload (guard-reads.mjs § THE TWO ERAS). The cone's is one, it left before the first seal, and its row's words were put right by hand.
+test("B12 · a hold of the older kind, on a thing that left before the seals began: its holder has its last words, it fills no slot, and it is let go free", { skip }, async () => {
+  const OLD = "sbx-dee/a-pistache-cone", LAST = "A paper cone of pistache, eaten at the counter four days after it was set out.", q = (sql, ...p) => owner((c) => c.query(sql, p));
+  await q(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, status, locked_window, retired_window, retired_cause, data)
+           SELECT $1, $2, 'thing', 'sbx-dee', 'solo:sbx-dee', 'A paper cone of pistache, set out at the counter.', '{}', 'retired', min(window_id), min(window_id), 'settlement-unpublish', '{}' FROM world_snapshots`, randomUUID(), OLD);
+  // its two rows, as the journal's were stored: its maker had it, then somebody else
+  for (const [at, actor, seq] of [["2026-08-24T20:27:43.275Z", "sbx-dee", 42], ["2026-08-24T20:28:06.218Z", "sbx-cam", 43]])
+    await q("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES ($1, 150, $2, 'legacy:attachment', NULL, 'legacy', $3)", at, actor, JSON.stringify({ at, type: "attachment", actor, seq, payload: { target: OLD, policy: "cascade", declared_by: "sbx-dee" } }));
+  assert.equal((await q("UPDATE marks SET body = $2 WHERE slug = $1 AND status = 'retired'", OLD, LAST)).rowCount, 1, "the correction, one row");
+
+  const kept = { name: "A Pistache Cone", body: LAST, left_the_world: true, why: "it had no stamps behind it, so a settlement let it go" };
+  assert.deepEqual((await hold.callHoldTool("world_holdings", {}, CAM)).holding, [{ thing: OLD, made_by: "sbx-dee", ...kept }], RULED);
+  const { you } = await apex.worldApex({ read_shape: "v2" }, CAM);
+  assert.deepEqual([you.holding, you.hands.shows], [[{ thing: OLD, ...kept }], "0 of 24 slots · 1 thing in all"], RULED);
+  const close = await world.worldInvestigate({ mark: OLD }, CAM), other = await world.worldInvestigate({ mark: OLD }, DOT);
+  assert.deepEqual([close.held_by, close.body, close.left_the_world], ["sbx-cam", LAST, true]);
+  assert.deepEqual([other.held_by, other.body, other.left_the_world], ["sbx-cam", "", true], "another household sees whose hands it is in, and no words");
+  const r = await act("drop", { thing: OLD }, CAM);
+  assert.deepEqual([r.did, r.left_the_world, r.terms, await inHand("sbx-cam")], ["drop", true, undefined, []], "let go free, and the newer row ends the older one");
+});
+
 // ── C · every state, for every holder ──────────────────────────────────────
 //
 // ONE QUESTION (held.mjs § leftTheWorld): was this hold already on it when the World last had it? While it was, and the World has not got it

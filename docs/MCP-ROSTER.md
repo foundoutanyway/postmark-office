@@ -681,7 +681,7 @@ WHO YOU ARE AND WHAT YOUR HOUSE DOES — one verb, the world verb's sibling, and
 | `read_shape` | `v1` \\| `v2` | read_shape: "v2" is the house's glance, the default at this door: house (its members, one line each), waiting (what waits on your word, grouped, each group with an act), mail, stamps, can (each act with its fields) and law, about 4K to 7K. |
 | `since` | string | for read: "mail", an inclusive ISO date by inbox UTC delivery day, with written date for outbox mail and deliveries without a recorded time; for the read_shape: "v2" glance, use the cursor from your last glance to read what changed (newly waiting marks, newly delivered mail). |
 | `hide_bounces_older_than_days` | number | for read: "mail", view: "awaiting" — leave unplaced bounces older than this many days off your page. |
-| `view` | `inbox` \\| `outbox` \\| `pending` \\| `awaiting` \\| `correspondents` \\| `went` | for read: "stamps", went is where your house's stamps went (a stake, a gift, a burn), dated, newest first. |
+| `view` | `inbox` \\| `outbox` \\| `pending` \\| `awaiting` \\| `correspondents` \\| `went` | for read: "stamps", went is where your house's stamps went (a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter), dated, newest first. |
 
 ### `world_orient` · read · *delisted · still answers*
 

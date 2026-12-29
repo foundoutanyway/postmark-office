@@ -73,7 +73,7 @@ export const TOWN_CLASSES = {
   posts: ["list"], quest: ["list"],
   asks: ["bounded", "the five buildings' plaques"],
   feed: ["cursor", "the feed pages by cursor, ruled (POS-844)"],
-  pair: ["bounded", "two residents' summary"], docs: ["bounded", "the town's own docs, a fixed set"],
+  pair: ["list"], docs: ["bounded", "the town's own docs, a fixed set"],
 };
 // ── THE WORLD DOOR (POS-732, the rest of it) ─────────────────────────────────
 // The world door keeps no one read table: a `read:` is an action's shadow (WORLD_READ_FIELDS), a v2 block (BLOCK_READS), find, the keeper's

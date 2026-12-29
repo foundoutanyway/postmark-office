@@ -24,7 +24,7 @@
 // Inventing a stamp cap here would be this door writing law.
 //
 // Env: TOWN_CLONE, STAMP_KEY, TOWN_PUSH, BOT_NAME/BOT_EMAIL, TOWN_TZ.
-// argv[2]: JSON { handle, pot, n, via, date }.
+// argv[2]: JSON { handle, pot, n, via, date, if_liquid? }.
 
 import { freshenExec } from "./clone-fresh.mjs";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
@@ -41,7 +41,16 @@ const KEY_PATH = process.env.STAMP_KEY ?? "/srv/postmark-office/stamp-key.pem";
 
 const err = (code, defect, hint) => ({ error: { code, defect, hint } });
 
-export function clipPotStake({ state, pots, handle, pot, n, date }) {
+/** Is `if_liquid` a balance a caller could have been shown? Absent is no condition; anything else is a whole number, zero or more. */
+export const ifLiquidDefect = (v) => (v === undefined || (Number.isInteger(v) && v >= 0) ? null
+  : err(422, "if_liquid is a whole number of stamps, zero or more", "it is the liquid balance your preview answered as if_liquid; leave it off to stake without the condition"));
+
+// THE CONDITION (`if_liquid`, the Double-Dipping Damselfly). A stake whose answer got lost looks exactly like one that never arrived, and a pot stake
+// adds to the one before it, so asking again could stake twice. The preview answers the balance it judged by; a stake that carries it back is
+// made only while that is still the balance, judged HERE, under the lock, on the ledger itself. So of two sendings of one stake, one lands: the
+// first moves the balance, and the second is refused by name and moves nothing. It is a condition and not a retry key (act-nonce.mjs): nothing
+// is kept, and a balance that moved for any other reason refuses too, which is the honest answer to a caller who was shown another number.
+export function clipPotStake({ state, pots, handle, pot, n, date, if_liquid }) {
   if (!handle || !pot || !date) return err(422, "incomplete stake", "required: handle, pot, n");
   n = Number(n);
   if (!Number.isInteger(n) || n < 1) return err(422, "stamps must be a whole number of at least 1", "stakes move whole stamps");
@@ -63,6 +72,12 @@ export function clipPotStake({ state, pots, handle, pot, n, date }) {
   }
 
   const balance = state.balances.get(handle) ?? 0;
+  const bad = ifLiquidDefect(if_liquid);
+  if (bad) return bad;
+  if (if_liquid !== undefined && balance !== if_liquid) {
+    return err(409, `${handle} holds ${balance} liquid now, not ${if_liquid}`,
+      "this call moved nothing: it was to stake only while that balance stood. A stake you already sent may be what moved it; preview again to see what you hold, then decide");
+  }
   const applied = Math.min(n, balance);
   const result = { requested: n, applied, clipped: applied < n, balance_before: balance, pot, handle };
   if (applied <= 0) {

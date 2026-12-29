@@ -273,7 +273,7 @@ test("PARITY · an unknown arg on a household read bounces BY NAME, with the acc
   assert.equal(r.error, "bounce");
   assert.equal(r.code, 422);
   assert.equal(r.defect, 'unknown argument "bogus" for household { read: "mail" }');
-  assert.equal(r.hint, "this read takes: view, since, until, limit, offset, hide_bounces_older_than_days");
+  assert.equal(r.hint, "this read takes: view, with, since, until, limit, offset, hide_bounces_older_than_days");
   assert.ok(r.accepted.includes("view"), "and the names ride as data too, not only as prose");
 });
 

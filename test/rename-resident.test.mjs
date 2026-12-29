@@ -253,7 +253,6 @@ test("R1 · the dry run prints every row and file and a plan id, and writes noth
 test("R2 · each record kind the act does not move refuses by name before any write", { skip: SKIP }, async () => {
   const kinds = [
     ["marks.owner", "INSERT INTO marks (id, slug, kind, owner, geometry, bbox, locked_window) VALUES (gen_random_uuid(), 'the-quill/kite', 'mark', 'the-quill', '{}', box(point(0,0), point(1,1)), 1)"],
-    ["letter_opens", "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')"],
     ["arrival_entries.open", "INSERT INTO arrival_entries (walk_act_id, handle, mark, due_at) VALUES (999999, 'the-quill', 'the-town/elsewhere', now())"],
     ["oauth_tokens.handles", "INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')"],
     ["acts.claim", "INSERT INTO acts (at, actor, action, class) VALUES (now(), 'the-quill', 'claim', 'claim')"],
@@ -349,7 +348,6 @@ for (const [what, holder, more, kind, says] of [
 
 test("R2c · with anything else in the way too, nobody is told to let a draft go: they are told it can't be done yet, and to keep their drafts", { skip: SKIP }, async () => {
   for (const [what, kind, plant, why] of [
-    ["an opened letter", "letter_opens: 1", "INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')", /your name holds other things that a rename can't move/],
     ["a key that names them", "oauth_tokens.handles: 1", "INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')", /your name holds other things that a rename can't move/],
     ["a mark waiting for the settlement", "claims.waiting: 1", (mark) => mark(OLD, "leave-mark", "put-forward", { put_forward: true, stamps: 1 }), /you have a mark waiting for the settlement/],
   ]) {
@@ -388,7 +386,7 @@ test("R2c · the draft words come last: with mail waiting, a line paid today or 
     await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
     await assert.rejects(() => dryRun(t), (e) => { refusedBy(refusal)(e); assert.doesNotMatch(String(e.detail), /To go ahead|let each one go/, what); return true; });
     // CONTROL: what can't be cleared still speaks first, so nobody waits out a passing thing for a rename that can't happen
-    await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')");
+    await owned("INSERT INTO oauth_tokens (token_hash, kind, created, handles, household) VALUES ('invented-hash', 'static', 1, '[\"the-quill\"]', 'hh:inkwell')");
     await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && /can't be done yet/.test(toTell(e.detail)));
   }
 });
@@ -560,6 +558,33 @@ test("R5 · THE RENAME: one pin added as a copy, the old one kept, the house nam
   // AND NOTHING TO DO AFTER IT
   await assert.rejects(() => dryRun(t), refusedBy(RENAME_REFUSALS.DONE));
   assert.equal(plan.resume, false);
+});
+
+test("R5b · OPENED LETTERS never refuse a rename: they are named in the plan as history, and every row stays as it was, under the old name and the household it was written for", { skip: SKIP }, async () => {
+  const t = await town();
+  // two ways a letter is opened, two spellings of the one household, and a housemate's own
+  for (const [handle, letter, household, how] of [
+    [OLD, "zed-2026-12-25-to-the-quill-welcome", "hh:inkwell", "read"], [OLD, "zed-2026-12-25-to-the-quill-again", "gh:7101", "mark-all-read"], ["ink-b", "ink-a-2026-12-25-to-ink-b-supper", "hh:inkwell", "read"],
+  ]) await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ($1, $2, $3, '2026-12-26T09:08:07.654321Z', $4)", [handle, letter, household, how]);
+  // the whole row as the store prints it, and the store's own marks of where it lies and who wrote it: a row written again, even with the same words, changes these
+  const rows = () => owned("SELECT o::text AS row, o.ctid::text AS lies_at, o.xmin::text AS written_by, handle, household FROM letter_opens o ORDER BY handle, letter");
+  const before = await rows();
+  assert.deepEqual(before.map((r) => [r.handle, r.household]), [["ink-b", "hh:inkwell"], [OLD, "gh:7101"], [OLD, "hh:inkwell"]]);
+  const { plan: dry } = await dryRun(t);
+  assert.equal(dry.holds.kept.letter_opens, 2, "theirs, and not the housemate's");
+  assert.match(describe(dry, { dryRun: true }), /^kept as history: .*letter_opens 2/m);
+  assert.deepEqual(await rows(), before, "the dry run");
+  const { out } = await applied(t);
+  assert.match(String(out.commit), /^[0-9a-f]{40}$/);
+  assert.deepEqual(await rows(), before, "the rename: not moved, not deleted, not written again, the same household");
+  assert.ok(FOOTPRINT_RELATIONS.includes("letter_opens"), "and still among the tables the recount holds");
+});
+
+test("R5b · a draft beside an opened letter: only the draft is in the way, so the resident is told the way out", { skip: SKIP }, async () => {
+  const t = await town();
+  await withPen((mark) => mark(OLD, "leave-mark", "a-private-note"));
+  await owned("INSERT INTO letter_opens (handle, letter, household, opened_at, how) VALUES ('the-quill', 'zed-2026-12-25-to-the-quill-welcome', 'hh:inkwell', now(), 'read')");
+  await assert.rejects(() => dryRun(t), (e) => refusedBy(RENAME_REFUSALS.UNSUPPORTED)(e) && WAY_OUT.test(e.detail) && !/letter_opens/.test(e.detail) && !/letter/.test(toTell(e.detail)));
 });
 
 // ── R6 after it ─────────────────────────────────────────────────────────────

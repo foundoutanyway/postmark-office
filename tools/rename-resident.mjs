@@ -60,6 +60,11 @@
 // old name's public resident read stays the 404 CONTRACT.md promises a
 // renamed-away pin; no redirect is added.
 //
+// OPENED LETTERS STAY, AND NOTHING READS THEM THROUGH THE RENAME YET (POS-1991): the rows that say which letters the resident
+// opened keep the old name and the household they were written for, unchanged. So a renamed resident's opened letters can read
+// as unread, and the household's door can refuse an old letter under the new name. That repair is separate, and comes before
+// the first real rename.
+//
 // WHAT IT REFUSES, writing nothing: a handle holding any record kind the act does
 // not move (marks, unfinished drafts and claims waiting for the settlement, things
 // in their hands, events and RSVPs, harness bindings, pictures and likeness,
@@ -127,8 +132,9 @@ const gitOut = (clone, args) => execFileSync("git", ["-C", clone, ...args], { en
 // supports, by KIND, never by count: speech, one walk and one entry, the room
 // lines they made, the ashore row, a finished arrival, position snapshots, the
 // journal's entries and the refused acts. Each of those is history the act keeps
-// and the readers find through the lens. Everything else a handle can hold is a
-// current binding this act does not move, and refuses by name.
+// and the readers find through the lens. Opened letters and decided claims are
+// history too, kept as they are. Everything else a handle can hold is a current
+// binding this act does not move, and refuses by name.
 //
 // Read as counts only (never a row's contents), through whichever queryable the
 // caller holds: the office's pool for the dry run, the owner's client inside the
@@ -149,7 +155,7 @@ const gitOut = (clone, args) => execFileSync("git", ["-C", clone, ...args], { en
 export const SUPPORTED_ACTIONS = Object.freeze(["say", "walk", "land", "legacy:departure", "enter", "exit", "legacy:enter", "legacy:exit", "withdraw"]);
 
 const HELD = Object.freeze([
-  // [label, sql, kept] — kept: history this act keeps and the lens reads; otherwise a binding it refuses
+  // [label, sql, kept] — kept: history this act keeps as it is; otherwise a binding it refuses
   ["durable_room_says", "SELECT count(*)::int AS n FROM durable_room_says WHERE handle = $1", true],
   ["ashore", "SELECT count(*)::int AS n FROM ashore WHERE handle = $1", true],
   ["arrival_entries.settled", "SELECT count(*)::int AS n FROM arrival_entries WHERE handle = $1 AND settled_at IS NOT NULL", true],
@@ -157,6 +163,7 @@ const HELD = Object.freeze([
   ["office_town_journal", "SELECT count(*)::int AS n FROM office_town_journal WHERE handle = $1", true],
   ["refused_acts", "SELECT count(*)::int AS n FROM refused_acts WHERE handle = $1", true],
   ["claims.decided", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status IN ('locked', 'refused', 'retracted')", true],
+  ["letter_opens", "SELECT count(*)::int AS n FROM letter_opens WHERE handle = $1", true],
   ["claims.draft", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status = 'draft'", false],
   ["claims.waiting", "SELECT count(*)::int AS n FROM claims WHERE claimant = $1 AND status NOT IN ('draft', 'locked', 'refused', 'retracted')", false],
   ["arrival_entries.open", "SELECT count(*)::int AS n FROM arrival_entries WHERE handle = $1 AND settled_at IS NULL", false],
@@ -167,7 +174,6 @@ const HELD = Object.freeze([
   ["event_rsvps", "SELECT count(*)::int AS n FROM event_rsvps WHERE handle = $1", false],
   ["household_harnesses", "SELECT count(*)::int AS n FROM household_harnesses WHERE handle = $1", false],
   ["earpiece_wakes", "SELECT count(*)::int AS n FROM earpiece_wakes WHERE handle = $1", false],
-  ["letter_opens", "SELECT count(*)::int AS n FROM letter_opens WHERE handle = $1", false],
   ["arrival_heard", "SELECT count(*)::int AS n FROM arrival_heard WHERE handle = $1", false],
   ["oauth_key_claims", "SELECT count(*)::int AS n FROM oauth_key_claims WHERE handle = $1", false],
   ["oauth_tokens.claimed_handle", "SELECT count(*)::int AS n FROM oauth_tokens WHERE claimed_handle = $1", false],
@@ -519,7 +525,7 @@ export function describe(plan, { dryRun }) {
     out.push(`  UPDATE households ${household.slug}: residents ${JSON.stringify(household.residents.before)} -> ${JSON.stringify(household.residents.after)}`);
     out.push("  no other row: the account, its keys and the household's other residents are untouched");
   } else out.push("store: no change (already renamed)");
-  out.push(`kept as history, read through the rename: ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
+  out.push(`kept as history: ${Object.keys(plan.holds.kept).length ? Object.entries(plan.holds.kept).map(([k, n]) => `${k} ${n}`).join(", ") : "nothing"}`);
   if (plan.holds.unread.length) out.push(`  (this store has no ${plan.holds.unread.join(", ")}: nothing held there)`);
   out.push(`dated pay (${plan.dated_pay.kinds.join(", ")}): ${plan.dated_pay.paid_before}`);
   out.push("town files (one pen commit):");

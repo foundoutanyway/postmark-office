@@ -245,17 +245,21 @@ async function firstSealedWindows(q, S, versions) {
 /**
  * THE MARKS WHOSE PLACE HANDS GAVE THEM (POS-2044), of `slugs`: those whose last change of place, as the locked claims up to S's window record
  * it, is one the clearing wrote from a hold act (hold-through.mjs: `_held_through`). A later amendment of the words keeps the place, and one
- * that says a place of its own takes it back: then the place is its author's word again. A locked claim is never rewritten, so this reads S's
- * past, not today.
+ * that says a place of its own takes it back: then the place is its author's word again. A mark carried along when the mark around it moved
+ * (`_carried_by`, clearing-job.mjs § 6.1) got its new numbers from that move, which is nobody's word about it: such a claim is never the last
+ * change of place, and the ones after it are still compared with where it left the mark. The clearing writes the carry and then the hands in
+ * one transaction, at one `submitted_at`: the hands are the later. A locked claim is never rewritten, so this reads S's past, not today.
  */
 async function setDownByHand(q, S, slugs) {
   if (!slugs.length) return new Set();
   const { rows } = await q(
     `WITH said AS (
        SELECT slug, window_id, submitted_at, geometry->'at' AS at, data ? '_held_through' AS by_hand,
-              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at) AS was
+              data ? '_carried_by' AND NOT data ? '_held_through' AS carried,
+              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at, data ? '_held_through') AS was
          FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[])),
-     placed AS (SELECT DISTINCT ON (slug) slug, at, by_hand FROM said WHERE at IS DISTINCT FROM was ORDER BY slug, window_id DESC, submitted_at DESC)
+     placed AS (SELECT DISTINCT ON (slug) slug, at, by_hand FROM said WHERE at IS DISTINCT FROM was AND NOT carried
+                 ORDER BY slug, window_id DESC, submitted_at DESC, by_hand DESC)
      SELECT slug FROM placed WHERE by_hand AND at IS NOT NULL`, [S.window_id, slugs]);
   return new Set(rows.map((r) => r.slug));
 }

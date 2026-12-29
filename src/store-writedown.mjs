@@ -516,6 +516,9 @@ export function normalizeFoldInput(input) {
 /** A record's frontmatter block (between its opening `---` line and the next one), or null when it has none. The same fence the writer emits. */
 const frontmatterOf = (bytes) => String(bytes ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? null;
 
+/** Does this mark's file say a place of its own (`at`)? Read off the record, or off the bytes when they are all there is. */
+const hasPlace = (m) => (m.fileRec ? !!m.fileRec.at : /^at:/m.test(frontmatterOf(m.bytes) ?? ""));
+
 /** The id a published file stands for: its `by:` plus its directory leaf, as the loader derives it. Null when the file names no author. */
 export function filingOccupantId(path, bytes) {
   const by = frontmatterOf(bytes)?.match(/^by:\s*(.+)$/m)?.[1]?.trim(); // the FRONTMATTER's `by:`; a body line that starts `by:` names no author
@@ -660,10 +663,22 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // frames its nested children, and is the parent their declared-parent check
   // reads, where it stands NOW — not where the last fold left it. Only the
   // world-framed records say a world place; a file-framed one is its file's own
-  // numbers and did not move.
+  // numbers and did not move. A record written with NO place (a thing taken up) is
+  // handed in as that: nothing is measured from where it was (POS-2044).
   if (typeof toFileFrame?.batch === "function")
-    toFileFrame.batch(marks.filter((m) => m.at_frame === "world" && m.fileRec?.at)
-      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null })));
+    toFileFrame.batch(marks.filter((m) => !hasPlace(m) || (m.at_frame === "world" && m.fileRec?.at))
+      .map((m) => ({ id: m.id, at: m.fileRec?.at ?? null, extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null })));
+
+  // Does any mark whose folder encloses `path` have a place, as this write-down leaves them? The floor is the framer's (world-drain.mjs § originForPath).
+  const writtenAt = new Map(marks.filter((m) => !holds.has(m.id)).map((m) => [planPath(m), m]));
+  const underAPlace = (path) => {
+    const parts = path.split("/");
+    for (let depth = parts.length - 2; depth > 3; depth--) {
+      const above = `${parts.slice(0, depth).join("/")}/mark.md`;
+      if (hasPlace(writtenAt.get(above) ?? { bytes: canonBytesAt?.(above) })) return true;
+    }
+    return false;
+  };
 
   const unchanged = [];
   const framed = [];
@@ -812,7 +827,10 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       });
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
-      const shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
+      let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
+      // Every mark above it is in somebody's hands, or gone: the World reads its numbers from its own centre, so they are written from there (POS-2044).
+      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && typeof canonBytesAt === "function" && !underAPlace(path))
+        shifted = toFileFrame.fromRoot({ at: rec.at ?? null, points: rec.points ?? null });
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(
           "mark-frame-unresolved",

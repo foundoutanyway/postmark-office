@@ -59,7 +59,9 @@ const mark = (slug, kind, at, extent, inside = null) => ({ slug, kind, at, exten
 const HOUSE = mark("rei/the-house", "sited", { x: 1088, y: -794.5 }, { w: 12, h: 12 }), LANTERN = mark("rei/the-lantern", "thing", { x: 1089, y: -793 }, { w: 0.5, h: 0.5 }, HOUSE);
 const SHOP = mark("sable/the-shop", "sited", { x: 578, y: -1504.5 }, { w: 6.5, h: 4.5 }), BEETLE = mark("sable/the-beetle", "thing", { x: 578, y: -1504.5 }, { w: 0.2, h: 0.1 }, SHOP);
 const PORCH = mark("moth/the-porch", "sited", { x: 1128, y: -794.5 }, { w: 10, h: 10 });
-const ALL = [HOUSE, LANTERN, SHOP, BEETLE, PORCH];
+const CHEST = mark("rei/the-chest", "thing", { x: 1085, y: -797 }, { w: 1, h: 1 }, HOUSE), LETTER = mark("rei/the-letter", "thing", { x: 1085, y: -797 }, { w: 0.1, h: 0.1 }, CHEST);
+const TABLE = mark("moth/the-table", "thing", { x: 1500, y: -300 }, { w: 2, h: 1 }), BOAT = mark("moth/the-boat", "thing", { x: 1500.5, y: -300 }, { w: 0.2, h: 0.1 }, TABLE);
+const ALL = [HOUSE, LANTERN, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT];
 const HOUSES = { rei: "otter", sable: "rabbit", moth: "heron" };
 
 let open = 800, act = 100;
@@ -107,7 +109,7 @@ let refusedAtFirst = [];
 const folded = (m) => JSON.parse(readFileSync(fileAt("WORLD/world-state.json"), "utf8")).marks.find((x) => x.id === m.slug) ?? null;
 const near = (m, dx, dy) => ({ x: m.at.x + dx, y: m.at.y + dy });
 
-test("setup: five marks in the World, and the lantern in somebody's hands", { skip }, async () => {
+test("setup: a few marks in the World, and the lantern in somebody's hands", { skip }, async () => {
   for (const m of ALL) {
     mkdirSync(dirname(fileAt(m.path)), { recursive: true });
     const o = m.inside?.at ?? { x: 0, y: 0 };
@@ -212,6 +214,88 @@ test("NEW WORDS KEEP THE PLACE HANDS GAVE IT, also when the settlement in betwee
   await amend(BEETLE, { body: "Only the words.", at: there });
   clean(await settle(), [BEETLE]);
   assert.deepEqual([folded(BEETLE).at, folded(BEETLE).body], [there, "Only the words."]);
+});
+
+/** It prints at `at`, to the last place a coordinate is kept to, and the store says the same. */
+async function standsAt(m, at) {
+  const [{ geometry }] = await read("SELECT geometry FROM marks WHERE slug = $1", [m.slug]);
+  for (const p of [folded(m).at, geometry.at]) assert.ok(Math.hypot(p.x - at.x, p.y - at.y) < 1e-6, `${m.slug} is at ${JSON.stringify(p)}, not ${JSON.stringify(at)}`);
+}
+
+test("WHAT A THING IS FILED IN IS IN SOMEBODY'S HANDS: the boat is filed in a table nobody has set down. It is set down where it is set down, read from the World's own centre", { skip }, async () => {
+  const there = { x: 1127, y: -793 }, again = { x: 1700.5, y: -310.25 };
+  await take(BOAT); clean(await settle(), [BOAT]);
+  await take(TABLE, "rei"); clean(await settle(), [TABLE]);
+  assert.deepEqual([folded(TABLE).at ?? null, folded(TABLE).held_by], [null, "rei"]);
+  await drop(BOAT, there);
+  clean(await settle(), [BOAT]);
+  assert.deepEqual(where(BOAT), [there, PORCH.slug]);
+  assert.deepEqual(await byTheOffice(BOAT), { reach: there, standing: PORCH.slug, fold: PORCH.slug });
+  // new words, and a place of its maker's own, while the table is still in hands
+  await amend(BOAT, { body: "Folded from a page.", at: there }); clean(await settle(), [BOAT]);
+  assert.deepEqual([folded(BOAT).at, folded(BOAT).body], [there, "Folded from a page."]);
+  await amend(BOAT, { at: again }); clean(await settle(), [BOAT]);
+  assert.deepEqual(folded(BOAT).at, again);
+  // the table is set down: the boat stays where it is
+  await drop(TABLE, { x: 1600, y: -350 }, "rei");
+  clean(await settle(), [TABLE]);
+  assert.deepEqual(folded(TABLE).at, { x: 1600, y: -350 });
+  await standsAt(BOAT, again);
+});
+
+test("THE TABLE IS TAKEN UP IN THE SETTLEMENT THE BOAT IS SET DOWN IN: the boat is not measured from where the table was", { skip }, async () => {
+  const there = { x: 1126, y: -796 };
+  await take(BOAT); clean(await settle(), [BOAT]);
+  await drop(BOAT, there); await take(TABLE, "rei");
+  clean(await settle(), [BOAT, TABLE]);
+  await standsAt(BOAT, there);
+});
+
+test("THE LETTER IN THE CHEST IN THE HOUSE: both set down outside in one settlement, then the letter while the chest is in hands", { skip }, async () => {
+  const chest = { x: 1125, y: -798 }, letter = { x: 1131, y: -791 };
+  await take(LETTER); clean(await settle(), [LETTER]);
+  await take(CHEST); clean(await settle(), [CHEST]);
+  await drop(CHEST, chest); await drop(LETTER, letter);
+  clean(await settle(), [CHEST, LETTER]);
+  for (const [m, at] of [[CHEST, chest], [LETTER, letter]]) {
+    assert.deepEqual(where(m), [at, PORCH.slug]);
+    assert.deepEqual(await byTheOffice(m), { reach: at, standing: PORCH.slug, fold: PORCH.slug });
+  }
+  await take(LETTER); clean(await settle(), [LETTER]);
+  await take(CHEST); clean(await settle(), [CHEST]);
+  await drop(LETTER, { x: 700, y: 700 }); clean(await settle(), [LETTER]);
+  assert.deepEqual(folded(LETTER).at, { x: 700, y: 700 });
+  await drop(CHEST, { x: 1090, y: -790 }); clean(await settle(), [CHEST]);
+  await standsAt(LETTER, { x: 700, y: 700 });
+});
+
+// A house that moves takes its household's things with it (carry.mjs). That move is the house's, and gives none of them a place of its own:
+// whose word a thing's place is stays what it was.
+test("THE HOUSE MOVES IN THE SETTLEMENT THE LANTERN IS SET DOWN OUTSIDE IN: it prints where it was set down, and new words keep it there", { skip }, async () => {
+  await take(LANTERN); await drop(LANTERN, INSIDE); clean(await settle(), [LANTERN]);
+  await amend(HOUSE, { at: { x: 1087, y: -794 } }); await take(LANTERN); await drop(LANTERN, OUTSIDE);
+  const p = await settle();
+  assert.deepEqual(p.refused.filter((f) => !refusedAtFirst.includes(f)), []);
+  assert.deepEqual(folded(HOUSE).at, { x: 1087, y: -794 });
+  assert.deepEqual(where(LANTERN), [OUTSIDE, PORCH.slug]);
+  // once more, never printed by itself, then said again
+  const there = { x: 1126, y: -793 };
+  await amend(HOUSE, { at: { x: 1088, y: -794.5 } }); await take(LANTERN); await drop(LANTERN, there);
+  await clear();
+  await amend(LANTERN, { body: "Lit.", at: there });
+  await settle();
+  assert.deepEqual([folded(LANTERN).at, folded(LANTERN).body], [there, "Lit."]);
+});
+
+test("SET DOWN OUTSIDE, SAID AGAIN, AND THEN THE HOUSE MOVES, by numbers that don't come out even", { skip }, async () => {
+  const there = { x: 1129.37, y: -794.5 };
+  await take(LANTERN); await drop(LANTERN, there); clean(await settle(), [LANTERN]);
+  await amend(LANTERN, { body: "Trimmed.", at: there }); clean(await settle(), [LANTERN]);
+  await amend(HOUSE, { at: { x: 1088 + 0.1, y: -794.5 + 0.7 } });
+  const p = await settle();
+  assert.deepEqual(p.refused.filter((f) => !refusedAtFirst.includes(f)), []);
+  await standsAt(HOUSE, { x: 1088.1, y: -793.8 });
+  await standsAt(LANTERN, { x: 1129.47, y: -793.8 });
 });
 
 test("AN AMENDMENT IS ASKED AS BEFORE: its author's own word can't put a mark outside the mark its folder names, whether or not hands ever moved it", { skip }, async () => {

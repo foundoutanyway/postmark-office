@@ -89,7 +89,10 @@ export async function lockedReceiptFacts(p = null, settled = undefined, publishe
   if (settled_window != null && sha && (!publishedSha || sha.startsWith(publishedSha))) {
     try {
       const [seal] = await queryRows(p, "SELECT held FROM world_snapshots WHERE window_id = $1", [settled_window]) ?? [];
-      held_path_collision = [...held_path_collision, ...sealHeldOf(seal?.held)];
+      const sealed = sealHeldOf(seal?.held);
+      // each with the window its mark locked at, for a list that names a mark no recent claim does (claim-effects.mjs § myMarksLocked)
+      const at = sealed.length ? new Map((await queryRows(p, "SELECT slug, locked_window FROM marks WHERE status = 'standing' AND slug = ANY($1::text[])", [sealed.map((h) => h.id)]) ?? []).map((r) => [r.slug, r.locked_window])) : new Map();
+      held_path_collision = [...held_path_collision, ...sealed.map((h) => ({ ...h, locked_window: at.get(h.id) ?? null }))];
     } catch { /* a store with no seal to read says what its receipts say */ }
   }
   return { settled_window, held_path_collision, held_from };

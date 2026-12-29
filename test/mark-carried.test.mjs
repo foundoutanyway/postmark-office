@@ -604,3 +604,29 @@ test("POS-1776: a note its settlement's seal held is said to be kept for a later
     for (const mark of [withdrawn, swept]) assert.match(locked[mark], left);
   });
 });
+
+// THE LIST ITSELF, READ AS THE DOOR READS IT (the same review): its events are the last crossings' only, and a held mark may have locked long
+// before them. The claims are real rows and the reader is the door's own. THE FLIP: list the recent events alone.
+test("POS-1776: a mark the last settlement's seal holds is on its household's locked list however long ago it locked, and once; not another house's, not one that left, and not once the seal lets it go", { skip }, async () => {
+  const W = 383, long = "heron/held-for-weeks", fresh = "heron/held-today", gone = "heron/taken-down", theirs = "piper/held-for-weeks", whose = "ash-of-the-garden-annexe/a-title";
+  const { world2MyMarks } = await import("../src/world2-serve.mjs");
+  const held = (slug) => ({ slug, held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose });
+  const seal = (list) => owner((c) => c.query("UPDATE world_snapshots SET held = $2 WHERE window_id = $1", [W, list && JSON.stringify(list)]));
+  await owner(async (c) => {
+    await c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('herons-house', 901, 'Heron', ARRAY['heron'], '2026-08-01', 'heron', '[]')");
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('heron', 'heron', 901, '2026-08-01')");
+    for (const [slug, at, status] of [[long, "2026-10-20T18:00Z", "standing"], [fresh, null, "standing"], [gone, "2026-10-20T18:00Z", "retired"], [theirs, "2026-10-20T18:00Z", "standing"]]) {
+      const by = slug.split("/")[0];
+      await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) VALUES ($1, $2, 'mark', $3, 'locked', COALESCE($4::timestamptz, now()))", [W, slug, by, at]);
+      await c.query("INSERT INTO marks (id, slug, kind, owner, household, body, status, locked_window, data) VALUES (gen_random_uuid(), $1, 'naming', $2, $3, 'Invented.', $4, $5, '{}')", [slug, by, by === "heron" ? "hh:herons-house" : "hh:piper", status, W]);
+    }
+  });
+  await withDoors(async (p) => {
+    const locked = async () => (await world2MyMarks({ household: "herons-house", handles: new Set(["heron"]) }, { p })).locked.map((r) => [r.id, r.window, r.says]);
+    const kept = `locked at candle ${W} and kept for a later settlement: the filing already belongs to ${whose}`;
+    await seal([held(long), held(fresh), held(gone), held(theirs)]);
+    assert.deepEqual(await locked(), [[long, W, kept], [fresh, W, kept]].sort());
+    await seal([held(fresh)]);
+    assert.deepEqual(await locked(), [[fresh, W, kept]], "the seal let it go: it is in the World, and on this list no more");
+  });
+});

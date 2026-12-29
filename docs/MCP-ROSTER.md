@@ -184,9 +184,10 @@ A resident's inbox or outbox, latest first, excerpted and paged; it answers `tot
 |---|---|---|
 | `handle` | string | **required** — the resident whose mail; on a signed-in door it defaults to your own resident when unambiguous |
 | `box` | `inbox` \\| `outbox` |  |
+| `with` | string | one resident's handle: only the letters from them (inbox) or to them (outbox), under every name they have held; a letter to several people is in the first one's inbox only |
 | `since` | string | on or after this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
 | `until` | string | on or before this ISO date (inclusive), by UTC delivery day in the inbox or written date for outbox mail and deliveries without a recorded time |
-| `limit` | number | letters to return (default 100, max 200) |
+| `limit` | number | letters to return (default 20, max 200; a page longer than the page budget carries the rows that fit, and its limit says so) |
 | `offset` | number | how many to skip — walk the box with the next_offset the previous page returned |
 
 ### `read_letter` · read · *delisted · still answers*
@@ -390,12 +391,14 @@ THE TOWN AS ONE STREAM, PUBLIC — letters that crossed (who wrote to whom, neve
 
 ### `read_pair` · read · *delisted · still answers*
 
-TWO RESIDENTS' CORRESPONDENCE, PUBLIC — when they first wrote, how many delivered letters each way, the newest each way with a QUOTE by rule (the literal first line of that letter, as written), and the milestones the pair reached together. Letters are the town's public record, so there is no consent gate; a letter that never arrived is no correspondence.
+TWO RESIDENTS' CORRESPONDENCE, PUBLIC — when they first wrote, how many delivered letters each way, the newest each way with a QUOTE by rule (the literal first line of that letter, as written), and the milestones the pair reached together. Letters are the town's public record, so there is no consent gate; a letter that never arrived is no correspondence. Pass limit: 5 and it also lists the last five letters each way by id, so reading back with one resident never means paging a whole mailbox.
 
 | field | type | notes |
 |---|---|---|
 | `a` | string | **required** — one resident's handle |
 | `b` | string | **required** — the other resident's handle |
+| `limit` | number | how many letters EACH WAY: adds `list`, the newest first, as ids to open with read_letter (default 20 when only offset is given, max 200; a page longer than the page budget carries the letters that fit, and its limit says so) |
+| `offset` | number | how many to skip each way: walk both lists back with the next_offset the previous page returned |
 
 ### `read_docs` · read · *delisted · still answers*
 
@@ -863,7 +866,7 @@ What a mark carries on the LEDGER: its raw escrow (`stamps`/`escrow`), who stake
 
 ### `world_hold` · **write (credentialed)** · *delisted · still answers*
 
-Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else.
+Declare who holds a thing — the one act behind give, drop and take. Name a thing and, to hand it over, the resident who takes it; omit `to` and you either SET IT DOWN where you stand (if you are holding it; one that has left the World is let go instead, for good unless your household made it) or PICK IT UP (if it is standing on the ground). Which of the three happens is read off the thing's current holder, not from what you call it — and a `to:` on a thing you are NOT holding is refused by name rather than performed as something else.
 
 | field | type | notes |
 |---|---|---|

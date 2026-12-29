@@ -2198,6 +2198,7 @@ async function investigateOn(args, oriented, usable = null, key = null) {
   const viewer = oriented?.standpoint?.stance === "embodied" ? standingHandle(args, key) : null; // WLD-74: the labels name only the rooms the reader entered
   const seen = await investigateResident(kind.handle, {
     from: oriented?.standpoint ?? null,
+    yours: key?.handles?.has(kind.handle) === true,
     known: (h) => houseOf(h) != null,
     standpoint: (h) => residentStandpoint(h),
     place: (p) => placeWords({ ...p, handle: viewer }),
@@ -2210,7 +2211,11 @@ async function investigateOn(args, oriented, usable = null, key = null) {
     },
     placeOf: (r) => composeAnchor({ anchor: r.at_anchor, dx: r.at_dx, dy: r.at_dy }, centreOf),
     placeMarks: (p) => placeMarksAt({ ...p, handle: viewer }),
-    marksOf: (ids) => markRows(ids),
+    // a thing that has left the World is no mark there: its last words come off its retired row (POS-1805)
+    marksOf: async (ids) => {
+      const [rows, gone] = await Promise.all([markRows(ids), (await import("./held-view.mjs")).goneInHands(ids, kind.handle, key)]);
+      return [...rows, ...[...gone].map(([id, row]) => ({ id, ...row }))];
+    },
     appearance: (h) => looks(h),
     // their pronouns from their profile, read off the office's town checkout (WLD-83, 10-20)
     pronouns: async (h) => (await import("./profiles.mjs")).pronounsInClone(process.env.TOWN_CLONE ?? (await import("node:url")).fileURLToPath(new URL("../town-clone", import.meta.url)), h),
@@ -3171,6 +3176,8 @@ async function apexRead(args, key, ctx = {}) {
     const standing = oriented.standpoint?.stance === "embodied" ? standingHandle(args, key) : null;
     const creatures = await creaturesAt(at, nowMs, standing);
     const heldKinds = standing ? await (await import("./world-kinds.mjs")).kindsHeldBy(standing) : null;
+    // the things in your hands that have left the World: their names and last words (POS-1805)
+    const goneHeld = standing ? await (await import("./held-view.mjs")).goneInHands(holdings, standing, key) : null;
     // an encounter near, or nerve spent this window: what you have left (encounter.mjs)
     const nerve = await nerveAt(standing, at, nowMs);
     const pending = await pendingAt(standing, nowMs);
@@ -3187,6 +3194,7 @@ async function apexRead(args, key, ctx = {}) {
       here,
       near,
       holdings,
+      goneHeld,
       heldKinds,
       stancesAwaiting: stances?.stances_awaiting ?? 0,
       note: oriented.note,

@@ -793,7 +793,7 @@ export async function callTool(name, args, ctx) {
       const rollFor = () => townIndexStore.storeRollHandles();
       // the read's shape rides the MCP door's own calls only (POS-486, #455 finding 1): REST reaches this
       // dispatcher too (GET/POST /town/apex), without the marker, and keeps the full read
-      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
+      const r = name === "world" ? await worldApex(args, key, { roll: rollFor(), ...(ctx.door === "mcp" ? { readShape: readShape() } : {}), ...(ctx.earshot ? { earshot: ctx.earshot } : {}), ...(ctx.calendar ? { calendar: ctx.calendar } : {}) }) : await callWorldTool(name, args, key, { roll: rollFor() });
       if (r !== null) return r;
     } catch (e) {
       // The same extras as world-apex.mjs § the act branch, from the one list
@@ -1176,13 +1176,14 @@ export async function callTool(name, args, ctx) {
       const ix = tis.storeIndexPooled(clone);
       const { unreadFor } = await import("./unread-store.mjs");
       const { nextStepsFor } = await import("./queries.mjs");
+      const calendar = (await import("./events-store.mjs")).calendarForDoorstep(); // whole, in one read, given up on after about two seconds; the World's part reads the same one (POS-1997)
       return doorstepApex(args, key, {
-        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
+        call: (tool, fields) => callTool(tool, fields, { ...ctx, nested: true, calendar }), // the office reading for itself: the canonical answers, never a connector page (CORE-88)
         unread: async (h) => (await unreadFor([h], { ix })).get(h) ?? [],
         steps: async (h) => (await nextStepsFor(h, clone, { own: Boolean(key?.handles?.has?.(h)), key, ix, odb, asOf }))?.steps ?? null,
         residentOrder: (handles) => residentOrder(handles), // POS-1094: a bare doorstep's "first" is the house's own first resident
         marksOf: async (ids) => (await import("./world.mjs")).markRows(ids), // a mark a line names, whole (Darko 22:33)
-        calendar: async () => (await import("./events-store.mjs")).calendarAtOffice(), // whole, in one read: the door's own pages it
+        calendar,
       });
     }
     case "town": {

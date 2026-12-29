@@ -395,3 +395,19 @@ test("POS-1893 — the event on now says how many more are on: over every page, 
   assert.equal(d.town.find((i) => i.from === "town.calendar").what, "on now: Event 1, at the Quay Reach (1 more on now)");
   assert.ok(!asked.some(([, a]) => a.read === "calendar"));
 });
+
+test("POS-1997 — a calendar that could not be read is one plain line, however the read failed, and a quiet day has none", async () => {
+  const town = async (calendar, steps) => {
+    const { ctx } = doors();
+    if (steps) { const base = ctx.steps; ctx.steps = async () => [...(await base()), ...steps]; }
+    const d = await doorstepApex({}, KEY, { ...ctx, calendar });
+    assert.ok(JSON.stringify(d, null, 1).length <= DOORSTEP_BUDGET, `served ${JSON.stringify(d, null, 1).length}`);
+    return d.town.filter((i) => i.from === "town.calendar").map((i) => i.what);
+  };
+  const LINE = ["the calendar could not be read just now"];
+  assert.deepEqual(await town(async () => { throw Object.assign(new Error("x"), { code: 503, defect: "the record cannot be read" }); }), LINE, "it threw");
+  assert.deepEqual(await town(async () => ({ error: "bounce", defect: "x" })), LINE, "it answered a refusal");
+  assert.deepEqual(await town(async () => undefined), LINE, "it answered nothing");
+  assert.deepEqual(await town(async () => null, arrivingSteps(7)), LINE, "and a newcomer's doorstep still fits");
+  assert.deepEqual(await town(async () => ({ now: [], coming: [], ended: [] })), [], "nothing on and nothing coming is a quiet day");
+});

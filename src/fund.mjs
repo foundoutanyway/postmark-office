@@ -157,8 +157,8 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
     // A retired pot asks for nothing and nothing given here converts, so it never asks for a smaller gift: Wright's words, the last sentence as the hint
     if (retiredAt) return {
       ok: false, code: 409,
-      defect: `This pot has retired. It can still record $${intake.headroom}, and your gift is $${usd}.`,
-      hint: "Write to the Postmaster and say which other pot you'd like the rest in. If we don't hear from you in two weeks, we send it back.",
+      defect: `This pot has retired. It can still record $${intake.headroom}, and your gift is $${usd}, so none of it has been recorded.`,
+      hint: "Write to the Postmaster and say which other pot you'd like it in. If we don't hear from you in two weeks, we send it back.",
     };
     // A once pot (POS-653: it closes at fill) has no next epoch to promise.
     const once = potMeta?.closes_at_fill === true || potMeta?.epoch_cadence === "once";

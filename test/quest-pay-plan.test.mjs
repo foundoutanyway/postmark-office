@@ -31,7 +31,7 @@ import { OFFICE_ROOT } from "./fixture-paths.mjs";
 delete process.env.OFFICE_KEEP;
 delete process.env.INVOCATION_ID;
 const { planQuestPays, renderPlan, parseQuestPlan, planDiffers, planDigest, isMarkedLetter, commentItems, letterItems, recipientOf, housesFrom, deliveredLetters, fetchComments, townEngine, main, QUEST_SOURCES,
-  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage, paidHouseOf } =
+  hearthItems, housesFromRoll, hearthEntries, readHearthMeta, renderApplyHint, questOpen, receiptMessage, paidHouseOf, townHouseholds } =
   await import("../tools/quest-pay-plan.mjs");
 
 const Q = "read-v2-feedback";
@@ -709,8 +709,11 @@ const WINDOW_ROLL = { households: {
   "the-window-household": { name: "The Window Household", accounts: [{ login: "SaltPotatoChip", id: 316808893 }], residents: ["kai"] },
   "the-lantern-house": { name: "The Lantern House", accounts: [{ login: "wren-gh", id: 4242 }], residents: ["wren"] } } };
 
-/** A town carrying the pinned town's own tools (its Hearth quest opened, as the live town's is), the roll above, two merged entries, and `ledger`. */
-function windowTown(ledger) {
+const WINDOW_PINS = { kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 } };
+const WINDOW_HEARTHS = [["the-window-household", "kai", "A window seat.", "#5101", "2026-11-20T15:00:00Z"], ["the-lantern-house", "wren", "A lantern in the hall.", "#5202", "2026-12-01T15:00:00Z"]];
+/** A town carrying the pinned town's own tools (its Hearth quest opened, as the live town's is), the roll above, two merged entries, and `ledger`
+ *  (POS-1416: another roll, its pins and its merged entries may be given, [folder, author, line, PR, merged at] each). */
+function windowTown(ledger, { roll = WINDOW_ROLL, pins = WINDOW_PINS, hearths = WINDOW_HEARTHS } = {}) {
   const dir = tempDir("quest-pos1398-");
   copyTownTools(join(OFFICE_ROOT, "town-clone"), dir);
   const mint = readFileSync(join(dir, "tools", "stamp-mint.mjs"), "utf8");
@@ -725,8 +728,8 @@ function windowTown(ledger) {
   } else {
     assert.equal(mint.split(open).length, 2, "the pinned town names the hearth-entry quest once, open from 2026-11-15");
   }
-  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify({ kai: { login: "SaltPotatoChip", id: 316808893 }, wren: { login: "wren-gh", id: 4242 } }));
-  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify(WINDOW_ROLL));
+  writeFileSync(join(dir, "tools", "github-ids.json"), JSON.stringify(pins));
+  writeFileSync(join(dir, "tools", "households.json"), JSON.stringify(roll));
   mkdirSync(join(dir, "WHITE_PAGES"), { recursive: true });
   writeFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), `# stamp ledger\n\n${ledger.join("\n")}\n`);
   const g = (args, at) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-C", dir, ...args],
@@ -737,12 +740,11 @@ function windowTown(ledger) {
   put(`${H}/STARTER/hearth.html`, "<hearth-house></hearth-house>\n");
   put(`${H}/STARTER/hearth.md`, "---\nauthor: your-household-slug\n---\n");
   g(["add", "."]); g(["commit", "-q", "-m", "intake"], "2026-11-08T21:00:00Z");
-  put(`${H}/the-window-household/hearth.html`, "<hearth-house></hearth-house>\n");
-  put(`${H}/the-window-household/hearth.md`, "---\nauthor: kai\n---\nA window seat.\n");
-  g(["add", "."]); g(["commit", "-q", "-m", "the-window-household: a Hearth (#5101)"], "2026-11-20T15:00:00Z");
-  put(`${H}/the-lantern-house/hearth.html`, "<hearth-house></hearth-house>\n");
-  put(`${H}/the-lantern-house/hearth.md`, "---\nauthor: wren\n---\nA lantern in the hall.\n");
-  g(["add", "."]); g(["commit", "-q", "-m", "the-lantern-house: a Hearth (#5202)"], "2026-12-01T15:00:00Z");
+  for (const [folder, author, line, pr, at] of hearths) {
+    put(`${H}/${folder}/hearth.html`, "<hearth-house></hearth-house>\n");
+    put(`${H}/${folder}/hearth.md`, `---\nauthor: ${author}\n---\n${line}\n`);
+    g(["add", "."]); g(["commit", "-q", "-m", `${folder}: a Hearth (${pr})`], at);
+  }
   return dir;
 }
 /** The pass's own main over `dir` on the reporter's planning day: { code, text }. The town's tools are read through the office's pins (POS-994), pinned to this fixture. */
@@ -923,4 +925,104 @@ test("POS-1518 · an accepted corrected author naming a house already paid under
   assert.deepEqual([lantern.owed, lantern.household, lantern.accepted?.author], [true, "hh:the-lantern-house", "wren"],
     "the control: an accepted correction naming an unpaid house is owed (POS-1265, week 50)");
   assert.deepEqual(rows.filter((r) => r.owed).map((r) => r.ref), ["hearth:lantern-fix"], "exactly one payment in the plan");
+});
+
+// ── POS-1416: THE PAY PLAN FAILS SAFE (Office 1338's review, M1 and L2) ──────
+// M1: "a caller that passes `engine.paid` but omits `sameHouse` now fails open toward double-planning". L2: "`paidHouseOf`
+// doesn't let a house's live key outrank another house's alias". Every house, resident and line here is invented.
+
+/** The town's own engine over `dir`, and the pass's own entries and houses from it, as main builds them, under the office's pins. */
+async function engineOn(dir, date) {
+  const was = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pinTown(dir);
+  try {
+    const engine = await townEngine(dir, HQ);
+    return { engine, date, items: hearthItems(hearthEntries(dir, HSOURCE), { source: HSOURCE }),
+      houseOf: housesFromRoll(townHouseholds(dir), { keyOf: engine.keyOf, hasRoom: engine.hasRoom, date }) };
+  } finally { if (was === undefined) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = was; }
+}
+
+test("POS-1416 · M1: a caller that passes the engine's own paid map and omits sameHouse plans exactly what the explicit caller plans — kai already paid, never owed again", async () => {
+  const dir = windowTown([KAI_PAID, WREN_OTHER_QUEST, KAI_MOVED, WREN_MOVED]);
+  try {
+    // 12-04: kai's current key is still gh:316808893, the key it was paid under, and the engine's map holds that payment by the
+    // house (hh:the-window-household) — the case a bare spelling lookup misses. 12-06: the registry line has moved kai.
+    for (const [date, key] of [["2026-12-04", "gh:316808893"], ["2026-12-06", "hh:the-window-household"]]) {
+      const { engine, items, houseOf } = await engineOn(dir, date);
+      assert.deepEqual([...engine.paid.keys()], ["hh:the-window-household"], "the engine's map is keyed by the house, not the spelling paid");
+      const asked = { items, quest: HQ, terms: engine.terms, houseOf, isMeep: engine.isMeep, paid: engine.paid, lineOf: engine.lineOf, date };
+      const omitted = planQuestPays(asked);
+      assert.deepEqual(omitted, planQuestPays({ ...asked, sameHouse: engine.sameHouse }), `${date}: the omitted comparator is the map's own`);
+      const kai = omitted.find((r) => r.ref === "hearth:the-window-household");
+      assert.deepEqual([kai.owed, kai.household, kai.why], [false, key, `already paid: kai on 2026-11-22${key === "gh:316808893" ? "" : " under gh:316808893"}`],
+        `${date}: the paid house is already paid, never owed again`);
+      // the unpaid-house control: owed exactly once, under its own current key
+      assert.deepEqual(omitted.filter((r) => r.owed).map((r) => [r.ref, r.handle, r.n]), [["hearth:the-lantern-house", "wren", 10]]);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("POS-1416 · L2: a former slug that is another house's live slug never reads the live house as the other — its own entitlement stands, whichever house the roll lists first", () => {
+  // the alder house was once called the-birch-house; the birch house holds that name now
+  const ALDER = { accounts: [{ id: 501 }], residents: ["ash"], formerly: ["the-birch-house"] };
+  const BIRCH = { accounts: [{ id: 502 }], residents: ["bryn"] };
+  const keys = { ash: "hh:the-alder-house", bryn: "hh:the-birch-house" };
+  const houseOf = ({ author }) => ({ household: keys[author], handles: [author] });
+  for (const households of [{ "the-alder-house": ALDER, "the-birch-house": BIRCH }, { "the-birch-house": BIRCH, "the-alder-house": ALDER }]) {
+    const order = Object.keys(households).join(" before ");
+    const same = paidHouseOf({ households });
+    assert.deepEqual(["hh:the-birch-house", "gh:502", "hh:the-alder-house", "gh:501", "gh:999"].map(same),
+      ["hh:the-birch-house", "hh:the-birch-house", "hh:the-alder-house", "hh:the-alder-house", "gh:999"], `${order}: a live key is its own house's`);
+    // the alder house was paid; the birch house was not, and its entry is owed
+    const paid = new Map([[same("hh:the-alder-house"), { handle: "ash", date: "2026-11-20", household: "hh:the-alder-house" }]]);
+    const rows = planQuestPays({ items: hearthItems([E("alder", "ash", "2026-11-19"), E("birch", "bryn", "2026-11-21")], { source: HSOURCE }),
+      quest: HQ, terms: HTERMS, houseOf, isMeep: () => false, lineOf: hLineOf, date: "2026-12-06", paid, sameHouse: same });
+    assert.deepEqual(rows.map((r) => [r.ref, r.owed, r.household, r.why]),
+      [["hearth:alder", false, "hh:the-alder-house", "already paid: ash on 2026-11-20"], ["hearth:birch", true, "hh:the-birch-house", "owed"]],
+      `${order}: the birch house is owed, the alder house already paid`);
+  }
+});
+
+// The independent review of bae22721 (Finding 1), settled by Jetto on 29 December: "refuse it … It pays nobody and blames
+// nobody." The X house was once called the-y-house and was paid then, as `hh:the-y-house`; a different house, never paid, holds
+// that slug today. The key cannot say which house the line paid, so both houses' rows wait for a hand, and every other row is
+// planned as usual. Invented houses and lines.
+const REUSE_X = { name: "The X House", accounts: [{ login: "x-gh", id: 601 }], residents: ["xr"], formerly: ["the-y-house"] };
+const REUSE_Y = { name: "The Y House", accounts: [{ login: "y-gh", id: 602 }], residents: ["yr"] };
+const REUSE_Z = { name: "The Z House", accounts: [{ login: "z-gh", id: 603 }], residents: ["zr"] };
+const REUSE_PINS = { xr: { login: "x-gh", id: 601 }, yr: { login: "y-gh", id: 602 }, zr: { login: "z-gh", id: 603 } };
+const REUSE_HEARTHS = [["the-x-house", "xr", "An x in the window.", "#6101", "2026-11-17T15:00:00Z"], ["the-y-house", "yr", "A y on the gate.", "#6202", "2026-11-25T15:00:00Z"],
+  ["the-z-house", "zr", "A z in the garden.", "#6303", "2026-11-26T15:00:00Z"]];
+const X_PAID_AS_Y = "- 2026-11-18 · MINT → xr · 10 · for: quest:hearth-entry/hh:the-y-house · by: the-town";
+
+test("POS-1416 · a line paid under a key that is one house's live slug and another's former name: both houses' rows wait for a hand (who, when, under what), neither owed nor paid, in either roll order; a third house is planned as usual", async () => {
+  const HELD = "ambiguous: the quest's line to xr on 2026-11-18 under hh:the-y-house names two households, hh:the-y-house and hh:the-x-house (one's live key, the other's former name); a hand decides";
+  for (const households of [{ "the-x-house": REUSE_X, "the-y-house": REUSE_Y, "the-z-house": REUSE_Z }, { "the-y-house": REUSE_Y, "the-z-house": REUSE_Z, "the-x-house": REUSE_X }]) {
+    const order = Object.keys(households).join(", ");
+    const dir = windowTown([X_PAID_AS_Y], { roll: { households }, pins: REUSE_PINS, hearths: REUSE_HEARTHS });
+    try {
+      const ledger = readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8");
+      const { code, text } = await planOn(dir);
+      assert.equal(code, 0, text);
+      assert.match(text, /— 3 Hearth entr\(ies\) qualify, 0 already paid, 2 pay nothing, 1 owed \(10 stamps\), dated 2026-12-06$/m, `${order}: ${text}`);
+      assert.deepEqual(sectionOf(text, "PAYS NOTHING"), [
+        `  hearth:the-x-house · xr · gh:601 · 0 · ${HELD} · by xr on 2026-11-17`,
+        `  hearth:the-y-house · yr · gh:602 · 0 · ${HELD} · by yr on 2026-11-25`], `${order}: the two houses the key names wait for a hand, naming the line's resident, day and key`);
+      assert.deepEqual(sectionOf(text, "ALREADY PAID"), [], `${order}: neither reads as paid`);
+      // THE CONTROL: the uninvolved house is owed exactly 10 under its own current key, and is all the apply reads back
+      assert.deepEqual(parseQuestPlan(text).owed.map((r) => [r.ref, r.handle, r.household, r.n]), [["hearth:the-z-house", "zr", "gh:603", 10]]);
+      const digest = planDigest([{ owed: true, ref: "hearth:the-z-house", line: "- 2026-12-06 · MINT → zr · 10 · for: quest:hearth-entry/gh:603 · by: the-town" }]);
+      assert.match(text, new RegExp(`^digest: ${digest}$`, "m"), `${order}: the digest pins the one owed row`);
+      assert.equal(readFileSync(join(dir, "WHITE_PAGES", "stamp-ledger.md"), "utf8"), ledger, "the plan writes nothing");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    assert.deepEqual([...paidHouseOf({ households }).shared], [["hh:the-y-house", ["hh:the-y-house", "hh:the-x-house"]]], `${order}: the one shared key, and its two houses`);
+  }
+  // a house's own unshared payment still stands beside it: the X house paid again later under its own key reads already paid
+  const both = windowTown([X_PAID_AS_Y, "- 2026-11-30 · MINT → xr · 10 · for: quest:hearth-entry/gh:601 · by: the-town"],
+    { roll: { households: { "the-x-house": REUSE_X, "the-y-house": REUSE_Y, "the-z-house": REUSE_Z } }, pins: REUSE_PINS, hearths: REUSE_HEARTHS });
+  try {
+    const { text } = await planOn(both);
+    assert.deepEqual(sectionOf(text, "ALREADY PAID"), ["  hearth:the-x-house · xr · gh:601 · 10 · already paid: xr on 2026-11-30 · by xr on 2026-11-17"]);
+    assert.deepEqual(sectionOf(text, "PAYS NOTHING").map((l) => l.split(" · ")[0]), ["  hearth:the-y-house"], "the Y house still waits for a hand");
+  } finally { rmSync(both, { recursive: true, force: true }); }
 });

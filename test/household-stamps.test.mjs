@@ -437,7 +437,7 @@ test("the door quotes the planted mark bodies VERBATIM, from the world record it
 test("the stake answer and the fund read carry the menu and the mode, not a summary", () => {
   const src = readFileSync(new URL("../src/household-stamps.mjs", import.meta.url), "utf8");
   // the answer quotes both axes: the object's menu and the edge's mode
-  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the published close", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
+  assert.match(src, /stakeable: \{ slot: "stakeable", value: "pot-mode — returns whole at the next close, or later if its household set it to stay", mark: POT_STAKEABLE_SLOT, says: POT_STAKEABLE_BODY \}/);
   // BOTH surfaces carry the mode — the stake's answer and the fund read's
   // consent payload. Counting matters: a single-match check stayed green when
   // the stake answer dropped its copy and the fund read kept one.

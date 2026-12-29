@@ -406,6 +406,9 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   assert.equal(wentKind(`stake:post/${EV}`, null, null, null), "idea");
   // the explanation the answer carries: outgoing only, the return's real confirmation, and no promise the window cannot keep
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it/);
+  // POS-2028: payments by letter ended at the noon UTC crossing on 31 December 2026. The count's own line says so, and one made before stays in the house's history
+  assert.match(explainAnswer("household", "stamps.went").what, /: a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter$/);
+  assert.deepEqual(wentRows([{ canonical: "- 2026-12-20 · rei → damaris · 2 · via: mail:rei-2026-12-20-to-damaris-thanks", written_at: "2026-12-20T12:00:00Z" }], new Set(["rei"])).map((r) => [r.to, r.stamps, r.via]), [["damaris", 2, "mail:rei-2026-12-20-to-damaris-thanks"]]);
   // POS-1683: the rows are what the store records, and the receipt is the authority. The store path is on since 22 December (POS-1309), so the
   // note no longer says that the store runs behind or that a catch-up may crowd the window (postmark#5857)
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);

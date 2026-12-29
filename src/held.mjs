@@ -225,41 +225,60 @@ export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
  * printed, whatever has been locked since, and `left_at` is when the settlement that took it down was published: null while none
  * has been. The walk back starts at the window the store let it go in, or locked it again in: no later World can have had it.
  *
+ * WHAT IT COSTS (measured on Postgres 16, 20,000 versions and 800,000 list rows): the versions are read only for what was locked over and never
+ * printed, in one pass for all of them, and the seals asked are those made since the lock. Everything else is found by key.
+ *
  * WHAT LEFT BY THE FIRST SEAL (POS-357) no seal lists. Its row is what the store has, while it is retired as it was then. Once its maker's new
  * version is locked over it, the row the lock kept is (world-snapshot-seal.mjs § KEEP_UNSEALED_SQL: the one version of it on no list), and
  * the window it left in is on the clearing's receipt (clearing-job.mjs § revived). A mark none of this finds was never in the World.
  */
-const goneBySeals = (x) => `(SELECT u.w AS left_in, CASE WHEN ${x}.status = 'retired' AND ${x}.retired_window = u.w
-        THEN jsonb_build_object('body', ${x}.body, 'data', ${x}.data)
-        ELSE (SELECT v.row::jsonb FROM mark_versions v WHERE had.number IS NULL AND u.w IS NOT NULL AND strpos(v.row, '"slug": ' || to_jsonb(${x}.slug)::text) > 0 AND v.row::jsonb->>'slug' = ${x}.slug
-                 AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks l WHERE l.slug = ${x}.slug AND l.digest = v.digest) LIMIT 1) END AS row
-      FROM (SELECT coalesce(CASE WHEN ${x}.status = 'retired' AND ${x}.retired_window <= f.w THEN ${x}.retired_window END,
-              (SELECT max((e->>'retired_window')::int) FROM windows r, jsonb_array_elements(r.receipts->'revived') e
-                WHERE had.number IS NULL AND ${x}.id IS NOT NULL AND r.receipts ? 'revived' AND e->>'slug' = ${x}.slug AND (e->>'retired_window')::int <= f.w)) AS w
-              FROM (SELECT coalesce(min(window_id), 2147483647) AS w FROM world_snapshots) f) u
-     WHERE had.number IS NULL AND u.w IS NOT NULL)`;
-export const LAST_WORLD_SQL = `SELECT i.slug, m.retired_cause, next.at AS left_at,
-    CASE WHEN had.number IS NULL THEN old.row->>'body' ELSE had.row::jsonb->>'body' END AS body,
-    CASE WHEN had.number IS NULL
-      THEN (SELECT array_agg(DISTINCT o.row->'data'->>'value') FROM marks n, LATERAL ${goneBySeals("n")} o WHERE n.kind = 'naming' AND n.parent = m.id AND o.left_in = old.left_in)
+export const LAST_WORLD_SQL = `WITH asked AS MATERIALIZED (
+  SELECT i.slug, m.id, m.status, m.retired_window, m.retired_cause, m.body, m.data, had.number, had.marks_digest, had.row
+    FROM unnest($1::text[]) AS i(slug)
+    LEFT JOIN marks m ON m.slug = i.slug
+    LEFT JOIN LATERAL (
+      SELECT s.number, ws.marks_digest, v.row FROM settlements s JOIN world_snapshots ws ON ws.window_id = s.window_id
+        JOIN world_snapshot_marks sm ON sm.marks_digest = ws.marks_digest AND sm.slug = i.slug JOIN mark_versions v ON v.digest = sm.digest
+       WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
+       ORDER BY s.number DESC LIMIT 1) had ON true),
+unsealed AS MATERIALIZED ( -- those no seal has, and their naming marks: is each row still as it left? If not: the window it left in, and the one that locked over it
+  SELECT x.*, CASE WHEN x.as_it_left THEN x.retired_window ELSE o.left_in END AS left_in, o.locked_over
+    FROM (SELECT y.*, f.first_seal, y.status = 'retired' AND y.retired_window <= f.first_seal AS as_it_left
+            FROM (SELECT slug AS thing, slug, status, retired_window, body, data FROM asked WHERE number IS NULL AND id IS NOT NULL
+                  UNION ALL SELECT q.slug, n.slug, n.status, n.retired_window, n.body, n.data FROM asked q JOIN marks n ON n.parent = q.id AND n.kind = 'naming' WHERE q.number IS NULL) y,
+                 (SELECT coalesce(min(window_id), 2147483647) AS first_seal FROM world_snapshots) f) x
+    LEFT JOIN LATERAL (
+      SELECT (e->>'retired_window')::int AS left_in, r.id AS locked_over FROM claims c JOIN windows r ON r.id = c.window_id, jsonb_array_elements(r.receipts->'revived') e
+       WHERE x.as_it_left IS NOT TRUE AND c.slug = x.slug AND c.status = 'locked' AND e->>'slug' = x.slug AND (e->>'retired_window')::int <= x.first_seal
+       ORDER BY 1 DESC, 2 LIMIT 1) o ON true),
+over AS MATERIALIZED (SELECT DISTINCT slug, locked_over FROM unsealed WHERE locked_over IS NOT NULL),
+named AS MATERIALIZED ( -- every version of those: one pass over the versions however many they are, and none at all when there are none
+  SELECT x.slug, v.digest, v.row FROM mark_versions v CROSS JOIN LATERAL (
+      -- a version's own name: cut out of its text, which is quick, or read properly where its data names a slug too
+      SELECT CASE WHEN split_part(v.row, '"slug": "', 3) = '' THEN split_part(split_part(v.row, '"slug": "', 2), '"', 1) ELSE v.row::jsonb->>'slug' END AS slug) x
+   WHERE (SELECT count(*) FROM over) > 0 AND x.slug = ANY (ARRAY(SELECT slug FROM over))),
+kept AS MATERIALIZED ( -- the row each lock kept: the one on no list. Only a seal made since that lock, or a decision saved since, can list the others
+  SELECT DISTINCT ON (o.slug) o.slug, v.row::jsonb AS row FROM over o JOIN named v ON v.slug = o.slug
+   WHERE NOT EXISTS (SELECT 1 FROM world_snapshots t JOIN world_snapshot_marks l ON l.marks_digest = t.marks_digest AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest)
+     AND NOT EXISTS (SELECT 1 FROM settlement_decisions t JOIN world_snapshot_marks l ON l.marks_digest = t.header->>'marks_digest' AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest))
+SELECT a.slug, a.retired_cause, next.at AS left_at,
+    CASE WHEN a.number IS NOT NULL THEN a.row::jsonb->>'body' WHEN u.as_it_left THEN u.body ELSE k.row->>'body' END AS body,
+    CASE WHEN a.number IS NULL
+      THEN (SELECT array_agg(DISTINCT CASE WHEN n.as_it_left THEN n.data->>'value' ELSE nk.row->'data'->>'value' END)
+              FROM unsealed n LEFT JOIN kept nk ON nk.slug = n.slug WHERE n.thing = a.slug AND n.slug <> a.slug AND n.left_in = u.left_in)
       ELSE (SELECT array_agg(DISTINCT nv.row::jsonb->'data'->>'value') FROM marks n
-              JOIN world_snapshot_marks ns ON ns.marks_digest = had.marks_digest AND ns.slug = n.slug JOIN mark_versions nv ON nv.digest = ns.digest
-             WHERE n.kind = 'naming' AND n.parent = m.id) END AS names
-  FROM unnest($1::text[]) AS i(slug)
-  LEFT JOIN marks m ON m.slug = i.slug
-  LEFT JOIN LATERAL (
-    SELECT s.number, ws.marks_digest, v.row FROM settlements s JOIN world_snapshots ws ON ws.window_id = s.window_id
-      JOIN world_snapshot_marks sm ON sm.marks_digest = ws.marks_digest AND sm.slug = i.slug JOIN mark_versions v ON v.digest = sm.digest
-     WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
-     ORDER BY s.number DESC LIMIT 1) had ON true
-  LEFT JOIN LATERAL ${goneBySeals("m")} old ON true
+              JOIN world_snapshot_marks ns ON ns.marks_digest = a.marks_digest AND ns.slug = n.slug JOIN mark_versions nv ON nv.digest = ns.digest
+             WHERE n.kind = 'naming' AND n.parent = a.id) END AS names
+  FROM asked a
+  LEFT JOIN unsealed u ON u.thing = a.slug AND u.slug = a.slug
+  LEFT JOIN kept k ON k.slug = a.slug
   LEFT JOIN LATERAL (
     SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s LEFT JOIN world_snapshots ws ON ws.window_id = s.window_id
-     WHERE CASE WHEN had.number IS NULL THEN s.window_id >= old.left_in
-       ELSE s.number > had.number AND ws.id IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks sm WHERE sm.marks_digest = ws.marks_digest AND sm.slug = i.slug) END
+     WHERE CASE WHEN a.number IS NULL THEN s.window_id >= u.left_in
+       ELSE s.number > a.number AND ws.id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks sm WHERE sm.marks_digest = ws.marks_digest AND sm.slug = a.slug) END
      ORDER BY s.number LIMIT 1) next ON true
- WHERE had.number IS NOT NULL OR old.left_in IS NOT NULL`;
+ WHERE a.number IS NOT NULL OR u.left_in IS NOT NULL`;
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

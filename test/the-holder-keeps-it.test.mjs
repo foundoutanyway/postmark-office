@@ -712,4 +712,45 @@ test("B12 · a hold of the older kind, on a thing that left before the seals beg
     const unlisted = (await q("SELECT v.row::jsonb->>'slug' AS slug, count(*)::int AS n FROM mark_versions v WHERE v.row::jsonb->>'slug' = ANY($1) AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks l WHERE l.digest = v.digest) GROUP BY 1", [...things, ...tags])).rows;
     assert.deepEqual(Object.fromEntries(unlisted.map((r) => [r.slug, r.n])), Object.fromEntries([...hands.map(old), PICKED, ...tags].map((t) => [t, 1])));
   });
+
+  // ── F · WHAT THE READ COSTS ──────────────────────────────────────────────
+  //
+  // It is asked for everything held in the town, and again after every hold act. So the versions, a table that only grows, are read for what was
+  // locked over and never printed, in one pass however many there are, and never for anything else (Rivet's review, 2026-12-29).
+  test("F · the versions are not read when nothing was locked over; when something was, once for all of them, and only the seals since the lock are asked", { skip }, async () => {
+    const { LAST_WORLD_SQL } = await import("../src/held.mjs"), { KEEP_UNSEALED_SQL } = await import("../world2/tools/world-snapshot-seal.mjs");
+    const [{ first, w }] = (await q("SELECT min(window_id) AS first, max(id) + 1 AS w FROM (SELECT window_id, NULL::int AS id FROM world_snapshots UNION ALL SELECT NULL, id FROM windows) x")).rows;
+    const over = ["a", "b", "c"].map((x) => `sbx-fay/locked-over-${x}`), words = (id) => `The last words of ${id}.`;
+    // one names other slugs inside its own data, as a mark with rooms does
+    const data = (id) => (id === over[0] ? { rooms: [{ slug: over[1], owner: "sbx-fay" }] } : {});
+    for (const id of over) await q(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, status, locked_window, retired_window, retired_cause, data)
+      VALUES ($1, $2, 'thing', 'sbx-fay', 'hh:sbx-fay', $3, '{}', 'retired', $4, $4, 'settlement-withdraw', $5)`, randomUUID(), id, words(id), first, JSON.stringify(data(id)));
+    /** The plan as it ran, in the two steps that look for what a lock kept: how often the versions were read end to end, and how many seals were asked. */
+    const ran = async (ids) => {
+      const all = (n) => [n, ...(n.Plans ?? []).flatMap(all)], plan = all((await q("EXPLAIN (ANALYZE, FORMAT JSON) " + LAST_WORLD_SQL, ids)).rows[0]["QUERY PLAN"][0].Plan);
+      const step = (name, table) => { const at = plan.find((n) => n["Subplan Name"] === `CTE ${name}`); assert.ok(at, `the plan has the step ${name}`); const on = all(at).filter((n) => n["Relation Name"] === table); assert.ok(on.length, `${name} reads ${table}`); return on; };
+      return { read_whole: step("named", "mark_versions").reduce((n, x) => n + x["Actual Loops"], 0), seals: Math.max(...step("kept", "world_snapshots").map((n) => (n["Actual Loops"] ? n["Actual Rows"] : 0))) };
+    };
+    const said = async (ids) => Object.fromEntries((await q(LAST_WORLD_SQL, ids)).rows.map((r) => [r.slug, r.body])), sealed = [...TABLE.slice(0, 5)];
+    assert.equal((await ran([...sealed, ...over])).read_whole, 0, "gone, each as it left or in a seal: the versions are not read");
+
+    await q("INSERT INTO windows (id, opens_at, closes_at, status) SELECT $1, closes_at, closes_at + interval '12 hours', 'open' FROM windows WHERE id = $1 - 1", w);
+    for (const id of over) await q(KEEP_UNSEALED_SQL, (await q("SELECT id FROM marks WHERE slug = $1", id)).rows[0].id);
+    await q("UPDATE marks SET status = 'standing', retired_window = NULL, locked_window = $2, body = 'Waiting words.' WHERE slug = ANY($1)", over, w);
+    await q("INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, stake, data, slug) SELECT $1, 'thing', 'sbx-fay', 'hh:sbx-fay', 'locked', 'Waiting words.', '{}', 1, '{}', unnest($2::text[])", w, over);
+    await q("UPDATE windows SET receipts = $2 WHERE id = $1", w, JSON.stringify({ revived: over.map((slug) => ({ slug, retired_window: first })) }));
+    // the clearing has saved its decision and nobody has sealed it: only the decision names the list the waiting versions are on
+    const { sealPrepare, saveDecision } = await import("../world2/tools/world-snapshot-seal.mjs");
+    await owner(async (c) => { const ask = (sql, p) => c.query(sql, p);
+      await saveDecision(ask, { windowId: w, settlement: 900, held: over.map((slug) => ({ slug, held: "its filing met another" })), day: "2026-12-29", at: new Date(), prepared: await sealPrepare(ask) }); });
+    await q("UPDATE mark_versions SET row = row WHERE row LIKE '%The last words of sbx-fay/locked-over%'"); // the kept ones are never the first it meets
+    assert.deepEqual(await said(over), Object.fromEntries(over.map((id) => [id, words(id)])), "decided, not sealed: each its own words");
+    await seal(w, over.map((slug) => ({ slug, held: "its filing met another" })));
+    assert.deepEqual(await said(over), Object.fromEntries(over.map((id) => [id, words(id)])), "each its own words");
+    for (const ids of [[over[0]], [...sealed, ...over]]) {
+      const cost = await ran(ids);
+      assert.equal(cost.read_whole, 1, `${ids.length} asked for: one pass`);
+      assert.ok(cost.seals <= 1, `${cost.seals} seals asked, and only one was made since the lock`);
+    }
+  });
 }

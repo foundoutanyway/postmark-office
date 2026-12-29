@@ -295,3 +295,13 @@ test("a refusal about one mark still doesn't stop the list, before or after a wo
   assert.deepEqual([stopped.landed, stopped.refused, stopped.not_tried], [0, 3, 1]);
   assert.equal(acts().length, 0);
 });
+
+test("one mark's word that can't be written answers its own 503, and the rest of the list is still spoken", async () => {
+  let writes = 0;
+  pen = installActsPen({ failOn: (q) => /^INSERT INTO acts/i.test(q) && ++writes === 1 });
+  const r = await speak({ on: THREE, stance: "welcomed" });
+  assert.deepEqual(r.results.map((x) => x.landed ?? x.refused.code), [503, true, true]);
+  assert.match(r.results[0].refused.defect, /nothing was written, and nothing was lost/);
+  assert.deepEqual([r.landed, r.refused, r.not_tried], [2, 1, undefined]);
+  assert.deepEqual(acts().map((a) => a.object), THREE.slice(1));
+});

@@ -40,9 +40,12 @@ const LAW = [
 const at = (x) => ({ at: { x, y: 0 }, extent: { w: 1, h: 1 } });
 const thing = (id, more) => ({ id, by: id.split("/")[0], slug: id.split("/")[1], kind: "sited", class: "thing", ...more });
 const CABINET = "sbx-gus/a-cabinet", CABINET2 = "sbx-gus/a-second-cabinet", DISH = "sbx-gus/an-open-dish", LAMP = "sbx-eve/a-lamp", LAMP2 = "sbx-eve/a-second-lamp", LAMP3 = "sbx-eve/a-third-lamp", LAMP4 = "sbx-eve/a-fourth-lamp", STOOL = "sbx-eve/a-stool", STOOL2 = "sbx-eve/a-second-stool", STOOL3 = "sbx-eve/a-third-stool", LAMP5 = "sbx-eve/a-fifth-lamp", LAMP6 = "sbx-eve/a-sixth-lamp", CABINET3 = "sbx-gus/a-third-cabinet", YARD = "sbx-ivy/the-yard";
-const HOMES = globalThis.__sbxHomes = {}, YARD_AT = { x: 1000, y: 1000 };
+const HOMES = globalThis.__sbxHomes = {}, YARD_AT = { x: 1000, y: 1000 }, TABLE_AT = { x: 3000, y: 3000 };
+// a table away from everything else: four open plates of gus's, and a lamp on the ground beside them
+const PLATES = [1, 2, 3, 4].map((i) => "sbx-gus/a-plate-" + i), LAMP7 = "sbx-eve/a-seventh-lamp", byTheTable = (dx) => ({ at: { x: TABLE_AT.x + dx, y: TABLE_AT.y }, extent: { w: 1, h: 1 } });
 const MARKS = [thing(CABINET, { holder: true, open: false, ...at(2) }), thing(CABINET2, { holder: true, open: false, ...at(3) }), thing(DISH, { holder: true, ...at(4) }),
   thing(LAMP, at(5)), thing(LAMP2, at(6)), thing(LAMP3, at(7)), thing(LAMP4, at(8)), thing(STOOL, at(9)), thing(STOOL2, at(10)), thing(STOOL3, at(11)), thing(LAMP5, at(12)), thing(LAMP6, at(13)), thing(CABINET3, { holder: true, open: false, ...at(14) }),
+  ...PLATES.map((id, i) => thing(id, { holder: true, ...byTheTable(i + 1) })), thing(LAMP7, byTheTable(5)),
   { id: YARD, by: "sbx-ivy", slug: "the-yard", kind: "parcel", at: YARD_AT, extent: { w: 60, h: 60 } }].map((m) => ({ date: "2026-09-01T00:00:00.000Z", ...m }));
 const HOUSES = { "sbx-eve-house": ["sbx-eve", "sbx-eve-jr"], "sbx-gus-house": ["sbx-gus"], "sbx-ivy-house": ["sbx-ivy", "sbx-ivy-jr"], "sbx-hal-house": ["sbx-hal"] };
 
@@ -350,3 +353,52 @@ test("one act rests on one reading of the household map, and waits when that can
     });
   } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
 });
+
+/** Everybody at the table while fn runs. */
+const atTheTable = async (fn) => {
+  const who = ["sbx-gus", "sbx-ivy", "sbx-hal", "sbx-eve"]; for (const h of who) HOMES[h] = TABLE_AT;
+  try { return await fn(); } finally { for (const h of who) delete HOMES[h]; }
+};
+/** How many times the owner's words are read inside fn; the reads answer through `through`. */
+const ownerReads = async (fn, through = (ask) => ask()) => {
+  let reads = 0;
+  acts.__setPoolForTest({ query: (sql, params) => { const ask = () => pool.query(sql, params); if (String(sql?.text ?? sql) !== OWNER_WORDS_SQL) return ask(); reads++; return through(ask); } });
+  try { return { ...(await fn().then((ok) => ({ ok }), (err) => ({ err }))), reads }; } finally { acts.__setPoolForTest(pool); }
+};
+
+test("a take that names no holder, with several in reach: their owners are read once for the whole answer, and when they can't be read the take waits", { skip }, () => atTheTable(async () => {
+  const { holdRecordNow } = await import("../src/world-kinds.mjs");
+  for (const [i, plate] of PLATES.entries()) { const coin = await make("sbx-gus", "a-table-coin-" + i); await hold("sbx-gus", { thing: coin, to: plate }); }
+  await hold("sbx-ivy", { thing: PLATES[1] }); await keepIt("sbx-gus", PLATES[1]); await setDown("sbx-ivy", PLATES[1]);
+  await holdRecordNow({ decides: true });
+  const before = await count(), answered = await ownerReads(() => hold("sbx-hal", { count: 1 }));
+  assert.deepEqual([answered.err?.code, answered.err?.defect], [409, "take from which? 4 holders in reach hold anything"], JSON.stringify(answered.ok));
+  assert.equal(answered.err.hint, `${PLATES[1]} (sbx-ivy's, 0 m), ${PLATES[0]} (sbx-gus's, 1 m), ${PLATES[2]} (sbx-gus's, 3 m), ${PLATES[3]} (sbx-gus's, 4 m): name one with from:. Nothing was changed.`);
+  assert.deepEqual(answered.err.candidates.map((c) => [c.id, c.owner]), [[PLATES[1], "sbx-ivy"], [PLATES[0], "sbx-gus"], [PLATES[2], "sbx-gus"], [PLATES[3], "sbx-gus"]]);
+  assert.equal(answered.reads, 1, "one read for four holders");
+
+  const unanswered = await ownerReads(() => hold("sbx-hal", { count: 1 }), () => Promise.reject(new Error("no answer (test)")));
+  assert.ok(waits(PLATES[0])(unanswered.err));
+  assert.equal(unanswered.reads, 1, "asked once, and no more");
+  assert.equal(await count(), before, "nothing written");
+}));
+
+test("somebody else's take isn't kept waiting while the holders in reach are named", { skip }, () => atTheTable(async () => {
+  await (await import("../src/world-kinds.mjs")).holdRecordNow({ decides: true });
+  let open, begun; const gate = new Promise((r) => { open = r; }), started = new Promise((r) => { begun = r; });
+  const { ok, err } = await ownerReads(async () => {
+    const naming = hold("sbx-hal", { count: 1 }); naming.catch(() => {});
+    await started;
+    const other = hold("sbx-eve", { thing: LAMP7 }); other.catch(() => {});
+    const first = await Promise.race([other.then((r) => r.did), new Promise((r) => setTimeout(r, 5000, "kept waiting"))]);
+    open(); await other; await assert.rejects(naming, (e) => e.code === 409 && /^take from which\? 4 holders/.test(e.defect));
+    return first;
+  }, async (ask) => { begun(); await gate; return ask(); });
+  assert.equal(err, undefined); assert.equal(ok, "take");
+}));
+
+test("a take that names no holder, with one in reach: it is taken from as it always was, and waits when what it takes turns on the owner", { skip }, () => atTheTable(async () => {
+  for (const [i, plate] of PLATES.entries()) if (i > 0) await hold("sbx-hal", { from: plate });
+  await ownerReads(async () => actWaits(() => hold("sbx-eve", { count: 1 }), "sbx-gus/a-table-coin-0", "one in reach"), () => Promise.reject(new Error("no answer (test)")));
+  assert.equal((await hold("sbx-eve", { count: 1 })).from, PLATES[0]);
+}));

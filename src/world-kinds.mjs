@@ -232,8 +232,8 @@ async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
 
 /**
  * Every holder in reach that holds the kind (or anything, with no kind): the
- * candidates for a take that names no `from` — each with its owner and its
- * distance from where the actor stands.
+ * candidates for a take that names no `from` — each with its printed owner and
+ * its distance from where the actor stands. No owner is read here: the caller holds the turn.
  */
 async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = () => null, { view = null } = {}) {
   const here = await deps.standpoint(actor);
@@ -264,7 +264,7 @@ async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = 
     const place = deps.holderPlace ? await deps.holderPlace(holder, mark) : null;
     if (!near && !(place?.holder === String(actor)) && !place?.moved) continue;
     try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch { continue; }
-    out.push({ id: holder, owner: await ownerNow(deps, mark, holder).catch(() => makerOf(mark, holder)), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
+    out.push({ id: holder, owner: ownedBy(mark) ?? makerOf(mark, holder), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
   }
   return out;
 }
@@ -540,12 +540,15 @@ export async function callKinds(route, args, key, actor, deps) {
         refuseIfKept({ id: from, law });
         await reachHolder(from, mark, actor, deps, { verb: "take" });
       }
-      return holdTurn(async () => {
+      let several = null;
+      const took = await holdTurn(async () => {
         const inFlight = await inFlightFor(actor, deps); // BEFORE the rows
         const { units, attachments } = await deps.readRows();
         const fold = foldUnits(units);
         if (from == null) {
-          from = oneHolderOf(await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view }), { kind, verb: "take" });
+          const found = await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view });
+          if (found.length > 1) { several = found; return null; }
+          from = oneHolderOf(found, { kind, verb: "take" });
           const { mark, law } = await holderOrThrow(deps, from, view);
           await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
           refuseIfKept({ id: from, law });
@@ -604,6 +607,14 @@ export async function callKinds(route, args, key, actor, deps) {
           took: blurOf({ edges: plan.moves.map((m) => ({ kind: m.kind, count: m.n })), things: inside.filter((x) => plan.things.includes(x.thing)).map((x) => x.class), extendsOf: view.extendsOf }),
           holds: await shownIn(after, actor, rows, view, deps), holder: await shownIn(after, from, rows, view, deps) };
       });
+      if (!several) return took;
+      // TAKE FROM WHICH? Nothing is taken, so the turn is over before the owners are read, once for the whole answer (POS-1977)
+      if (deps.ownerOf) {
+        const [now, { ownershipOf }] = await Promise.all([titleNow(), import("./ownership.mjs")]);
+        if (!now) throw ownerUnread(several[0].id);
+        several = several.map((c) => ({ ...c, owner: ownershipOf(now.owners, c.id).owner }));
+      }
+      return oneHolderOf(several, { kind, verb: "take" }); // refuses, naming each
     }
     case "give": {
       const n = unitCount(args.count);

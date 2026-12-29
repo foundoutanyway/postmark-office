@@ -2821,6 +2821,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("household", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "household", args: payload }; // POS-1003
+          // POS-1533: this door reads nothing from a POST's web address, so a word there is refused, never dropped:
+          // `?preview=true` used to do the real act. Every word, a field's own name included.
+          const inAddress = [...new Set(url.searchParams.keys())];
+          if (inAddress.length) return j(res, 422, { error: "bounce", code: 422, defect: `household does not take words in the web address: ${inAddress.join(", ")}`,
+            hint: 'nothing was done; send them in the JSON body instead, like {"do": "…", "args": { … }}', unknown_fields: inAddress });
           // A visitor's act, decided by the verb it resolves to — the same
           // decision and the same words as the MCP door (postmark#2816 sweep).
           if (visitorBounces("household", payload, key)) return bounce(res, 403, VISITOR_BOUNCE.defect, VISITOR_BOUNCE.hint);

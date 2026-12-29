@@ -208,6 +208,7 @@ test("the grammar the office guessed before the town landed its own is now inval
   // bad; a holo ROW is a MINT and not a movement, and an arrow would have the
   // movement folds read it as a transfer while the by-kind credit also minted
   // it — the payer paid twice.
+  assert.match(reasonFor(f, "holo-mint → mallory"), /holo stamps work like any other/, "and it does not say a holo stamp spends (POS-2028)");
   assert.match(reasonFor(f, "holo-mint → mallory"), /ARROW-FREE/,
     "the movement-shaped holo row is refused by the shape law, not by a typo");
   assert.match(reasonFor(f, "holo-mint → mallory"), /MINT, not a movement/,

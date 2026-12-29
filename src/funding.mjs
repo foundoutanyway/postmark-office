@@ -443,7 +443,7 @@ function diagnose(kind, canonical) {
   // MINT, not a movement. An arrow would put one row inside the movement folds
   // AND inside the by-kind mint credit, and the payer would be paid twice.
   if (kind === "holo" && /→/.test(canonical))
-    return "a holo row is ARROW-FREE by design — it is a MINT, not a movement (holo stamps spend like any other, but the row that creates them is not a transfer), so an arrow would have the movement folds and the by-kind mint credit both read it and pay the payer twice";
+    return "a holo row is ARROW-FREE by design — it is a MINT, not a movement (holo stamps work like any other, but the row that creates them is not a transfer), so an arrow would have the movement folds and the by-kind mint credit both read it and pay the payer twice";
   // Then the likeliest authoring mistake, and the one a field-by-field reason
   // would otherwise hide behind a later field: on the three ARROW-FREE kinds
   // `pot:` and `epoch:` are tight, so a space after either colon means a reader

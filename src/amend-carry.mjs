@@ -222,7 +222,7 @@ export function bountyRefusal(record) {
   if (!ask) return { code: 422, defect: "a bounty needs an ask", hint: "one claim, ≤150 characters — what you want done" };
   const r = Number(record.reward);
   if (record.reward == null || String(record.reward).trim() === "" || !Number.isInteger(r) || r < 1)
-    return { code: 422, defect: "reward must be a whole number of stamps, at least 1", hint: `got ${JSON.stringify(record.reward ?? null)} — the reward is what the poster pays the builder, by letter deal` };
+    return { code: 422, defect: "reward must be a whole number of stamps, at least 1", hint: `got ${JSON.stringify(record.reward ?? null)} — the reward is what the poster pays the builder, by letter deal, up to the last crossing that carries a payment (12:00 UTC on 31 December 2026); after it, a reward in stamps can't be paid` };
   const st = record.status == null ? "open" : String(record.status).trim();
   if (st !== "open" && st !== "done") return { code: 422, defect: `status is open or done — got "${st}"`, hint: "a done notice stays on the board, struck through" };
   return null;

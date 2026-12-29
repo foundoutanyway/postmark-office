@@ -412,6 +412,7 @@ test("POS-1659 · went: an event's hosting stake is kind event by the post's cla
   // …and the note on the answer, the field's own card and its explanation say the same
   assert.match(WENT_RETURNS_NOTE, /, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter to another house\. /);
   assert.match((await import("../src/household-apex.mjs")).HOUSEHOLD_TOOL.inputSchema.properties.view.description, /stamps went \(a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter\), dated, newest first/);
+  assert.match((await import("../src/household-apex.mjs")).HOUSEHOLD_READ_FIELDS.stamps.view.description, /stamps that went \(a stake, a burn, or, until the noon UTC crossing on 31 December 2026, a payment by letter\), as dated ledger rows/);
   // POS-1683: the rows are what the store records, and the receipt is the authority. The store path is on since 22 December (POS-1309), so the
   // note no longer says that the store runs behind or that a catch-up may crowd the window (postmark#5857)
   assert.match(WENT_RETURNS_NOTE, /stamps that LEFT it as the office's store records them/);

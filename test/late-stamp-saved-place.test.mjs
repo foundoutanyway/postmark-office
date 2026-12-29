@@ -116,6 +116,31 @@ test("NO NOTE CHANGES PARENTS BY IT (POS-1874's two checks): a record now stands
     assert.deepEqual(eitherWay([back, note("pili/hello")], { saved: { [back.id]: `${YARD_DIR}/pili` } }), { [back.id]: at(`${YARD_DIR}/pili`), "pili/hello": ["maker-folder-is-a-record", null] }, back.id);
 });
 
+test("ITS OLD FOLDER'S MARK IS GONE: with nothing placed above it the file's numbers are the World's own; with something the framer can't read, or no framer, it waits and the rest is written; any other mark still refuses", () => {
+  const row = (id, x) => normalizeMark({ slug: id, kind: "sited", by: id.split("/")[0], household: "hh:otter", locked_window: 9, at_frame: "world", body: "Invented.",
+    fileRec: { kind: "sited", by: id.split("/")[0], date: "2026-12-28", at: { x, y: 5 }, extent: { w: 1, h: 1 } }, bytes: "" });
+  const old = "WORLD/marks/old/quay/lamp", none = Object.assign(() => ({}), { batch() {} });
+  const write = (over, frame) => planStoreWriteDown([row("rei/lamp", 100), row("rei/new", 7)], { publishedPathOf: () => null, toFileFrame: frame, savedPlaces: new Map([["rei/lamp", { path: at(old), filedBeneath: false }]]),
+    canonBytesAt: (p) => (over && p === at("WORLD/marks/old/quay") ? `---\nkind: sited\nby: old\n${over}\n---\n\nx\n` : null) });
+  const said = ({ households, held }) => [households.flatMap((h) => h.upserts).map((u) => [u.id, u.path, u.fileRec.at.x]).sort(), held.map((h) => [h.id, h.crossing_output])];
+  const NEW = ["rei/new", at("WORLD/marks/rei/new"), 7], waits = [[NEW], [["rei/lamp", "saved-place-unframed"]]];
+  assert.deepEqual(said(write(null, none)), [[["rei/lamp", at(old), 100], NEW], []]);
+  assert.deepEqual(said(write("value: no place of its own", none)), [[["rei/lamp", at(old), 100], NEW], []]);
+  assert.deepEqual(said(write("at: { x: 90, y: 5 }", none)), waits);
+  assert.deepEqual(said(write(null, null)), waits);
+  assert.throws(() => planStoreWriteDown([{ ...row("rei/lamp", 100), plannedPath: at(old) }], { publishedPathOf: () => null, canonBytesAt: () => null, toFileFrame: none }), (e) => e.reason === "mark-frame-unresolved");
+});
+
+test("A FRAME THAT ISN'T WRITTEN FRAMES NOTHING: a returning mark held at its place lends no centre to one filed inside it", () => {
+  const row = (id, x) => normalizeMark({ slug: id, kind: "sited", by: id.split("/")[0], household: "hh:otter", locked_window: 9, at_frame: "world", body: "Invented.",
+    fileRec: { kind: "sited", by: id.split("/")[0], date: "2026-12-28", at: { x, y: 5 }, extent: { w: 1, h: 1 } }, bytes: "" });
+  let batch = null;
+  const frame = Object.assign(() => ({}), { batch: (r) => { batch = r; } });
+  planStoreWriteDown([row("rei/quay", 100), row("rei/lamp", 103)], { publishedPathOf: () => null, toFileFrame: frame, canonBytesAt: (p) => (p === at("WORLD/marks/old/quay") ? file("someone") : null),
+    savedPlaces: new Map([["rei/quay", { path: at("WORLD/marks/old/quay") }], ["rei/lamp", { path: at("WORLD/marks/old/quay/lamp") }]]) });
+  assert.deepEqual(batch.map((r) => [r.id, r.path]), [["rei/lamp", at("WORLD/marks/old/quay/lamp")]]);
+});
+
 // ── where the place is read ──
 const store = await startStore({ db: "late_stamp_saved_place" });
 after(() => store.stop());

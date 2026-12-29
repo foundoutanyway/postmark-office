@@ -551,7 +551,8 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * files is never in it: Gate A has answered. What the place must still be is what every filing must: under the parent the mark
  * declares, no record between the two, nothing filed beneath it since, and nobody else's file. A place that couldn't be read
  * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess; and so is a parent filed in another folder since
- * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically").
+ * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically"). `{ path, cannot }` is a place the
+ * printout found it can't write the mark at; `cannot` is the hold's name.
  */
 export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
@@ -621,8 +622,8 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   }));
   /** The place a returning mark goes back to (`savedPlaces`), or null when the mark can't stand there: held, with why. */
   const savedPath = (m, rec, seen, parentPathOf) => {
-    const { path, filedBeneath, unread } = savedOf(m);
-    if (unread) { holdWhy.set(m.id, "saved-place-unread"); return null; }
+    const { path, filedBeneath, unread, cannot } = savedOf(m);
+    if (unread || cannot) { holdWhy.set(m.id, unread ? "saved-place-unread" : cannot); return null; }
     const dir = path.replace(/\/mark\.md$/, "");
     if (takesNoteBranch(rec)) {   // its folder is the only thing that says whose note it is
       const parentDir = parentPathOf(rec.parent_id);
@@ -744,10 +745,26 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // world-framed records say a world place; a file-framed one is its file's own
   // numbers and did not move. Each written one says its path too: a frame and a
   // mark filed inside it can both come back in one crossing (POS-1776), and main
-  // files neither.
+  // files neither. A held one is not written, so it frames nothing.
   if (typeof toFileFrame?.batch === "function")
-    toFileFrame.batch(marks.filter((m) => m.at_frame === "world" && m.fileRec?.at)
-      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null, path: holds.has(m.id) ? null : planPath(m) })));
+    toFileFrame.batch(marks.filter((m) => m.at_frame === "world" && m.fileRec?.at && !holds.has(m.id))
+      .map((m) => ({ id: m.id, at: m.fileRec.at, extent: m.fileRec.extent ?? null, points: m.fileRec.points ?? null, path: planPath(m) })));
+
+  // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
+  // rest is planned again without it.
+  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain,
+    savedPlaces: new Map([...savedPlaces, [m.id, { ...savedPlaces.get(m.id), cannot: "saved-place-unframed" }]]) });
+  const isReturning = (m) => Boolean(savedPlaces?.get(m.id)?.path);
+  // Whether anything placed encloses the file at `path`: main's, or this batch's. With nothing there the World's loader reads the file from
+  // the World's own centre, as it reads a mark filed at its id, so the world number IS the file number.
+  const encloses = (path) => {
+    const parts = path.split("/"), written = new Set(marks.filter((o) => o.fileRec?.at && !holds.has(o.id)).map((o) => planPath(o)));
+    for (let depth = parts.length - 2; depth > 3; depth--) {
+      const above = `${parts.slice(0, depth).join("/")}/mark.md`;
+      if (written.has(above) || /^at:/m.test(frontmatterOf(canonBytesAt?.(above)) ?? "")) return true;
+    }
+    return false;
+  };
 
   const unchanged = [];
   const framed = [];
@@ -839,6 +856,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
         );
       }
       if (typeof toFileFrame !== "function") {
+        if (isReturning(m)) return without(m);
         throw new FoldInputRefusal(
           "mark-frame-unavailable",
           `${m.id} lands at the nested filing ${path} with world-framed \`at\`/\`points\` and no framer was available `
@@ -891,9 +909,14 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
         parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
       });
+      if (outside && isReturning(m)) return without(m);
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
-      const shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
+      let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
+      if (isReturning(m) && !Object.keys(shifted ?? {}).length) {
+        if (encloses(path)) return without(m);
+        shifted = { ...(rec.at ? { at: rec.at } : {}), ...(rec.points ? { points: rec.points } : {}) };
+      }
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(
           "mark-frame-unresolved",

@@ -210,8 +210,10 @@ export function deltaOf(pRows, sRows) {
  * stands in the live column under its old house and is filed here under the house the seal names. The seal does not
  * keep `marks.household` itself; this is the sealed answer, and the receipt says so (`filed_from`).
  */
-async function sealedHouseOf(q, S) {
-  const { registry, pins } = await sealedRegisterOf(q, S);
+async function sealedHouseOf(q, S, { needed = true } = {}) {
+  let sealed = null;
+  try { sealed = await sealedRegisterOf(q, S); } catch (e) { if (needed) throw e; }   // a printout with nothing to file never asks it
+  const { registry, pins } = sealed ?? { registry: null, pins: {} };
   return (owner) => {
     const handle = String(owner ?? "").trim();
     if (handle === TOWN_CLAIMANT) return TOWN_HOUSEHOLD_BY_NAME;
@@ -249,20 +251,32 @@ async function firstSealedWindows(q, S, versions) {
 }
 
 /** The write-down's mark entries for the changed slugs, rendered and FILED from S alone (never the live table). */
-async function entriesOf(q, S, sRows, changed) {
-  if (!changed.length) return [];
+async function entriesOf(q, S, sRows, changed, { houseOf, mayWait }) {
+  const noHouse = [];
+  if (!changed.length) return { entries: [], noHouse };
   const want = new Set(changed);
   const versions = sRows.filter((r) => want.has(r.slug)).map((r) => ({ slug: r.slug, digest: r.digest, row: JSON.parse(r.row) }));
-  const houseOf = await sealedHouseOf(q, S);
   const sealedIn = await firstSealedWindows(q, S, versions);
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
-  return versions.map(({ slug, row }) => ({
-    slug, kind: row.kind, by: row.owner, household: houseOf(row.owner),
-    locked_window: sealedIn.get(slug) ?? null,
-    founder_commit: row.data?.founder_commit ?? null,
-    ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }),
-  }));
+  const entries = [];
+  for (const { slug, row } of versions) {
+    let household;
+    try { household = houseOf(row.owner); }
+    catch (e) {   // POS-1776: a returning mark whose owner is on no household's list any more waits, and what hangs on it; any other refuses, as ever
+      if (e?.reason !== "no-sealed-household" || !mayWait(slug)) throw e;
+      noHouse.push({ id: slug, by: row.owner, slug: slug.slice(slug.indexOf("/") + 1), household: null, locked_window: sealedIn.get(slug) ?? null, path: null, held_by_filing_of: null, crossing_output: "no-sealed-household" });
+      continue;
+    }
+    entries.push({ slug, kind: row.kind, by: row.owner, household,
+      locked_window: sealedIn.get(slug) ?? null,
+      founder_commit: row.data?.founder_commit ?? null,
+      ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }) });
+  }
+  return { entries, noHouse };
 }
+
+/** The sealed house of `slug`'s owner, or null when the seal names none. */
+const houseOrNull = (houseOf, sRows, slug) => { try { return houseOf(JSON.parse(sRows.find((r) => r.slug === slug).row).owner); } catch { return null; } };
 
 // ── the git half ────────────────────────────────────────────────────────────
 
@@ -679,10 +693,11 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const prevText = canonBytesAt(REGISTRY_REL);
   const prev = prevText ? JSON.parse(prevText) : { version: 1, published: {} };
   // POS-1776: the returning marks still to be printed, beside the delta
-  const { waiting, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
+  const { waiting, back, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
     listed: new Set(Object.keys(prev.published ?? {})), registered: sealedRegistry.keys() });
   const changed = [...new Set([...delta.changed, ...owed])].sort();
-  const entries = await entriesOf(q, S, sRows, changed);
+  const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
+  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) });
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
   const marks = entries.map((m) => {
     if (!isTheTown(m.household, m.by)) return m;
@@ -711,6 +726,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;
   }
+  plan.held.push(...noHouse);
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
@@ -770,7 +786,11 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
-    const household = householdOf.has(slug) ? sketchbookNameFor(householdOf.get(slug), wall) : null;
+    // a return that a settlement printed and couldn't register (it couldn't read the World's rules, POS-1875) is registered here, its file already
+    // on main and nothing of it changed, so its house is read from the seal as any entry's is
+    const key = householdOf.get(slug) ?? (path && back.has(slug) ? houseOrNull(houseOf, sRows, slug) : null);
+    const household = key ? sketchbookNameFor(key, wall) : null;
+    if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
     if (!path && hangsOn(slug, stillOut)) continue;

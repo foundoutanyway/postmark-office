@@ -1,6 +1,6 @@
 // held-marks-asked-again.test.mjs — A MARK HELD FROM THE PRINTED WORLD IS ASKED AGAIN AT EVERY SETTLEMENT (POS-2025).
-// suite-file-timeout: 600000
-// (some forty settlements in one file, each the real clearing, seal and printout: about 6 minutes on a slow machine)
+// suite-file-timeout: 1200000
+// (some forty settlements in one file, each the real clearing, seal and printout: about 13 minutes on a slow machine)
 //
 //   RULED: Bevel (World lead), 2026-12-29: "A hold is deferral, not rejection; clearing its obstruction must not require resubmission." At each
 //   try the stamp behind it and the ordinary gates are asked as they stand then. Work withdrawn, retired or replaced stays out.
@@ -227,6 +227,25 @@ test("SOMEBODY FILLS ITS PLACE BY HAND between the seal and the printout: it wai
   assert.deepEqual([(await settle()).wrote, filed("mari/a-horn")], [["mari/a-horn"], true]);
 });
 
+test("THE STORE SAYS SOMEBODY HAS IT, AND ITS FILE SHOWS IT ON THE GROUND, a change of hands no printout was ever told of: it is printed as held; a thing whose words were edited in the repository meanwhile isn't touched", { skip }, async () => {
+  const things = [["sable/a-lantern", "Invented.", "sable"], ["the-town/a-lighter", "Invented.", "the-town"], ["the-town/a-notice", "The old words.", "the-town"], ["rei/a-lamp", "Invented.", "rei"]], at = { x: 9500, y: 5000 }, extent = { w: 1, h: 1 };
+  const path = (slug) => `WORLD/marks/${slug}/mark.md`, file = (slug) => readFileSync(fileAt(path(slug)), "utf8"), house = { sable: "hh:rabbit", rei: "hh:otter", "the-town": "solo:the-town" };
+  for (const [slug, , by] of things) { mkdirSync(dirname(fileAt(path(slug))), { recursive: true }); writeFileSync(fileAt(path(slug)), renderRecord({ slug, kind: "thing", owner: by, body: slug === "the-town/a-notice" ? "The new words, edited in the repository." : "Invented.", geometry: { at, extent }, data: { by, date: "2026-08-20" } })); }
+  git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", "things on the ground");
+  // each stands in somebody's hands in the store, but the lamp, and the last printout is made to have known it
+  for (const [slug, body, by] of things) { const held = slug !== "rei/a-lamp";
+    await read("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data) VALUES (gen_random_uuid(), $1, 'thing', $2, $3, $4, $5, $6::box, 'standing', $7, $8)",
+      [slug, by, house[by], body, held ? null : JSON.stringify({ at, extent }), held ? null : box(at, extent), open - 1, JSON.stringify({ by, date: "2026-08-20", tier: by === "the-town" ? "constitution" : "market", ...(held ? { held_by: "mari", _placed: { at, extent } } : {}) })]);
+    await read("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'rei', 'hh:otter', 'hh:rabbit', 1, 5)", [TOWN, slug]); await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 90000, $2)", [slug, "a".repeat(40)]); }
+  await clear(); const w = open - 1; assert.equal(run(TOOL("settlement-seal.mjs"), "--through", String(w), "--world-repo", WORLD).code, 0);
+  await read("UPDATE world_snapshots SET printout_sha = $1, printed_at = now() WHERE window_id = $2", [git(WORLD, "rev-parse", "HEAD"), w]);
+  const notice = file("the-town/a-notice"), p = await settle();
+  assert.deepEqual(p.wrote, ["sable/a-lantern", "the-town/a-lighter"]);
+  for (const slug of p.wrote) assert.deepEqual([folded({ slug }).held_by, folded({ slug }).at ?? null], ["mari", null], slug);
+  assert.equal(file("the-town/a-notice"), notice, "the newer words stay, to the byte");
+  assert.deepEqual([folded({ slug: "rei/a-lamp" }).at, (await settle()).wrote], [at, []]);
+});
+
 test("LEFT AGAIN UNDER ITS OLD NAME, and its place taken meanwhile: a settlement carried it once, and it is asked again all the same, because the last seal says it waits", { skip }, async () => {
   await put("sable/a-cup", SHOP.slug); await settle(); await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ('sable/a-cup', 90000, $1)", ["a".repeat(40)]);
   await withdraw({ by: "sable", slug: "sable/a-cup" }); await settle(); await put("mari/a-cup", SHOP.slug); await settle();
@@ -242,7 +261,8 @@ for (const [whose, by, tier] of [["THE TOWN'S OWN", "the-town", "constitution"],
   git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", "by hand");
   await read("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data) VALUES (gen_random_uuid(), $1, 'sited', $6, $7, 'Invented.', $2, $3::box, 'standing', $4, $5)",
     [slug, JSON.stringify({ at, extent }), box(at, extent), open - 1, JSON.stringify({ by, date: "2026-08-20", tier }), by, by === "rei" ? "hh:otter" : "solo:the-town"]);
-  await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 90000, $2)", [slug, "a".repeat(40)]);
+  if (by === "rei") await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 90000, $2)", [slug, "a".repeat(40)]);   // the town's own needn't be on that record
+  await read("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'sable', 'hh:rabbit', 'hh:otter', 1, 5)", [TOWN, slug]);   // a stamp stands behind it, so that isn't what keeps it out
   await settle(); git(WORLD, "rm", "-q", path); git(WORLD, "commit", "-qm", "taken out");
-  for (const _ of [1, 2]) assert.deepEqual([(await settle()).wrote, filed(slug)], [[], false]);
+  for (const _ of [1, 2, 3]) { const p = await settle(); assert.deepEqual([p.wrote, filed(slug), p.holds, (await receipt(p.window)).asked_again], [[], false, {}, undefined]); }
 });

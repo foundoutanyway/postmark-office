@@ -48,7 +48,7 @@ import { printSettlement, recordPrintout } from "../world2/tools/settlement-prin
 import { DOOR_SHARES_THE_CANDLE } from "../world2/tools/candle-lock.mjs";
 import { alertsFor, LATE_STAMP_WORDS } from "../src/alerts.mjs";
 import { filedPathOfAt } from "../src/world-journal.mjs";
-import { heldFiling } from "../src/locked-receipt-facts.mjs";
+import { heldFiling, sealHeldOf } from "../src/locked-receipt-facts.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL = (name) => join(ROOT, "world2", "tools", name);
@@ -351,10 +351,11 @@ test("THE ROAD: the late stamp saves nothing at A, and at B it brings back exact
   assert.deepEqual([registry[NEW_NOTE]?.path, loaded.get(NEW_NOTE)?._parentMarkId], ["WORLD/marks/sable/the-yard/rei/a-new-note/mark.md", YARD.slug], "a new note is filed under its maker's name, then its title");
   assert.deepEqual(refusals().filter((f) => !refusedBefore.includes(f)), [], "and the World's own checker refuses nothing it didn't before");
   // and sable's own bell, held at A by the file rei's bell still had there, isn't written over the one that came back
-  assert.deepEqual(printed.held_path_collision.map((h) => [h.id, h.path, h.held_by_filing_of]), [[OTHER_BELL, BELL.path, BELL.slug]]);
-  assert.equal(heldFiling({ settled_window: B, held_path_collision: printed.held_path_collision }, OTHER_BELL, A)?.held_by_filing_of, BELL.slug, "sable's receipt says whose place it is, in the words it already has");
-  // nor is rei's own knot, which locked at B as sable's came back: B's seal holds it, and says the place is a returning mark's, not a file on main
-  assert.deepEqual(printed.sealed_held, [{ slug: OTHER_KNOT, held: "filing-collision", path: KNOT.path, held_by_filing_of: KNOT.slug }]);
+  // (asked again at B, like every held note: POS-2025); nor is rei's own knot, which locked at B as sable's came back. B's seal holds both, and says
+  // that each place is a returning mark's, not a file on main
+  assert.deepEqual([printed.held_path_collision, printed.sealed_held], [[], [{ slug: OTHER_KNOT, held: "filing-collision", path: KNOT.path, held_by_filing_of: KNOT.slug },
+    { slug: OTHER_BELL, held: "filing-collision", path: BELL.path, held_by_filing_of: BELL.slug }]]);
+  assert.equal(heldFiling({ settled_window: B, held_path_collision: sealHeldOf(printed.sealed_held) }, OTHER_BELL, A)?.held_by_filing_of, BELL.slug, "sable's receipt says whose place it is, in the words it already has");
   assert.match(saidB, new RegExp(`held: ${OTHER_KNOT} — its filing ${KNOT.path} is ${KNOT.slug}'s, which a late stamp brings back to it in this same settlement`));
   for (const [slug, value] of [[OTHER_BELL, "another bell"], [OTHER_KNOT, "another knot"]]) {
     const [row] = await read("SELECT status, owner, body, data->>'value' AS value, data->>'parent_id' AS parent FROM marks WHERE slug = $1", [slug]);
@@ -438,7 +439,8 @@ test("THE PLACE IS TAKEN: a returning mark is held while another note stands whe
   assert.match(said, new RegExp(`late stamp: ${SIGN.slug} UNCHECKED, still out, and asked again at the next settlement — .*could not be read \\(`), "and the log says why");
   assert.doesNotMatch(said, /back where it stood/);
   const p0 = await publish(BLIND);
-  assert.deepEqual([p0.written.map((w) => w.id), p0.sealed_held], [[bench1], [{ slug: "sable/a-post", held: "filing-collision", path: POST.path, held_by_filing_of: POST.slug }]]);
+  assert.deepEqual([p0.written.map((w) => w.id), p0.sealed_held.filter((h) => ![OTHER_BELL, OTHER_KNOT].includes(h.slug))], [[bench1], [{ slug: "sable/a-post", held: "filing-collision", path: POST.path, held_by_filing_of: POST.slug }]]);
+  assert.deepEqual(p0.sealed_held.map((h) => h.slug), [OTHER_KNOT, OTHER_BELL, "sable/a-post"], "and the two notes that waited before wait on, by name (POS-2025)");
 
   // HELD FOR FOUR SETTLEMENTS, in each of which the rest is printed; the second can't read the World's past
   for (const w of [H1, H2, H3, H4]) {
@@ -477,7 +479,8 @@ test("THE PLACE IS TAKEN: a returning mark is held while another note stands whe
   git(WORLD, "add", "WORLD"); git(WORLD, "commit", "-qm", "by hand");
   const p5 = await publish(H5);
   assert.deepEqual([p5.written.map((w) => w.id), main(SIGN)], [[bench2], "someone"]);
-  assert.deepEqual(p5.held_path_collision.map((h) => [h.id, h.held_by_filing_of]), [[MARI_SIGN, "someone/a-sign"], [SIGN.slug, "someone/a-sign"]]);
+  assert.deepEqual(p5.held_path_collision.map((h) => [h.id, h.held_by_filing_of]), [[SIGN.slug, "someone/a-sign"]]);
+  assert.equal(p5.sealed_held.find((h) => h.slug === MARI_SIGN).held_by_filing_of, SIGN.slug, "mari's note waits for the returning mark, whose place it is");
   git(WORLD, "rm", "-q", SIGN.path); git(WORLD, "commit", "-qm", "and taken away again");
 
   // FREE: it is printed there, by itself, at the first settlement whose last printout shows the place free
@@ -568,8 +571,8 @@ test("NOTHING ELSE WAITS: a returning mark the printout can't file is left out w
   for (const m of [KITE, LUTE]) assert.equal(readFileSync(join(WORLD, m.path), "utf8"), original.get(m.slug));
   for (const [slug, path] of Object.entries(files)) assert.deepEqual([registry()[slug]?.path, at_(path)], [path, true], slug);
   await clear(K9);
-  assert.deepEqual(wrote(await publish(K9)), []);
-  assert.deepEqual([DRUM, POST].map((m) => at_(m.path)), [false, false], "the two behave alike");
+  assert.deepEqual(wrote(await publish(K9)), ["sable/a-post"], "neither of the two; but sable's note, which waited for the post's place, has it now (POS-2025)");
+  assert.deepEqual([at_(DRUM.path), /^by: sable$/m.test(readFileSync(join(WORLD, POST.path), "utf8"))], [false, true]);
 });
 
 test("THE LEDGER EMPTIED: every open stake in the town comes home before the next reading. It is read, and its answer is zero: the hearing is over, and a stamp by the settlement after brings nothing back by itself", { skip, timeout: 900000 }, async () => {

@@ -342,6 +342,40 @@ export function publishedPathReader(world, head) {
   };
 }
 
+/** Every mark file at `head` by its id, with who holds it by that file (`held_by`, or null): one search of the tree, read off each file's header. */
+function handsOnMain(world, head) {
+  const out = new Map();
+  let found = "";
+  try { found = git(world, ["grep", "-nE", "^(---|by:.*|held_by:.*)$", head, "--", MARKS_REL]); } catch (e) { if (e.status !== 1) throw e; }   // 1: no mark file there at all
+  for (const line of found.split("\n")) {
+    const m = /^[^:]+:(.+)\/([^/]+)\/mark\.md:\d+:(.*)$/.exec(line.replace(/\r$/, ""));
+    if (!m) continue;
+    const at = `${m[1]}/${m[2]}`, f = out.get(at) ?? { leaf: m[2], fences: 0, by: null, held_by: null };
+    if (m[3] === "---") f.fences += 1;
+    else if (f.fences === 1) { const [, k, v] = /^(by|held_by):\s*(.*)$/.exec(m[3]); f[k] ??= v.trim().replace(/^(["'])(.*)\1$/, "$2"); }
+    out.set(at, f);
+  }
+  return new Map([...out.values()].filter((f) => f.by).map((f) => [`${f.by}/${f.leaf}`, f.held_by]));
+}
+
+/**
+ * THE THINGS WHOSE FILE NAMES ANOTHER HOLDER THAN THE STORE DOES (POS-2025; Bevel, 2026-12-29: held updates count too), of S's rows, by slug. A change
+ * of hands that no printout was ever handed as a change (it was older than the first of them) is in no delta, and would never be printed. Only a
+ * thing whose file says the same in everything but its hands (store-writedown § handOffPrint): where the words differ too, somebody edited the file
+ * in the World's repository, and the store's older words are never printed over it.
+ */
+function otherHands(world, head, sRows, canonOf) {
+  const onMain = handsOnMain(world, head), out = [];
+  for (const { slug, row: text } of sRows) {
+    if (!onMain.has(slug) || (onMain.get(slug) === null && !text.includes('"held_by"'))) continue;
+    const row = JSON.parse(text);
+    if ((row.data?.held_by ?? null) === onMain.get(slug)) continue;
+    const canon = canonOf(slug), says = canon === null ? null : handOffPrint(canon, renderedMark({ ...row, first_claimed: null, first_claim_submitted_at: null }).bytes);
+    if (says) out.push(slug);
+  }
+  return out;
+}
+
 /** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
 export const SAVED_PLACES_WITHIN_MS = 20_000;
 
@@ -726,7 +760,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const unfiled = [...sealedRegistry].filter(([slug]) => stoodAtP.has(slug) && !Object.hasOwn(listedThen, slug) && !sHeld.has(slug) && !publishedPathOf(slug));
   const carried = new Set(unfiled.length ? (await q("SELECT mark FROM mark_carried WHERE mark = ANY($1::text[])", [unfiled.map(([slug]) => slug)])).rows.map((r) => r.mark) : []);
   const waited = new Set(unfiled.filter(([slug, r]) => r.from_window > P.window_id || !carried.has(slug)).map(([slug]) => slug));
-  const changed = [...new Set([...delta.changed, ...owed, ...waited])].sort();
+  const hands = otherHands(world, head, sRows, (slug) => { const p = publishedPathOf(slug); return p ? canonBytesAt(p) : null; }).filter((slug) => !sHeld.has(slug));
+  const changed = [...new Set([...delta.changed, ...owed, ...waited, ...hands])].sort();
   const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
   const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) || waited.has(slug) });
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).

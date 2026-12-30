@@ -9,7 +9,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { execFileSync } from "node:child_process";
@@ -24,13 +24,17 @@ after(() => { for (const d of litter) { try { rmSync(d, { recursive: true, force
 const WAIT_SEC = 8;
 const dir = tempDir("pos2046-leave-"); litter.push(dir);
 const repo = join(dir, "world"), origin = join(dir, "origin.git");
-const HOLDING = join(dir, "holding"), LET_GO = join(dir, "let-go"); // there while the remote waits; made to end the wait
+const HOLDING = join(dir, "holding"), LET_GO = join(dir, "let-go"); // touched at every look while the remote waits; made to end the wait
 const fwd = (p) => p.replace(/\\/g, "/");
-/** Ends the remote's wait and sees it over, so that nothing of it outlives the test. */
+/**
+ * Ends the remote's wait and sees it over, so that nothing of it outlives the test. Over is the file gone (the wait ended by itself), or
+ * no longer touched: on linux the push's time limit ends the whole process group, the waiting hook with it, and a killed hook tidies nothing.
+ */
 async function letGo() {
   writeFileSync(LET_GO, "");
-  for (let i = 0; existsSync(HOLDING) && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
-  return !existsSync(HOLDING);
+  const over = () => { try { return Date.now() - statSync(HOLDING).mtimeMs > 3_000; } catch { return true; } };
+  for (let i = 0; !over() && i < 150; i++) await new Promise((r) => setTimeout(r, 100));
+  return over();
 }
 mkdirSync(repo);
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
@@ -60,7 +64,7 @@ if (!skip) {
   git("push", "-q", "-u", "origin", "main", BRANCH);
   // from here every push is taken and not answered inside the bound
   // The wait ends by itself: when the test lets go, when this folder is gone, or after 60 seconds; it looks twice a second.
-  writeFileSync(join(origin, "hooks", "post-receive"), `#!/bin/sh\ncat >/dev/null\n: > "${fwd(HOLDING)}"\ni=0\nwhile [ -d "${fwd(dir)}" ] && [ ! -e "${fwd(LET_GO)}" ] && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done\nrm -f "${fwd(HOLDING)}"\n`, { mode: 0o755 });
+  writeFileSync(join(origin, "hooks", "post-receive"), `#!/bin/sh\ncat >/dev/null\n: > "${fwd(HOLDING)}"\ni=0\nwhile [ -d "${fwd(dir)}" ] && [ ! -e "${fwd(LET_GO)}" ] && [ $i -lt 120 ]; do : > "${fwd(HOLDING)}"; sleep 0.5; i=$((i+1)); done\nrm -f "${fwd(HOLDING)}"\n`, { mode: 0o755 });
   Object.assign(process.env, { WORLD_CLONE: repo, WORLD_SINGLE_LOG: "", WORLD_POOL: "0", WORLD2_PG: "", TOWN_CLONE: join(dir, "no-town"), TOWN_LOCK: join(dir, "town.lock"),
     TOWN_PUSH: "1", OFFICE_GIT_NET_WAIT_SEC: String(WAIT_SEC), BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid" });
   delete process.env.WORLD2_PG_URL;

@@ -171,6 +171,18 @@ jobs:
 
       - run: bash .github/scripts/suite-clones.sh --check
 
+      # The World commit the office itself is pinned to (src/world-pins/PINS.json),
+      # beside the suite's own pin (CORE-420: post-kinds-declared.test.mjs reads
+      # the World's kinds there). Objects only: HEAD, origin/main, the tags and the
+      # files checked out stay at test/clone-pins.json's sha. Here and not in
+      # prepare, because the cached clones never change once they are saved.
+      - name: The World at the office's own pin, as objects
+        run: |
+          sha=$(node -p 'JSON.parse(require("fs").readFileSync("src/world-pins/PINS.json","utf8")).world_commit')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::src/world-pins/PINS.json names no World commit"; exit 1; }
+          git -C world-clone cat-file -e "$sha^{commit}" 2>/dev/null || git -C world-clone fetch -q --no-tags origin "$sha"
+          bash .github/scripts/suite-clones.sh --check
+
       # The suite reads the open train out of the office's own refs
       # (settlement-source-flip.test.mjs: the newest origin/train/*). A pool tree's
       # fetch holds main and every train; a PR checkout holds neither.

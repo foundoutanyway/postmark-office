@@ -74,7 +74,10 @@ const BASE = (n) => { const { x, y } = homeOf(n), at = { x: x - 8, y: y - 9 }, e
  * What the history says stands before the new words. `row` is what a settlement last wrote; `mine` the maker's own newest version not yet
  * settled, and `behind` a waiting change it stands in front of; `down` a set-down no settlement has printed; `over` one that came after
  * `mine`. Each hand writes only what is its own to write. `fixed` is a set-down a settlement has printed and its maker has not changed since:
- * every later settlement prints it there again, so a crate laid around it afterwards does not keep it (hold-through.mjs, older than this).
+ * every later settlement prints it there again, until something gives the thing a place by a later act. A carry does (POS-1929, Alance
+ * 2026-12-30: "what somebody carried stays where they carried it"; a set-down prints only if nothing has moved the thing since, judged by
+ * which act came last): the crate's move is filed after the set-down, so the thing stays where the crate took it, whether that set-down was
+ * printed already or still waits (clearing-job.mjs § 6.1, `_place_from`).
  */
 function standsAfter(h, n) {
   let row = BASE(n), mine = null, behind = null, down = null, over = null, holder = null, placed = true, fixed = false;
@@ -83,7 +86,7 @@ function standsAfter(h, n) {
     if (hand === WAITING) { mine = { at, extent: sizeFor(j), points: tri(at, sizeFor(j)), draft: false }; behind = down = over = null; }
     else if (hand === DRAFT) { behind = mine && !mine.draft ? mine : behind; mine = { at, extent: sizeFor(j), points: tri(at, sizeFor(j)), draft: true }; over = null; }
     else if (hand === HELD) { holder = "birch"; down = over = null; }
-    else if (hand === CARRIED) { if (placed && !fixed) { const to = { x: row.at.x + RIDE.x, y: row.at.y + RIDE.y }; row = { ...row, at: to, points: row.points && ringMovedTo(row.points, to) }; } }
+    else if (hand === CARRIED) { if (placed) { const to = { x: row.at.x + RIDE.x, y: row.at.y + RIDE.y }; row = { ...row, at: to, points: row.points && ringMovedTo(row.points, to) }; fixed = false; down = over = null; } }
     else { holder = null; down = over = at; }
     if (!settled) return;
     const waits = mine && !mine.draft ? mine : behind;

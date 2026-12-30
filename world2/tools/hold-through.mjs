@@ -61,7 +61,9 @@
 //   · a thing that frames marks filed inside it (their numbers are written against
 //     its centre: unplacing it would move them; the sweep holds the same back);
 //   · a drop whose place cannot be composed, or a thing with no extent to print;
-//   · a drop the author has given the thing a place after: the author's word stands.
+//   · a drop the author has given the thing a place after: the author's word stands. A carry
+//     gives its riders their place too, by the mover's act (clearing-job.mjs § 6.1, POS-1929),
+//     so a drop from before the move stays unprinted and the thing stays where it was carried.
 //     ONE clock, act ids (POS-688 acceptance F1, Wright 2026-10-21): the act that gave
 //     the row its place (held.mjs § placeActOf, which a hold printout keeps) is later
 //     than the drop's. A later change that sent no place says nothing about it, and
@@ -149,7 +151,10 @@ export function holdPrintout({ attachments = [], drops = new Map(), rows = [], f
     // era and has not been amended since (an amend writes one), so nothing supersedes the drop.
     const amendAct = actOrder(placeActOf(row.data)), dropAct = actOrder(drop?.seq ?? actIdOf(hold));
     if (!heldBy(row.data) && amendAct != null && dropAct != null && amendAct > dropAct) {
-      notes.push(`${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
+      // a carry names the mover's act as the one that gave its riders their place (clearing-job.mjs § 6.1, POS-1929)
+      notes.push(row.data?._carried_by != null
+        ? `${slug}: carried by act ${amendAct}, after its set-down (act ${dropAct}): it stays where it was carried`
+        : `${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
       continue;
     }
     const extent = row.geometry?.extent ?? placed?.extent ?? null;

@@ -42,7 +42,7 @@ import { RSVP_HINT } from "./events.mjs";
 // `law.unavailable` / `law.stale`, and returns no affordances. (The deriver's
 // law — refuse or disclose absent inputs, never quietly substitute.)
 
-import { renamedRow, DOOR_FIELDS, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
+import { renamedRow, DOOR_FIELDS, previewRefusal, withRefused } from "./one-contract.mjs"; // POS-70: the one rename shape; POS-246: the door's own fields; POS-427: refused beside did
 import { actUnderNonce, nonceDefect } from "./act-nonce.mjs"; // POS-246: a world act's retry key
 import { noteActWritten } from "./act-watch.mjs"; // POS-637: the crossing pass's row, told to the act door's creatures
 import { actSpan } from "./read-timing.mjs"; // POS-1110: the act's phases, timed under its request (measurement only)
@@ -2549,10 +2549,9 @@ async function rideDomain(oriented, key, fields = {}) {
  * itself at arrival. The walk shows her terms at once, and with accept: true the
  * entry is queued and made when the walker arrives (WLD-5, arrival-entries.mjs).
  *
- * Her own berth (the vessel's own id among the stops) is a door only while she
- * is alongside: `portalEntryFor` is null for her, so entering her is the
- * ordinary crossing, measured to her hull. The other stops are doors wherever
- * her hull is.
+ * Her own berth (the vessel's own id among the stops) is a door like the
+ * others, wherever her hull is. `portalEntryFor` is null for her, so entering
+ * her is the ordinary crossing, measured at the berth.
  *
  * `affordable_at` keeps its entry shape ({ mark, class, at }) and carries the
  * same doors, nearest first, never the class at (null, null): the #2392
@@ -2579,7 +2578,7 @@ export function rideDoorsOf(service, at = null, marks = [], unreadable = null) {
     vessel,
     doors,
     affordable_at: doors.map((d) => ({ mark: d.mark, class: markClassOf(marks.find((m) => m.id === d.mark)), at: d.at })),
-    sentence: `${lent} Every stop on her timetable is a door into her wherever her hull is, and her own berth${vessel ? ` (${vessel})` : ""} is one while she is alongside${at ? ". Nearest first" : ". They are"}: ${list}. Walk to one with the entry composed: do: "walk", args: { mark_id: "<the stop>", enter_on_arrival: true }. The walk shows her terms at once; walk again with accept: true to board on arrival, and aboard, ride is yours to declare.`,
+    sentence: `${lent} Every stop on her timetable is a door into her wherever her hull is, her own berth${vessel ? ` (${vessel})` : ""} included${at ? ". Nearest first" : ". They are"}: ${list}. Walk to one with the entry composed: do: "walk", args: { mark_id: "<the stop>", enter_on_arrival: true }. The walk shows her terms at once; walk again with accept: true to board on arrival, and aboard, ride is yours to declare.`,
   };
 }
 
@@ -3677,6 +3676,8 @@ async function apexDo(args, key, ctx = {}) {
           { unknown_fields: unknown, allowed: declaredNames,
             ...(guessed ? { did_you_mean: Object.fromEntries(Object.entries(near).map(([k, g]) => [k, g.fields])) } : {}) });
       }
+      const preview = previewRefusal({ tool: handler.tool, declared, fields: envelope }); // POS-1532: the other doors' one check
+      if (preview) return bounce(preview.code, preview.defect, preview.hint);
     }
 
     // ── ONE ACTOR PER CALL (POS-1394; Darko, 2026-12-06, POS-1360/a: "Ship the hint; fix the quirk as its own hotfix") ──

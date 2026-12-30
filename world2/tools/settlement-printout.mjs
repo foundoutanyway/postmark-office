@@ -242,6 +242,29 @@ async function firstSealedWindows(q, S, versions) {
   return new Map(rows.map((r) => [r.slug, Number(r.window_id)]));
 }
 
+/**
+ * THE MARKS WHOSE PLACE HANDS GAVE THEM (POS-2044), of `slugs`: those whose last change of place, as the locked claims up to S's window record
+ * it, is one the clearing wrote from a hold act (hold-through.mjs: `_held_through`). A later amendment of the words keeps the place, and one
+ * that says a place of its own takes it back: then the place is its author's word again. A mark carried along when the mark around it moved
+ * (`_carried_by`, clearing-job.mjs § 6.1) got its new numbers from that move, which is nobody's word about it: such a claim is never the last
+ * change of place, and the ones after it are still compared with where it left the mark. The clearing writes the carry and then the hands in
+ * one transaction, at one `submitted_at`: the hands are the later, and name the later hold act (a carried mark keeps the one its place came
+ * from). A locked claim is never rewritten, so this reads S's past, not today.
+ */
+async function setDownByHand(q, S, slugs) {
+  if (!slugs.length) return new Set();
+  const { rows } = await q(
+    `WITH said AS (
+       SELECT slug, window_id, submitted_at, geometry->'at' AS at, data->'_held_through' AS through, data ? '_held_through' AS by_hand,
+              data ? '_carried_by' AND NOT data ? '_held_through' AS carried,
+              lag(geometry->'at') OVER (PARTITION BY slug ORDER BY window_id, submitted_at, data->'_held_through' NULLS FIRST) AS was
+         FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[])),
+     placed AS (SELECT DISTINCT ON (slug) slug, at, by_hand FROM said WHERE at IS DISTINCT FROM was AND NOT carried
+                 ORDER BY slug, window_id DESC, submitted_at DESC, through DESC NULLS LAST)
+     SELECT slug FROM placed WHERE by_hand AND at IS NOT NULL`, [S.window_id, slugs]);
+  return new Set(rows.map((r) => r.slug));
+}
+
 /** The write-down's mark entries for the changed slugs, rendered and FILED from S alone (never the live table). */
 async function entriesOf(q, S, sRows, changed) {
   if (!changed.length) return [];
@@ -250,8 +273,9 @@ async function entriesOf(q, S, sRows, changed) {
   const houseOf = await sealedHouseOf(q, S);
   const sealedIn = await firstSealedWindows(q, S, versions);
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
+  const setDown = await setDownByHand(q, S, versions.map((v) => v.slug));
   return versions.map(({ slug, row }) => ({
-    slug, kind: row.kind, by: row.owner, household: houseOf(row.owner),
+    slug, set_down: setDown.has(slug), kind: row.kind, by: row.owner, household: houseOf(row.owner),
     locked_window: sealedIn.get(slug) ?? null,
     founder_commit: row.data?.founder_commit ?? null,
     ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }),
@@ -500,7 +524,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
-    plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world) });
+    plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world), leaving: removed });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;

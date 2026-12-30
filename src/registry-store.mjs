@@ -31,6 +31,7 @@
 // tools/households.json and tools/github-ids.json are printed from it by
 // tools/registry-drain.mjs.
 
+import { createHash } from "node:crypto";
 import { actsQuery } from "./world2-acts.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 
@@ -71,6 +72,28 @@ const PINS_SQL = `
   SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to
     FROM household_pins
    ORDER BY handle`;
+
+// WHICH HOUSE EACH HANDLE IS OF, AS ONE SHORT PRINT (POS-1977): the columns `resolveHouse` walks for a handle and no other, so it moves
+// when somebody joins, leaves or moves, and stays when a house changes its picture. One statement, so one moment of both tables. A
+// reader that keeps the map asks this first and reads the map again only when the print has moved. The map it keeps is printed from its own
+// rows (`housesPrint(rows)`), in the same spelling as this statement's, so a map never carries the print of another moment.
+const HOUSES_PRINT_SQL = `
+  SELECT md5((SELECT coalesce(string_agg(jsonb_build_array(ord, slug, accounts, residents, formerly)::text, E'\\n' ORDER BY ord), '') FROM households)
+             || E'\\n\\n' ||
+             (SELECT coalesce(string_agg(jsonb_build_array(handle, gh_id, login)::text, E'\\n' ORDER BY handle), '') FROM household_pins)) AS print`;
+
+/** That print now, or null when this office reads no store; with `rows` (§ loadRegistryRows), theirs. Rejects when the store does not answer. */
+export async function housesPrint(rows = null, env = process.env) {
+  if (rows) {
+    // as Postgres spells jsonb: a space after each comma and colon
+    const text = (v) => Array.isArray(v) ? `[${v.map(text).join(", ")}]`
+      : v && typeof v === "object" ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${text(x)}`).join(", ")}}` : JSON.stringify(v ?? null);
+    return createHash("md5").update(rows.households.map((r) => text([r.ord, r.slug, r.accounts, r.residents, r.formerly])).join("\n")
+      + "\n\n" + rows.pins.map((r) => text([r.handle, Number(r.gh_id), r.login])).join("\n")).digest("hex");
+  }
+  const read = await actsQuery(HOUSES_PRINT_SQL, [], env);
+  return read === null ? null : String(read[0].print);
+}
 
 // ── THE FILE'S TOP-LEVEL KEY ORDER, WRITTEN ONCE ────────────────────────────
 //

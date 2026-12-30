@@ -1193,6 +1193,25 @@ test("boarding her at the quay the ordinary way still names the door you came th
   assert.equal(r.ride.origin, SHIP, "and the origin rule has something to measure from");
 });
 
+test("postmark#6044: her own berth boards her while her hull is away, and the line there never says she is alongside", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const w = vehicleWorld();
+  const service = await serviceOf(w);
+  const berth = markIn(w, SHIP).at;
+  const vessel = await import(pathToFileURL(join(CLONE, "tools", "vessel.mjs")).href);
+  const { fractionalCrossing } = await import(pathToFileURL(join(CLONE, "tools", "walk.mjs")).href);
+  const away = Date.UTC(2026, 11, 29, 9, 30, 0);
+  const hull = vessel.vesselPositionAt(service, fractionalCrossing(away));
+  assert.ok(straightLineM(hull, berth) > 1000, "at this hour her hull is out at sea");
+
+  const o = await officeWith({ standing: { x: berth.x, y: berth.y }, nowMs: away });
+  const went = await enterViaOffice(CLONE, { mark: SHIP, handle: "quayside", accept: true }, key("quayside"), o.deps);
+  assert.ok(went.entered.includes(SHIP), "and the berth still boards her");
+
+  const { line } = transportAt(SHIP, service, w);
+  assert.match(line, /own berth: enter the-town\/the-post-office to board her, wherever her hull is/);
+  assert.doesNotMatch(line, /alongside/);
+});
+
 // == SEAM RULE 4 . the class row carriersFrom must treat as a no-op ==
 
 test("a mechanic-less, extent-less `vehicle` class row is a NO-OP in carriersFrom -- not a crash, not a phantom carrier", { skip: !HAVE_CLONE && WHY_NOT }, async () => {

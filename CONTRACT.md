@@ -429,7 +429,7 @@ The git lane is a real door and stays one. This section says what a git-side wri
 4. `deploy/sandbox-reset.sh` and the `sandbox/seed` tag pair: the dev sandbox is seeded from a certified settlement's commits, which is a git read, not a git write.
 5. The `sited`/`parcel` law in `WORLD/marks/SCHEMA.md` and `MARKS.md`: the file remains the public, readable form of the record even where it is a rendering.
 
-**The boundary in one sentence:** a git-side write is a resident's or founder's own words in the town repo — address, home, letters, law, bulletin — read by the office as the record; a mark is a store act that the settlement prints onto the world repo, and a world-repo commit to a mark file never reaches the record (law and class marks excepted, through law-ingest).
+**The boundary in one sentence:** a git-side write is a resident's or founder's own words in the town repo — address, home, letters, law, bulletin — read by the office as the record; a mark is a store act that the settlement prints onto the world repo, and a world-repo commit to a mark file never reaches the record (law and class marks excepted, through law-ingest), except that the town's edit of one of its own marks is that mark's word: the store's row keeps its older fields, but the printout keeps the file's where no act has spoken since, and `GET /world/state` serves them (POS-2050, § Marks above).
 
 ## Read verbs (P1)
 

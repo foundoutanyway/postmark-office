@@ -52,10 +52,17 @@ const printedWheel = (stops) => ({ id: WHEEL.slug, kind: "sited", by: "the-town"
 const printedBench = { id: "cy/bench", kind: "sited", by: "cy", household: "cy", tier: "market", at: { x: 300, y: 300 }, extent: { w: 4, h: 4 }, body: "A bench, painted green." };
 const printedSign = { id: SIGN.slug, kind: "sited", by: "the-town", household: "the-town", tier: "market", at: { x: 10, y: 10 }, extent: { w: 2, h: 2 }, body: "Mind the new step." };
 
+// A property of the town's (no place of its own: its parent is the mark it is filed under, which the fold derives and draws its
+// edge from). Its printout files it under the wheelhouse and gives it a new default; the store's seal has it under the board.
+const LIMIT = { slug: "the-town/board-limit", kind: "property", owner: "the-town", body: "How many notices the board holds.", geometry: null, parent: BOARD.slug,
+  data: { date: "2026-09-04T00:00:03Z", tier: "constitution", name: "limit", of: BOARD.slug, default: 5 } };
+const printedLimit = { id: LIMIT.slug, kind: "property", by: "the-town", household: "the-town", tier: "constitution", parent: WHEEL.slug,
+  body: "How many notices the board holds.", name: "limit", of: BOARD.slug, default: 7 };
+
 const S12_WORDS = "Stamps change hands until the noon crossing on 31 December.";
 const S13_WORDS = "Residents can't pay each other in stamps after the noon crossing on 31 December.";
 const TAG12 = printed({ marks: [printedBoard(S12_WORDS), printedWheel(["quay", "mill", "ford", "weir"]), printedBench, printedSign] });
-const TAG13 = printed({ marks: [printedBoard(S13_WORDS, { status: "open" }), printedWheel(["quay", "mill", "ford", "weir", "jetty"]), printedBench, printedSign] });
+const TAG13 = printed({ marks: [printedBoard(S13_WORDS, { status: "open" }), printedWheel(["quay", "mill", "ford", "weir", "jetty"]), printedBench, printedSign, printedLimit] });
 
 const base = [MARKS.plot, MARKS.bench];
 async function seedTown({ s13Marks = [...base, BOARD, WHEEL] } = {}) {
@@ -137,6 +144,18 @@ test("the kept World, the cached answer and the digest are the seal's: the subst
   const again = await serve();
   assert.equal(markOf(again, BOARD.slug).body, S13_WORDS);
   assert.notEqual(markOf(again, BOARD.slug), markOf(bare, BOARD.slug), "a copy, not the cached mark");
+});
+
+test("a property of the town's keeps the store's parent, the mark it is filed under, and takes the default its printout wrote", { skip }, async () => {
+  await seedTown({ s13Marks: [...base, BOARD, WHEEL, LIMIT] });
+  const r = await serve();
+  const limit = markOf(r, LIMIT.slug);
+  assert.ok(limit, "the property is served");
+  assert.equal(limit.parent, BOARD.slug, "the store's parent, which the sealed edges and placement are drawn from, not the file's");
+  assert.equal(limit.default, 7, "the default the town wrote, from the printout");
+  assert.equal(limit.name, "limit");
+  assert.ok(r.meta.town_authored.taken.includes(LIMIT.slug));
+  assert.match(r.meta.town_authored.store_keeps, /parent/);
 });
 
 test("an opposed town mark stays away though its printout holds it", { skip }, async () => {

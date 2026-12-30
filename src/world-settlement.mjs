@@ -1033,14 +1033,15 @@ export function graphOnSettlement(view, settled) {
 // older settlement, never a mark the store's answer does not hold (an opposed mark stays away), never another household's.
 //
 // WHAT STAYS THE STORE'S: what the store derives or what is in hands. Identity (id, kind, by, the households), place (at,
-// extent, points, placementParent, sovereign), the hands (held_by, owned_by: who holds it and whose it is, so a thing's state
+// extent, points, placementParent, sovereign, and `parent`: a predicate's, a naming's or a property's parent is its filing,
+// the mark it stands under, which the fold derives and draws its edges from: marks-fold.mjs § loadMarks), the hands (held_by, owned_by: who holds it and whose it is, so a thing's state
 // in hands never goes stale), standing (tier, property_tier), stamps (stamps, weight and its parts, ledger_weight, kept) and
 // this read's own labels. A thing's own holding words (`holder: true`, its capacity and the rest) are words the town wrote,
 // as the printout weighs them too (settlement-printout.mjs § townEditKept). `meta.town_authored` says what was taken and from
 // which commit; the seal's digest covers the store's fields only, and says nothing of these.
 const STORE_KEPT = new Set([
   "id", "kind", "by", "household", "declared_household",
-  "at", "extent", "points", "placementParent", "sovereign",
+  "at", "extent", "points", "placementParent", "sovereign", "parent",
   "held_by", "owned_by",
   "tier", "property_tier",
   "stamps", "weight", "weight_parts", "ledger_weight", "kept",
@@ -1103,7 +1104,7 @@ export async function townAuthoredFields(marks, header, { worldRepo, now = Date.
         from: `WORLD/world-state.json at ${tag}, the World this settlement printed`,
         marks: town.length, taken: taken.sort(),
         ...(unprinted.length ? { not_printed: unprinted.sort() } : {}),
-        store_keeps: "identity, place, the hands (held_by, owned_by), tier and stamps",
+        store_keeps: "identity, place and parent, the hands (held_by, owned_by), tier and stamps",
         digest: caveat,
       },
     },

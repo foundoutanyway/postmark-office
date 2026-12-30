@@ -1117,15 +1117,19 @@ export async function markStandingStatus({ slug }, env = process.env) {
   // "returned to your drafts". Asked in the SAME statement, so the stake door
   // gains no query. `claims_read` shows every non-draft row to any reader
   // (007/024), so the pool sees the public docket without a household.
+  // `owner` and `standing_children` (POS-2054): the withdraw door's question for a mark the settlement keeps waiting
+  // (world.mjs § journalWithdraw) — does it stand in its owner's name, and does anything standing hang on it.
   const { rows } = await p.query(
-    `SELECT m.status, m.retired_window,
+    `SELECT m.status, m.retired_window, m.owner,
+            (SELECT count(*)::int FROM marks k WHERE k.status = 'standing' AND k.slug <> m.slug
+               AND (k.parent = m.id OR k.data->>'parent_id' = m.slug)) AS standing_children,
             (SELECT c.window_id FROM claims c JOIN windows w ON w.id = c.window_id
               WHERE c.slug = $1 AND c.status = 'pending' AND w.status = 'open'
               ORDER BY c.window_id DESC LIMIT 1) AS docket_window
        FROM marks m WHERE m.slug = $1
       ORDER BY (m.status = 'standing') DESC LIMIT 1`, [slug]);
   if (!rows.length) return { known: true, found: false };
-  return { known: true, found: true, status: rows[0].status,
+  return { known: true, found: true, status: rows[0].status, owner: rows[0].owner, standing_children: Number(rows[0].standing_children ?? 0),
            retired: rows[0].status === "retired", retired_window: rows[0].retired_window,
            docket_window: rows[0].docket_window == null ? null : Number(rows[0].docket_window) };
 }

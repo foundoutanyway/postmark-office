@@ -5824,6 +5824,8 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     // stranding check both read the live layer (runbook §4 B1).
     const live = await guardedLiveMarks(null, { household, actor: by });
     const wasPublished = canon.ids.has(id);
+    // A MARK THE SETTLEMENT KEEPS WAITING (POS-2054), set below: the store's standing row for it, in its owner's name
+    let waiting = null;
     // A FULL HOLDER WHOSE CLAIM THE CLEARING REFUSED (WLD-138 B, Wright 21:57:51) is in no live layer and not in
     // canon, and its withdrawal is its way home: `refusedHolder` is passed only with the put-back guard that proves
     // it in this write (set-down-return.mjs § putBackGuard, `expect`), which refuses unless it writes the return.
@@ -5837,8 +5839,18 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       if (heldMade && (await madeMarksOrRefuse([id], bounce)).has(id)) return await heldMade();
       // A retired mark is named as one (POS-241 phase 1), not as a mark that never was.
       const { markStandingStatus, withdrawRetiredRefusal } = await import("./world2-claims.mjs");
-      const retired = withdrawRetiredRefusal(id, await markStandingStatus({ slug: id }).catch(() => null));
+      const standing = await markStandingStatus({ slug: id }).catch(() => null);
+      const retired = withdrawRetiredRefusal(id, standing);
       if (retired) throw bounce(retired.code, retired.defect, retired.hint);
+      // A MARK THE SETTLEMENT KEEPS WAITING (POS-2054; Wright, 2026-12-29: "Withdraw" ends your own mark, and the law
+      // names no exception for one that is waiting, LOGOS/classes.md § The revision verbs). It stands in the store, so the
+      // settlement took it, but no printout has filed it (its place is another's, or what it hangs on waits too), so it is
+      // in no live layer and not in canon. The door asked who may withdraw it already (the key holds `by`); this asks the
+      // store whether the standing row is that maker's own, never whether some row merely carries the id. It is then
+      // withdrawn as every standing mark is: the escrow guard the caller passed, the stranding check below, and one
+      // withdraw act, which the next settlement carries (fold-delta.mjs § THE THIRD TERM: a standing mark whose owner's
+      // latest mark act is a withdraw retires, and a retired row of the owner's own is revived by the same name left again).
+      if (standing?.found && standing.status === "standing" && standing.owner === by) waiting = standing;
       // A SET-DOWN UNIT'S MARK FROM A HOUSE ITS DROPPER HAS LEFT lands here too,
       // and stays here by ruling (Wright, AUTHORITY 2026-10-13T07:52:24.868Z,
       // WLD-27): the draft or pending claim belongs to the household that filed
@@ -5846,7 +5858,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       // returned or retracted through it. Once published, the unit comes back by
       // take-back like any published unit (test/withdraw-dropped-unit.test.mjs §
       // ORIGINAL HOUSEHOLD). No visibility is widened to make it reachable.
-      throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world { read: \"leave-mark\" }");
+      else throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world { read: \"leave-mark\" }");
     }
 
     // The store's answer to `holdsChildren`: a withdrawal may not strand what
@@ -5856,7 +5868,8 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       ...(await guardedLiveChildrenOf(null, id, { household, actor: by })).map((m) => m.id),
       ...canon.marks.filter((m) => m.parent_id === id).map((m) => m.id),
     ];
-    if (kids.length) throw bounce(409, `"${id}" still holds marks inside it`,
+    // a waiting mark's own notes wait with it (parent-held): they stand in the store, in no live layer and not in canon
+    if (kids.length || waiting?.standing_children > 0) throw bounce(409, `"${id}" still holds marks inside it`,
       "withdraw or move the children first — a withdrawal may not strand what stands on it");
 
     const { at, witnesses } = await witnessStamp(by);
@@ -5869,6 +5882,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       payload: { by, slug, was_published: wasPublished, ...(cause ? { cause } : {}) },
       effect: wasPublished
         ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
+        : waiting ? "it was waiting to be printed and never was; the next settlement takes it out of the World without printing it, and its whole life stays in the log"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
     };
     // Lane six, withdraw's half (runbook C6). The docket half of a withdrawal
@@ -5892,7 +5906,9 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     // and `asked` carries the guard that proves it in this transaction: a full set-down holder comes back
     // whole (set-down-return.mjs § putBackGuard), or a set-down that never landed leaves it in hand
     // (§ stillInHandGuard). Only those two callers pass it.
-    const isChest = !contentsKept && (await import("./kind-holding.mjs")).isHolderMark(live.find((m) => m.id === id) ?? canon.marks.find((m) => m.id === id), classProperty);
+    // A waiting mark's record is in neither layer the holder property is read from, so it is held to the empty rule
+    // whatever it is (POS-2054): a mark that holds nothing passes it, and nothing it holds is stranded.
+    const isChest = !contentsKept && (Boolean(waiting) || (await import("./kind-holding.mjs")).isHolderMark(live.find((m) => m.id === id) ?? canon.marks.find((m) => m.id === id), classProperty));
     const chestGuard = isChest ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
     // `asked` (WLD-27 A): the door's own check that must hold in this same
     // transaction — the public withdrawal's escrow, read under the mark's lock.

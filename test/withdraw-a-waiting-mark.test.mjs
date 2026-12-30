@@ -1,0 +1,310 @@
+// withdraw-a-waiting-mark.test.mjs — A HOUSEHOLD TAKES BACK ITS OWN WAITING MARK AT THE DOOR (POS-2054).
+//
+//   LAW: the World's "Withdraw" ends your own mark, and names no exception for one waiting to be printed (LOGOS/classes.md § The revision
+//   verbs; Wright, 2026-12-29: it works like every other taking back, only its maker can do it and a stamp behind it goes home the usual
+//   way first; no later settlement prints it; the same name can be used again).
+//
+//   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/world-pins-env.mjs --test test/withdraw-a-waiting-mark.test.mjs
+//
+// THE RIG IS THE WHOLE ROAD, small: a World of its own with the pinned engine, a real store, the real doors (withdraw and leave-mark, with
+// prod's flags), the real clearing (`clearing-job.mjs`, its own process), the real seal and the real printout, one settlement after
+// another. A mark WAITS for real: the printout itself holds it, because its folder is another maker's printed note. Every name is invented.
+//
+//   W0   printed: sable's yard, shed, plot (sable's own ground) and stall, sable's flag on the stall, rei's bench, and rei's old notes
+//        `rei/a-bell` and `rei/a-gong` on the yard, filed (before the maker-folder rule) in the yard's `a-bell` and `a-gong` folders. In
+//        the store: sable's notes `sable/a-bell` and `sable/a-gong` on the yard, standing, whose folders are those same ones, so the
+//        printout holds them (path-held-by-another-id): they wait
+//   then  only its maker, and only once a stamp behind it is home; taken back, retired at the next settlement and never printed; the same
+//        name left again on the plot, printed there under the same id; ordinary withdrawals as they were; withdrawn and left again in
+//        ONE window (the leave is refused, and the waiting mark stays: the way out is the ordinary one); no later settlement brings the
+//        original back; and the issue's trial, a note whose parent is taken down and left again
+//
+// What it found, for the words (the issue's "to try once it's built"): left again after its parent was taken down and left again, the
+// note is the same note (one id for life, POS-241) on the same parent id, printed in that parent's folder as before. It costs what any
+// note costs on that ground: nothing on the household's own ground (stake_needed 0), one stamp on commons-class ground (the shed, 1).
+
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { startStore } from "./helpers/embedded-store.mjs";
+import { tempDir } from "./helpers/temp-dir.mjs";
+import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
+import { renderRecord } from "../world2/tools/mark-render.mjs";
+import { sealSnapshot } from "../world2/tools/world-snapshot-seal.mjs";
+import { printSettlement, recordPrintout } from "../world2/tools/settlement-printout.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const JOB = join(ROOT, "world2", "tools", "clearing-job.mjs");
+const PINNED = process.env.WORLD_CLONE ?? join(ROOT, "world-clone");
+const store = await startStore({ db: "withdraw_waiting_mark" });
+const skip = store.skip ?? (existsSync(join(PINNED, "tools", "marks-fold.mjs")) ? false : "no World clone here");
+
+const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+const as = async (role, fn) => { const c = await store.connect(role); try { return await fn((t, a) => c.query(t, a)); } finally { await c.end(); } };
+const read = (sql, args = []) => as("world2_owner", async (q) => (await q(sql, args)).rows);
+const box = (p, e) => `((${p.x - e.w / 2},${p.y - e.h / 2}),(${p.x + e.w / 2},${p.y + e.h / 2}))`;
+const LAW_SHA = git(PINNED, "rev-parse", "HEAD"), TOWN_SHA = "t".repeat(40);
+const HOUSE = { sable: "hh:rabbit", rei: "hh:otter", mari: "hh:heron" };
+
+// ── the World: a World of its own, with the pinned one's engine and files and its root mark ──
+const WORLD = join(tempDir("waiting-mark-"), "world");
+const fileAt = (path) => join(WORLD, path);
+const commit = (what) => { git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", what); return git(WORLD, "rev-parse", "HEAD"); };
+const EXT = { w: 4, h: 4 };
+const sited = (slug, at) => ({ slug, kind: "sited", at, ext: EXT, path: `WORLD/marks/${slug}/mark.md`, data: { by: slug.split("/")[0], date: "2026-08-20" } });
+const note = (slug, on, path = `${dirname(on.path)}/${slug.split("/")[1]}/mark.md`) => ({ slug, kind: "naming", on, path,
+  data: { by: slug.split("/")[0], date: "2026-08-20", value: slug.split("/")[1].toUpperCase(), parent_id: on.slug } });
+const YARD = sited("sable/the-yard", { x: -6000, y: -6000 }), SHED = sited("sable/the-shed", { x: -6100, y: -6000 }), BENCH = sited("rei/the-bench", { x: 6000, y: 6000 });
+const OLD_BELL = note("rei/a-bell", YARD);            // rei's, saved before the maker-folder rule: in the yard's `a-bell` folder
+const WAITING = note("sable/a-bell", YARD);          // sable's own note on sable's own yard: the same folder, so it waits
+const PLOT = { ...sited("sable/the-plot", { x: -7000, y: -7000 }), kind: "parcel", ext: { w: 40, h: 40 } };   // sable's own ground: a note there asks no stake
+// the same again, for THE SAME WINDOW: rei's old gong in the yard's `a-gong` folder, and sable's gong waiting for it
+const OLD_GONG = note("rei/a-gong", YARD), GONG = note("sable/a-gong", YARD);
+// THE NOTE WHOSE PARENT IS TAKEN DOWN AND LEFT AGAIN (the issue's trial): sable's stall, on sable's plot, and sable's flag on it, both
+// printed. (Only a note can wait for another's folder, since the World reads a sited mark's id from its folder, and only a sited mark or a
+// parcel holds a note: so the parent in this trial is printed, not waiting.)
+const STALL = sited("sable/the-stall", { x: -6990, y: -6990 }), FLAG = note("sable/a-flag", STALL);
+const PRINTED = [YARD, SHED, BENCH, OLD_BELL, PLOT, OLD_GONG, STALL, FLAG];
+const WAITS = [WAITING, GONG];
+const FROZEN = [OLD_BELL, OLD_GONG];   // the World's frozen filings: their folders never move
+
+let window = 600;
+/** The store's row for a mark, as the clearing would have locked it. */
+async function standRow(q, m, w) {
+  const owner = m.slug.split("/")[0];
+  const parent = m.on ? (await q("SELECT id FROM marks WHERE slug = $1", [m.on.slug])).rows[0]?.id ?? null : null;
+  await q(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data, parent)
+           VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7::box, 'standing', $8, $9, $10)`,
+    [m.slug, m.kind, owner, HOUSE[owner], `${m.slug}, invented.`, JSON.stringify(m.at ? { at: m.at, extent: m.ext } : { slug: m.slug }),
+     m.at ? box(m.at, m.ext) : box({ x: 0, y: 0 }, { w: 0, h: 0 }), w, JSON.stringify(m.data), parent]);
+}
+/** One settlement after the clearing: the real seal and the real printout. `stakes` stand behind every printed mark. */
+async function sealAndPrint(w, stakes) {
+  await as("clearing_job", async (q) => { await q("BEGIN"); await sealSnapshot(q, { windowId: w, settlement: 90000 + w }); await q("COMMIT"); });
+  const printed = await as("clearing_job", (q) => printSettlement(q, { world: WORLD, window: w, stakes }));
+  await as("clearing_job", (q) => recordPrintout(q, { window: w, commit: printed.commit }));
+  return printed;
+}
+/** The ids the printed World's own fold holds. */
+const printedIds = () => new Set(JSON.parse(readFileSync(fileAt("WORLD/world-state.json"), "utf8")).marks.map((m) => m.id));
+
+if (!skip) {
+  cpSync(join(PINNED, "tools"), join(WORLD, "tools"), { recursive: true });
+  for (const f of readdirSync(join(PINNED, "WORLD"), { withFileTypes: true })) if (f.name !== "marks") cpSync(join(PINNED, "WORLD", f.name), join(WORLD, "WORLD", f.name), { recursive: true });
+  mkdirSync(fileAt("WORLD/marks/let-there-be-light"), { recursive: true });
+  cpSync(join(PINNED, "WORLD", "marks", "let-there-be-light", "mark.md"), fileAt("WORLD/marks/let-there-be-light/mark.md"));
+  for (const m of PRINTED) {
+    mkdirSync(dirname(fileAt(m.path)), { recursive: true });
+    writeFileSync(fileAt(m.path), renderRecord({ slug: m.slug, kind: m.kind, owner: m.slug.split("/")[0], body: `${m.slug}, invented.`,
+      geometry: m.at ? { at: m.at, extent: m.ext } : null, data: m.data }));
+  }
+  writeFileSync(fileAt("WORLD/settlement-publications.json"), `${JSON.stringify({ version: 1, published: Object.fromEntries(PRINTED.map((m) =>
+    [m.slug, { household: HOUSE[m.slug.split("/")[0]].slice(3), path: m.path, class: "commons" }])) }, null, 2)}\n`);
+  const freeze = JSON.parse(readFileSync(fileAt("WORLD/filing-freeze.json"), "utf8"));
+  freeze.marks = { ...(freeze.marks ?? {}), ...Object.fromEntries(FROZEN.map((m) => [m.slug, dirname(m.path)])) };
+  writeFileSync(fileAt("WORLD/filing-freeze.json"), `${JSON.stringify(freeze, null, 2)}\n`);
+  writeFileSync(fileAt("WORLD/world-state.json"), `${JSON.stringify({ marks: [] })}\n`);
+  execFileSync("git", ["init", "-q", "-b", "main", WORLD]);
+  for (const [k, v] of [["user.name", "t"], ["user.email", "t@example.invalid"], ["core.autocrlf", "false"]]) git(WORLD, "config", k, v);
+}
+
+test("W0: printed, the yard, the shed, the bench and rei's old bell; sable's bell stands in the store and the printout holds it: it waits", { skip }, async () => {
+  const base = commit("a small World");
+  pinFixtureWorld(WORLD);
+  await as("world2_owner", async (q) => {
+    await q("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('rabbit', 0, 'Rabbit', ARRAY['sable'], '2026-08-01', 'sable', '[]'), ('otter', 1, 'Otter', ARRAY['rei'], '2026-08-01', 'rei', '[]'), ('heron', 2, 'Heron', ARRAY['mari'], '2026-08-01', 'mari', '[]')");
+    await q("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('sable', 'sable', 204, '2026-08-01'), ('rei', 'rei', 205, '2026-08-01'), ('mari', 'mari', 206, '2026-08-01')");
+    await q("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('town', $2, now())", [LAW_SHA, TOWN_SHA]);
+    await q("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1::int, timestamptz '2026-01-01Z' + $1::int * interval '12 hours', timestamptz '2026-01-01Z' + ($1::int + 1) * interval '12 hours', 'closed', now())", [window]);
+    for (const [i, m] of PRINTED.entries()) {
+      await standRow(q, m, window);
+      await q("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, 'commons', false, $2, $3)", [m.slug, i, window]);
+    }
+  });
+  await as("clearing_job", async (q) => { await q("BEGIN"); await sealSnapshot(q, { windowId: window, settlement: 90000 + window }); await q("COMMIT"); });
+  await read("UPDATE world_snapshots SET printout_sha = $1, printed_at = now() WHERE window_id = $2", [base, window]);
+  // the settlement that took sable's bell: it stands in the store, and the printout holds it
+  window += 1;
+  await as("world2_owner", async (q) => {
+    await q("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1::int, timestamptz '2026-01-01Z' + $1::int * interval '12 hours', timestamptz '2026-01-01Z' + ($1::int + 1) * interval '12 hours', 'closed', now())", [window]);
+    for (const m of WAITS) await standRow(q, m, window);
+  });
+  const p = await sealAndPrint(window, STAKES());
+  assert.deepEqual(p.written, [], "nothing of these prints");
+  assert.deepEqual(p.held_path_collision.map((h) => [h.id, h.held_by_filing_of, h.crossing_output]).sort(), [
+    [GONG.slug, OLD_GONG.slug, "path-held-by-another-id"], [WAITING.slug, OLD_BELL.slug, "path-held-by-another-id"]].sort());
+  for (const m of PRINTED) assert.ok(printedIds().has(m.slug), `${m.slug} printed`);
+  for (const m of WAITS) assert.ok(!printedIds().has(m.slug), `${m.slug} is not printed: it waits`);
+  await openWindow();
+  await doors();
+});
+/** The next window, open: the candle the doors file into. */
+const openWindow = () => as("world2_owner", (q) => q("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1::int, timestamptz '2026-01-01Z' + $1::int * interval '12 hours', timestamptz '2026-01-01Z' + ($1::int + 1) * interval '12 hours', 'open') ON CONFLICT (id) DO NOTHING", [window + 1]));
+
+// ── the doors, with prod's flags (the hold and mark lanes flipped, the guards on, the single log), over this World ──
+const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE", "WORLD2_CANDLE"];
+const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
+let pool, withdrawMarkViaOffice, leaveMarkViaOffice;
+async function doors() {
+  const { default: pg } = await import("pg");
+  pool = new pg.Pool({ connectionString: store.url("office_api") });
+  Object.assign(process.env, { TOWN_CLONE: join(WORLD, "..", "no-town-clone"), WORLD_CLONE: WORLD, WORLD_SINGLE_LOG: "1", WORLD_POOL: "0", WORLD2_PG: "1",
+    WORLD2_PG_URL: store.url("office_api"), W2_PEN: "hold,mark", W2_GUARDS: "1", WORLD2_CANDLE: "1" });
+  for (const m of POOLED) (await import(m)).__setPoolForTest(pool);
+  ({ withdrawMarkViaOffice, leaveMarkViaOffice } = await import("../src/world.mjs"));
+}
+const POOLED = ["../src/world2-pen.mjs", "../src/world2-claims.mjs", "../src/world2-acts.mjs"];
+after(async () => {
+  for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
+  if (pool) {
+    for (const m of POOLED) (await import(m)).__setPoolForTest(null);
+    await pool.end();
+  }
+  await store.stop();
+});
+const keyOf = (h) => ({ household: h, handles: new Set([h]) });
+/** The withdraw door, with the escrow the ledger would answer under the mark's lock (the town's own ledger is not in this rig). */
+const withdraw = (who, mark, escrow = 0) => withdrawMarkViaOffice(WORLD, { mark }, keyOf(who), { escrowOf: async () => escrow });
+/** Every act naming a mark, oldest first. */
+const actsOf = (id) => read("SELECT action, actor, payload FROM acts WHERE object = $1 AND class = 'mark' ORDER BY id", [id]);
+const rowOf = async (slug) => (await read("SELECT id::text, status, retired_cause, owner, parent::text AS parent FROM marks WHERE slug = $1", [slug]))[0] ?? null;
+
+test("ONLY ITS MAKER: another household's key is refused, a row that merely carries the caller's name is no mark of theirs, and a stamp behind it comes home first; nothing is written", { skip }, async () => {
+  const before = await actsOf(WAITING.slug);
+  await assert.rejects(withdraw("rei", WAITING.slug), (e) => e.code === 403 && /only the hand that left a mark may withdraw it/.test(e.defect));
+  // a standing row whose id says rei and whose owner is sable: the id is the caller's word, the row's owner is the store's
+  await as("world2_owner", (q) => standRow(q, { ...sited("rei/the-trap", { x: 9000, y: 9000 }), data: { by: "sable", date: "2026-08-20" } }, window));
+  await as("world2_owner", (q) => q("UPDATE marks SET owner = 'sable', household = 'hh:rabbit' WHERE slug = 'rei/the-trap'"));
+  await assert.rejects(withdraw("rei", "rei/the-trap"), (e) => e.code === 404 && /no mark "rei\/the-trap" in your world/.test(e.defect));
+  assert.deepEqual((await rowOf("rei/the-trap")).status, "standing");
+  assert.deepEqual(await actsOf("rei/the-trap"), []);
+  // a stamp behind it: its owner unstakes first, the usual way, and the withdrawal waits for that
+  await assert.rejects(withdraw("sable", WAITING.slug, 2), (e) => e.code === 409 && /stand in escrow on "sable\/a-bell" — a staked mark cannot be withdrawn/.test(e.defect));
+  // nothing standing on it may be stranded: a row the store stands on it (written here in the store itself, since the door lets no note hold
+  // a note; a waiting sited mark's own notes wait with it this way) holds it, as a child holds any mark
+  await as("world2_owner", (q) => standRow(q, note("mari/a-tassel", WAITING), window));
+  assert.deepEqual(await refusal(withdraw("sable", WAITING.slug)), [409, `"${WAITING.slug}" still holds marks inside it`]);
+  await as("world2_owner", (q) => q("UPDATE marks SET status = 'retired', retired_window = $1 WHERE slug = 'mari/a-tassel'", [window]));
+  assert.deepEqual(await actsOf(WAITING.slug), before, "nothing written");
+});
+
+test("ITS MAKER TAKES IT BACK: one withdraw act, as for every standing mark; it is not printed, and it still stands until the settlement", { skip }, async () => {
+  const w = await withdraw("sable", WAITING.slug);
+  assert.deepEqual([w.id, w.withdrawn, w.was_published], [WAITING.slug, true, false], JSON.stringify(w).slice(0, 400));
+  assert.match(w.effect, /^it was waiting to be printed and never was; the next settlement takes it out of the World without printing it/);
+  const acts = await actsOf(WAITING.slug);
+  assert.deepEqual(acts.map((a) => [a.action, a.actor, a.payload.was_published]), [["withdraw", "sable", false]]);
+  assert.equal((await rowOf(WAITING.slug)).status, "standing", "the settlement retires it, not the door");
+});
+
+/** The real clearing of the open window, in its own process under its own pen; then that window's seal and printout. */
+async function settle(stakes = STAKES()) {
+  window += 1;
+  const r = spawnSync(process.execPath, [JOB, "--window", String(window)], { cwd: ROOT, encoding: "utf8",
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") } });
+  assert.equal(r.status, 0, `the clearing of ${window} runs:\n${r.stdout}\n${r.stderr}`);
+  const printed = await sealAndPrint(window, stakes);
+  await openWindow();
+  return { clearing: `${r.stdout}\n${r.stderr}`, printed };
+}
+const STAKES = () => [...PRINTED, ...WAITS].map((m) => ({ mark: m.slug, holder: "mari", n: 1 }));
+
+test("THE NEXT SETTLEMENT TAKES IT OUT: retired as its owner's withdrawal, never printed; everything else as it was", { skip }, async () => {
+  const { clearing, printed } = await settle();
+  assert.match(clearing, /settlement: sable\/a-bell withdrawn by its owner — retired \(settlement-withdraw\)/, clearing);
+  assert.deepEqual([(await rowOf(WAITING.slug)).status, (await rowOf(WAITING.slug)).retired_cause], ["retired", "settlement-withdraw"]);
+  assert.deepEqual(printed.held_path_collision.map((h) => h.id), [GONG.slug], "sable's bell waits no more; the gong still does");
+  const ids = printedIds();
+  assert.ok(!ids.has(WAITING.slug), "never printed");
+  for (const m of PRINTED) assert.ok(ids.has(m.slug), `${m.slug} still printed`);
+  assert.match(readFileSync(fileAt(OLD_BELL.path), "utf8"), /rei\/a-bell, invented\./, "rei's bell keeps its file");
+});
+
+const leave = (who, slug, fields) => leaveMarkViaOffice(WORLD, { slug, body: `${who}/${slug}, invented.`, ...fields }, keyOf(who));
+
+test("THE SAME NAME AGAIN: left at the leave door on sable's own plot, and the next settlement prints it there, the same id, and never the old one", { skip }, async () => {
+  const id = (await rowOf(WAITING.slug)).id;
+  const left = await leave("sable", "a-bell", { kind: "naming", parent_id: PLOT.slug, value: "A-BELL", stamps: 0 });
+  assert.deepEqual([left.id, left.put_forward, left.ground_forecast?.stake_needed, left.dir], [WAITING.slug, true, 0, "sable/the-plot/a-bell"], JSON.stringify(left).slice(0, 600));
+  const { printed } = await settle();
+  const row = await rowOf(WAITING.slug);
+  assert.deepEqual([row.id, row.status, row.parent], [id, "standing", (await rowOf(PLOT.slug)).id], "revived: the same id, standing, on the plot");
+  assert.deepEqual(printed.written.map((w) => [w.id, w.path]), [[WAITING.slug, "WORLD/marks/sable/the-plot/a-bell/mark.md"]]);
+  assert.ok(printedIds().has(WAITING.slug), "printed, the new one");
+  assert.match(readFileSync(fileAt("WORLD/marks/sable/the-plot/a-bell/mark.md"), "utf8"), /sable\/a-bell, invented\./);
+  assert.match(readFileSync(fileAt(OLD_BELL.path), "utf8"), /rei\/a-bell, invented\./, "the yard's a-bell folder is still rei's: the old one was never printed there");
+});
+
+const state = async (slug) => { const r = await rowOf(slug); return r ? [r.status, r.retired_cause ?? null] : null; };
+const refusal = (p) => p.then(() => null, (e) => [e.code, e.defect]);
+let STALL_ID = null, FLAG_ID = null;
+
+test("ORDINARY WITHDRAWALS ARE AS THEY WERE: another's printed mark, a draft and a pending claim, and a printed note", { skip }, async () => {
+  [STALL_ID, FLAG_ID] = [(await rowOf(STALL.slug)).id, (await rowOf(FLAG.slug)).id];
+  // rei takes back the printed old bell: the published effect, and the yard's `a-bell` folder frees at the settlement
+  const published = await withdraw("rei", OLD_BELL.slug);
+  assert.deepEqual([published.withdrawn, published.was_published], [true, true]);
+  assert.match(published.effect, /^your sketchbook lets it go now; canon lets it go at the next settlement/);
+  // a draft (on the shed: commons-class, one stamp to put forward, so none sent stays a draft) and a pending claim (on the plot, none asked)
+  const draft = await leave("sable", "a-sketch", { kind: "naming", parent_id: SHED.slug, value: "A-SKETCH" });
+  assert.deepEqual([draft.put_forward, draft.ground_forecast], [false, { standing: "market", stake_needed: 1 }]);
+  assert.match((await withdraw("sable", "sable/a-sketch")).effect, /^the draft is gone/);
+  const pending = await leave("sable", "a-pin", { kind: "naming", parent_id: PLOT.slug, value: "A-PIN", stamps: 0 });
+  assert.equal(pending.put_forward, true);
+  assert.equal((await withdraw("sable", "sable/a-pin")).withdrawn, true);
+  assert.deepEqual((await read("SELECT status FROM claims WHERE slug = 'sable/a-pin'")).map((r) => r.status), ["retracted"]);
+  // the printed flag on the stall, taken back the ordinary way (the stall follows in the issue's trial below)
+  assert.equal((await withdraw("sable", FLAG.slug)).was_published, true);
+});
+
+test("WITHDRAWN AND LEFT AGAIN IN ONE WINDOW: the leave is refused at the settlement, and the waiting mark still stands, because the leave is now its owner's latest word; withdrawn again, the next settlement takes it", { skip }, async () => {
+  assert.equal((await withdraw("sable", GONG.slug)).withdrawn, true);
+  const again = await leave("sable", "a-gong", { kind: "naming", parent_id: PLOT.slug, value: "A-GONG", stamps: 0 });
+  assert.equal(again.put_forward, true, "the door takes it: nothing in the live layer or canon has the name");
+  const { printed } = await settle();
+  assert.deepEqual((await read("SELECT status, refusal_check FROM claims WHERE slug = $1", [GONG.slug])).map((r) => [r.status, r.refusal_check]),
+    [["refused", "duplicate: a standing mark already carries this slug"]]);
+  assert.deepEqual(await state(GONG.slug), ["standing", null], "the withdrawal is owed no more: the owner's latest mark act is the leave");
+  assert.ok(!printedIds().has(GONG.slug) && !printed.written.some((w) => w.id === GONG.slug), "and it is still not printed: it waits");
+  // the rest of that settlement: rei's old bell and sable's flag taken out, the folder free, sable's bell where it was left again
+  assert.deepEqual([await state(OLD_BELL.slug), await state(FLAG.slug)], [["retired", "settlement-withdraw"], ["retired", "settlement-withdraw"]]);
+  assert.deepEqual(printed.removed.filter((r) => r.path).map((r) => [r.slug, r.path]).sort(), [[FLAG.slug, FLAG.path], [OLD_BELL.slug, OLD_BELL.path]].sort());
+  assert.ok(!existsSync(fileAt(OLD_BELL.path)), "the yard's a-bell folder is free");
+  // the way out is the ordinary one: take it back again, and leave it again after the settlement that takes it
+  assert.equal((await withdraw("sable", GONG.slug)).withdrawn, true);
+  await settle();
+  assert.deepEqual(await state(GONG.slug), ["retired", "settlement-withdraw"]);
+  assert.equal((await leave("sable", "a-gong", { kind: "naming", parent_id: PLOT.slug, value: "A-GONG", stamps: 0 })).put_forward, true);
+  const last = await settle();
+  assert.deepEqual(last.printed.written.map((w) => [w.id, w.path]), [[GONG.slug, "WORLD/marks/sable/the-plot/a-gong/mark.md"]]);
+});
+
+test("NO LATER SETTLEMENT BRINGS THE ORIGINAL BACK: its folder has been free for settlements, and sable's bell is the one left again, on the plot", { skip }, async () => {
+  const before = (await rowOf(WAITING.slug)).id;
+  const { printed } = await settle();
+  assert.deepEqual(printed.written, []);
+  assert.ok(!existsSync(fileAt(OLD_BELL.path)) && !existsSync(fileAt(WAITING.path)), "nothing is printed in the yard's a-bell folder");
+  assert.match(readFileSync(fileAt("WORLD/marks/sable/the-plot/a-bell/mark.md"), "utf8"), /sable\/a-bell, invented\./);
+  assert.deepEqual([(await rowOf(WAITING.slug)).id, (await rowOf(WAITING.slug)).parent], [before, (await rowOf(PLOT.slug)).id]);
+});
+
+test("THE NOTE WHOSE PARENT IS TAKEN DOWN AND LEFT AGAIN (the issue's trial): left again on it, the note is the same note on the same parent, at no stake on its own ground", { skip }, async () => {
+  // the flag was taken out above; now the stall it hung on, and then both are left again
+  assert.equal((await withdraw("sable", STALL.slug)).was_published, true);
+  await settle();
+  assert.deepEqual(await state(STALL.slug), ["retired", "settlement-withdraw"]);
+  assert.ok(!existsSync(fileAt(STALL.path)));
+  const stall = await leave("sable", "the-stall", { kind: "sited", at: STALL.at, extent: STALL.ext, stamps: 0 });
+  assert.deepEqual([stall.put_forward, stall.ground_forecast?.stake_needed], [true, 0], JSON.stringify(stall).slice(0, 400));
+  await settle();
+  assert.deepEqual([(await rowOf(STALL.slug)).id, (await rowOf(STALL.slug)).status], [STALL_ID, "standing"], "the parent is the same mark, the same id, standing again");
+  const flag = await leave("sable", "a-flag", { kind: "naming", parent_id: STALL.slug, value: "A-FLAG", stamps: 0 });
+  assert.deepEqual([flag.put_forward, flag.ground_forecast, flag.dir], [true, { standing: "home", stake_needed: 0 }, "sable/the-stall/a-flag"]);
+  const { printed } = await settle();
+  assert.deepEqual(printed.written.map((w) => [w.id, w.path]), [[FLAG.slug, FLAG.path]], "printed in the stall's folder, as before");
+  const row = await rowOf(FLAG.slug);
+  assert.deepEqual([row.id, row.status, row.parent], [FLAG_ID, "standing", STALL_ID], "attached to the stall left again: the same parent id, and the same note id");
+});

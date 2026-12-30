@@ -188,7 +188,7 @@ test("TAKEN BACK BY ITS MAKER WHILE IT WAITED: it is asked no more", { skip }, a
 });
 
 test("ITS OWNER IS ON NO HOUSEHOLD'S LIST WHILE IT WAITS: it is held for that, with what hangs on it, and everything else is printed; on a list again, it goes in", { skip }, async () => {
-  const home = async (on) => { await read("UPDATE households SET residents = $1 WHERE slug = 'rabbit'", [on ? ["sable", "mari"] : ["sable"]]);
+  const home = async (on) => { await read("UPDATE households SET residents = $1 WHERE slug = 'rabbit'", [Object.keys(HOUSES).filter((h) => HOUSES[h] === "rabbit" && (on || h !== "mari"))]);
     await read(on ? "INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('mari', 'mari', 302, '2026-08-01')" : "DELETE FROM household_pins WHERE handle = 'mari'"); };
   await put("mari/a-flag", "sable/the-hut", { says: "sound" }); await put("sable/on-the-flag", "mari/a-flag"); await settle();
   await home(false); await put("sable/the-hut", null, { at: { x: 7000, y: 5000 } });
@@ -301,7 +301,7 @@ test("AND WHEN THE REFUSAL COMES AFTER THE FILES ARE WRITTEN, and names nobody: 
   const clean = () => { git(WORLD, "reset", "-q", "--hard"); git(WORLD, "clean", "-fdq", "--", "WORLD"); };
   const each = async (window) => { for (const why of ["mark-frame-unresolved", "path-held-by-another-id"]) {
     let asked = 0;
-    const d = await as("clearing_job", (q) => printSettlement((sql, args) => { if (/DISTINCT ON \(slug\) slug, window_id/.test(sql) && args[1].includes("sable/a-wick")) { asked += 1; throw new PrintoutRefusal(why, "sable/a-wick can't be written"); } return q(sql, args); }, { world: WORLD, window, dryRun: true, stakes: STAKES() }));
+    const d = await as("clearing_job", (q) => printSettlement((sql, args) => { if (/FILTER \(WHERE supersedes IS NULL\)/.test(sql) && args[1].includes("sable/a-wick")) { asked += 1; throw new PrintoutRefusal(why, "sable/a-wick can't be written"); } return q(sql, args); }, { world: WORLD, window, dryRun: true, stakes: STAKES() }));
     assert.deepEqual([asked, d.status, d.written.map((w) => w.id), leftAs(d)["sable/a-wick"], text(path)], [1, "dry", ["sable/a-stool"], why, was], why);
     clean();
   } };
@@ -325,6 +325,17 @@ test("THREE HOUSEMATES' NOTES FOR ONE PLACE, new in one settlement and then wait
     assert.deepEqual([(await settle()).wrote, three.map(filed)], [[], three.map((s) => s === slug)], "a rerun changes nothing");
     await withdraw(by(slug)); await settle();
   }
+});
+
+// THE FLIP: count from the name's first claim (settlement-printout.mjs § turnsOf, `min(window_id)` alone).
+test("LEFT AGAIN UNDER ITS OLD NAME JUST AS THE PLACE COMES FREE: the one that waited all along gets it; an amendment of the one that waits costs it nothing", { skip }, async () => {
+  await put("sable/a-fife", SHOP.slug); await settle(); await put("mari/a-fife", SHOP.slug); await settle();
+  await withdraw({ by: "sable", slug: "sable/a-fife" }); await settle();
+  left.delete("sable/a-fife"); await read("INSERT INTO acts (id, at, crossing, actor, action, object, class) OVERRIDING SYSTEM VALUE VALUES ($1, now(), $2, 'sable', 'leave-mark', 'sable/a-fife', 'mark')", [++act, open + 0.1]);
+  await put("sable/a-fife", SHOP.slug); await put("mari/a-fife", SHOP.slug);   // mari's waits, so this is an amendment of it, sent last
+  const p = fine(await settle());
+  assert.deepEqual([p.wrote, p.holds], [["mari/a-fife"], { "sable/a-fife": "path-held-by-another-id" }]);
+  await withdraw({ by: "sable", slug: "sable/a-fife" }); assert.deepEqual((await settle()).holds, {});
 });
 
 test("LEFT AGAIN UNDER ITS OLD NAME, and its place taken meanwhile: a settlement carried it once, and it is asked again all the same, because the last seal says it waits", { skip }, async () => {

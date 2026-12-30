@@ -345,13 +345,14 @@ export function publishedPathReader(world, head) {
 /**
  * WHOSE TURN IT IS (POS-2025): of `slugs`, the order in which each first locked, as the locked claims up to `window` record it. Two marks that
  * want one place are answered by it, at the seal and at the printout alike. A locked claim is never rewritten, so a rerun gives the same order.
+ * A mark taken back and left again under its old name counts from when it was left again: that claim, unlike an amendment, supersedes nothing.
  */
 export async function turnsOf(q, { window, slugs }) {
   if (window == null || slugs.length < 2) return new Map();
   const { rows } = await q(
-    `SELECT slug FROM (SELECT DISTINCT ON (slug) slug, window_id, submitted_at FROM claims
-       WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[]) ORDER BY slug, window_id, submitted_at) f
-      ORDER BY window_id, submitted_at, slug`, [window, slugs]);
+    `SELECT slug FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[]) GROUP BY slug
+      ORDER BY coalesce(max(window_id) FILTER (WHERE supersedes IS NULL), min(window_id)),
+               coalesce(max(submitted_at) FILTER (WHERE supersedes IS NULL), min(submitted_at)), slug`, [window, slugs]);
   return new Map(rows.map((r, i) => [r.slug, i]));
 }
 

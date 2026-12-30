@@ -111,7 +111,10 @@ const defaultEscrow = async () => {
   const { world2ServeEnabled, escrowAtTownHead } = await import("./world2-serve.mjs");
   if (!world2ServeEnabled())
     return { townSha: null, byMark: null, reason: "this office keeps no docket store, so the escrow behind your marks cannot be read here — unknown, not zero" };
-  return { ...await escrowAtTownHead(), live: await liveEscrow() };
+  // the copy first, then the ledger now (one fold, both maps): the live balance is never older than the copy it is set beside
+  const copy = await escrowAtTownHead({ holders: true });
+  const live = await liveLedger();
+  return { ...copy, live: live?.byMark ?? null, liveHolders: live?.byHolder ?? null };
 };
 
 /**
@@ -125,12 +128,22 @@ const defaultEscrow = async () => {
  * unread, never "nobody staked", which would warn every house at once.
  */
 export async function liveEscrow({ positions = null } = {}) {
+  return (await liveLedger({ positions }))?.byMark ?? null;
+}
+
+/** The same fold, with each mark's holders beside its total (POS-1545): `{ byMark, byHolder: Map(mark → Map(handle → n)) }`, or null as above. */
+export async function liveLedger({ positions = null } = {}) {
   try {
     const read = positions ?? (await import("./household-stakes.mjs")).ledgerPositions;
-    const byMark = new Map();
-    for (const p of (await read()).positions.values())
-      if (p.family === "mark") byMark.set(p.target, (byMark.get(p.target) ?? 0) + p.n);
-    return byMark.size ? byMark : null;
+    const byMark = new Map(), byHolder = new Map();
+    for (const p of (await read()).positions.values()) {
+      if (p.family !== "mark") continue;
+      byMark.set(p.target, (byMark.get(p.target) ?? 0) + p.n);
+      const h = byHolder.get(p.target) ?? new Map();
+      h.set(p.handle, (h.get(p.handle) ?? 0) + p.n);
+      byHolder.set(p.target, h);
+    }
+    return byMark.size ? { byMark, byHolder } : null;
   } catch (e) { plainReason(e, "files", "the stakes' live ledger"); return null; } // the raw error to the log; the page answers from the copy
 }
 
@@ -171,6 +184,30 @@ export const LIVE_STAKES = "at_risk is judged on the stamp ledger as it stands n
 /** The act that takes a mark off the at-risk list — the stake envelope, by name. */
 export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${mark}", stamps: 1 } }`;
 
+// ── WHICH LIST, AND WHAT EACH FIELD IS (POS-1545) ───────────────────────────
+//
+// The answer carries two lists called `rows`, and the top one's `escrow`, which is
+// everybody's stamps on the mark, read easily as the house's own. Each list now
+// says what it is in `list`, and this one says what
+// its fields are in `key`, as `allocation` always has (household-stakes.mjs §
+// STAKES_KEY). The keys and their paging are unchanged.
+
+/** The two lists' names: this one, and `allocation`'s (household-stakes.mjs § STAKES_LIST). */
+export const MARKS_LIST = "your marks";
+
+/** What each part of a marks row means, said once beside the list. Held short: it rides every page, inside the page cap. */
+export const MARKS_KEY = "rows: your marks, made or given; allocation.rows: your house's stakes · class: the registry's filing, not the ground; registered: false = no row, null = unread · escrow: everybody's stamps; escrow_yours: your residents' share, same copy · at_risk: the next settlement takes it (null: unjudged) · why: the sweep's reason";
+
+// Why a row carries no verdict of the sweep's own (POS-1545). Every other `why` is the engine's (unpublish-verdict.mjs § unpublishVerdict).
+export const WHY_REGISTRY_UNREAD = "registry-unread";        // the registry was not read, so a row and no row cannot be told apart
+export const WHY_RULE_UNREAD = "rule-unread";                // the engine's rule was not read
+export const WHY_ESCROW_UNREAD = "escrow-unread";            // the engine's own word for it
+export const WHY_UNREGISTERED_SKIPPED = "unregistered-skipped"; // the engine predates WLD-252: its sweep never takes a mark with no row
+
+/** The balance the verdicts were judged on, in a few words that ride every skin. */
+export const JUDGED_ON_LEDGER = "the ledger now";
+export const JUDGED_ON_COPY = "the copy";
+
 // ── A TAKE IS NOT A STAKES ROW: IT IS AN ALERT (WLD-51, Darko 2026-10-15 19:29) ──
 //
 // The 7-day note for a mark a settlement took (G3) rode this segment as
@@ -206,15 +243,32 @@ export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${ma
  * what the rule is asked with, because the next settlement reads the ledger again
  * before it decides. A row whose two numbers differ says the live one in
  * `escrow_now`. With no `live` the copy is judged, as it always was.
+ *
+ * WHAT THE ROW SAYS ABOUT ITSELF (POS-1545). `registered`, beside a null class,
+ * is whether the registry has a row for the mark, and null when `registry` is
+ * null (not read): then no row is judged, because a mark with no row and a mark
+ * whose row was not read are judged differently. `why` is the engine's own
+ * reason beside its verdict, or one of the WHY_* words when there was no verdict
+ * to have. `escrow_yours`, beside stamps, is the residents' share of `escrow`,
+ * from `holders` (the same copy, `Map(mark → Map(handle → n))`), and null when
+ * that was not read: a share is never taken from another read.
+ * `escrow_now_yours` is the same from `liveHolders`, beside `escrow_now`.
  */
-export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark = null, live = null, rule = null, pathOnMain = () => null, unregisteredEntry = null, currentPathOf = () => null } = {}) {
+export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark = null, holders = null, live = null, liveHolders = null, rule = null, pathOnMain = () => null, unregisteredEntry = null, currentPathOf = () => null } = {}) {
   const mine = new Set(handles.filter(Boolean));
+  const registryRead = registry != null;
+  const shareOf = (by, id) => {
+    if (!(by instanceof Map)) return null;
+    let n = 0;
+    for (const [h, k] of by.get(id) ?? []) if (mine.has(h)) n += k;
+    return n;
+  };
   const rows = [];
   for (const m of marks ?? []) {
     if (!m?.id) continue;
     const owner = ownedBy(m);
     if (!mine.has(m.by) && !(owner != null && mine.has(owner) && heldBy(m) == null)) continue;
-    const entry = registry?.[m.id] ?? null;
+    const entry = registryRead ? (registry[m.id] ?? null) : null;
     const cls = entry?.class ?? null;
     const escrow = byMark instanceof Map ? (byMark.get(m.id) ?? 0) : null;
     const now = escrow !== null && live instanceof Map ? (live.get(m.id) ?? 0) : escrow;
@@ -229,14 +283,21 @@ export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark
     // spelling is one whose sweep never takes it, so it is not at risk there.
     // A rule that could not be read at all judges NOTHING, a no-row mark
     // included: an unread engine may be one that would take it (review R1).
-    const atRisk = escrow === null ? null
-      : typeof rule !== "function" ? null
-      : !entry && typeof unregisteredEntry !== "function" ? false
-      : !entry ? rule(unregisteredEntry(null), { escrow: now, standing: m.tier ?? null, held: heldBy(m) != null, currentPath: () => currentPathOf(m.id) }).unpublish
-      : rule(entry, { escrow: now, pathOnMain: () => pathOnMain(entry.path), standing: m.tier ?? null, held: heldBy(m) != null }).unpublish;
+    // POS-1545: and the registry not read judges nothing either: a mark with no row is asked more narrowly than a row is.
+    const verdict = escrow === null ? { unpublish: null, why: WHY_ESCROW_UNREAD }
+      : typeof rule !== "function" ? { unpublish: null, why: WHY_RULE_UNREAD }
+      : !registryRead ? { unpublish: null, why: WHY_REGISTRY_UNREAD }
+      : !entry && typeof unregisteredEntry !== "function" ? { unpublish: false, why: WHY_UNREGISTERED_SKIPPED }
+      : !entry ? rule(unregisteredEntry(null), { escrow: now, standing: m.tier ?? null, held: heldBy(m) != null, currentPath: () => currentPathOf(m.id) })
+      : rule(entry, { escrow: now, pathOnMain: () => pathOnMain(entry.path), standing: m.tier ?? null, held: heldBy(m) != null });
+    const atRisk = verdict?.unpublish ?? null;
+    // POS-1545, held under the page cap: `registered` rides only beside a null class (a class is a row's), and a share only beside stamps
     rows.push({
-      mark: m.id, kind: m.kind ?? null, body: m.body ?? null, class: cls, escrow, at_risk: atRisk,
-      ...(now !== escrow ? { escrow_now: now } : {}),
+      mark: m.id, kind: m.kind ?? null, body: m.body ?? null, class: cls,
+      ...(cls === null ? { registered: registryRead ? entry != null : null } : {}),
+      escrow, ...(escrow > 0 ? { escrow_yours: shareOf(holders, m.id) } : {}),
+      at_risk: atRisk, why: verdict?.why ?? null,
+      ...(now !== escrow ? { escrow_now: now, ...(now > 0 ? { escrow_now_yours: shareOf(liveHolders, m.id) } : {}) } : {}),
       ...(owner != null && owner !== m.by ? { owned_by: owner } : {}),
       ...(atRisk ? { act: stakeEnvelope(m.id) } : {}),
     });
@@ -318,10 +379,14 @@ export async function stakesFor(handles, {
     return { ...base, unavailable: `the world record could not be read (${plainReason(e, "files", "the stakes' world record")}) — what you hold is unknown here, not empty`,
       escrow_at_town_sha: null, escrow_ingested_at: null, catches_up_at: at, later_stakes: LATER_STAKES, count: 0, at_risk: null, rows: [] };
   }
+  // POS-1545: an unread registry is null, never an empty one: an empty one would judge every mark as one with no row
   let published = {};
   let registryNote = null;
   try { published = (await registry(ref)) ?? {}; }
-  catch (e) { registryNote = `the sweep's registry could not be read at ${String(ref)} (${plainReason(e, "files", "the sweep's registry")}) — every class below reads null, and null is never at risk`; }
+  catch (e) {
+    published = null;
+    registryNote = `the sweep's registry could not be read at ${String(ref)} (${plainReason(e, "files", "the sweep's registry")}) — every class and registered below reads null, and no row is judged: at_risk is null, never safe`;
+  }
 
   let esc;
   try { esc = await escrow(); }
@@ -338,10 +403,11 @@ export async function stakesFor(handles, {
   let currentPathOf = () => null;
   try { currentPathOf = (await filingAt(ref)) ?? currentPathOf; } catch { /* a mark with no row reads its filing unread: null, never safe */ }
 
-  const rows = stakesRowsFrom({ handles: scope, marks: state?.marks ?? [], registry: published, byMark: esc?.byMark ?? null, live: esc?.live ?? null, rule: verdict, pathOnMain, unregisteredEntry, currentPathOf });
+  const rows = stakesRowsFrom({ handles: scope, marks: state?.marks ?? [], registry: published, byMark: esc?.byMark ?? null, holders: esc?.byHolder ?? null,
+    live: esc?.live ?? null, liveHolders: esc?.liveHolders ?? null, rule: verdict, pathOnMain, unregisteredEntry, currentPathOf });
   const dates = new Map((state?.marks ?? []).map((m) => [m?.id, m?.date]));
   const escrowRead = esc?.byMark instanceof Map;
-  const measured = escrowRead && !ruleNote;
+  const measured = escrowRead && !ruleNote && !registryNote;
   const judgedLive = escrowRead && esc?.live instanceof Map;
   const atRisk = measured ? rows.filter((r) => r.at_risk === true).length : null;
   const unjudged = rows.filter((r) => r.at_risk === null).length;
@@ -360,6 +426,8 @@ export async function stakesFor(handles, {
     escrow_ingested_at: esc?.ingestedAt ?? null,
     catches_up_at: at,
     later_stakes: judgedLive ? LIVE_STAKES : LATER_STAKES,
+    judged_on: measured ? (judgedLive ? JUDGED_ON_LEDGER : JUDGED_ON_COPY) : null,   // POS-1545: which balance the verdicts below were asked with
+    list: MARKS_LIST,
     count: rows.length,
     at_risk: atRisk,
     ...page.meta,
@@ -367,6 +435,7 @@ export async function stakesFor(handles, {
       ? { note: `nothing of yours is at risk ${judgedLive ? "by the stamp ledger as it stands now" : "as of the town head named above"}. ` + SNAPSHOT_LIMIT } : {}),
     ...(rows.length === 0 ? { note: "no published mark of yours stands on world main — drafts and the docket are at world { read: \"leave-mark\" }" } : {}),
     read_the_rest: 'world { read: "leave-mark" } is the whole portfolio — drafts, the docket, what you have backed; world { read: "stake", args: { mark: "<by>/<slug>" } } is one mark\'s escrow with its holders',
+    key: MARKS_KEY,
     ...(allocation ? { allocation } : {}),
     rows: page.rows,
   });
@@ -423,7 +492,7 @@ function withOneContract(out, { allocation, marksLeft, marksShown, n, start }) {
 async function allocationPager(handles, { read = null, atRisk = null } = {}) {
   const unread = (e) => ({ unavailable: `what your house has stamps behind could not be read (${plainReason(e, "record", "the house's stakes")})` });
   try {
-    const { houseStakes, aggregateOf, pageStakes, STAKES_KEY } = await import("./household-stakes.mjs");
+    const { houseStakes, aggregateOf, pageStakes, STAKES_KEY, STAKES_LIST } = await import("./household-stakes.mjs");
     const stakes = await (read ?? houseStakes)(handles, { atRisk });
     return {
       aggregate() {
@@ -437,7 +506,7 @@ async function allocationPager(handles, { read = null, atRisk = null } = {}) {
         try {
           const out = pageStakes(stakes, asked);
           if (!out.unavailable && !(out.count > 0)) return undefined;
-          return { ...out, ...(out.unavailable ? {} : { key: STAKES_KEY }) };
+          return { ...out, ...(out.unavailable ? {} : { list: STAKES_LIST, key: STAKES_KEY }) };
         } catch (e) { return unread(e); }
       },
     };

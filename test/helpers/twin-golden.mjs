@@ -17,6 +17,8 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MARKS_LIST, MARKS_KEY, JUDGED_ON_LEDGER, JUDGED_ON_COPY } from "../../src/doorstep-stakes.mjs"; // POS-1545: the exact values withoutStakesClarity sets aside
+import { STAKES_LIST } from "../../src/household-stakes.mjs";
 
 // The town's day, as the town's own townDay() counts it (America/New_York unless TOWN_TZ).
 const townDay = () => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TOWN_TZ ?? "America/New_York" }).format(new Date());
@@ -142,6 +144,44 @@ export function withoutDeliveredState(label, text) {
       && v.delivery.state === "delivered" && v.delivery.delivered === true;
     if (said) found++;
     return Object.fromEntries(Object.entries(v).filter(([k]) => !(said && k === "delivery")).map(([k, x]) => [k, walk(x)]));
+  };
+  try { return { out: JSON.stringify(walk(JSON.parse(text))), found }; } catch { return { out: text, found }; }
+}
+
+// THE STAKES READ SAYS WHICH LIST IS WHICH (POS-1545). The stakes answer (doorstep-stakes.mjs § stakesFor), and so the doorstep's stakes
+// segment, now carries `judged_on`, `list` and (outside the connector skin) `key`; each of its mark rows `why`, and `registered` beside a null
+// class, `escrow_yours` beside stamps and `escrow_now_yours` beside `escrow_now`; `allocation` its `list`; and the connector skin's `abridged`
+// says it drops the rows' `key` too. The record predates all of it. This takes exactly those keys out of a stakes answer on the LIVE side (an
+// object that `serves` household.stakes, or one carrying `later_stakes` and `rows`) and out of its rows (an object with a `mark` and an
+// `at_risk`), each only where and as the producer writes it: a name, a key or `judged_on` only at its own value, `registered` only beside
+// `class: null`, `escrow_yours` only beside a positive `escrow`, `escrow_now_yours` only beside a positive `escrow_now`. The record's sentence
+// is put back in the answer's own `abridged` and nowhere else. Every other key and value stays to be compared. `found` counts the answers.
+export const STAKES_ABRIDGED_NOW = "and `later_stakes` and the rows' `key` with them.";
+export const STAKES_ABRIDGED_RECORDED = "and `later_stakes` with them.";
+export function withoutStakesClarity(label, text) {
+  let found = 0;
+  const positive = (n) => typeof n === "number" && n > 0;
+  const said = (o, k, values) => Object.hasOwn(o, k) && values.some((x) => Object.is(x, o[k]));
+  const walk = (v, inStakes = false) => {
+    if (Array.isArray(v)) return v.map((x) => walk(x, inStakes));
+    if (!v || typeof v !== "object") return v;
+    const answer = v.serves === "household.stakes" || (Object.hasOwn(v, "later_stakes") && Array.isArray(v.rows));
+    const row = inStakes && typeof v.mark === "string" && Object.hasOwn(v, "at_risk");
+    const allocation = inStakes && Object.hasOwn(v, "key") && Object.hasOwn(v, "ledger_staked");
+    if (answer) found++;
+    const drop = new Set();
+    if (answer) {
+      if (said(v, "judged_on", [null, JUDGED_ON_LEDGER, JUDGED_ON_COPY])) drop.add("judged_on");
+      if (said(v, "list", [MARKS_LIST])) drop.add("list");
+      if (said(v, "key", [MARKS_KEY])) drop.add("key");
+    } else if (row) {
+      if (v.class === null && said(v, "registered", [true, false, null])) drop.add("registered");
+      if (Object.hasOwn(v, "why") && (v.why === null || typeof v.why === "string")) drop.add("why");
+      if (positive(v.escrow) && Object.hasOwn(v, "escrow_yours")) drop.add("escrow_yours");
+      if (positive(v.escrow_now) && Object.hasOwn(v, "escrow_now_yours")) drop.add("escrow_now_yours");
+    } else if (allocation && said(v, "list", [STAKES_LIST])) drop.add("list");
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !drop.has(k)).map(([k, x]) => [k,
+      answer && k === "abridged" && typeof x === "string" ? x.split(STAKES_ABRIDGED_NOW).join(STAKES_ABRIDGED_RECORDED) : walk(x, inStakes || answer)]));
   };
   try { return { out: JSON.stringify(walk(JSON.parse(text))), found }; } catch { return { out: text, found }; }
 }

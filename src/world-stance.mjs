@@ -1531,15 +1531,17 @@ export function readNeverPerforms(fields) {
 /**
  * A thing's owner and its current outing, from the one fold: `{ owner, outing }`,
  * or `{ unreadable }`. Never throws. `deps.ownership(thing)` stands in for the
- * kept record in a falsifier.
+ * kept record in a falsifier; `deps.decides` is the word door's, which acts on the answer, and has the household map the owner was folded by beside it.
  */
 export async function ownershipFor(thing, deps = {}) {
   try {
     if (deps.ownership) return await deps.ownership(String(thing));
     const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    if (!rec?.owners) return { unreadable: "the holding record is not kept by this office" };
-    return ownershipOf(rec.owners, thing);
+    const rec = await holdRecordNow({ owners: true, decides: deps.decides === true });
+    if (!rec) return { unreadable: "the holding record is not kept by this office" };
+    if (!rec.owners) return { unreadable: "the record did not answer" };
+    const own = ownershipOf(rec.owners, thing);
+    return deps.decides ? { ...own, householdOf: rec.houses.look } : own;
   } catch (e) {
     return { unreadable: plainReason(e, "record", "a thing's owner") };
   }
@@ -1548,7 +1550,7 @@ export async function ownershipFor(thing, deps = {}) {
 /** The household map the word is judged by: the store's registry (POS-342), or null when it cannot be read. */
 async function householdsForWords(deps = {}) {
   if (deps.householdOf !== undefined) return deps.householdOf;
-  try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; }
+  return await (await import("./world-kinds.mjs")).housesNow().catch(() => null);
 }
 
 /**
@@ -1712,7 +1714,7 @@ export async function wordsAwaiting(handles, { marks = null, deps = {} } = {}) {
   if (!deps.record && !(await import("./world2-acts.mjs")).world2Enabled())
     return { rows: [], unavailable: "this office cannot read the holding record — not an answer that nothing waits" };
   let rec;
-  try { rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow(); }
+  try { rec = deps.record ? await deps.record() : await (await import("./world-kinds.mjs")).holdRecordNow({ owners: true }); }
   catch (e) { return { rows: [], unavailable: `the holding record could not be read (${plainReason(e, "record", "your house's things")}) — this is not an answer that nothing waits` }; }
   if (!rec?.owners) return { rows: [], unavailable: "this office cannot read the holding record — not an answer that nothing waits" };
   const [hold, { awaitsWord, latestOutingAct, makerOf }] = await Promise.all([import("./world-hold.mjs"), import("./ownership.mjs")]);
@@ -1958,12 +1960,15 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   // ── THE OWNER'S WORD (POS-688): on a thing of your house's that someone outside it holds or set down ─
   //
   // Asked BEFORE the ground's-holder arm, because it is the one case where a
-  // house speaks about its own thing, which the ground arm refuses by name. An
-  // unreadable holding record opens no arm and closes none: the door goes on to
-  // the answer it has always given, and says the owner could not be checked.
-  const own = await ownershipFor(on, setDownDeps);
+  // house speaks about its own thing, which the ground arm refuses by name. Which
+  // arm a word belongs to rests on whose the thing is: when that can't be read,
+  // the word waits like every other act that rests on it, and nothing is written
+  // (POS-1977).
+  const own = await ownershipFor(on, { ...setDownDeps, decides: true });
+  const { ownerUnread } = await import("./world-kinds.mjs");
+  if (own?.unreadable) throw ownerUnread(on);
   if (own?.outing) {
-    const householdOf = await householdsForWords(setDownDeps);
+    const householdOf = setDownDeps.householdOf ?? own.householdOf; // the one reading the owner rests on, never a second
     const hold = await import("./world-hold.mjs");
     if (hold.sameHousehold(own.owner, String(by), householdOf).same)
       return await answerWord({ on, stance, by, key, own, dbPath, witnessStamp, crossing, accept, handle: handles.length > 1 ? by : null });
@@ -1971,21 +1976,20 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
   // past the owner's arm nothing is given: a word on ground, or a refusal below (POS-1295)
   if (accept) throw refuseAccept(own?.outing
     ? `${on} is out of ${own.owner}'s house, and only ${own.owner}'s house gives it`
-    : `${on} is not a thing of your house's that another household took${own?.unreadable ? " (or that could not be checked: the holding record did not answer)" : ""}`);
+    : `${on} is not a thing of your house's that another household took`);
 
   // WHOSE THING IT IS NOW, NOT WHO MADE IT (POS-1316; WLD-268 read, Bevel 2026-12-01: "the ground arm uses the effective owner household
   // for the self-house exclusion, not the maker"). A house never speaks as the ground of its own thing, and its own thing is the one it
   // OWNS. So a maker who gave a thing away is just another household to it: it may speak as the holder of the ground the thing stands
   // on, and the owner's answer (the arm above) stays the owner's house alone. Authorship (the maker's amend and withdraw) is not read
-  // here and is untouched. A holding record that could not be read leaves the maker as the owner, as today.
+  // here and is untouched.
   const ownerNow = own?.owner ?? target.by;
   const gaveAway = ownerNow !== target.by;
   const householdOf = world.householdOf ?? ((h) => h);
   const myHouses = new Set([...key.handles].map((h) => houseOf(householdOf, h)));
   if (myHouses.has(houseOf(householdOf, ownerNow))) {
     if (ownerNow === by) throw bounce(422, "a mark is never its own ground",
-      "you do not consent to your own declaration — a stance is the word of the ground it landed on"
-      + (own?.unreadable ? ` (whether someone outside your house holds it or set it down, which is the one thing its owner's house answers here, could not be checked: the holding record did not answer)` : ""));
+      "you do not consent to your own declaration — a stance is the word of the ground it landed on");
     throw bounce(422, "a mark is never its own household's ground",
       `${ownerNow} is of your own household, and a house does not consent to its own declaration — a stance is the word of the ground it landed on`);
   }
@@ -2087,7 +2091,8 @@ export async function declareStanceViaOffice(repo, args = {}, key = null, { dbPa
 // One fault STOPS the list: an error that is not a refusal (its code not a
 // status) is the office failing, not the mark, so the ids after it are named
 // as not tried rather than spoken into a failing office. Every id before it
-// stands, and the answer says which.
+// stands, and the answer says which. The record of who owns a mark not
+// answering stops it the same way (POS-1977): it is one record for every id.
 //
 // The answer lifts what every landed answer shares (the speaker, the word, the
 // record, the crossing, the door's note) to the top once, so a hundred ids do
@@ -2108,10 +2113,8 @@ async function listReads(repo, args, key, ids, { dbPath = null, witnessStamp = n
       stanceRows({ dbPath, worldClone: repo }),
       readVersions(ids, { query: townDeps.versionsQuery }),
     ]);
-    let householdOf;
-    try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
     const stamp = witnessStamp && by && key?.handles?.has(by) ? await witnessStamp(by) : undefined;
-    return { geom, world, rows, versions, householdOf, ...(stamp ? { stamp } : {}) };
+    return { geom, world, rows, versions, ...(stamp ? { stamp } : {}) };
   } catch {
     return null;
   }
@@ -2134,12 +2137,12 @@ async function declareStanceList(repo, args, key, opts) {
   }
 
   // THE LIST'S READS, ONCE (review of #678, item 2): the world, its geometry, the stance record, every id's
-  // version, the speaker's witness stamp and the household lookup the set-down arm asks, read before the first
-  // id and handed to each id's call. Each id is still judged by the single door on its own; only the reading is
-  // shared. The town's word (as: "town") reads its own, as it always has.
+  // version and the speaker's witness stamp, read before the first id and handed to each id's call. Each id is still
+  // judged by the single door on its own, whose the thing is included (POS-1977); only the reading is shared. The town's word (as: "town") reads its own, as it always has.
   const shared = args.as ? null : await listReads(repo, args, key, ids.map((id) => id.trim()), opts);
-  const each = shared ? { ...opts, shared, setDownDeps: { householdOf: shared.householdOf, ...(opts.setDownDeps ?? {}) } } : opts;
+  const each = shared ? { ...opts, shared } : opts;
 
+  const { ownerUnread } = await import("./world-kinds.mjs");
   const results = [];
   let fault = null;
   for (const raw of ids) {
@@ -2155,6 +2158,7 @@ async function declareStanceList(repo, args, key, opts) {
     } catch (e) {
       if (isHttpStatus(e?.code)) {
         results.push({ on, refused: { code: e.code, defect: e.defect, ...(e.hint ? { hint: e.hint } : {}), ...bounceExtras(e) } });
+        if (e.defect === ownerUnread(on).defect) fault = e.defect;
       } else {
         fault = faultLogged(`a listed stance on ${on} failed`, e);
         results.push({ on, refused: { code: 500, defect: "the office failed on this mark", hint: fault } });

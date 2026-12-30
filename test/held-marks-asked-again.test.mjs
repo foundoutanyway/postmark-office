@@ -60,7 +60,7 @@ const mark = (slug, kind, at, extent, inside = null) => ({ slug, kind, at, exten
   path: `${inside ? dirname(inside.path) : `WORLD/marks/${slug.split("/")[0]}`}/${slug.split("/")[1]}/mark.md` });
 const SHOP = mark("sable/the-shop", "sited", { x: 578, y: -1504.5 }, { w: 12, h: 12 }), PORCH = mark("rei/the-porch", "sited", { x: 1128, y: -794.5 }, { w: 10, h: 10 });
 const ALL = [SHOP, PORCH];
-const HOUSES = { rei: "otter", sable: "rabbit", mari: "rabbit" };
+const HOUSES = { rei: "otter", sable: "rabbit", mari: "rabbit", otto: "rabbit" };
 
 let open = 800, act = 100;
 /** Its maker takes it out of the World, at the next settlement. */
@@ -244,6 +244,18 @@ test("THE STORE SAYS SOMEBODY HAS IT, AND ITS FILE SHOWS IT ON THE GROUND, a cha
   for (const slug of p.wrote) assert.deepEqual([folded({ slug }).held_by, folded({ slug }).at ?? null], ["mari", null], slug);
   assert.equal(file("the-town/a-notice"), notice, "the newer words stay, to the byte");
   assert.deepEqual([folded({ slug: "rei/a-lamp" }).at, (await settle()).wrote], [at, []]);
+});
+
+// THE FLIP: take § TWO MARKS, ONE PLACE out of store-writedown.mjs § filingHolds.
+test("THREE HOUSEMATES' NOTES FOR ONE PLACE, new in one settlement and then waiting together: the first that was sent gets it, the others are held by name, and each comes in when the place is free again", { skip }, async () => {
+  const three = ["otto/a-gong", "sable/a-gong", "mari/a-gong"], by = (slug) => ({ by: slug.split("/")[0], slug });
+  for (const slug of three) await put(slug, SHOP.slug);
+  for (const [i, slug] of three.entries()) {
+    const waits = Object.fromEntries(three.slice(i + 1).map((s) => [s, "path-held-by-another-id"])), p = fine(await settle());
+    assert.deepEqual([p.wrote, p.holds, three.map(filed)], [[slug], waits, three.map((s) => s === slug)]);
+    assert.deepEqual([(await settle()).wrote, three.map(filed)], [[], three.map((s) => s === slug)], "a rerun changes nothing");
+    await withdraw(by(slug)); await settle();
+  }
 });
 
 test("LEFT AGAIN UNDER ITS OLD NAME, and its place taken meanwhile: a settlement carried it once, and it is asked again all the same, because the last seal says it waits", { skip }, async () => {

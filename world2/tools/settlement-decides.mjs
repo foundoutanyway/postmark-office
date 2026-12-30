@@ -52,7 +52,7 @@ import { execFileSync } from "node:child_process";
 
 import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { everReturned, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf } from "./settlement-printout.mjs";
+import { everReturned, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf, turnsOf } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
 import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
@@ -137,11 +137,9 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
   // POS-1874: a note's folder over the register this decision saves (the one S seals and the printout reads back), never a live
   // `marks.household` or today's standing rows; and main's marks beneath a plain note's folder (the reverse maker-folder case)
   const { registry, pins } = await registerOfVersions(await registerRowsNow({ query: q }));
-  const { holds } = filingHolds(marks, { publishedPathOf: publishedPathReader(worldRepo, head), canonBytesAt,
-    houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(worldRepo, head), savedPlaces });
   // A WAITING MARK WHOSE OWNER IS ON NO HOUSEHOLD'S LIST ANY MORE (POS-2025) has nowhere to be filed until the owner is on one again; what
   // hangs on it waits with it. (A new mark never gets here so: the clearing asks for its house first.)
-  const houseOf = noteHouseIn(registry, pins), held = new Map(holds), homeless = new Set();
+  const houseOf = noteHouseIn(registry, pins), held = new Map(), homeless = new Set();
   const onNoList = (by) => !houseOf(by) || houseOf(by) === `solo:${by}`;
   for (const m of marks) if (again.has(m.id) && onNoList(m.by)) { homeless.add(m.id); held.set(m.id, { id: m.id, path: null, held_by_filing_of: null, crossing_output: "no-sealed-household" }); }
   for (let grew = homeless.size > 0; grew;) {
@@ -153,6 +151,9 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
       held.set(m.id, { id: m.id, path: null, held_by_filing_of: null, crossing_output: "parent-held", held_under: under });
     }
   }
+  const { holds } = filingHolds(marks, { publishedPathOf: publishedPathReader(worldRepo, head), canonBytesAt, houseOf, marksBeneathOnMain: marksBeneathAt(worldRepo, head),
+    savedPlaces, noPlace: homeless, turn: await turnsOf(q, { window: windowId, slugs: rows.map((r) => r.slug) }) });
+  for (const [slug, h] of holds) if (!held.has(slug)) held.set(slug, h);
   return { held, against: { settlement: Number(last.sealed_settlement), printout_sha: head }, unchecked: null };
 }
 
@@ -182,8 +183,8 @@ export function plannedHoldOf(h) {
   return { path: h.path ?? null, held_by_filing_of: null, crossing_output: h.held, ...(h.declared_parent ? { declared_parent: h.declared_parent } : {}), ...(h.held_under ? { held_under: h.held_under } : {}) };
 }
 
-/** The printout line for one sealed filing hold: truthful about which kind it is. `returned`: the marks a late stamp brings back to their places in this same settlement; `parentDir`: the folder a returning note's parent is filed in now (POS-1776). PURE. */
-export function filingHeldWords(h, returned = new Set(), parentDir = null) {
+/** The printout line for one sealed filing hold: truthful about which kind it is. `returned`: the marks a late stamp brings back to their places in this same settlement; `parentDir`: the folder a returning note's parent is filed in now (POS-1776); `sameBatch`: the place goes to another mark of this same settlement (POS-2025). PURE. */
+export function filingHeldWords(h, returned = new Set(), parentDir = null, sameBatch = false) {
   if (h.held === "parent-filed-elsewhere")
     return `  ⚑ held: ${h.slug} — a late stamp brought it back to ${h.path}, and the mark it continues, ${h.declared_parent}, is filed in ${parentDir ?? "another folder"} now, so that place is under it no longer (POS-1776); sealed not published, its store row kept`;
   if (h.held === "parent-unresolved")
@@ -201,6 +202,8 @@ export function filingHeldWords(h, returned = new Set(), parentDir = null) {
     return `  ⚑ held: ${h.slug} — a late stamp brought it back, and where it was last saved could not be read, so it is not filed on a guess (POS-1776); sealed not published, its store row kept`;
   if (returned.has(h.held_by_filing_of))
     return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s, which a late stamp brings back to it in this same settlement (POS-1776); sealed not published, its store row kept`;
+  if (sameBatch)
+    return `  ⚑ held: ${h.slug} — its filing ${h.path} goes to ${h.held_by_filing_of} in this same settlement, whose turn came first (POS-2025); sealed not published, its store row kept`;
   return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s on main (WLD-230); sealed not published, its store row kept`;
 }
 
@@ -485,7 +488,8 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
 
   return {
     // for the clearing's log, never its receipt: the marks going back to their places, and where a returning note's parent is filed now
-    log: { returning: new Set([...now, ...still]), parentDirs: new Map([...filing.held].filter(([, h]) => h.parent_dir).map(([slug, h]) => [slug, h.parent_dir])) },
+    log: { returning: new Set([...now, ...still]), parentDirs: new Map([...filing.held].filter(([, h]) => h.parent_dir).map(([slug, h]) => [slug, h.parent_dir])),
+      sameBatch: new Set([...filing.held].filter(([, h]) => h.same_batch).map(([slug]) => slug)) },
     withdrawn: withdrawn.retired.map((r) => r.slug),
     unpublished: unpublished.retired.map((r) => r.slug),
     drafts,

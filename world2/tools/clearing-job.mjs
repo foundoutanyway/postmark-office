@@ -877,7 +877,7 @@ try {
     day: townDate(decidedAt), townReturns: decided.town_returns ?? null, at: decidedAt, prepared });
   const header = sealed.header;
   for (const h of takenHeld) console.log(`  ⚑ held: ${h.slug} — taken away by the settlement (${h.held}${h.mark && h.mark !== h.slug ? `, with ${h.mark}` : ""}); not published, its store row kept`);
-  for (const h of filingHeld) console.log(filingHeldWords(h, filed.returning, filed.parentDirs.get(h.slug)));
+  for (const h of filingHeld) console.log(filingHeldWords(h, filed.returning, filed.parentDirs.get(h.slug), filed.sameBatch.has(h.slug)));
   for (const r of decided.town_returns ?? []) console.log(`  ⚑ town return: ${r.mark} (${r.leaving.length} mark(s)) is S${sealed.settlement}'s removal, saved for the settlement crossing to pay on ${sealed.day}`);
   if (decided.takeaway?.unread) console.log(`  ⚑ takeaway: ${decided.takeaway.unread}; held the clearings' over-limit forecasts instead (${(decided.takeaway.withheld_by_forecast ?? []).length})`);
   console.log(`  ⚑ decision: ${header.marks} standing mark(s), ${sealed.new_versions} new version(s), register ${sealed.register_rows} row(s) (${sealed.new_register_versions} new), digest ${String(header.digest).slice(0, 12)}; settlement S${sealed.settlement}, saved for the settlement crossing to seal`);

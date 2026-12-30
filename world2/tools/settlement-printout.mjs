@@ -342,6 +342,19 @@ export function publishedPathReader(world, head) {
   };
 }
 
+/**
+ * WHOSE TURN IT IS (POS-2025): of `slugs`, the order in which each first locked, as the locked claims up to `window` record it. Two marks that
+ * want one place are answered by it, at the seal and at the printout alike. A locked claim is never rewritten, so a rerun gives the same order.
+ */
+export async function turnsOf(q, { window, slugs }) {
+  if (window == null || slugs.length < 2) return new Map();
+  const { rows } = await q(
+    `SELECT slug FROM (SELECT DISTINCT ON (slug) slug, window_id, submitted_at FROM claims
+       WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[]) ORDER BY slug, window_id, submitted_at) f
+      ORDER BY window_id, submitted_at, slug`, [window, slugs]);
+  return new Map(rows.map((r, i) => [r.slug, i]));
+}
+
 /** Every mark file at `head` by its id, with who holds it by that file (`held_by`, or null): one search of the tree, read off each file's header. */
 function handsOnMain(world, head) {
   const out = new Map();
@@ -797,12 +810,13 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     // `marks` rows or roll), for its maker and its parent's maker alike, and over main's marks beneath a plain note's folder
     const { registry, pins } = await sealedRegisterOf(q, S);
     plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world),
-      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces, tree });
+      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces, tree, turn: await turnsOf(q, { window, slugs: changed }) });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;
   }
   plan.held.push(...noHouse);
+  const sameBatch = new Set(plan.held.filter((h) => h.same_batch).map((h) => h.id));
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
@@ -864,7 +878,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
-    if (!path && (hangsOn(slug, stillOut) || waited.has(slug))) continue;
+    if (!path && (hangsOn(slug, stillOut) || waited.has(slug) || sameBatch.has(slug))) continue;
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };

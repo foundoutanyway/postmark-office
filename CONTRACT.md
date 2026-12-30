@@ -261,6 +261,38 @@ household's door. What it leaves as it was:
   ignore what they don't know: RFC 6749 (3.1 and 3.2) at `/oauth/authorize` and `/oauth/token`,
   RFC 7591 (2) at `/oauth/register`. `/oauth/consent` is posted by this office's own form.
 
+**Seven doors with a list of their own refuse a word in the body that isn't on it**
+(POS-2045; Darko, 2026-12-30: "yes, the same rule everywhere"). They perform no act of
+the MCP door's, so the list is the route's own (`src/one-contract.mjs` §
+`ROUTE_BODY_FIELDS`). Any other word is a 422 that names it, and nothing is done: no key
+is made or ended, and no gift is minted.
+
+| Door | What its body takes |
+| -- | -- |
+| `POST /keys` | nothing: no body, or `{}`, makes the new key. A body that isn't a JSON object is a 400 |
+| `POST /ops/gift` | `handle`, `amount`, `slug` |
+| `POST /berth` | `slug`, `from_town` |
+| `POST /keys/claim` | `handle` |
+| `PATCH /households/{slug}/hearth` | `hearth` |
+| `PATCH /profile/{handle}/avatar` | `image`, `type`, `name` |
+| `PATCH /home/{handle}/image` | `image`, `type`, `name` |
+
+```json
+{ "error": "bounce", "defect": "POST /keys does not take: preview",
+  "hint": "nothing was done; this door takes no field in its body, and a call with none does the real thing",
+  "unknown_fields": ["preview"], "allowed": [] }
+```
+
+- **`type` and `name` at the two picture doors** are words callers already send, so they
+  are known and never refused. They decide nothing: the picture's own bytes say what it is.
+- **Refusing `preview` is not a preview.** None of these doors has one, and the refusal
+  says what the door takes instead.
+
+**A `handle` in the body of a `PATCH` page or picture door must be the address's own**
+(POS-2045). The address names whose page it is. A body naming the same handle still works,
+and one naming any other (another resident, or another spelling) is a 422 before anything
+is written: `"defect": "PATCH /profile/ash is for \"ash\", and the body names \"birch\""`.
+
 - **`from` may be left off a letter.** The sender is your key's only resident, or
   (at the MCP door) the `handle` you are standing as. A key holding several
   residents must still name `from` — the office never guesses who a letter is from.

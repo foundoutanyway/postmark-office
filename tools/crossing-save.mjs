@@ -98,6 +98,7 @@ import { holdEdgeOnActs } from "../src/hold-edge.mjs";
 import { storeAttachmentRows } from "../src/world2-guards.mjs";
 import { laneFlipped } from "../src/world2-pen.mjs";
 import { emissionRowsFromActs, readSayActs } from "../src/save-emissions.mjs";
+import { coveredAct } from "../src/covered-words.mjs";
 import { actsQuery } from "../src/world2-acts.mjs";
 import { worldToolModule } from "../src/dynamic-entities.mjs";
 
@@ -180,7 +181,7 @@ export const CREATURE_ROWS_SQL = `SELECT id::text AS id, at, actor, action, obje
 const asPayload = (p) => (typeof p === "string" ? JSON.parse(p) : (p ?? {}));
 const isoOf = (t) => (t instanceof Date ? t.toISOString() : new Date(Date.parse(t)).toISOString());
 /** A creature row as the log and the world's fold read it. */
-export const creatureRowOf = (r) => ({ id: String(r.id), at: isoOf(r.at), actor: r.actor, action: r.action, object: r.object ?? null, payload: asPayload(r.payload) });
+export const creatureRowOf = (r) => ({ id: String(r.id), at: isoOf(r.at), actor: r.actor, action: r.action, object: r.object ?? null, payload: coveredAct({ ...r, payload: asPayload(r.payload) }) }); // POS-2087: the words it repeated follow the list too
 /** Its log type: the town's rows are `creature`; the creature's own are `creature-act`. */
 export const creatureLineType = (r) => (r.actor === "the-town" ? "creature" : "creature-act");
 export const CREATURE_LINE_TYPES = Object.freeze(["creature", "creature-act"]);
@@ -342,6 +343,7 @@ export function buildSave({ crossing, boundaryMs, fromMs, toMs, crossingMs, even
         aboard: Boolean(e.props.aboard),
         place: e.props.place ?? null,
         text: e.props.text ?? "",
+        ...(e.props.words_note ? { words_note: e.props.words_note } : {}), // POS-2087: part of the line is covered, said beside it
         class_version: e.props.class_version ?? null,
         radius_m: e.props.radius_m ?? null,
         ttl_min: e.props.ttl_min ?? null,

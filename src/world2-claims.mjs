@@ -959,9 +959,12 @@ export async function promoteDraftOnStake({ actor, householdName, key = null, sl
       releasedActId = await insertAct(c, { ...actRow, written_at: new Date().toISOString() }, _seq ?? null,
         { lateArrival: LATE_ARRIVAL_PUT_FORWARD });
     }
+    // A draft composed while its mark was out of the World names no standing mark. If the author's own mark of this name stands
+    // now (a late stamp brought it back, POS-1776), the draft put forward is a change to it, not a second mark under one name.
     await c.query(
       `UPDATE claims SET status = 'pending', window_id = $1, submitted_at = now(),
               stake = GREATEST(stake, $2),
+              supersedes = COALESCE(supersedes, (SELECT m.id FROM marks m WHERE m.slug = claims.slug AND m.owner = claims.claimant AND m.status = 'standing')),
               data = (jsonb_build_object('_place_from', jsonb_build_object('draft', data->'date')) || (data - '_deferred_act'))
                      || CASE WHEN $4::text IS NULL THEN '{}'::jsonb
                              ELSE jsonb_build_object('_act_id', $4::text) END
@@ -1261,8 +1264,8 @@ export async function claimRowsForSlug(slug, { key = null, env = process.env, p:
   const p = injected ?? await pool(env);
   const sql = `SELECT id, slug, class, claimant, household, status, window_id,
                       submitted_at, decided_at, refusal_check, stake, supersedes
-                 FROM claims WHERE slug = $1
-                ORDER BY submitted_at DESC, id DESC`;
+                 FROM claims WHERE slug = $1 AND status <> 'set_aside'
+                ORDER BY submitted_at DESC, id DESC`;   // 108: a returned copy set aside says nothing about its mark
   if (!key) return (await p.query(sql, [slug])).rows;
   const household = await householdKeyForKey(p, key);
   if (!household) return (await p.query(sql, [slug])).rows;

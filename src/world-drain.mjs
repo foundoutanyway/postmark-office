@@ -776,6 +776,7 @@ export async function fileFramer(repo) {
   // numbers are an offset from where its frame stands NOW.
   const moved = new Map();
   const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
+  const batchFiles = new Map();   // the file each record of the batch is written at → its id: an ancestor main doesn't file yet
 
   // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
   // id → directory and never regenerated, so it is exact for every mark alive on
@@ -809,7 +810,7 @@ export async function fileFramer(repo) {
     const parts = String(path).replace(/\\/g, "/").split("/");
     for (let depth = parts.length - 2; depth > 3; depth--) {
       const ancestor = `${parts.slice(0, depth).join("/")}/mark.md`;
-      const id = idOfMarkFile.get(ancestor);
+      const id = batchFiles.get(ancestor) ?? idOfMarkFile.get(ancestor);
       const at = id ? centreOf(id) : null;
       if (at) return at;
     }
@@ -857,9 +858,11 @@ export async function fileFramer(repo) {
   };
   toFileFrame.batch = (records = []) => {
     moved.clear();
+    batchFiles.clear();
     for (const r of records) {
       if (!r?.id || !r.at) continue;
       moved.set(String(r.id), { at: r.at, ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
+      if (r.path) batchFiles.set(r.path, String(r.id));
     }
     return moved.size;
   };

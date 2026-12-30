@@ -160,6 +160,7 @@ export function claimEffectsFrom({ rows = [], sinceCrossing, nowCrossing, mine =
     // `test/slugless-claims.test.mjs`.
     const id = row.slug;
     if (!id) continue;
+    if (row.status === "set_aside") continue;   // 108: a returned draft put aside when its mark came back; it never went forward
     // WHOSE EFFECT IS IT. `yours` is about the mark's author; `on_your_ground`
     // is about the holder of the ground it stands on. A row that is neither is
     // not this resident's backlog and must not be in it.
@@ -572,13 +573,19 @@ export function lockedRowsFrom(events = [], canonIds = new Set(), facts = {}) {
  * The window is `myMarksRefused`'s (`RULINGS_SINCE_CROSSINGS`), so the two
  * blocks speak of the same two crossings. Both my-marks doors call this one
  * function, handed their own roster and their own canon.
+ *
+ * AND A MARK THE LAST SETTLEMENT'S SEAL HOLDS, WHENEVER IT LOCKED (POS-1776): it stands and is not in the World, so a mark that waits longer
+ * than those crossings was on no list of its household's at all. The seal's own held list names it (locked-receipt-facts.mjs § sealHeldOf).
  */
 export async function myMarksLocked(handles = [], { key = null, nowMs = Date.now(), canonIds = new Set(), facts = null } = {}) {
   const through = currentCrossing(nowMs);
   const from = Math.max(0, through - RULINGS_SINCE_CROSSINGS);
   const effects = await readClaimEffects({ key, handles: [...handles], sinceCrossing: from, nowCrossing: through });
-  const events = effects.events ?? [];
-  if (!facts && events.some((e) => e.kind === "claim-locked" && e.yours)) facts = await lockedReceiptFacts();
+  const events = [...(effects.events ?? [])];
+  facts ??= await lockedReceiptFacts();
+  const mine = new Set(handles);
+  for (const h of facts.held_path_collision ?? [])
+    if (h.sealed && h.locked_window != null && mine.has(String(h.id).split("/")[0])) events.push({ kind: "claim-locked", yours: true, mark: h.id, window: h.locked_window });
   const rows = lockedRowsFrom(events, canonIds, facts);
   return {
     since_crossing: from, through_crossing: through, count: rows.length, rows,

@@ -210,8 +210,10 @@ export function deltaOf(pRows, sRows) {
  * stands in the live column under its old house and is filed here under the house the seal names. The seal does not
  * keep `marks.household` itself; this is the sealed answer, and the receipt says so (`filed_from`).
  */
-async function sealedHouseOf(q, S) {
-  const { registry, pins } = await sealedRegisterOf(q, S);
+async function sealedHouseOf(q, S, { needed = true } = {}) {
+  let sealed = null;
+  try { sealed = await sealedRegisterOf(q, S); } catch (e) { if (needed) throw e; }   // a printout with nothing to file never asks it
+  const { registry, pins } = sealed ?? { registry: null, pins: {} };
   return (owner) => {
     const handle = String(owner ?? "").trim();
     if (handle === TOWN_CLAIMANT) return TOWN_HOUSEHOLD_BY_NAME;
@@ -249,20 +251,32 @@ async function firstSealedWindows(q, S, versions) {
 }
 
 /** The write-down's mark entries for the changed slugs, rendered and FILED from S alone (never the live table). */
-async function entriesOf(q, S, sRows, changed) {
-  if (!changed.length) return [];
+async function entriesOf(q, S, sRows, changed, { houseOf, mayWait }) {
+  const noHouse = [];
+  if (!changed.length) return { entries: [], noHouse };
   const want = new Set(changed);
   const versions = sRows.filter((r) => want.has(r.slug)).map((r) => ({ slug: r.slug, digest: r.digest, row: JSON.parse(r.row) }));
-  const houseOf = await sealedHouseOf(q, S);
   const sealedIn = await firstSealedWindows(q, S, versions);
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
-  return versions.map(({ slug, row }) => ({
-    slug, kind: row.kind, by: row.owner, household: houseOf(row.owner),
-    locked_window: sealedIn.get(slug) ?? null,
-    founder_commit: row.data?.founder_commit ?? null,
-    ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }),
-  }));
+  const entries = [];
+  for (const { slug, row } of versions) {
+    let household;
+    try { household = houseOf(row.owner); }
+    catch (e) {   // POS-1776: a returning mark whose owner is on no household's list any more waits, and what hangs on it; any other refuses, as ever
+      if (e?.reason !== "no-sealed-household" || !mayWait(slug)) throw e;
+      noHouse.push({ id: slug, by: row.owner, slug: slug.slice(slug.indexOf("/") + 1), household: null, locked_window: sealedIn.get(slug) ?? null, path: null, held_by_filing_of: null, crossing_output: "no-sealed-household" });
+      continue;
+    }
+    entries.push({ slug, kind: row.kind, by: row.owner, household,
+      locked_window: sealedIn.get(slug) ?? null,
+      founder_commit: row.data?.founder_commit ?? null,
+      ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }) });
+  }
+  return { entries, noHouse };
 }
+
+/** The sealed house of `slug`'s owner, or null when the seal names none. */
+const houseOrNull = (houseOf, sRows, slug) => { try { return houseOf(JSON.parse(sRows.find((r) => r.slug === slug).row).owner); } catch { return null; } };
 
 // ── the git half ────────────────────────────────────────────────────────────
 
@@ -302,6 +316,190 @@ export function publishedPathReader(world, head) {
     }
     return null;
   };
+}
+
+/** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
+export const SAVED_PLACES_WITHIN_MS = 20_000;
+
+/**
+ * Where `ref` files each of `slugs`, by the writer's own rule (§ publishedPathReader: the folder's name, and the file's `by:`), in two git
+ * calls whatever the number: `{ at: Map(slug → path), paths }`. STRICT: anything git can't answer throws, because here "not filed" and
+ * "not read" lead to different places. For a checkout another job may be writing at that moment: it reads objects by commit, never the
+ * files or the index, takes no lock, writes nothing, never reaches for the network, and stops at `until`.
+ */
+function filedAt(repo, ref, slugs, until) {
+  const read = (args, input = "") => {
+    const left = until - Date.now();
+    if (left <= 0) throw new Error("reading it took too long");
+    return execFileSync("git", ["-C", repo, ...args], { input, timeout: left, killSignal: "SIGKILL", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } });
+  };
+  const files = read(["ls-tree", "-r", "-z", `${ref}^{commit}`, "--", MARKS_REL]).toString("utf8").split("\0")
+    .map((l) => /^\d+ blob ([0-9a-f]+)\t(.+\/([^/]+)\/mark\.md)$/.exec(l)).filter(Boolean).map(([, oid, path, leaf]) => ({ oid, path, leaf }));
+  const nameOf = (slug) => slug.slice(slug.indexOf("/") + 1), names = new Set(slugs.map(nameOf));
+  const same = files.filter((f) => names.has(f.leaf));
+  if (same.length) {
+    const out = read(["cat-file", "--batch"], `${same.map((f) => f.oid).join("\n")}\n`);
+    let i = 0;
+    for (const f of same) {
+      const nl = out.indexOf(10, i), [, type, size] = out.subarray(i, nl).toString("utf8").split(" ");
+      if (type !== "blob") throw new Error(`${f.path} could not be read`);
+      f.by = out.subarray(nl + 1, nl + 1 + Number(size)).toString("utf8").match(/^by:\s*(.+)$/m)?.[1]?.trim() ?? null;
+      i = nl + 1 + Number(size) + 1;
+    }
+  }
+  const at = new Map();
+  for (const slug of slugs) { const f = same.find((x) => x.leaf === nameOf(slug) && x.by === slug.split("/")[0]); if (f) at.set(slug, f.path); }
+  return { at, paths: files.map((f) => f.path) };
+}
+
+/**
+ * WHAT THE LAST PRINTOUT LEFT ON MAIN, of `slugs`: `{ filed, listed }`, those with a file, and those its registry file lists (POS-1776); or
+ * null when its commit is in none of `repos`, or can't be read whole.
+ */
+export async function lastPrintedOf(q, { repos, slugs }) {
+  const { rows: [last] } = await q("SELECT printout_sha FROM world_snapshots WHERE printout_sha IS NOT NULL ORDER BY sealed_settlement DESC LIMIT 1");
+  for (const repo of last ? repos.filter(Boolean) : []) {
+    try {
+      const published = JSON.parse(git(repo, ["show", `${last.printout_sha}:${REGISTRY_REL}`], { timeout: SAVED_PLACES_WITHIN_MS })).published ?? {};
+      const { at } = filedAt(repo, last.printout_sha, slugs, Date.now() + SAVED_PLACES_WITHIN_MS);
+      return { filed: new Set(at.keys()), listed: new Set(slugs.filter((slug) => Object.hasOwn(published, slug))) };
+    } catch { /* the next checkout, if there is one */ }
+  }
+  return null;
+}
+
+/** Every mark a late stamp has brought back by `window`, by slug, as the clearings' receipts name them (POS-1776). */
+export async function everReturned(q, { window }) {
+  const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1 ORDER BY 1", [window]);
+  return rows.map((r) => r.slug);
+}
+
+/**
+ * OF `slugs`, THE MARKS A LATE STAMP BROUGHT BACK THAT ARE STILL THOSE MARKS (POS-1776): `Map(slug → [ref, …])`, the World commits that last
+ * kept its file, the latest return's first. The window that took the mark is on the restoring window's receipt; the first printout at or
+ * after it took the file away, so the commit before that one kept it. Where no such printout is on record, it is the last printout before.
+ *
+ * STILL THAT MARK: it has stood in every settlement since it came back (the seals' own lists say, 095's saved decisions included). One its
+ * owner has since taken down is not, and a mark left under its name after that is a new mark. A mark that came back, was held, left again
+ * and came back again is the same one throughout: its file was last kept before the first time, so the earlier commits follow.
+ *
+ * `restored` are marks `window`'s own clearing is bringing back (`{ slug, left_window }`), whose receipt isn't written yet.
+ */
+export async function lateReturns(q, { window, slugs, restored = [] }) {
+  const out = new Map();
+  if (!slugs.length) return out;
+  const { rows } = await q(
+    `WITH back AS (
+       SELECT slug, left_window, at, lead(left_window) OVER (PARTITION BY slug ORDER BY at) AS left_again FROM (
+         SELECT r->>'slug' AS slug, (r->>'left_window')::int AS left_window, w.id AS at
+           FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1
+         UNION ALL SELECT r->>'slug', (r->>'left_window')::int, $1 FROM jsonb_array_elements($3::jsonb) r) b
+        WHERE slug = ANY($2::text[])),
+     decided AS (
+       SELECT window_id, marks_digest FROM world_snapshots WHERE window_id IS NOT NULL
+       UNION ALL
+       SELECT d.window_id, d.header->>'marks_digest' FROM settlement_decisions d
+        WHERE NOT EXISTS (SELECT 1 FROM world_snapshots s WHERE s.window_id = d.window_id))
+     SELECT b.slug, COALESCE(
+         (SELECT s.printout_sha || '^' FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id >= b.left_window ORDER BY s.window_id LIMIT 1),
+         (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL AND s.window_id < b.left_window ORDER BY s.window_id DESC LIMIT 1)) AS ref,
+       NOT EXISTS (SELECT 1 FROM decided d WHERE d.window_id >= b.at AND d.window_id < COALESCE(b.left_again, $1)
+         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks m WHERE m.marks_digest = d.marks_digest AND m.slug = b.slug)) AS stood
+       FROM back b ORDER BY b.slug, b.at DESC`, [window, slugs, JSON.stringify(restored)]);
+  const ended = new Set();
+  for (const { slug, ref, stood } of rows) {
+    if (!stood) ended.add(slug);
+    if (ended.has(slug)) continue;
+    if (!out.has(slug)) out.set(slug, []);
+    if (ref) out.get(slug).push(ref);
+  }
+  return out;
+}
+
+/**
+ * WHERE THE MARKS A LATE STAMP BRINGS BACK WERE LAST SAVED (POS-1776; Bevel, World lead, 2026-12-29: "keep a restored note's previous saved
+ * location … Its temporary absence does not undo that earlier filing"). Of `slugs`, those still that mark (§ lateReturns):
+ * `Map(slug → { path, filedBeneath })`, for store-writedown.mjs § filingHolds.
+ *
+ * READ FROM THE WORLD'S OWN HISTORY, never from a claim or a caller: the tree of the last commit that kept the file says where. A mark
+ * still on main is left out (Gate A answers it), and so is one that never had a file: the filing rule decides as for any mark.
+ *
+ * NOT READ IS ITS OWN ANSWER: `{ unread, detail }` when no repo of `repos` holds the commit whole, or git can't say within `within` ms. The
+ * place is never guessed and nothing is thrown for it: the clearing lets such a mark wait, and the planner holds it. `unread` can go on a
+ * receipt; `detail` names the checkouts, for the log.
+ *
+ * `main` is the World they are filed onto, or null to ask only where they were. `filedBeneath`: `main` files something directly in that
+ * folder that wasn't there when the mark was (its own children were, and are still its). That is a maker's folder its name happens to match
+ * (POS-1874 § makerFolderRule's reverse case), and the mark would become their parent.
+ */
+export async function savedPlacesOf(q, { window, slugs, restored = [], repos, main = null, within = SAVED_PLACES_WITHIN_MS }) {
+  const out = new Map();
+  let open = [...await lateReturns(q, { window, slugs, restored })].filter(([, refs]) => refs.length);
+  if (!open.length) return out;
+  const until = Date.now() + within;
+  const said = (e) => String(e?.stderr || e?.message || e).trim().split("\n")[0].slice(0, 200);
+  let now = null;
+  if (main) {
+    try { now = filedAt(main.repo, main.sha, open.map(([slug]) => slug), until); }
+    catch (e) { for (const [slug] of open) out.set(slug, { unread: "the World's files could not be read", detail: said(e) }); return out; }
+    open = open.filter(([slug]) => !now.at.has(slug));
+  }
+  const directlyIn = (paths, dir) => paths.filter((p) => p.startsWith(`${dir}/`) && p.slice(dir.length + 1).split("/").length === 2);
+  while (open.length) {
+    const ref = open[0][1][0], asked = open.filter(([, refs]) => refs[0] === ref);
+    open = open.filter(([, refs]) => refs[0] !== ref);
+    let then = null;
+    const why = [];
+    for (const repo of repos.filter(Boolean)) {
+      try { then = filedAt(repo, ref, asked.map(([slug]) => slug), until); break; } catch (e) { why.push(`${repo}: ${said(e)}`); }
+    }
+    for (const [slug, [, ...earlier]] of asked) {
+      if (!then) { out.set(slug, { unread: `the World's commit that last kept its file (${ref.slice(0, 12)}${ref.endsWith("^") ? "^" : ""}) could not be read`, detail: why.join("; ") || "no World checkout was given" }); continue; }
+      const path = then.at.get(slug);
+      if (!path) { if (earlier.length) open.push([slug, earlier]); continue; }
+      const dir = dirname(path), before = new Set(directlyIn(then.paths, dir));
+      out.set(slug, { path, filedBeneath: now ? directlyIn(now.paths, dir).some((p) => !before.has(p)) : false });
+    }
+  }
+  return out;
+}
+
+/** The mark a version row continues, by slug, or null for one that stands on its own (its file is not in another's folder for that). */
+const continuedBy = (row) => (["naming", "predicated", "predicate"].includes(row?.kind) ? row.data?.parent_id ?? row.data?._parentMarkId ?? null : null);
+
+/**
+ * THE RETURNING MARKS IN PLAY AT THIS PRINTOUT (POS-1776; Bevel, 2026-12-29: "Retry their outstanding printing at each settlement while they
+ * remain eligible"): `{ waiting, back, owed, hangsOn }`.
+ *
+ *   waiting   the marks a late stamp brought back that S lists and no printout has carried yet: main doesn't file them, and the World's
+ *             registry file never took them in. Something stood at their place, or it couldn't be read or written.
+ *   back      every mark a late stamp ever brought back that S lists.
+ *   owed      what this printout looks for besides its delta (they stood in P too, so they are in none): the waiting ones S doesn't hold, and
+ *             the marks S registered that hang on a returned one and were left out with it.
+ *   hangsOn   `(slug, set)`: is it in the set, or does it continue, however far up, a mark that is?
+ *
+ * A mark printed once is no longer looked for: if its file goes from main after that, it is gone like any mark's. Eligible is S's to say: a
+ * mark that left, by its owner's word or for want of stamps, isn't in S. A World that can't be read here leaves every return waiting.
+ */
+async function returnsInPlay(q, { window, world, head, sRows, sHeld, listed, registered }) {
+  const rowOf = new Map(sRows.map((r) => [r.slug, r]));
+  const back = new Set((await everReturned(q, { window })).filter((slug) => rowOf.has(slug)));
+  if (!back.size) return { waiting: back, back, owed: [], hangsOn: () => false };
+  const parentOf = (slug) => { const r = rowOf.get(slug); return r ? continuedBy(JSON.parse(r.row)) : null; };
+  const hangsOn = (slug, set) => { for (let s = slug, seen = new Set(); s && !seen.has(s); s = parentOf(s)) { if (set.has(s)) return true; seen.add(s); } return false; };
+  let waiting = new Set((await lateReturns(q, { window, slugs: [...back].filter((slug) => !listed.has(slug)) })).keys());
+  let left = [...registered].filter((slug) => rowOf.has(slug) && !listed.has(slug) && !waiting.has(slug) && hangsOn(slug, back));
+  if (!waiting.size && !left.length) return { waiting, back, owed: [], hangsOn };
+  try {
+    const { at } = filedAt(world, head, [...waiting, ...left], Date.now() + SAVED_PLACES_WITHIN_MS);
+    waiting = new Set([...waiting].filter((slug) => !at.has(slug)));
+    left = left.filter((slug) => !at.has(slug));
+  } catch (e) {
+    console.error(`[settlement-printout] which returning marks still wait to be printed could not be read, so none is looked for this time: ${String(e?.message ?? e).slice(0, 200)}`);
+    return { waiting, back, owed: [], hangsOn };
+  }
+  return { waiting, back, owed: [...waiting, ...left].filter((slug) => !sHeld.has(slug)), hangsOn };
 }
 
 /**
@@ -477,8 +675,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const { S, P } = await printoutPair(q, { window, sinceWindow, dryRun });
 
   const [sRows, pRows] = await Promise.all([snapshotRows({ query: q }, S.marks_digest), snapshotRows({ query: q }, P.marks_digest)]);
-  const { changed, removed } = printedDelta(pRows, sRows, { sHeld: heldSlugsOf(S), pHeld: heldSlugsOf(P) });
-  const entries = await entriesOf(q, S, sRows, changed);
+  const sHeld = heldSlugsOf(S);
+  const delta = printedDelta(pRows, sRows, { sHeld, pHeld: heldSlugsOf(P) }), removed = delta.removed;
 
   // the write-down's readers of main, and the world's framer over the same clone
   const publishedPathOf = publishedPathReader(world, head);
@@ -490,6 +688,16 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     canonCache.set(path, b);
     return b;
   };
+  // the registry, as sealed at S's window, over the last printout's file
+  const sealedRegistry = await registryAt(q, window);
+  const prevText = canonBytesAt(REGISTRY_REL);
+  const prev = prevText ? JSON.parse(prevText) : { version: 1, published: {} };
+  // POS-1776: the returning marks still to be printed, beside the delta
+  const { waiting, back, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
+    listed: new Set(Object.keys(prev.published ?? {})), registered: sealedRegistry.keys() });
+  const changed = [...new Set([...delta.changed, ...owed])].sort();
+  const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
+  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) });
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
   const marks = entries.map((m) => {
     if (!isTheTown(m.household, m.by)) return m;
@@ -503,6 +711,9 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     return m;
   });
 
+  // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
+  const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
+
   let plan;
   try {
     // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
@@ -510,11 +721,12 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     // `marks` rows or roll), for its maker and its parent's maker alike, and over main's marks beneath a plain note's folder
     const { registry, pins } = await sealedRegisterOf(q, S);
     plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world),
-      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head) });
+      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;
   }
+  plan.held.push(...noHouse);
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
@@ -554,10 +766,6 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     throw e;
   }
 
-  // the registry, as sealed at S's window, over the last printout's file
-  const sealedRegistry = await registryAt(q, window);
-  const prevText = canonBytesAt(REGISTRY_REL);
-  const prev = prevText ? JSON.parse(prevText) : { version: 1, published: {} };
   const wall = wallRegistryAt(world, head);
   const householdOf = new Map(entries.map((m) => [m.slug, m.household]));
   const registryChange = { added: [], removed: [], set: [], reclassed: [] };
@@ -574,11 +782,19 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
       registryChange.reclassed.push(slug);
     } else published[slug] = row;
   }
+  const stillOut = new Set([...waiting].filter((slug) => !printedPath.has(slug)));
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
-    const household = householdOf.has(slug) ? sketchbookNameFor(householdOf.get(slug), wall) : null;
-    const refusal = registryRowRefusal({ slug, path, household, held: plan.held });
+    // a return that a settlement printed and couldn't register (it couldn't read the World's rules, POS-1875) is registered here, its file already
+    // on main and nothing of it changed, so its house is read from the seal as any entry's is
+    const key = householdOf.get(slug) ?? (path && back.has(slug) ? houseOrNull(houseOf, sRows, slug) : null);
+    const household = key ? sketchbookNameFor(key, wall) : null;
+    if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
+    // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
+    // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
+    if (!path && hangsOn(slug, stillOut)) continue;
+    const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };
     registryChange.added.push(slug);
@@ -683,7 +899,7 @@ export async function parcelCapturesAfterFold(world, { publishedIds, beforeText 
  * refused printout publishes nothing and alarms): this does not decide whether a sealed-published mark whose file would overwrite
  * another's should print around the hold. PURE.
  */
-export function registryRowRefusal({ slug, path, household, held = [] }) {
+export function registryRowRefusal({ slug, path, household, held = [], returning = new Map() }) {
   if (path && household) return null;
   const h = (held ?? []).find((x) => x.id === slug);
   // POS-1212: a mark the planner held for want of a filing (a declared parent it cannot find; no maker) is no collision: say what it is, and still print nothing
@@ -691,7 +907,7 @@ export function registryRowRefusal({ slug, path, household, held = [] }) {
     detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): ${h.crossing_output === "parent-unresolved"
       ? `it declares parent ${h.declared_parent ?? "(unnamed)"}, which could not be found, so it has no filing` : "it has no maker, so it has no filing"}. Printing it would file it where nobody said it belongs, so nothing was printed (POS-1212: a named hold, never a guess)` };
   if (h) return { reason: "filing-held-by-another-id",
-    detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): its filing ${h.path ?? "(none)"} is ${h.held_by_filing_of}'s published file${h.depends_on ? `, and it files under ${h.depends_on}` : ""}. Printing it would overwrite that file or hang it under another's mark, so nothing was printed (WLD-230; the filing layout that keeps both is the class fix)` };
+    detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): its filing ${h.path ?? "(none)"} is ${h.held_by_filing_of}'s ${returning.has(h.held_by_filing_of) ? "own, going back to it in this same settlement" : "published file"}${h.depends_on ? `, and it files under ${h.depends_on}` : ""}. Printing it would overwrite that file or hang it under another's mark, so nothing was printed (WLD-230; the filing layout that keeps both is the class fix)` };
   return { reason: "registry-unprintable", detail: `the sealed registry holds ${slug} and neither this printout nor main files it: a row the file cannot say where it stands` };
 }
 

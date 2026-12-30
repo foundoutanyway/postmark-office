@@ -35,7 +35,20 @@ const CROSSED = ["published", "quiet"];
 export const HELD_FROM = {
   printout: "crossing_receipts.receipt.printout.held_path_collision",
   store: "crossing_receipts.receipt.store.held_path_collision",
+  seal: "world_snapshots.held",
 };
+
+/**
+ * What a settlement's SEAL held because its file is another mark's (WLD-230, 095's `held`), in the shape of the printout's list. A mark
+ * held at the seal never reaches the printout's planner, so without this its maker read, until the next settlement, that it had left.
+ * `sealed`: the settlement named the mark itself, whichever window it locked at. One held under another held mark is not a collision of
+ * its own, here as in the printout's list.
+ */
+export function sealHeldOf(held) {
+  const list = typeof held === "string" ? JSON.parse(held) : held;
+  return (Array.isArray(list) ? list : []).filter((h) => h?.held === "filing-collision" && !h.held_under)
+    .map((h) => ({ id: h.slug, path: h.path ?? null, held_by_filing_of: h.held_by_filing_of ?? null, crossing_output: "path-held-by-another-id", sealed: true, held_from: HELD_FROM.seal }));
+}
 
 // What one receipt says about its settlement's holds, and where it says it; null
 // when the receipt decided nothing (a rehearsal, a refusal, a retry). Since the
@@ -73,12 +86,21 @@ export async function lockedReceiptFacts(p = null, settled = undefined, publishe
       }
     } catch { held_path_collision = []; held_from = null; /* The window is independently recorded, even without a readable write-down. */ }
   }
+  if (settled_window != null && sha && (!publishedSha || sha.startsWith(publishedSha))) {
+    try {
+      const [seal] = await queryRows(p, "SELECT held FROM world_snapshots WHERE window_id = $1", [settled_window]) ?? [];
+      const sealed = sealHeldOf(seal?.held);
+      // each with the window its mark locked at, for a list that names a mark no recent claim does (claim-effects.mjs § myMarksLocked)
+      const at = sealed.length ? new Map((await queryRows(p, "SELECT slug, locked_window FROM marks WHERE status = 'standing' AND slug = ANY($1::text[])", [sealed.map((h) => h.id)]) ?? []).map((r) => [r.slug, r.locked_window])) : new Map();
+      held_path_collision = [...held_path_collision, ...sealed.map((h) => ({ ...h, locked_window: at.get(h.id) ?? null }))];
+    } catch { /* a store with no seal to read says what its receipts say */ }
+  }
   return { settled_window, held_path_collision, held_from };
 }
 
 export function heldFiling(facts, id, window) {
   if (window == null || facts.settled_window == null || !(Number(window) <= facts.settled_window)) return null;
-  return facts.held_path_collision?.find((h) => h?.id === id && h.locked_window != null
-    && String(h.locked_window) === String(window) && h.crossing_output === "path-held-by-another-id"
+  return facts.held_path_collision?.find((h) => h?.id === id && (h.sealed || (h.locked_window != null
+    && String(h.locked_window) === String(window))) && h.crossing_output === "path-held-by-another-id"
     && typeof h.held_by_filing_of === "string" && h.held_by_filing_of.trim() && h.held_by_filing_of !== id) ?? null;
 }

@@ -517,7 +517,7 @@ export function receiptFrom(records = {}) {
     const held = heldFiling(records, id, row.window_id);
     if (held) {
       return { ...base, status: "locked", cause: "held-path-collision",
-        cause_row: records.held_from ?? null,
+        cause_row: held.held_from ?? records.held_from ?? null,
         says: `locked at candle ${row.window_id} and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}` };
     }
     if (closed) {

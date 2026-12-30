@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 // Steps 6 and 7's law, extracted the day the REVIEW lane became a second tool
 // holding the same `clearing_job` pen (`review-rule.mjs`). One definition, two
 // callers — see materialize.mjs's header for why it is not a copy.
-import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, houseOrRefusal, unfileableCheckOf } from "./materialize.mjs";
+import { materializeClaims, restoreLateBacked, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, houseOrRefusal, unfileableCheckOf } from "./materialize.mjs";
 // The escrow PRESENCE gate — the sweep's own rule, ported to the candle before
 // G1 deletes the path it lives on. See step 5.5. Step 3's sufficiency rule
 // lives there too (POS-411), reading the same escrow.
@@ -73,6 +73,8 @@ import { sealPrepare, provisionalHeader, saveDecision, NEXT_SETTLEMENT_SQL } fro
 import { settlementDecides, takeawaysBeforeSeal, sealedFilingHeld, filingHeldWords, WITHDRAW_CAUSE, UNPUBLISH_CAUSE } from "./settlement-decides.mjs";
 // WHETHER STANCES COUNT AT THE SETTLEMENT THIS CROSSING MAKES (POS-364, 072): decided here, recorded by the seal. See step 8.
 import { stancesAtSeal, lawCarriesRulingB, settlementTakesAway } from "../../src/world-settlement.mjs";
+// Where a mark a late stamp brings back was last saved (POS-1776), in the World's own history. See step 6.15.
+import { savedPlacesOf } from "./settlement-printout.mjs";
 import { townDate } from "../../src/town-return.mjs";
 // THE CANDLE'S LOCK (POS-404): the clearing and the claim door take turns. Taken right after BEGIN.
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
@@ -91,7 +93,7 @@ const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null :
 const has = (n) => process.argv.includes(n);
 
 const windowId = Number(arg("--window"));
-if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --window <N> [--town-repo <checkout>] [--world-repo <checkout>] [--dry-run]"); process.exit(2); }
+if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --window <N> [--town-repo <checkout>] [--world-repo <checkout>] [--world-history <checkout>] [--dry-run]"); process.exit(2); }
 // THE WORLD CHECKOUT THE PARCEL CAP IS READ FROM, by argument and not by env.
 //
 // `WORLD_CLONE` lives in /etc/postmark-office.env and this unit does not read
@@ -103,6 +105,8 @@ if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --wind
 // already passes --town-repo, and exactly as the notary already hands
 // falsifier-canon-locks.mjs a --world-repo.
 const worldRepo = arg("--world-repo");
+// The World's whole history (optional): where a mark a late stamp brings back was last saved (POS-1776; settlement-decides.mjs § filingHoldsBeforeSeal).
+const worldHistory = arg("--world-history");
 if (!process.env.WORLD2_CLEARING_URL) { console.error("WORLD2_CLEARING_URL missing (role clearing_job)"); process.exit(2); }
 
 // ── first step: the stamp ingest (census amendment), its own pen ─────────────
@@ -696,6 +700,23 @@ try {
   }
   for (const u of unfiled) console.log(`  ⚑ refused alone: ${u.slug} — ${u.check}`);
 
+  // 6.15 · THE LATE STAMP (POS-1776; Darko, 2026-12-22: "yes, at the next settlement"). A mark the last window took for having
+  //     no stamps, with stamps behind it at THIS window's pin, goes back where it stood: they landed after that window had read
+  //     the ledger. So does one whose hearing no window since could give, for want of the ledger. materialize.mjs § restoreLateBacked carries the rule and what it never undoes.
+  //
+  //     AFTER THE CLAIMS, because the docket decides its own marks first. BEFORE THE HOLD, THE STANDING AND STEP 7.5, so a mark
+  //     that is back is judged by all of them as one that stands: a take made in the gap is printed, a withdrawal takes it, the
+  //     limits count it, and the seal holds it.
+  //
+  //     WHERE ITS FILE GOES is asked first, of the World's history. That checkout is another job's (the law pen's), so it may be missing,
+  //     behind or in use: then the mark waits, by name, and nothing else in the window does.
+  let places = new Map();
+  const placesOf = async (marks) => (places = await savedPlacesOf(q, { window: windowId, slugs: marks.map((m) => m.slug), restored: marks, repos: [worldHistory, worldRepo] }));
+  const { late, drafts: lateDrafts } = await restoreLateBacked(q, { windowId, townSha, placesOf });
+  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}${places.get(r.slug)?.path ? `; its old place is ${places.get(r.slug).path}` : ""}`);
+  for (const r of late.not_restored) console.log(`  ⚑ late stamp: ${r.slug} NOT restored (${r.stamps}✦ behind it) — ${r.why}`);
+  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out, and asked again at the next settlement — ${r.why}${places.get(r.slug)?.detail ? ` (${places.get(r.slug).detail})` : ""}`);
+
   // 6.2 · THE HOLD WRITE-THROUGH (POS-688, Darko 2026-10-18 20:58; W1 a). A held
   //     thing is published but unplaced: printed with `held_by` and no at/extent,
   //     and a drop prints a fresh at where the dropper stood. The hold record is
@@ -801,7 +822,7 @@ try {
       return takeawaysBeforeSeal(q, null, { unread: `the settlement could not be folded before its seal: ${String(e?.message ?? e).slice(0, 240)}` });
     }
   };
-  const decided = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, takeAway });
+  const { log: filed, ...decided } = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, worldHistory, takeAway, restored: late.restored });
   for (const s of decided.withdrawn) console.log(`  ⚑ settlement: ${s} withdrawn by its owner — retired (${WITHDRAW_CAUSE})${(decided.over_hold_printout ?? []).includes(s) ? ", over this window's hold printout (WLD-179: withdrawal wins)" : ""}`);
   for (const s of decided.unpublished) console.log(`  ⚑ settlement: ${s} a commons mark with no stamps behind it — retired (${UNPUBLISH_CAUSE}), back to its household's drafts`);
   for (const u of decided.unchecked ?? []) console.log(`  ⚑ settlement: ${u.slug} UNCHECKED for the commons rule (kept) — ${u.why}`);
@@ -856,7 +877,7 @@ try {
     day: townDate(decidedAt), townReturns: decided.town_returns ?? null, at: decidedAt, prepared });
   const header = sealed.header;
   for (const h of takenHeld) console.log(`  ⚑ held: ${h.slug} — taken away by the settlement (${h.held}${h.mark && h.mark !== h.slug ? `, with ${h.mark}` : ""}); not published, its store row kept`);
-  for (const h of filingHeld) console.log(filingHeldWords(h));
+  for (const h of filingHeld) console.log(filingHeldWords(h, filed.returning, filed.parentDirs.get(h.slug)));
   for (const r of decided.town_returns ?? []) console.log(`  ⚑ town return: ${r.mark} (${r.leaving.length} mark(s)) is S${sealed.settlement}'s removal, saved for the settlement crossing to pay on ${sealed.day}`);
   if (decided.takeaway?.unread) console.log(`  ⚑ takeaway: ${decided.takeaway.unread}; held the clearings' over-limit forecasts instead (${(decided.takeaway.withheld_by_forecast ?? []).length})`);
   console.log(`  ⚑ decision: ${header.marks} standing mark(s), ${sealed.new_versions} new version(s), register ${sealed.register_rows} row(s) (${sealed.new_register_versions} new), digest ${String(header.digest).slice(0, 12)}; settlement S${sealed.settlement}, saved for the settlement crossing to seal`);
@@ -893,6 +914,9 @@ try {
       // ground has to name the law-as-of it refused against.
       ...(capSeen ? { parcel_cap: capSeen } : {}),
       ...(revived.length ? { revived } : {}),
+      // THE LATE STAMP's own account (POS-1776, step 6.15): each mark brought back, the window that took it, the ledger commit each
+      // window read and the stamps counted at this one; and each it did not bring back, with why.
+      ...(late.restored.length || late.not_restored.length || late.unchecked.length ? { late_stamp: late } : {}),
       // The claims the store would not file, each refused alone (POS-356).
       ...(unfiled.length ? { unfileable: unfiled } : {}),
       // THE CARRY's own account (POS-441): each move, what it carried and what of

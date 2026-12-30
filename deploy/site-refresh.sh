@@ -147,6 +147,16 @@
 # the site's stamper names its fields, and this is not one of them. Its off is
 # SITE_REFRESH_STORE_KEY=0: the read is never asked and the key is the five.
 #
+# THE LIST OF WORDS TO HIDE IS AN INPUT WHERE THIS BOX HAS ONE (POS-2084). The
+# build covers, on the replay, a word in a spoken line that a household asks us
+# to hide, and reads the office's own list for it (COVERED_WORDS_FILE). No repo
+# and no answer of the office's says when that list changes, so its hash is a
+# term of the key: a new entry starts the next tick's build by itself. A list
+# that is named and can't be read is the term `unreadable`: the build is tried,
+# stops, and rings, instead of a quiet tick over a broken list. With no variable
+# there is no term, and the key is what it was byte for byte. Neither the list
+# nor its path is ever printed.
+#
 # ── THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER (POS-1522, slice 1e) ───────
 #
 # The timer is the floor and stays exactly as it is. Beside it, the things on
@@ -258,6 +268,7 @@
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
 #             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS,
 #             SITE_REFRESH_STORE_KEY (on unless 0),
+#             COVERED_WORDS_FILE (the list of words to hide on the replay; unset is no list),
 #             SITE_REFRESH_POKE_DIR (the trigger; off unless it names a directory),
 #             SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800; 0 is no gap),
 #             SITE_REFRESH_NET_SECS (default 60), SITE_REFRESH_NET_WAIT_SECS (default 10).
@@ -494,9 +505,9 @@ report() { # status detail
 }
 say() { echo "[site-refresh] $*"; }
 
-# WHICH INPUTS MOVED (POS-1522). The key is seven named terms (events joined with POS-1654), and until now a moved key was reported as "the town moved" whatever
+# WHICH INPUTS MOVED (POS-1522). The key is eight named terms (events joined with POS-1654, the list of words to hide with POS-2084), and until now a moved key was reported as "the town moved" whatever
 # had moved, which was loose for the index and is wrong more often now that the office's store is a term. moved_terms prints
-# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events), and never a value: the journal
+# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events, list), and never a value: the journal
 # already carries the town's and site's short shas on the pass line, and the store's token is nobody's to read there. A term
 # one key has and the other lacks has moved. key_term <key> <name> leaves one term's value in KEY_TERM (empty when the key
 # has no such term); moved_terms <old key> <new key> leaves the names in MOVED. Both answer in a variable and start no
@@ -513,7 +524,7 @@ key_term() {
 moved_terms() {
   local t was
   MOVED=""
-  for t in town site tag world store index events; do
+  for t in town site tag world store index events list; do
     key_term "$1" "$t"; was="$KEY_TERM"
     key_term "$2" "$t"
     [ "$was" = "$KEY_TERM" ] || MOVED="${MOVED:+$MOVED, }$t"
@@ -938,7 +949,13 @@ survey() {
   # neither a moved input nor a false empty marker, and a script that has never read one keeps the key without it, byte for byte
   EVENTS_AS_OF="$(events_as_of)"
   [ -z "$EVENTS_AS_OF" ] || EVENTS_KEYED="$EVENTS_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}"
+  # POS-2084: the list of words to hide on the replay, by its hash, where this box has one. Not the index's rule: a list that can't be read is never
+  # taken as unmoved, because the build that reads it has to stop and ring (the header says why)
+  local list_as_of=""
+  if [ -n "${COVERED_WORDS_FILE:-}" ]; then
+    list_as_of="$(cat -- "$COVERED_WORDS_FILE" 2>/dev/null | sha256sum | cut -c1-16)" || list_as_of="unreadable"
+  fi
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}${list_as_of:+ list:$list_as_of}"
 }
 
 survey

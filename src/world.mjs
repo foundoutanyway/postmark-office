@@ -5906,10 +5906,10 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     // and `asked` carries the guard that proves it in this transaction: a full set-down holder comes back
     // whole (set-down-return.mjs § putBackGuard), or a set-down that never landed leaves it in hand
     // (§ stillInHandGuard). Only those two callers pass it.
+    const isChest = !contentsKept && (await import("./kind-holding.mjs")).isHolderMark(live.find((m) => m.id === id) ?? canon.marks.find((m) => m.id === id), classProperty);
     // A waiting mark's record is in neither layer the holder property is read from, so it is held to the empty rule
     // whatever it is (POS-2054): a mark that holds nothing passes it, and nothing it holds is stranded.
-    const isChest = !contentsKept && (Boolean(waiting) || (await import("./kind-holding.mjs")).isHolderMark(live.find((m) => m.id === id) ?? canon.marks.find((m) => m.id === id), classProperty));
-    const chestGuard = isChest ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
+    const chestGuard = isChest || (!contentsKept && waiting) ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
     // `asked` (WLD-27 A): the door's own check that must hold in this same
     // transaction — the public withdrawal's escrow, read under the mark's lock.
     const guards = [asked, chestGuard].filter(Boolean);

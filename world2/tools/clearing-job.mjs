@@ -84,7 +84,7 @@ import { carryPlan, carrySentence } from "./carry.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough, setDownsWaiting, STANDING_ROWS_SQL } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
 import { OVERLAP } from "./overlap.mjs";
@@ -693,7 +693,8 @@ try {
   //     naming the rider and the constraint. Any other error refuses the window.
   //     The savepoint's name is its own, because the per-claim one nests inside.
   const carriedMoves = [];
-  const leftBefore = carries.size ? await setDownsWaiting(q, { windowId, rows: (await q(STANDING_ROWS_SQL, [])).rows }) : new Set();
+  // asked only when some move carries something: a move with no riders has nobody to ask about
+  const leftBefore = [...carries.values()].some((p) => p.riders.length) ? await setDownsWaiting(q, { windowId }) : new Set();
   for (const c of materialize) {
     const plan = carries.get(String(c.id));
     if (!plan) continue;

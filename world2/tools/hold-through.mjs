@@ -93,6 +93,9 @@ export const FIRST_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint
 /** The standing rows the printout is compared with (the carry reads the same columns). */
 export const STANDING_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body, locked_window
                                    FROM marks WHERE status = 'standing'`;
+/** The same rows without their words (POS-1929): where things stand and what placed them, for a question that answers slugs (§ setDownsWaiting). */
+export const PLACEMENT_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, locked_window
+                                    FROM marks WHERE status = 'standing'`;
 
 const asObj = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 const point = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) ? { x: Number(p.x), y: Number(p.y) } : null);
@@ -208,16 +211,18 @@ export function returnPlan({ owner, room, parcels = [], near = null }) {
 }
 
 /**
- * WHICH THINGS HAVE A SET-DOWN WAITING (POS-1929): the slugs `holdPrintout` would place by a drop now, read against `rows` as they stand
- * (STANDING_ROWS_SQL's columns), from the same hold record step 6.2 reads. Such a thing was set down after the place its row shows, and the
+ * WHICH THINGS HAVE A SET-DOWN WAITING (POS-1929): the slugs `holdPrintout` would place by a drop now, read against the standing rows'
+ * placement (PLACEMENT_ROWS_SQL: every row, since an anchor or a frame can be any mark, and no words, which nothing here reads), from the
+ * same hold record step 6.2 reads. Such a thing was set down after the place its row shows, and the
  * set-down is not printed yet, so it no longer stands where the row says. The carry (clearing-job.mjs § 6.1) asks this before it names the
  * mover's act as the one that gave a rider its place: a crate laid around the row's place never held a thing already set down elsewhere,
  * and its move must not stand over that set-down. `windowId` is the window being cleared (the first printing cutoff is read before it).
  */
-export async function setDownsWaiting(q, { windowId, rows }) {
+export async function setDownsWaiting(q, { windowId }) {
   const client = { query: (text, params) => q(text, params) };
   const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
   if (!Number.isFinite(through)) return new Set();
+  const { rows } = await q(PLACEMENT_ROWS_SQL, []);
   const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
   const from = fromRow?.from == null ? null : Number(fromRow.from);
   const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through);

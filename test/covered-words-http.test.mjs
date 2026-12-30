@@ -3,7 +3,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,14 @@ async function say(at, actor, text) {
     VALUES ($1::timestamptz, $4, $2, 'say', 'voice', $3::jsonb, 'world', 40000, 0) RETURNING id`, [iso(at), actor, JSON.stringify({ text, place: "the green", aboard: false }), currentCrossing(at)]);
   return String(rows[0].id);
 }
-const tool = (...args) => spawnSync(process.execPath, [join(ROOT, "tools", "cover-word.mjs"), ...args], { encoding: "utf8", env: { ...process.env, WORLD2_PG_URL: store.url("office_api"), COVERED_WORDS_FILE: LIST } });
+/** The real tool, while an open page goes on asking the office, as pages do: the office reads the list, and copies it, when it is asked. */
+const tool = async (...args) => {
+  const child = spawn(process.execPath, [join(ROOT, "tools", "cover-word.mjs"), ...args], { env: { ...process.env, WORLD2_PG_URL: store.url("office_api"), COVERED_WORDS_FILE: LIST } }), out = { stdout: "", stderr: "", status: null };
+  for (const k of ["stdout", "stderr"]) child[k].on("data", (d) => { out[k] += d; });
+  child.on("close", (c) => { out.status = c; });
+  while (out.status === null) { await get("/world/conversations/version"); await new Promise((ok) => setTimeout(ok, 200)); }
+  return out;
+};
 const get = async (path) => { const r = await fetch(base + path), text = await r.text(); return { status: r.status, text, body: JSON.parse(text) }; };
 const until = async (ask, good) => { let r; for (let i = 0; i < 80; i++) { r = await ask(); if (good(r)) return r; await new Promise((ok) => setTimeout(ok, 150)); } return r; };
 
@@ -57,15 +64,15 @@ test("every keyless read of the line, from the memory and from the record, shows
   assert.deepEqual(had, reads, "each of these reads shows the word when nothing is covered, so each can fail below");
 
   for (const act of [old, fresh]) {
-    const out = tool("--act", act, "--word", "2", "--instead", "a name", "--write");
-    assert.equal(out.status, 0, out.stderr); assert.ok(!`${out.stdout}${out.stderr}`.includes(WORD));
+    const out = await tool("--act", act, "--word", "2", "--instead", "a name", "--write");
+    assert.equal(out.status, 0, out.stderr); assert.match(out.stdout, /last good copy: same/, "the running office has copied the new list"); assert.ok(!`${out.stdout}${out.stderr}`.includes(WORD));
   }
   assert.ok(!readFileSync(LIST, "utf8").includes(WORD));
   await until(() => get("/world/conversations"), (r) => !r.text.includes(WORD));
   for (const path of reads) { const r = await until(() => get(path), (x) => !x.text.includes(WORD)); assert.ok(!r.text.includes(WORD), path); assert.ok(r.text.includes(SHOWN), path); assert.match(r.text, /"words_note": ?"part of this line is covered"/, path); }
   assert.notEqual((await until(() => get("/world/conversations/version"), (r) => r.body.v !== v0)).body.v, v0, "the page's version moved");
 
-  for (const act of [old, fresh]) assert.equal(tool("--act", act, "--remove", "--write").status, 0);
+  for (const act of [old, fresh]) assert.equal((await tool("--act", act, "--remove", "--write")).status, 0);
   for (const path of reads) { const r = await until(() => get(path), (x) => x.text.includes(LINE)); assert.ok(r.text.includes(LINE), path); assert.doesNotMatch(r.text, /"words_note": ?"part of this line is covered"/, path); }
   const { rows } = await api.query("SELECT payload->>'text' AS text FROM acts WHERE id = $1", [old]);
   assert.equal(rows[0].text, LINE, "the store was never touched");

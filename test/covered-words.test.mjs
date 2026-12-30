@@ -14,7 +14,7 @@ import { lineWords } from "../src/creatures.mjs";
 import { tapRows } from "../src/earpiece-store.mjs";
 import { WORLD_ANCHOR as GROUND } from "../src/world-journal.mjs";
 import { saysAt } from "../src/earpiece.mjs";
-import { coverWord, maskOf } from "../tools/cover-word.mjs";
+import { afterWrite, coverWord, maskOf } from "../tools/cover-word.mjs";
 
 const DIR = mkdtempSync(join(tmpdir(), "covered-words-"));
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -165,6 +165,15 @@ test("the tool: a dry run writes nothing; --write covers it for readers; --remov
   await assert.rejects(run({ word: "3", write: true }), /lie over each other/);
   await run({ remove: true }); assert.match(voiceOf(row).voice.text, /\[a name\]/, "a dry run");
   await run({ remove: true, write: true }); assert.equal(voiceOf(row).voice.text, said);
+});
+
+test("after a write the tool says whether the last good copy holds the new list, and what replacing a saved entry takes; it prints nothing of the list", async (t) => {
+  const l = list(t, [entry(LINE, WORD)]), say_ = async () => (await afterWrite(l.file, { tries: 2, every: 1 })).join("\n");
+  assert.match(await say_(), /NOT YET\. Don't rely on this list.*\n +cmp -s /, "the office has not read a line since");
+  shownBy(live(501, LINE)); const good = await say_();
+  assert.match(good, /last good copy: same\. This list can be relied on/); assert.match(good, /a different --instead/);
+  l.write([]); assert.match(await say_(), /NOT YET/, "an older copy is not the same");
+  for (const s of [WORD, "ada", "501", sha(WORD)]) assert.ok(!good.includes(s), s);
 });
 
 test("the tool refuses, writing nothing: a broken list, a word that isn't there, an act that isn't a spoken line; the older era's line is covered too", async (t) => {

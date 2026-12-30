@@ -1610,7 +1610,9 @@ async function placeWordsBoth({ x, y } = {}) {
 // Solange"." Several households have a Hall, and a conversation's `place` read "The Hall" with nothing saying whose. The served
 // `place` string stays the carrier: where its words name a mark whose name another place in the town also bears, the words are
 // followed by that mark's household's public name ("The Hall, Castle Solange"); a unique name, and words that already say the
-// house, stay as they are.
+// house, stay as they are. Words of two names, "inner, outer", ask it of each: a shared inner name is followed by its own household
+// before the outer one ("the Porch, Gael (Mama / the Lighthouse), the Town Centre"; Emily and Kogane, Shard House, 29 December 2026),
+// unless the outer place is the same household's, which already says whose it is.
 //
 // CURRENT, AND TOGETHER. The place is the LATEST voice's, at its own unrounded point (never `place_mark`, which is where the
 // conversation started, nor the rounded `at`, nor the last line of an older voice page). The words, the mark they name and that
@@ -1642,7 +1644,7 @@ function groundNames(marks) {
 /**
  * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
  * the ground among them, each ground mark's name and how many bear it, the names more than one bears (`shared`), and an index by
- * id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
+ * id and one by name (`byName`). PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
  * (currentPlaceFrom checks).
  */
 export function currentPlacePrep(w, verbs) {
@@ -1652,18 +1654,21 @@ export function currentPlacePrep(w, verbs) {
   const { counts, nameById } = groundNames(marks);
   const shared = new Set();
   for (const [name, n] of counts) if (n >= 2) shared.add(name);
-  return { from: w, marks, ground: marks.filter((m) => markClassOf(m) !== "thing"), counts, nameById, shared, byId };
+  const ground = marks.filter((m) => markClassOf(m) !== "thing"), byName = new Map();
+  for (const m of ground) if (nameById.has(m.id)) { const n = nameById.get(m.id); (byName.get(n) ?? byName.set(n, []).get(n)).push(m); }
+  return { from: w, marks, ground, counts, nameById, shared, byId, byName };
 }
 
 /**
- * May these held place words name a mark whose name is shared? Words END with the name of the mark they name (wordsOfPlaceMarks:
- * "inner, outer", "near X", or the one name), so words that end with no shared name can never be qualified: this only spares the
- * point derivation for them, and never turns one away that currentPlaceFrom would qualify.
+ * May these held place words name a mark whose name is shared? Words begin and end with the names of the marks they name
+ * (wordsOfPlaceMarks: "inner, outer", "near X", or the one name), so words that neither begin nor end with a shared name can never
+ * be qualified: this only spares the point derivation for them, and never turns one away that currentPlaceFrom would qualify. A name
+ * may hold a comma of its own, so each comma is tried.
  */
 export function mayNameShared(place, shared) {
   if (typeof place !== "string" || !shared?.size) return false;
   if (shared.has(place) || (place.startsWith("near ") && shared.has(place.slice(5)))) return true;
-  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(i + 2))) return true;
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (shared.has(place.slice(0, i)) || shared.has(place.slice(i + 2))) return true;
   return false;
 }
 
@@ -1689,23 +1694,59 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
   const nameOfMark = (m) => nameById.get(m.id) ?? markName(m, marks);
   const { spine, near } = placeMarksOnGround(ground, { x, y }, verbs);
   const words = wordsOfPlaceMarks({ spine, near }, nameOfMark);
-  // the mark whose name the words end with, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries
-  // no `declared_household`, so the household is read off the published mark of that id
-  const hit = spine.length ? spine[0] : near;
-  const named = hit ? byId.get(hit.id) ?? hit : null;
-  if (!named || typeof nameOf !== "function") return { words, qualified: null };
-  if ((counts.get(nameOfMark(named)) ?? 0) < 2) return { words, qualified: null };
-  const house = nameOf(named);
-  if (!house || words.split(", ").includes(house)) return { words, qualified: null };
-  return { words, qualified: `${words}, ${house}` };
+  // the marks the words name, as PUBLISHED: a spine entry is the chain's projection (id, by, tier), which carries no
+  // `declared_household`, so the household is read off the published mark of that id. The words end with `last`'s name, and begin
+  // with `first`'s where they are two.
+  const published = (m) => (m ? byId.get(m.id) ?? m : null);
+  const last = published(spine.length ? spine[0] : near);
+  if (!last || typeof nameOf !== "function") return { words, qualified: null };
+  const first = spine.length > 1 && words !== nameOfMark(last) ? published(spine[spine.length - 1]) : null;
+  const isShared = (m) => m != null && (counts.get(nameOfMark(m)) ?? 0) >= 2;
+  const parts = words.split(", ");
+  const house = (m) => { const h = nameOf(m); return h && !parts.includes(h) ? h : null; };
+  const lastHouse = isShared(last) ? house(last) : null;
+  const firstHouse = isShared(first) ? house(first) : null;
+  const says = firstHouse && firstHouse !== nameOf(last) ? firstHouse : null; // the outer place, if it is the same household's, says it
+  if (!says && !lastHouse) return { words, qualified: null };
+  const said = says ? `${nameOfMark(first)}, ${says}, ${nameOfMark(last)}` : words;
+  return { words, qualified: lastHouse ? `${said}, ${lastHouse}` : said };
 }
 
 /**
- * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, shared]`, each null when it cannot be read (neither
+ * currentPlaceFrom's answer for a held label of two names, "inner, outer", without its chain: the label with the inner household, null
+ * when nothing is added, or undefined when this can't tell and the chain must be asked. The chain turns each district's outline into
+ * cells to nest the places at a point, up to a tenth of a second for the largest, once per published world.
+ *
+ * IT REPEATS A RULE OF THE WORLD'S ENGINE: postmark-world tools/world-verbs.mjs § containmentChain, "innermost (smallest) first" by
+ * `extentArea`. Whether a mark is ground and holds the point is still the engine's own answer, asked of one mark at a time. If that rule
+ * changes there, change it here; test/place-words-cache.test.mjs holds the two together over the pinned World.
+ *
+ * It answers only where the nest is CERTAIN: one reading of the label, an outer name only one mark bears, no other mark as large as
+ * that one at the point (the sea, the river), and the whole box of every smaller one there, its outline included, "in" that one by
+ * the engine's own exact test (`geom`, tools/geometry.mjs § boxVerdict: "in" only where marksContain says yes). Then that one is the
+ * outermost and the smallest the innermost, whatever nests between. Anything else is the chain's.
+ */
+export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf, geom) {
+  const reads = [];
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (byName.has(place.slice(0, i)) && byName.has(place.slice(i + 2))) reads.push([place.slice(0, i), byName.get(place.slice(i + 2))]);
+  if (reads.length !== 1 || byName.has(place) || reads[0][1].length !== 1) return undefined;
+  const [inner, [outer]] = reads[0], area = (m) => (m.extent?.w ?? 1) * (m.extent?.h ?? 1);
+  const here = ground.filter((m) => m.id !== WORLD_FRAME && verbs.pointWithinMark(p, m) && verbs.containmentChain(p, [m]).length);
+  if (!here.includes(outer)) return undefined;
+  const box = (m) => { const b = geom.polygonBBox([...geom.rectCorners(geom.rect(m)), ...(geom.polygonOf(m) ?? [])]); return { x0: b.minx, x1: b.maxx, y0: b.miny, y1: b.maxy }; };
+  if (!here.every((m) => m === outer || (area(m) < area(outer) && geom.boxVerdict(outer, box(m)) === "in"))) return undefined;
+  const first = here.reduce((a, m) => (area(m) < area(a) ? m : a));
+  if (nameById.get(first.id) !== inner || (counts.get(inner) ?? 0) < 2) return null;   // not these words here, or a name of its own
+  const house = nameOf(first);
+  return house && house !== nameOf(outer) && !place.split(", ").includes(house) ? `${inner}, ${house}, ${nameById.get(outer.id)}` : null;
+}
+
+/**
+ * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, prepared]`, each null when it cannot be read (neither
  * rejects). A route starts it before composing the body, so the reads overlap that work; both are this read's own.
  */
 export function currentPlacesReady() {
-  return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
+  return Promise.all([placeHouseholdNames(), preparedPlaces()]);
 }
 
 // ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
@@ -1754,12 +1795,12 @@ export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
   _warm.timer.unref?.();
 }
 
-/** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
-async function sharedPlaceNames() {
+/** The published world's preparation (currentPlacePrep), its engine's verbs and its geometry (null unread: § plainPlaceFrom then can't tell), or null when the world cannot be read. */
+async function preparedPlaces() {
   try {
     const w = await world();
     const { verbs } = await mods();
-    return placePrepFor(w, w, verbs).shared;
+    return { prep: placePrepFor(w, w, verbs), verbs, geom: await geomMod().catch(() => null) };
   } catch { return null; }
 }
 
@@ -1808,11 +1849,14 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
   // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
   // qualifies nothing, as an unread registry does not.
-  const [nameOf, shared] = await (ready ?? currentPlacesReady());
-  if (!nameOf || !shared) return body;   // no household is guessed
+  const [nameOf, prepared] = await (ready ?? currentPlacesReady());
+  if (!nameOf || !prepared) return body;   // no household is guessed
   for (const t of threads) {
     const v = latest.get(t.id);
-    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that end with no shared name keep themselves
+    if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
+    let plain;   // undefined, a fault included: the lookup answers
+    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
+    if (plain !== undefined) { if (plain) t.place = plain; continue; }
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;
   }

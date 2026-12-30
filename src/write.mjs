@@ -378,12 +378,21 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     // require the commit to be an ancestor of origin/main before returning.
     // On a lost race, rebase onto the fresh tip and try again — every pen
     // commit is an append to town files, which is what makes the rebase safe.
+    // WHEN THE FETCH FAILS, THE PUSH'S OWN RECEIPT STILL ANSWERS (POS-2046). git
+    // moves origin/main itself when the remote reports that it took this ref, and
+    // only then: a push refused, taken for another ref, or whose report never
+    // came leaves it where it was. This commit was made here a moment ago, so
+    // finding it under origin/main means a push of it was confirmed (or a fetch
+    // brought it): it is landed. Not finding it is the fetch's own failure, as
+    // it always was. (test/pen-confirmed-push.test.mjs holds each case.)
     for (let attempt = 1; ; attempt++) {
       try { gitRemote(clone, ...push); } catch { /* verified below, not here */ }
-      gitRemote(clone, "fetch", "-q", "origin", "main");
+      let unread = null;
+      try { gitRemote(clone, "fetch", "-q", "origin", "main"); } catch (e) { unread = e; }
       // Landed is THIS commit on origin/main, whatever another writer put on
       // top of it (POS-922): its own sha is the answer.
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns
+      if (unread) throw unread;
       if (!rebase) throw lostRaceError(commit);
       if (attempt >= 3) throw notLandedError(`${commit} is not on origin/main after ${attempt} attempts, so the ceremony unmade it rather than call a local-only write success`);
       // Gone from the clone and not on the remote: reset away under this write.

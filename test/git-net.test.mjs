@@ -66,29 +66,36 @@ function run(op, clone, env = {}) {
   });
 }
 
-// It failed, and within `calls` bounds: each network call it made waited at most the bound (and the kill's grace).
-function failedWithinBound(r, calls, what) {
+// It ended, and within `calls` bounds: each network call it made waited at most the bound (and the kill's grace).
+function endedWithinBound(r, calls, what, wait = WAIT_SEC) {
   assert.ok(!r.capped, `${what}: still waiting on GitHub at the ${CAP_MS / 1000} s cap, so the network wait is not bounded`);
   assert.ok(r.answer, `${what}: the child gave no answer: ${r.stderr.slice(0, 400)}`);
+  const ceiling = calls * (wait + KILL_AFTER_SEC) * 1000 + SLACK_MS;
+  assert.ok(r.answer.ms < ceiling, `${what}: ended after ${r.answer.ms} ms, past ${calls} bound(s) of ${wait} s (ceiling ${ceiling} ms)`);
+}
+function failedWithinBound(r, calls, what) {
+  endedWithinBound(r, calls, what);
   assert.equal(r.answer.ok, false, `${what}: an origin that never answers cannot succeed`);
-  const ceiling = calls * (WAIT_SEC + KILL_AFTER_SEC) * 1000 + SLACK_MS;
-  assert.ok(r.answer.ms < ceiling, `${what}: failed after ${r.answer.ms} ms, past ${calls} bound(s) of ${WAIT_SEC} s (ceiling ${ceiling} ms)`);
 }
 
 const clean = (clone) => sh(clone, "status", "--porcelain");
 const ledger = (clone) => readFileSync(join(clone, "ledger.md"), "utf8").replace(/\r\n/g, "\n");
 
-test("the incident: a push that lands, then a fetch that never answers, fails within the bound; the landed commit stands and the clone is clean", async () => {
+// Until 30 December 2026 this asserted that the act failed (the fetch's own error, answered as the door's trip). LAW (POS-2046, what's
+// left 3): "The words after a timed-out push are true." The push was confirmed, so the act landed and is answered as landed.
+test("the incident: a push that lands, then a fetch that never answers, ends within the bound and is answered as landed; the clone is clean", async () => {
   const { origin, clone, seed } = stage();
   sh(clone, "remote", "set-url", "origin", HTTPS); // fetches go to the GitHub that never answers…
   sh(clone, "remote", "set-url", "--push", "origin", origin); // …and the push lands, as it did at 00:35Z
   const before = accepted;
-  const r = await run("pen", clone);
-  failedWithinBound(r, 1, "the fetch after the push");
+  const wait = 10; // this push must be ANSWERED inside its bound, on a loaded runner too; only the fetch is meant to run out
+  const r = await run("pen", clone, { OFFICE_GIT_NET_WAIT_SEC: String(wait) });
+  endedWithinBound(r, 1, "the fetch after the push", wait);
+  assert.equal(r.answer.ok, true, `a confirmed push is a landed act, whatever the fetch after it did: ${JSON.stringify(r.answer)}`);
   assert.ok(accepted > before, "the fetch did reach the silent server (the stall is real, not a refused connection)");
-  assert.equal(r.answer.pen, null, "git's own failure, which the door answers as it always has (its trip), not a refusal made up here");
   const landed = originMain(origin);
   assert.notEqual(landed, seed, "the push landed before the fetch hung");
+  assert.equal(r.answer.commit, landed, "and the answer names the commit the town holds");
   assert.equal(sh(clone, "rev-parse", "HEAD"), landed, "a commit that landed is never unmade (write.mjs § WHOLE OR NOTHING)");
   assert.equal(clean(clone), "", "nothing half-written in the clone");
 });

@@ -1721,23 +1721,20 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
  * `extentArea`. Whether a mark is ground and holds the point is still the engine's own answer, asked of one mark at a time. If that rule
  * changes there, change it here; test/place-words-cache.test.mjs holds the two together over the pinned World.
  *
- * It answers only where the nest is plain: one reading of the label, an outer name only one mark bears, every smaller mark at the
- * point inside that one by the nine points of its box, and every larger one (the sea, the river) plainly not around it: more than a
- * tenth of that one's middle points, a grid of 81, outside it, where the engine nests at 99 in 100 inside (tools/geometry.mjs §
- * marksContain). Anything else is the chain's. Where those points mislead, only a label from before the World changed there can differ.
+ * It answers only where the nest is CERTAIN: one reading of the label, an outer name only one mark bears, no other mark as large as
+ * that one at the point (the sea, the river), and the whole box of every smaller one there, its outline included, "in" that one by
+ * the engine's own exact test (`geom`, tools/geometry.mjs § boxVerdict: "in" only where marksContain says yes). Then that one is the
+ * outermost and the smallest the innermost, whatever nests between. Anything else is the chain's.
  */
-export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf) {
+export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf, geom) {
   const reads = [];
   for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (byName.has(place.slice(0, i)) && byName.has(place.slice(i + 2))) reads.push([place.slice(0, i), byName.get(place.slice(i + 2))]);
   if (reads.length !== 1 || byName.has(place) || reads[0][1].length !== 1) return undefined;
   const [inner, [outer]] = reads[0], area = (m) => (m.extent?.w ?? 1) * (m.extent?.h ?? 1);
   const here = ground.filter((m) => m.id !== WORLD_FRAME && verbs.pointWithinMark(p, m) && verbs.containmentChain(p, [m]).length);
   if (!here.includes(outer)) return undefined;
-  const grid = (m, steps) => steps.flatMap((i) => steps.map((j) => ({ x: m.at.x + i * (m.extent?.w ?? 0), y: m.at.y + j * (m.extent?.h ?? 0) })));
-  const inOuter = grid(outer, [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((i) => i / 9)).filter((q) => verbs.pointWithinMark(q, outer));
-  const plain = (m) => m === outer || (area(m) < area(outer) ? grid(m, [-0.5, 0, 0.5]).every((q) => verbs.pointWithinMark(q, outer))
-    : area(m) > area(outer) && inOuter.filter((q) => !verbs.pointWithinMark(q, m)).length > inOuter.length / 10);
-  if (!here.every(plain)) return undefined;
+  const box = (m) => { const b = geom.polygonBBox([...geom.rectCorners(geom.rect(m)), ...(geom.polygonOf(m) ?? [])]); return { x0: b.minx, x1: b.maxx, y0: b.miny, y1: b.maxy }; };
+  if (!here.every((m) => m === outer || (area(m) < area(outer) && geom.boxVerdict(outer, box(m)) === "in"))) return undefined;
   const first = here.reduce((a, m) => (area(m) < area(a) ? m : a));
   if (nameById.get(first.id) !== inner || (counts.get(inner) ?? 0) < 2) return null;   // not these words here, or a name of its own
   const house = nameOf(first);
@@ -1798,12 +1795,12 @@ export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
   _warm.timer.unref?.();
 }
 
-/** The published world's preparation (currentPlacePrep) and its engine's verbs, or null when the world cannot be read. */
+/** The published world's preparation (currentPlacePrep), its engine's verbs and its geometry (null unread: § plainPlaceFrom then can't tell), or null when the world cannot be read. */
 async function preparedPlaces() {
   try {
     const w = await world();
     const { verbs } = await mods();
-    return { prep: placePrepFor(w, w, verbs), verbs };
+    return { prep: placePrepFor(w, w, verbs), verbs, geom: await geomMod().catch(() => null) };
   } catch { return null; }
 }
 
@@ -1858,7 +1855,7 @@ export async function withCurrentPlaces(body, latest, ready = null) {
     const v = latest.get(t.id);
     if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
     let plain;   // undefined, a fault included: the lookup answers
-    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf); } catch { /* as if it couldn't tell */ }
+    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf, prepared.geom); } catch { /* as if it couldn't tell */ }
     if (plain !== undefined) { if (plain) t.place = plain; continue; }
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;

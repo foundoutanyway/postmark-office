@@ -24,6 +24,7 @@ import { installActsPen, uninstallActsPen, withRecordOn } from "./acts-pen-stub.
 
 const world = NO_WORLD ? null : await import("../src/world.mjs");
 const verbs = NO_WORLD ? null : await import(worldModuleUrl("tools/world-verbs.mjs"));
+const geom = NO_WORLD ? null : await import(worldModuleUrl("tools/geometry.mjs"));
 
 const FRAME = { id: "the-town/let-there-be-light", kind: "sited", by: "the-town", at: { x: 0, y: 0 }, extent: { w: 320000, h: 320000 } };
 const room = (id, x, y) => ({ id, kind: "sited", by: id.split("/")[0], household: id.split("/")[0], tier: "market", at: { x, y }, extent: { w: 4, h: 4 },
@@ -362,7 +363,7 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
 const alone = NO_WORLD ? null : { ...verbs, containmentChain: (p, list) => { assert.equal(list.length, 1, "the chain was asked to nest"); return verbs.containmentChain(p, list); } };
 
 test("POS-1839 · without the chain: a shared inner name says whose it is, and what can't be told is left to the chain", { skip: NO_WORLD || false }, () => {
-  const prep = world.currentPlacePrep({ marks: MARKS_INNER }, verbs), nameOf = (m) => HOUSE_INNER[m.by] ?? null, plain = (label, p, pr = prep) => world.plainPlaceFrom(pr, label, p, alone, nameOf);
+  const prep = world.currentPlacePrep({ marks: MARKS_INNER }, verbs), nameOf = (m) => HOUSE_INNER[m.by] ?? null, plain = (label, p, pr = prep) => world.plainPlaceFrom(pr, label, p, alone, nameOf, geom);
   assert.equal(plain("the Porch, the Square", S1839.porchG), "the Porch, Gael (Mama / the Lighthouse), the Square");
   assert.equal(plain("the Porch, Castle Solange's Keep", S1839.keepPorch), null, "the outer place is the same household's");
   assert.equal(plain("the Porch, the Square", S1839.porchLost), null, "a house the registry doesn't hold");
@@ -370,11 +371,10 @@ test("POS-1839 · without the chain: a shared inner name says whose it is, and w
   assert.equal(plain("the Porch, the Wing", S1839.wingOne), undefined, "a shared outer name is the chain's");
   assert.equal(plain("the Porch, the Square", S1839.keepPorch), undefined, "an outer place that doesn't hold the point");
   assert.equal(plain("near the Porch", S1839.porchG), undefined, "one name");
-  // a bigger place that holds the point and all but holds the square, and a smaller one that sticks out of it
+  // a bigger place that holds the point, however it lies, and a smaller one that sticks out of the square
   const with1 = (id, at, size) => world.currentPlacePrep({ marks: [...MARKS_INNER, ...placeMark(id, "sited", at, size, id)] }, verbs);
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/around", S1839.ground, 700)), undefined, "a larger place around the outer one");
-  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/nearly", { x: 20201.5, y: 0 }, 1000)), undefined, "a larger place that misses a quarter of a percent of it is too close to call");
-  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/beside", { x: 19500, y: 0 }, 1000)), "the Porch, Gael (Mama / the Lighthouse), the Square", "a larger place that only overlaps it changes nothing");
+  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/beside", { x: 19500, y: 0 }, 1000)), undefined, "a larger place that only overlaps it");
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/across", { x: 19700, y: 0 }, 420)), undefined, "a smaller place that sticks out of it");
 });
 
@@ -384,7 +384,7 @@ test("POS-1839 · without the chain, over the pinned World: the engine's own ans
   const opens = (l) => l.includes(", ") && world.mayNameShared(l, prep.shared), box = ({ at, extent: e }) => [at.x - (e?.w ?? 0) / 2, at.x + (e?.w ?? 0) / 2, at.y - (e?.h ?? 0) / 2, at.y + (e?.h ?? 0) / 2];
   const places = prep.ground.filter((m) => m.at && m.id !== FRAME.id), told = { centre: [0, 0], edge: [0, 0], overlap: [0, 0] };
   const hold = (kind, p, label) => { for (const l of new Set([label, chain(p).words])) { if (!opens(l)) continue;
-    const got = world.plainPlaceFrom(prep, l, p, alone, nameOf), here = chain(p); told[kind][1]++; if (got === undefined) continue; told[kind][0]++;
+    const got = world.plainPlaceFrom(prep, l, p, alone, nameOf, geom), here = chain(p); told[kind][1]++; if (got === undefined) continue; told[kind][0]++;
     assert.equal(got, here.words === l ? here.qualified : null, `${kind} · "${l}" at ${JSON.stringify(p)}, where the chain says "${here.words}"`); } };
   for (const m of places) { const label = chain({ x: m.at.x, y: m.at.y }).words; if (!opens(label)) continue;
     const [a, b, c, d] = box(m), { x, y } = m.at; hold("centre", { x, y }, label);
@@ -392,5 +392,5 @@ test("POS-1839 · without the chain, over the pinned World: the engine's own ans
     for (const n of places) { const [e, f, g, h] = box(n), x0 = Math.max(a, e), x1 = Math.min(b, f), y0 = Math.max(c, g), y1 = Math.min(d, h); if (n === m || x0 >= x1 || y0 >= y1 || (e <= a && f >= b && g <= c && h >= d)) continue;
       for (const [px, py] of [[(x0 + x1) / 2, (y0 + y1) / 2], [x0 + 0.05, y0 + 0.05], [x1 - 0.05, y1 - 0.05]]) hold("overlap", { x: px, y: py }, label); } }
   assert.ok(told.centre[1] > 50 && told.edge[1] > 1000 && told.overlap[1] > 100, `the pinned World has places to compare: ${JSON.stringify(told)}`);
-  assert.ok(told.centre[0] >= 0.8 * told.centre[1], `and most are told without the chain: ${JSON.stringify(told)}`);
+  assert.ok(told.centre[0] >= 0.6 * told.centre[1], `and most are told without the chain: ${JSON.stringify(told)}`);
 });

@@ -618,8 +618,8 @@ test("POS-2025: a mark that waits for its file reads so at every door, whatever 
   const W = 383, id = "wren/signed-at-the-seal", whose = "ash-of-the-garden-annexe/signed-at-the-seal";   // the settlement and the household of the test above
   const OWN = {   // the other eight reasons read the main sentence
     "no-sealed-household": "and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",
-    "title-is-a-maker-folder": "and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost",
-    "parent-filed-elsewhere": "and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost" };
+    "title-is-a-maker-folder": "and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost. If you'd rather not wait, take it back and leave it again under another title",
+    "parent-filed-elsewhere": "and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost. You can also take it back, and after the next settlement leave it again where you want it. On common ground that costs a stamp, as any new mark does" };
   const inTheSeal = { "path-held-by-another-id": { held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose }, "parent-held": { held: "filing-collision", path: "WORLD/marks/x/y/mark.md", held_by_filing_of: whose, held_under: "wren/another" } };
   await withDoors(async (p) => {
     for (const reason of WAITS_FOR_ITS_FILE) {

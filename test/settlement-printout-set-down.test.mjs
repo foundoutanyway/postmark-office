@@ -1,4 +1,5 @@
 // settlement-printout-set-down.test.mjs — A THING SET DOWN PRINTS WHERE IT WAS SET DOWN (POS-2044).
+// suite-file-timeout: 600000
 //
 // A mark's folder is its historical filing and never moves (WORLD/filing-freeze.json): it carries no claim. A thing filed inside a house's
 // folder is still a thing, and a resident may carry it out and set it down anywhere. The printout then keeps its file where it is and
@@ -65,8 +66,22 @@ const BELL = mark("rei/the-bell", "thing", { x: 1091, y: -797 }, { w: 0.3, h: 0.
 const BARN = mark("sable/the-barn", "sited", { x: 2500, y: 500 }, { w: 20, h: 20 }), FORK = mark("sable/the-fork", "thing", { x: 2503, y: 498 }, { w: 1, h: 0.2 }, BARN);
 const YARD = mark("sable/the-yard", "sited", { x: 2600, y: 900 }, { w: 60, h: 60 }), SHED = mark("sable/the-shed", "sited", { x: 2610, y: 905 }, { w: 6, h: 6 }, YARD), PAIL = mark("sable/the-pail", "thing", { x: 2611, y: 904 }, { w: 0.3, h: 0.3 }, SHED);
 const HUT = mark("sable/the-hut", "sited", { x: 2800, y: 300 }, { w: 8, h: 8 }), CUP = mark("sable/the-cup", "thing", { x: 2801, y: 301 }, { w: 0.1, h: 0.1 }, HUT);
-const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT, BARN, FORK, YARD, SHED, PAIL, HUT, CUP];
+// POS-2044: another household's mark filed in a house that moves, and a thing of the town's own filed in a resident's orchard. The town's
+// own outranks the orchard, so the World's loader reads its numbers from the World's centre (`onRoot`), not from the orchard it's filed in.
+const LOFT = mark("moth/the-loft", "sited", { x: 3300.3, y: -1200.7 }, { w: 30, h: 30 }), CRATE = mark("rei/the-crate", "sited", { x: 3303.6, y: -1198.9 }, { w: 2, h: 2 }, LOFT);
+const ORCHARD = mark("sable/the-orchard", "sited", { x: -900.4, y: 2100.6 }, { w: 40, h: 40 });
+const BUCKET = { ...mark("the-town/the-bucket", "thing", { x: -897.2, y: 2103.9 }, { w: 0.5, h: 0.5 }, ORCHARD), onRoot: true };
+// TWO DEEP UNDER A MARK THAT LEAVES (POS-2044, the reviews of #1780): rei's kiln is filed in sable's quarry, and rei's anvil and tongs in
+// the kiln. When the quarry leaves the World, the kiln is framed from the World's centre and its numbers are written again; the anvil and
+// the tongs are measured from the kiln, so they are placed only against where the kiln finally stands.
+const QUARRY = mark("sable/the-quarry", "sited", { x: -2400.35, y: -3100.65 }, { w: 80, h: 80 }), KILN = mark("rei/the-kiln", "sited", { x: -2391.15, y: -3093.45 }, { w: 6, h: 6 }, QUARRY);
+const ANVIL = mark("rei/the-anvil", "thing", { x: -2392.85, y: -3092.05 }, { w: 0.6, h: 0.4 }, KILN), TONGS = mark("rei/the-tongs", "thing", { x: -2389.6, y: -3094.7 }, { w: 0.5, h: 0.1 }, KILN);
+const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT, BARN, FORK, YARD, SHED, PAIL, HUT, CUP, LOFT, CRATE, ORCHARD, BUCKET, QUARRY, KILN, ANVIL, TONGS];
 const HOUSES = { rei: "otter", sable: "rabbit", moth: "heron" };
+/** A maker's household as the store spells it: the town's is its own. */
+const hhOf = (by) => (by === "the-town" ? "solo:the-town" : `hh:${HOUSES[by]}`);
+/** The centre a mark's file numbers are measured from, as the World's loader reads it. */
+const originOf = (m) => (m.onRoot ? { x: 0, y: 0 } : m.inside?.at ?? null);
 
 let open = 800, act = 100;
 /** One hold act on the record, as the hold door writes it. */
@@ -82,7 +97,7 @@ async function amend(m, { body = "Said again.", at }) {
   const [row] = await read("SELECT id::text, data, geometry FROM marks WHERE slug = $1", [m.slug]);
   const { _fileAt, _origin, _placed, _held_through, _carried_by, held_by, ...data } = row.data;   // the door writes none of the clearing's own words
   await read(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, supersedes)
-    VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7::box, 1, $8, $9, $10)`, [open, m.kind, m.by, `hh:${HOUSES[m.by]}`, body, JSON.stringify({ at, extent: m.extent }), box(at, m.extent), JSON.stringify({ ...data, _act_id: String(++act) }), m.slug, row.id]);
+    VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7::box, 1, $8, $9, $10)`, [open, m.kind, m.by, hhOf(m.by), body, JSON.stringify({ at, extent: m.extent }), box(at, m.extent), JSON.stringify({ ...data, _act_id: String(++act) }), m.slug, row.id]);
 }
 const env = () => ({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, WORLD_PINS_DIR: process.env.WORLD_PINS_DIR, WORLD2_CLEARING_URL: store.url("clearing_job") });
 const run = (file, ...args) => { const r = spawnSync(process.execPath, [file, ...args], { cwd: ROOT, encoding: "utf8", env: env() }); return { code: r.status, out: `${r.stdout}\n${r.stderr}` }; };
@@ -119,10 +134,10 @@ const near = (m, dx, dy) => ({ x: m.at.x + dx, y: m.at.y + dy });
 test("setup: a few marks in the World, and the lantern in somebody's hands", { skip }, async () => {
   for (const m of ALL) {
     mkdirSync(dirname(fileAt(m.path)), { recursive: true });
-    const o = m.inside?.at ?? { x: 0, y: 0 };
+    const o = originOf(m) ?? { x: 0, y: 0 };
     writeFileSync(fileAt(m.path), renderRecord({ slug: m.slug, kind: m.kind, owner: m.by, body: "Invented.", geometry: { at: { x: m.at.x - o.x, y: m.at.y - o.y }, extent: m.extent }, data: { by: m.by, date: "2026-08-20" } }));
   }
-  writeFileSync(fileAt("WORLD/settlement-publications.json"), `${JSON.stringify({ version: 1, published: Object.fromEntries(ALL.map((m) => [m.slug, { household: HOUSES[m.by], path: m.path, class: "commons" }])) }, null, 2)}\n`);
+  writeFileSync(fileAt("WORLD/settlement-publications.json"), `${JSON.stringify({ version: 1, published: Object.fromEntries(ALL.map((m) => [m.slug, { household: HOUSES[m.by] ?? m.by, path: m.path, class: "commons" }])) }, null, 2)}\n`);
   git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", "a small World");
   pinFixtureWorld(WORLD);
   refusedAtFirst = checker();
@@ -136,9 +151,10 @@ test("setup: a few marks in the World, and the lantern in somebody's hands", { s
       await q("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, $2, '2026-08-01')", [by, 300 + i]);
     }
     for (const [i, m] of ALL.entries()) {
-      const g = JSON.stringify({ at: m.at, extent: m.extent }), data = JSON.stringify({ by: m.by, date: "2026-08-20", tier: "market", ...(m.inside ? { _fileAt: { x: m.at.x - m.inside.at.x, y: m.at.y - m.inside.at.y }, _origin: m.inside.at, _parentMarkId: m.inside.slug } : {}) });
-      const { rows: [c] } = await q("INSERT INTO claims (window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug) VALUES ($1, $2, $3, $4, 'locked', now(), 'Invented.', $5, $6::box, 1, $7, $8) RETURNING id", [open - 1, m.kind, m.by, `hh:${HOUSES[m.by]}`, g, box(m.at, m.extent), data, m.slug]);
-      await q("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data) VALUES ($1, $2, $3, $4, $5, 'Invented.', $6, $7::box, 'standing', $8, $9)", [c.id, m.slug, m.kind, m.by, `hh:${HOUSES[m.by]}`, g, box(m.at, m.extent), open - 1, data]);
+      const o = originOf(m);
+      const g = JSON.stringify({ at: m.at, extent: m.extent }), data = JSON.stringify({ by: m.by, date: "2026-08-20", tier: m.by === "the-town" ? "constitution" : "market", ...(m.inside ? { _fileAt: { x: m.at.x - o.x, y: m.at.y - o.y }, _origin: o, _parentMarkId: m.inside.slug } : {}) });
+      const { rows: [c] } = await q("INSERT INTO claims (window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug) VALUES ($1, $2, $3, $4, 'locked', now(), 'Invented.', $5, $6::box, 1, $7, $8) RETURNING id", [open - 1, m.kind, m.by, hhOf(m.by), g, box(m.at, m.extent), data, m.slug]);
+      await q("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data) VALUES ($1, $2, $3, $4, $5, 'Invented.', $6, $7::box, 'standing', $8, $9)", [c.id, m.slug, m.kind, m.by, hhOf(m.by), g, box(m.at, m.extent), open - 1, data]);
       await q("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, 'commons', false, $2, $3)", [m.slug, i, open - 1]);
       await q("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'rei', 'hh:otter', 'hh:otter', 1, 5)", [TOWN, m.slug]);
     }
@@ -339,6 +355,80 @@ test("SET DOWN OUTSIDE, SAID AGAIN, AND THEN THE HOUSE MOVES, by numbers that do
   nothingNew(await settle());
   await standsAt(HOUSE, { x: 1088.1, y: -793.8 });
   await standsAt(LANTERN, { x: 2129.47, y: -2793.9 });
+});
+
+// ── ANOTHER HOUSEHOLD'S MARK KEEPS ITS PLACE WHEN THE MARK AROUND IT MOVES (POS-2044) ────────────────────────────────────────────────
+// The World lead's rule: "the other household's mark keeps its absolute World place in the printout too … don't relocate the mark to fit
+// the moving folder." A house's move carries its own household's marks and no other's (carry.mjs), so the crate, rei's, filed in moth's
+// loft, stays where it stood in the store; the printout writes its numbers again so the printed World says the same. Only its numbers.
+const LOFT_AWAY = { x: 3311.45, y: -1193.15 };
+test("THE LOFT MOVES, AND THE CRATE IN IT IS ANOTHER HOUSEHOLD'S: the crate stays where it stood, filed where it was, and only its numbers change", { skip }, async () => {
+  const was = readFileSync(fileAt(CRATE.path), "utf8");
+  await amend(LOFT, { at: LOFT_AWAY });
+  const p = await settle();
+  clean(p, [LOFT]);
+  await standsAt(LOFT, LOFT_AWAY);
+  await standsAt(CRATE, CRATE.at);
+  assert.deepEqual(where(CRATE)[0], CRATE.at, "by the World's own fold");
+  assert.ok(p.reframed.some((r) => r.id === CRATE.slug), "its numbers were written again, and the receipt says so");
+  const now = readFileSync(fileAt(CRATE.path), "utf8");
+  assert.notEqual(now, was);
+  assert.equal(now.replace(/^at: .*$/m, ""), was.replace(/^at: .*$/m, ""), "and nothing but its `at:` line");
+});
+
+test("…ITS OWNER'S NEW WORDS PRINT WHERE IT STANDS, and when the loft moves again it stays", { skip }, async () => {
+  await amend(CRATE, { body: "Restacked.", at: CRATE.at });
+  clean(await settle(), [CRATE]);
+  await standsAt(CRATE, CRATE.at);
+  assert.equal(folded(CRATE).body, "Restacked.");
+  await amend(LOFT, { at: { x: 3307.7, y: -1205.35 } });
+  clean(await settle(), [LOFT]);
+  await standsAt(CRATE, CRATE.at);
+});
+
+// THE LOFT MOVES AWAY IN THE SAME SETTLEMENT THE CRATE'S OWNER MOVES IT: the owner's amendment stood inside the loft where the loft stood,
+// and the loft's household moved the loft. That is no displacement of the owner's own (src/mark-declared-parent.mjs § movedAwayUnder).
+test("THE CRATE'S OWNER MOVES IT WITHIN THE LOFT, AND THE LOFT MOVES AWAY IN THE SAME SETTLEMENT: the crate prints where its owner said, filed where it was", { skip }, async () => {
+  const far = { x: 3360.85, y: -1205.35 }, there = { x: 3296.05, y: -1196.35 };
+  assert.ok(Math.abs(there.x - 3307.7) <= 15 && Math.abs(there.x - far.x) > 15, "the control: inside the loft where it stands now, outside where it goes");
+  await amend(LOFT, { at: far });
+  await amend(CRATE, { body: "Pushed to the wall.", at: there });
+  clean(await settle(), [LOFT, CRATE]);
+  await standsAt(LOFT, far);
+  await standsAt(CRATE, there);
+  // and the loft's next move leaves it there
+  await amend(LOFT, { at: { x: 3355.4, y: -1210.9 } });
+  clean(await settle(), [LOFT]);
+  await standsAt(CRATE, there);
+});
+
+// A THING OF THE TOWN'S OWN FILED IN A RESIDENT'S ORCHARD: the town's own outranks the orchard, so the World's loader reads its file from
+// the World's own centre. Written again, its numbers are written in that frame, not the orchard's; and the orchard's move carries it nowhere.
+test("THE TOWN'S BUCKET IN SABLE'S ORCHARD IS SET DOWN ELSEWHERE IN IT: it prints there, its numbers in the World's own frame, and the orchard's move leaves it", { skip }, async () => {
+  const there = { x: -888.65, y: 2111.35 };
+  await take(BUCKET); await drop(BUCKET, there);
+  clean(await settle(), [BUCKET]);
+  await standsAt(BUCKET, there);
+  assert.match(readFileSync(fileAt(BUCKET.path), "utf8"), /^at: \{ x: -888\.65, y: 2111\.35 \}$/m, "the file says the World's own numbers");
+  await amend(ORCHARD, { at: { x: -873.15, y: 2096.85 } });
+  clean(await settle(), [ORCHARD]);
+  await standsAt(BUCKET, there);
+});
+
+test("THE QUARRY LEAVES THE WORLD WHILE THE TONGS IN THE KILN IN IT ARE SAID AGAIN: the kiln, the anvil and the tongs all stay where they stood, filed where they were", { skip }, async () => {
+  const words = (m) => readFileSync(fileAt(m.path), "utf8").replace(/^at: .*$/m, "");
+  const anvilWas = words(ANVIL);
+  await withdraw(QUARRY);
+  await amend(TONGS, { body: "Hung back up.", at: TONGS.at });
+  const p = await settle();
+  // each of the three, by the World's own fold: the kiln re-framed, the anvil nobody touched, the tongs this printout wrote
+  const off = [KILN, ANVIL, TONGS].filter((m) => Math.hypot(folded(m).at.x - m.at.x, folded(m).at.y - m.at.y) >= 1e-6).map((m) => `${m.slug} at ${JSON.stringify(folded(m).at)}`);
+  assert.deepEqual(off, [], "none of them is moved by the quarry's leaving");
+  clean(p, [TONGS]);   // and the World's own checker and harm gate find nothing moved
+  assert.equal(folded(QUARRY), null);
+  for (const m of [KILN, ANVIL, TONGS]) await standsAt(m, m.at);
+  assert.equal(folded(TONGS).body, "Hung back up.");
+  assert.equal(words(ANVIL), anvilWas, "the anvil, which nobody touched, changes only its numbers, if those");
 });
 
 test("AN AMENDMENT IS ASKED AS BEFORE: its author's own word can't put a mark outside the mark its folder names, whether or not hands ever moved it", { skip }, async () => {

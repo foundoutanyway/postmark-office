@@ -62,7 +62,7 @@ import { fileFramer } from "../src/world-drain.mjs";
 import { FoldInputRefusal, planStoreWriteDown, normalizeMark, storeWriteDown } from "../src/store-writedown.mjs";
 import { frameOfRow, renderedMark } from "../world2/tools/mark-render.mjs";
 import { declaredParentGuard } from "../src/world.mjs";
-import { amendMovedGround, declaredParentIdOf, idOfMarkFileFrom, outsideDeclaredParent, outsideParentBounce } from "../src/mark-declared-parent.mjs";
+import { amendMovedGround, declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsideDeclaredParent, outsideParentBounce } from "../src/mark-declared-parent.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -621,6 +621,31 @@ test("amendMovedGround: the move guard's own answer, plus the ring it cannot see
   assert.equal(amendMovedGround(ring([[0, 0], [1, 1], [2, 2]]), ring([[0, 0], [1, 1], [9, 9]])), "points", "a changed ring is");
   assert.equal(amendMovedGround(ring([[0, 0], [1, 1], [2, 2]]), at(0, 0)), null,
     "an amend carrying no points says nothing about the ring, exactly as with extent");
+});
+
+// ── ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT (POS-2044) ─────────────────
+//
+// The door admits an amend against the ground its parent stands on. If, in the same crossing, the parent's own household moves the
+// parent, the write-down asks again against the parent's NEW ground, which the amend's owner never saw. That one case is admitted, and
+// only it: every other arm refuses exactly as before. Invented numbers, and a plain box for "inside", since the narrowing is the question.
+test("ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT: admitted only where the parent moved, is another household's, and the place is inside its old ground", () => {
+  const inBox = (p, m) => Math.abs(p.x - m.at.x) <= m.extent.w / 2 && Math.abs(p.y - m.at.y) <= m.extent.h / 2;
+  const was = { at: { x: 7200.25, y: -310.5 }, extent: { w: 30, h: 30 }, household: "hh:kestrel" };
+  const now = { ...was, at: { x: 7290.25, y: -310.5 } };   // moved 90 m east by its own household
+  const prior = { at: { x: 7203.5, y: -308.75 }, extent: { w: 2, h: 2 } };
+  const ask = (over = {}) => declaredParentRefusal({ id: "wren/the-crate", prior, next: { at: { x: 7195.75, y: -305.25 }, extent: { w: 2, h: 2 } },
+    parentId: "kestrel/the-loft", parent: now, parentPrior: was, household: "hh:wren", pointWithinMark: inBox, ...over });
+  assert.ok(!inBox({ x: 7195.75, y: -305.25 }, now) && inBox({ x: 7195.75, y: -305.25 }, was), "the control: inside the old ground, outside the new");
+  assert.equal(ask(), null, "an amend admitted on the ground it stood on is not refused because another household moved that ground away");
+  // the arms that refuse as before
+  assert.ok(ask({ next: { at: { x: 7150, y: -305.25 }, extent: { w: 2, h: 2 } } }), "outside the old ground too: the owner's own displacement");
+  assert.ok(ask({ household: "hh:kestrel" }), "the parent's own household: it carries its marks, and an amend of its own is asked as before");
+  assert.ok(ask({ parentPrior: now }), "a parent that didn't move: asked as before");
+  assert.ok(ask({ parentPrior: null }), "the door, which knows no prior: asked as before");
+  assert.ok(ask({ household: null }), "a mark whose household isn't known: asked as before");
+  assert.ok(ask({ parent: { ...now, household: null } }), "a parent whose household this crossing doesn't name: asked as before");
+  // and the carry stays the carry: a mark of the parent's own household moved by the same offset is admitted, by its own arm
+  assert.equal(ask({ household: "hh:kestrel", next: { at: { x: 7293.5, y: -308.75 }, extent: { w: 2, h: 2 } } }), null, "carried together");
 });
 
 // ── THE GUARD FOLLOWS A RE-FILING (bug post little-bird/the-office-s-filing-cache-can-answer-from-before-main-moved) ─

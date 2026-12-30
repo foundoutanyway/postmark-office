@@ -14,7 +14,7 @@ import { lineWords } from "../src/creatures.mjs";
 import { tapRows } from "../src/earpiece-store.mjs";
 import { WORLD_ANCHOR as GROUND } from "../src/world-journal.mjs";
 import { saysAt } from "../src/earpiece.mjs";
-import { coverWord } from "../tools/cover-word.mjs";
+import { coverWord, maskOf } from "../tools/cover-word.mjs";
 
 const DIR = mkdtempSync(join(tmpdir(), "covered-words-"));
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -48,12 +48,10 @@ test("a part that doesn't fit the words there shows none of the line: a wrong ha
     assert.deepEqual(coverText(LINE, entries), { text: COVERED_LINE, fits: false }, why);
 });
 
-test("no variable, no file and an empty list: every voice is as it was, with no new field", (t) => {
+test("no variable and an empty list: every voice is as it was, with no new field", (t) => {
   const plain = voiceOf(live(501, LINE)).voice;
   assert.equal(plain.text, LINE); assert.ok(!("words_note" in plain));
-  const l = list(t);
-  assert.deepEqual(voiceOf(live(501, LINE)).voice, plain, "the variable set, no file ever there");
-  l.write([]);
+  const l = list(t, []);
   assert.deepEqual(voiceOf(live(501, LINE)).voice, plain);
   assert.deepEqual(l.said, []);
 });
@@ -145,16 +143,20 @@ const said = "Olé 🎉 Quillon Marsh, it's Quillon's cup", row = { ...live("501
 const secrets = ["Quillon", "Marsh", "cup", "Olé", "ada", sha("Quillon Marsh")], silent = (out) => { for (const s of secrets) assert.ok(!out.includes(s), `it prints "${s}"`); };
 
 test("the tool shows a line as places and lengths, never a word", async (t) => {
-  const { file } = list(t);
+  const { file } = list(t, []);
   const out = (await coverWord({ act: "501", file, read: stored(row) })).join("\n");
   silent(out); assert.match(out, /^1:3 🎉 2:7 3:5, 4:4 5:9 6:3$/m);
-  assert.ok(!existsSync(file));
+  assert.equal(readFileSync(file, "utf8"), "[]");
+});
+
+test("the tool's words: circled letters, an underscore and a hidden joiner are inside a word, so none is printed", () => {
+  assert.equal(maskOf("Ⓠuill Quil\u200dlon a_b 🎉!"), "1:5 2:8 3:3 🎉!");
 });
 
 test("the tool: a dry run writes nothing; --write covers it for readers; --remove brings it back; every answer keeps the words to itself", async (t) => {
-  const l = list(t), run = (o) => coverWord({ act: "501", file: l.file, read: stored(row), instead: "a name", ...o }).then((x) => { __lookAgain(); return x.join("\n"); });
+  const l = list(t, []), run = (o) => coverWord({ act: "501", file: l.file, read: stored(row), instead: "a name", ...o }).then((x) => { __lookAgain(); return x.join("\n"); });
   const dry = await run({ word: "2", to: "3" });
-  silent(dry); assert.match(dry, /^1:3 🎉 \[a name\], 4:4 5:9 6:3$/m); assert.match(dry, /dry run/); assert.ok(!existsSync(l.file));
+  silent(dry); assert.match(dry, /^1:3 🎉 \[a name\], 4:4 5:9 6:3$/m); assert.match(dry, /dry run/); assert.equal(readFileSync(l.file, "utf8"), "[]");
   silent(await run({ word: "2", to: "3", write: true }));
   assert.equal(voiceOf(row).voice.text, "Olé 🎉 [a name], it's Quillon's cup");
   await run({ word: "5", write: true });
@@ -168,6 +170,7 @@ test("the tool: a dry run writes nothing; --write covers it for readers; --remov
 test("the tool refuses, writing nothing: a broken list, a word that isn't there, an act that isn't a spoken line; the older era's line is covered too", async (t) => {
   const l = list(t, "{"), ask = (o, r = row) => coverWord({ act: "501", word: "1", write: true, file: l.file, read: stored(r), ...o });
   await assert.rejects(ask({}), /the list is broken/); assert.equal(readFileSync(l.file, "utf8"), "{");
+  await assert.rejects(ask({ file: `${l.file}.lost` }), /the list isn't there/); assert.ok(!existsSync(`${l.file}.lost`), "a lost list is never begun anew");
   l.write([]);
   for (const o of [{ word: "0" }, { word: "7" }, { word: "3", to: "2" }, { word: "x" }]) await assert.rejects(ask(o), (e) => { silent(e.message); return true; });
   await assert.rejects(ask({}, { id: "501", action: "walk", payload: {} }), /not a spoken line/); await assert.rejects(ask({}, null), /holds no act/);
@@ -206,6 +209,16 @@ test("broken at a start with no copy to stand on: every spoken line is covered, 
   assert.match(l.said.join("\n"), /EVERY spoken line/);
   l.write([entry(LINE, WORD)]);
   assert.deepEqual(o.page(), [[SHOWN, PART_NOTE], ["Hello", undefined]]);
+});
+
+test("a named list that isn't there, nor its copy, is a list nobody can read: every line is covered, and it's said", (t) => {
+  const l = list(t);
+  assert.deepEqual(shownBy(live(501, LINE)), { text: COVERED_LINE, words_note: WHOLE_NOTE }, "the folder went, or was never made");
+  assert.match(l.said.join("\n"), /EVERY spoken line/);
+  l.write("not a list"); assert.equal(shownBy(live(501, LINE)).text, COVERED_LINE);
+  renameSync(l.file, `${l.file}.away`); __lookAgain();
+  assert.equal(shownBy(live(501, LINE)).text, COVERED_LINE, "taking the broken file away shows nothing");
+  l.write([]); assert.equal(shownBy(live(501, LINE)).text, LINE);
 });
 
 test("a list's error never quotes the list", () => {

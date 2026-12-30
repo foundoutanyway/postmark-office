@@ -9,7 +9,7 @@
 //   --instead "<words>"   what stands there; the square brackets are put round it here (default: covered)
 //
 //   env: WORLD2_PG_URL, the office's own store: the say is read from it, and nothing is written to it.
-//        COVERED_WORDS_FILE, the list (src/covered-words.mjs says what it holds). It is made if it isn't there.
+//        COVERED_WORDS_FILE, the list (src/covered-words.mjs says what it holds). It has to be there: a first one holds [].
 //
 // Run it AS THE OFFICE'S OWN USER. The list is written so that only its owner can read it, and a list the office can't read is a broken
 // list: root is refused. It prints no word of the line, no hash and no name; a fault says its kind and nothing of the line or the list.
@@ -32,9 +32,9 @@ export function spokenOf(row) {
   return { act: String(row.id), text: e.text, by: e.by, at: at.toISOString() };
 }
 
-/** The line's words, in order: where each begins and how long it is, in characters. A word is letters, digits and accents, with ' or - inside it. */
+/** The line's words, in order: where each begins and how long it is, in characters. A word is letters (circled ones too), digits and accents, with ' - _ or a hidden joiner inside it. */
 export function wordsOf(text) {
-  return [...text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['\u2019\-][\p{L}\p{M}\p{N}]+)*/gu)].map((m) => ({ start: Array.from(text.slice(0, m.index)).length, length: Array.from(m[0]).length }));
+  return [...text.matchAll(/[\p{Alphabetic}\p{M}\p{N}]+(?:['\u2019\-_\p{Cf}]+[\p{Alphabetic}\p{M}\p{N}]+)*/gu)].map((m) => ({ start: Array.from(text.slice(0, m.index)).length, length: Array.from(m[0]).length }));
 }
 
 /** The line with every word as `<place>:<length>` and only the marks between them kept, or with a part of it standing covered. */
@@ -62,7 +62,7 @@ export function entryFor(line, first, last, instead) {
 /** The list as it is, checked whole: a broken one is mended by hand first, never written over. */
 function listAt(file) {
   let text;
-  try { text = readFileSync(file, "utf8"); } catch (e) { if (e.code === "ENOENT") return []; no(`the list can't be read (${e.code})`); }
+  try { text = readFileSync(file, "utf8"); } catch (e) { if (e.code === "ENOENT") no("the list isn't there. If it was lost, bring it back first: a new one would show what the old one covered. A first list is a file holding []"); no(`the list can't be read (${e.code})`); }
   try { parseCoveredWords(text); } catch (e) { no(`the list is broken (${e.message}): nothing was written over it`); }
   return JSON.parse(text);
 }

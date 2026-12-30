@@ -20,11 +20,12 @@
 //   sha256          of the covered part. If the words at that place don't hash to it, none of the line's words are shown: COVERED_LINE
 //
 // WHEN THE LIST CANNOT BE READ, NO COVERED WORD SHOWS:
-//   no variable, or no file and none ever read    nothing is covered; every read is as it was without this module
+//   no variable, or an empty list []              nothing is covered; every read is as it was without this module
 //   the file breaks, or goes, while running       the last good list stands. To clear the list, write [] into it; deleting it is not clearing it
 //   it is broken or gone at a start               the copy of the last good list stands (`<file>.last-good`, written at every good read)
 //   and there is no copy that can be read         which lines are on it cannot be known, so every spoken line reads COVERED_LINE, and the
-//                                                 log says so loudly. The office starts: a town without its spoken words, not no town
+//                                                 log says so loudly. The office starts: a town without its spoken words, not no town.
+//                                                 A named list that was never written is this too: write [] before it is named
 // The file is looked at again at most once a second, so an entry added or taken out needs no restart.
 
 import { createHash } from "node:crypto";
@@ -122,8 +123,7 @@ function look() {
     const why = missing(e) ? "it is not there" : e?.code ?? e?.message ?? "unreadable";
     if (everRead) { if (!(missing(e) && held.empty)) troubled(why, "the last good list stands"); return; }
     try { hold(readList(lastGoodOf(path))); everRead = true; if (!(missing(e) && held.empty)) troubled(why, "the copy of the last good list stands"); }
-    catch (c) {
-      if (missing(e) && missing(c)) { hold(NOTHING); return; } // no list was ever here
+    catch {
       hold(EVERY_LINE);
       troubled(why, "and no copy of it can be read, so EVERY spoken line is shown covered until the list reads");
     }

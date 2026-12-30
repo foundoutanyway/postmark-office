@@ -34,6 +34,7 @@ before(async () => {
   mkdirSync(WORLD, { recursive: true }); const git = (env, ...a) => execFileSync("git", ["-C", WORLD, ...a], { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test", ...env } });
   git({}, "init", "-q", "-b", "main");
   for (const [i, t] of EDGES.entries()) { writeFileSync(join(WORLD, "f.txt"), String(i)); git({}, "add", "f.txt"); git({ GIT_AUTHOR_DATE: iso(t), GIT_COMMITTER_DATE: iso(t) }, "commit", "-q", "-m", `settlement: sweep S${i + 1}`); }
+  writeFileSync(LIST, "[]");
   openOauthDb(join(tmp, "oauth.db")).close();
   office = spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", "0", "--oauth-db", join(tmp, "oauth.db"), "--roles-db", join(tmp, "roles.db")], { stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, WORLD_GRAPH_NONE: "1", WORLD_CLONE: WORLD, TOWN_CLONE: join(tmp, "no-town"), VOICES_LOG: LOG, TOWN_PUSH: "", WORLD_STORE_DB: join(tmp, "no.db"), WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api"), COVERED_WORDS_FILE: LIST } });

@@ -515,7 +515,7 @@ export const DOCKET_SELECT =
  * The head only moves at the clearing (stamp-ingest is its first step), so the
  * gap can be twelve hours.
  */
-export async function docketEscrow(p) {
+export async function docketEscrow(p, { holders = false } = {}) {
   let townSha = null;
   let ingestedAt = null;
   try {
@@ -529,10 +529,13 @@ export async function docketEscrow(p) {
   if (!townSha) return { townSha: null, byMark: null,
     reason: "no town sha is ingested, so the store cannot say what stands behind these marks — unknown, not zero" };
   try {
-    const byMark = await escrowPresenceAt((sql, params) => p.query(sql, params), { townSha });
+    const q = (sql, params) => p.query(sql, params);
+    // `holders` (POS-1545): each mark's open stamps by holder too, from the same statement, so a share is of the same copy as its total
+    const read = holders ? await escrowHoldersAt(q, { townSha }) : { byMark: await escrowPresenceAt(q, { townSha }) };
+    const byMark = read?.byMark ?? null;
     if (byMark == null) return { townSha, ingestedAt, byMark: null,
       reason: `escrow_projection cannot answer at town ${townSha.slice(0, 8)} (migration 014 not applied, or this sha not ingested) — what stands behind these marks is unknown, not zero` };
-    return { townSha, ingestedAt, byMark, reason: null };
+    return { townSha, ingestedAt, byMark, ...(holders ? { byHolder: read.byHolder } : {}), reason: null };
   } catch (e) {
     return { townSha, ingestedAt, byMark: null,
       reason: `the escrow projection could not be read at town ${townSha.slice(0, 8)} (${plainReason(e, "record", "the escrow projection")}) — unknown, not zero` };
@@ -544,8 +547,30 @@ export async function docketEscrow(p) {
  * of its own (the doorstep's `stakes` segment, postmark#2919). `p` is the test
  * seam, exactly as `docketEscrow`'s is; the office never passes one.
  */
-export async function escrowAtTownHead({ p: injected = null } = {}) {
-  return docketEscrow(injected ?? await pool());
+export async function escrowAtTownHead({ p: injected = null, holders = false } = {}) {
+  return docketEscrow(injected ?? await pool(), { holders });
+}
+
+/**
+ * THE SAME OPEN ESCROW, BY HOLDER (POS-1545): `{ byMark, byHolder }` from ONE statement over `escrow_projection` at `townSha`, or
+ * null exactly when `escrowPresenceAt` is null (no projection, or no row at this sha). `byMark` sums `n` per mark as that reader
+ * does, and `byHolder` is `Map(mark → Map(holder → n))` from the same rows, so a house's share and the mark's total are one copy.
+ */
+export async function escrowHoldersAt(q, { townSha } = {}) {
+  if (!townSha) throw new Error("escrowHoldersAt: no townSha — escrow is as-of a town commit and there is no 'latest'");
+  const { rows: present } = await q("SELECT to_regclass('public.escrow_projection') IS NOT NULL AS ok");
+  if (!present[0]?.ok) return null;
+  const { rows } = await q("SELECT mark, holder, sum(n)::int AS n FROM escrow_projection WHERE town_sha = $1 GROUP BY mark, holder", [townSha]);
+  if (!rows.length) return null;
+  const byMark = new Map(), byHolder = new Map();
+  for (const r of rows) {
+    const n = Number(r.n);
+    byMark.set(r.mark, (byMark.get(r.mark) ?? 0) + n);
+    const h = byHolder.get(r.mark) ?? new Map();
+    h.set(r.holder, (h.get(r.holder) ?? 0) + n);
+    byHolder.set(r.mark, h);
+  }
+  return { byMark, byHolder };
 }
 
 /**

@@ -237,5 +237,8 @@ export function pageStakes(stakes, asked = {}, { around = {} } = {}) {
   return answer(page);
 }
 
+/** The list's name (POS-1545), beside the marks list's own (doorstep-stakes.mjs § MARKS_LIST): a stakes answer carries both, each called `rows`. */
+export const STAKES_LIST = "your house's stakes";
+
 /** What each part of a row means, said once beside the list. */
-export const STAKES_KEY = "rows: everything your house has stamps behind, at-risk first then biggest · stamps: the house's own, not the thing's whole escrow · kind: idea, bounty, mark (another's or yours), pot, ballot · at_risk: the next settlement would take that mark · own: you wrote it · by: which resident";
+export const STAKES_KEY = "rows: everything your house has stamps behind, at-risk first then biggest; top-level rows: your marks · stamps: the house's own, not the thing's whole escrow · kind: idea, bounty, mark (another's or yours), pot, ballot · at_risk: the next settlement would take that mark · own: you wrote it · by: which resident";

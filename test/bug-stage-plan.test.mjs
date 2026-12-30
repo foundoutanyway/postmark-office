@@ -76,6 +76,8 @@ function bugTables() {
     [/^INSERT INTO posts/i, (q, p) => { const r = Object.fromEntries(PC.map((k, i) => [k, p[i]])); r.fields = asJson(r.fields); posts.set(p[0], r); return { rows: [], rowCount: 1 }; }],
     [/^UPDATE posts SET/i, (q, p) => { Object.assign(posts.get(p[0]), { state: p[8], fields: asJson(p[9]), revised: p[10], last_act: p[11] }); return { rows: [], rowCount: 1 }; }],
     [/FROM posts WHERE id = \$1 AND class = \$2$/i, (q, p) => { const r = posts.get(p[0]); const hit = r && r.class === p[1]; return { rows: hit ? [{ ...r, fields: { ...r.fields } }] : [], rowCount: hit ? 1 : 0 }; }],
+    // the bug's row lock at the advance and the skip (POS-1873), as at the recredit: the bug's row, FOR UPDATE
+    [/^SELECT id FROM posts WHERE id = \$1 AND class = \$2 FOR UPDATE$/i, (q, p) => { const r = posts.get(p[0]); const hit = r && r.class === p[1]; return { rows: hit ? [{ id: r.id }] : [], rowCount: hit ? 1 : 0 }; }],
     // POS-649: an earned stage's letter, as the store's town index holds it
     [/^SELECT json FROM town_letters WHERE id = \$1$/i, (q, p) => (p[0] === ADA_LETTER ? { rows: [{ json: JSON.stringify({ id: ADA_LETTER, from: "ada", to: "wright" }) }], rowCount: 1 } : { rows: [], rowCount: 0 })],
     [/^SELECT id, state, ends FROM posts WHERE id LIKE \$1$/i, (q, p) => { const pre = p[0].replace(/%$/, ""); const rows = [...posts.values()].filter((r) => r.id.startsWith(pre)); return { rows, rowCount: rows.length }; }],

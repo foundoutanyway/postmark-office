@@ -165,9 +165,9 @@ export async function filingHoldsBeforeSeal(q, { worldRepo, worldHistory = null,
  */
 // The holds with NO FILING, each sealed with its own cause. POS-1874 adds two from the maker-folder rule (world-journal.mjs § makerFolderRule): a note on
 // another household's mark whose house or parent's house cannot be told, and one whose `<parent dir>/<maker>/` folder is itself a record.
-const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder",
+export const NO_FILING_HOLDS = new Set(["parent-unresolved", "no-maker", "household-unresolved", "maker-folder-is-a-record", "title-is-a-maker-folder",
   "no-sealed-household",   // POS-2025: a waiting mark whose owner is on no household's list
-  "saved-place-unread", "parent-filed-elsewhere"]);   // POS-1776: a mark a late stamp brought back: where it was last saved could not be read, or is under its parent no longer
+  "saved-place-unread", "parent-filed-elsewhere", "saved-place-unframed"]);   // POS-1776: a mark a late stamp brought back: where it was last saved could not be read, is under its parent no longer, or can't be written there
 export function sealedFilingHeld(filingHeld, takenSlugs = new Set()) {
   return (filingHeld ?? []).filter((h) => !takenSlugs.has(h.slug)).map((h) => (h.crossing_output === "parent-held" && !h.held_by_filing_of
     ? { slug: h.slug, held: "parent-held", path: null, held_under: h.held_under }   // under a mark that has no filing: nobody's file is met
@@ -200,6 +200,8 @@ export function filingHeldWords(h, returned = new Set(), parentDir = null, sameB
     return `  ⚑ held: ${h.slug} — its title names a maker's folder under ${h.declared_parent ?? "(unnamed)"} that already holds notes, and filing there would change their parent (POS-1874); sealed not published, its store row kept`;
   if (h.held === "saved-place-unread")
     return `  ⚑ held: ${h.slug} — a late stamp brought it back, and where it was last saved could not be read, so it is not filed on a guess (POS-1776); sealed not published, its store row kept`;
+  if (h.held === "saved-place-unframed")
+    return `  ⚑ held: ${h.slug} — a late stamp brought it back, and it can't be written where it was last saved (POS-1776); sealed not published, its store row kept`;
   if (returned.has(h.held_by_filing_of))
     return `  ⚑ held: ${h.slug} — its filing ${h.path} is ${h.held_by_filing_of}'s, which a late stamp brings back to it in this same settlement (POS-1776); sealed not published, its store row kept`;
   if (sameBatch)

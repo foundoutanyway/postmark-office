@@ -327,6 +327,7 @@ export const WAITING_WORDS = Object.freeze({
   "maker-folder-is-a-record": KEPT, "saved-place-unread": KEPT, "saved-place-unframed": KEPT,
   "no-sealed-household": " and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",
   // Each of these two gets a second half with POS-2054, the door that takes back a waiting mark. Until that is in, neither may offer it.
+  // (The second is also what a parent moved by hand in the World's repository leads to; POS-2054 answers that one.)
   "title-is-a-maker-folder": " and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost",
   "parent-filed-elsewhere": " and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost",
 });

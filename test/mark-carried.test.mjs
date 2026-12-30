@@ -612,6 +612,9 @@ test("POS-1776: a note its settlement's seal held is said to be still kept, from
 // reason out of locked-receipt-facts.mjs § WAITS_FOR_ITS_FILE.
 test("POS-2025: a mark that waits for its file reads so at every door, whatever the reason, in Wright's words, and is never called published or gone", { skip }, async () => {
   const { WAITS_FOR_ITS_FILE } = await import("../src/locked-receipt-facts.mjs"), { WAITING_WORDS } = await import("../src/mark-receipt.mjs"), { world2MyMarks } = await import("../src/world2-serve.mjs"), { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  // the seal's own list of reasons and the doors' are one: a reason the seal can hold for, and no door knows, would read as a mark that left
+  const { NO_FILING_HOLDS } = await import("../world2/tools/settlement-decides.mjs");
+  assert.deepEqual([...NO_FILING_HOLDS, "parent-held", "path-held-by-another-id"].sort(), [...WAITS_FOR_ITS_FILE].sort());
   const W = 383, id = "wren/signed-at-the-seal", whose = "ash-of-the-garden-annexe/signed-at-the-seal";   // the settlement and the household of the test above
   const OWN = {   // the other eight reasons read the main sentence
     "no-sealed-household": "and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",

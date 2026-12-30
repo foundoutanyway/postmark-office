@@ -25,8 +25,8 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs";
 import { renderRecord } from "../world2/tools/mark-render.mjs";
-import { lockedReceiptFacts, sealHeldOf } from "../src/locked-receipt-facts.mjs";
-import { printSettlement, recordPrintout } from "../world2/tools/settlement-printout.mjs";
+import { lockedReceiptFacts, sealHeldOf, WAITS_FOR_ITS_FILE } from "../src/locked-receipt-facts.mjs";
+import { leftBy, PrintoutRefusal, printSettlement, recordPrintout } from "../world2/tools/settlement-printout.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL = (name) => join(ROOT, "world2", "tools", name);
@@ -86,13 +86,13 @@ async function clear(world = ["--world-repo", WORLD]) {
 }
 const STAKES = () => [...ALL.map((m) => m.slug), ...NEW].filter((slug) => !left.has(slug)).map((mark) => ({ mark, holder: "rei", n: 1 }));
 /** One settlement, whole: clearing, seal, printout, its record; and what the World's own checker and harm gate say of it. */
-async function settle({ world, byHand = null } = {}) {
+async function settle({ world, byHand = null, through = null } = {}) {
   await clear(world);
   const window = open - 1, base = git(WORLD, "rev-parse", "HEAD");
   const sealed = run(TOOL("settlement-seal.mjs"), "--through", String(window), "--world-repo", WORLD);
   assert.equal(sealed.code, 0, sealed.out);
-  if (byHand) byHand();
-  const p = await as("clearing_job", (q) => printSettlement(q, { world: WORLD, window, stakes: STAKES() }));
+  if (byHand) await byHand(window);
+  const p = await as("clearing_job", (q) => (through ? printSettlement(through(q), { world: WORLD, window }) : printSettlement(q, { world: WORLD, window, stakes: STAKES() })));
   assert.ok(["printed", "quiet"].includes(p.status), JSON.stringify(p));
   await as("clearing_job", (q) => recordPrintout(q, { window, commit: p.commit }));
   const acts = join(WORLD, ".git", "acts.json"), ids = (xs) => (xs ?? []).map((x) => ({ id: x.id ?? x.slug }));
@@ -227,23 +227,92 @@ test("SOMEBODY FILLS ITS PLACE BY HAND between the seal and the printout: it wai
   assert.deepEqual([(await settle()).wrote, filed("mari/a-horn")], [["mari/a-horn"], true]);
 });
 
-test("THE STORE SAYS SOMEBODY HAS IT, AND ITS FILE SHOWS IT ON THE GROUND, a change of hands no printout was ever told of: it is printed as held; a thing whose words were edited in the repository meanwhile isn't touched", { skip }, async () => {
-  const things = [["sable/a-lantern", "Invented.", "sable"], ["the-town/a-lighter", "Invented.", "the-town"], ["the-town/a-notice", "The old words.", "the-town"], ["rei/a-lamp", "Invented.", "rei"]], at = { x: 9500, y: 5000 }, extent = { w: 1, h: 1 };
-  const path = (slug) => `WORLD/marks/${slug}/mark.md`, file = (slug) => readFileSync(fileAt(path(slug)), "utf8"), house = { sable: "hh:rabbit", rei: "hh:otter", "the-town": "solo:the-town" };
-  for (const [slug, , by] of things) { mkdirSync(dirname(fileAt(path(slug))), { recursive: true }); writeFileSync(fileAt(path(slug)), renderRecord({ slug, kind: "thing", owner: by, body: slug === "the-town/a-notice" ? "The new words, edited in the repository." : "Invented.", geometry: { at, extent }, data: { by, date: "2026-08-20" } })); }
-  git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", "things on the ground");
-  // each stands in somebody's hands in the store, but the lamp, and the last printout is made to have known it
-  for (const [slug, body, by] of things) { const held = slug !== "rei/a-lamp";
+/** Things as the World prints them and as the store has them, where the two disagree; the last printout is made to have known them. `held`, `fileHeld`: whose hands each says; `more`: what only the store has. */
+async function stand(things) {
+  const extent = { w: 1, h: 1 }, house = (by) => (by === "the-town" ? "solo:the-town" : `hh:${HOUSES[by] ?? "nobody"}`);
+  for (const { slug, at, words = "Invented.", fileWords = words, more = {}, held = null, fileHeld = null, fileAt: there = at, path = `WORLD/marks/${slug}/mark.md` } of things) {
+    const by = slug.split("/")[0], place = held ? null : { at, extent };
+    mkdirSync(dirname(fileAt(path)), { recursive: true });
+    writeFileSync(fileAt(path), renderRecord({ slug, kind: "thing", owner: by, body: fileWords, geometry: fileHeld ? null : { at: there, extent }, data: { by, date: "2026-08-20", ...(fileHeld ? { held_by: fileHeld } : {}) } }));
     await read("INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data) VALUES (gen_random_uuid(), $1, 'thing', $2, $3, $4, $5, $6::box, 'standing', $7, $8)",
-      [slug, by, house[by], body, held ? null : JSON.stringify({ at, extent }), held ? null : box(at, extent), open - 1, JSON.stringify({ by, date: "2026-08-20", tier: by === "the-town" ? "constitution" : "market", ...(held ? { held_by: "mari", _placed: { at, extent } } : {}) })]);
-    await read("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'rei', 'hh:otter', 'hh:rabbit', 1, 5)", [TOWN, slug]); await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 90000, $2)", [slug, "a".repeat(40)]); }
+      [slug, by, house(by), words, place && JSON.stringify(place), place && box(at, extent), open - 1, JSON.stringify({ by, date: "2026-08-20", tier: by === "the-town" ? "constitution" : "market", ...(held ? { held_by: held, _placed: { at, extent } } : {}), ...more })]);
+    await read("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'rei', 'hh:otter', 'hh:rabbit', 1, 5)", [TOWN, slug]); await read("INSERT INTO mark_carried (mark, settlement, added_sha) VALUES ($1, 90000, $2)", [slug, "a".repeat(40)]);
+  }
+  // the World's own fold over them, as the last printout would have left it
+  const stakes = join(WORLD, ".git", "fold-stakes.json"); writeFileSync(stakes, JSON.stringify(STAKES().map((s, i) => ({ ...s, weight: 1, tick: i }))));
+  const fold = spawnSync(process.execPath, [join(WORLD, "tools", "marks-fold.mjs"), "--stakes", stakes], { cwd: WORLD, encoding: "utf8", maxBuffer: 1 << 28 }); assert.equal(fold.status, 0, fold.stderr);
+  git(WORLD, "add", "-A"); git(WORLD, "commit", "-qm", "things");
   await clear(); const w = open - 1; assert.equal(run(TOOL("settlement-seal.mjs"), "--through", String(w), "--world-repo", WORLD).code, 0);
   await read("UPDATE world_snapshots SET printout_sha = $1, printed_at = now() WHERE window_id = $2", [git(WORLD, "rev-parse", "HEAD"), w]);
-  const notice = file("the-town/a-notice"), p = await settle();
+}
+const text = (path) => readFileSync(fileAt(path), "utf8");
+const leftAs = (p) => Object.fromEntries(p.held_path_collision.map((h) => [h.id, h.crossing_output]));
+
+test("THE STORE SAYS SOMEBODY HAS IT, AND ITS FILE SHOWS IT ON THE GROUND, a change of hands no printout was ever told of: it is printed as held; a thing whose words were edited in the repository meanwhile isn't touched", { skip }, async () => {
+  const at = { x: 9500, y: 5000 }, held = "mari";
+  await stand([{ slug: "sable/a-lantern", at, held }, { slug: "the-town/a-lighter", at, held }, { slug: "the-town/a-notice", at, held, words: "The old words.", fileWords: "The new words, edited in the repository." }, { slug: "rei/a-lamp", at }]);
+  const notice = text("WORLD/marks/the-town/a-notice/mark.md"), p = await settle();
   assert.deepEqual(p.wrote, ["sable/a-lantern", "the-town/a-lighter"]);
   for (const slug of p.wrote) assert.deepEqual([folded({ slug }).held_by, folded({ slug }).at ?? null], ["mari", null], slug);
-  assert.equal(file("the-town/a-notice"), notice, "the newer words stay, to the byte");
+  assert.equal(text("WORLD/marks/the-town/a-notice/mark.md"), notice, "the newer words stay, to the byte");
   assert.deepEqual([folded({ slug: "rei/a-lamp" }).at, (await settle()).wrote], [at, []]);
+});
+
+// THE FLIP: print a household's thing from the store's row, not over its file (settlement-printout.mjs § printOnce, `marks`).
+test("A LINE SOMEBODY TOOK OUT OF THE FILE STAYS OUT: the hands are printed over the file's own bytes, a household's thing as the town's; one set down again in a folder is left alone", { skip }, async () => {
+  const at = { x: 9600, y: 5000 }, more = { image: "https://media.postmark.town/old.png" }, inShop = { path: "WORLD/marks/sable/the-shop/a-peg/mark.md", at: { x: 580, y: -1503 }, fileHeld: "mari" };
+  await stand([{ slug: "sable/a-kite", at, held: "mari", more }, { slug: "the-town/a-whistle", at, held: "mari", more }, { slug: "sable/a-peg", ...inShop, more }, { slug: "sable/a-hook", ...inShop, path: "WORLD/marks/sable/the-shop/a-hook/mark.md" }]);
+  const peg = text(inShop.path), p = await settle(), printed = (by) => `---\nkind: thing\nby: ${by}\ndate: 2026-08-20\nheld_by: mari\n---\n\nInvented.\n`;
+  assert.deepEqual([p.wrote, leftAs(p)], [["sable/a-hook", "sable/a-kite", "the-town/a-whistle"], {}]);
+  assert.deepEqual([text("WORLD/marks/sable/a-kite/mark.md"), text("WORLD/marks/the-town/a-whistle/mark.md"), text(inShop.path)], [printed("sable"), printed("the-town"), peg]);
+  assert.deepEqual([folded({ slug: "sable/a-hook" }).at, (await settle()).wrote], [inShop.at, []]);
+});
+
+// THE FLIP: take the second try out of settlement-printout.mjs § printSettlement, or `inHands` out of `mayWait`.
+test("A THING WHOSE FILE NAMES THE WRONG HOLDER, AND THAT CAN'T BE WRITTEN, whatever the reason: its file is left to the byte and it is named with why, the rest is printed, and it is looked for again", { skip }, async () => {
+  const shop = "WORLD/marks/sable/the-shop", at = { x: 9700, y: 5000 };
+  await stand([
+    { slug: "sable/a-kettle", at, held: "mari" },                                                                             // nothing wrong with it: the rest
+    { slug: "pell/a-cane", at, held: "mari" },                                                                                // its maker is on no household's list
+    { slug: "sable/a-jug", at, fileHeld: "mari", path: `${shop}/a-jug/mark.md` },                                             // its maker's word sets it down outside the mark whose folder it is in
+    { slug: "sable/a-table", at: { x: 0, y: -1503 }, fileAt: { x: -578, y: 1.5 }, held: "mari", path: `${shop}/a-table/mark.md` },   // what stands on it can't keep its place to the digit
+    { slug: "sable/a-saucer", at: { x: 0.1, y: -1502.5 }, fileAt: { x: 0.1, y: 0.5 }, path: `${shop}/a-table/a-saucer/mark.md` },
+  ]);
+  const files = ["WORLD/marks/pell/a-cane/mark.md", `${shop}/a-jug/mark.md`, `${shop}/a-table/mark.md`, `${shop}/a-table/a-saucer/mark.md`], was = files.map(text);
+  const p = await settle();
+  assert.deepEqual([p.wrote, leftAs(p)], [["sable/a-kettle"], { "pell/a-cane": "no-sealed-household", "sable/a-jug": "mark-outside-declared-parent", "sable/a-table": "reframe-refused" }]);
+  assert.deepEqual(files.map(text), was);
+  // on a list again: only the other two are left
+  await read("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('pells-house', 90, 'Pell', ARRAY['pell'], '2026-08-01', 'pell', '[]')"); await read("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('pell', 'pell', 390, '2026-08-01')");
+  const again = await settle();
+  assert.deepEqual([again.wrote, Object.keys(leftAs(again)).sort()], [["pell/a-cane"], ["sable/a-jug", "sable/a-table"]]);
+});
+
+test("AND WHEN THE REFUSAL COMES AFTER THE FILES ARE WRITTEN, and names nobody: the clone is put back, such things are left, and the rest is printed; a refusal that isn't about them is answered as ever", { skip }, async () => {
+  const path = "WORLD/marks/sable/a-wick/mark.md";
+  await stand([{ slug: "sable/a-wick", at: { x: 9800, y: 5000 }, held: "mari" }]); await put("sable/a-stool", null, { at: { x: 8200, y: 5000 } });
+  const was = text(path), trips = (when) => (q) => (sql, args) => { if (when()) throw new Error("something later refuses"); return q(sql, args); };
+  // every refusal the writer and the printout have a word for, and every reason a mark can wait for its file: said of the wick, each leaves the wick, and it alone
+  const words = [...new Set([...WAITS_FOR_ITS_FILE, ...["src/store-writedown.mjs", "world2/tools/settlement-printout.mjs"].flatMap((f) => [...readFileSync(join(ROOT, f), "utf8").matchAll(/(?:FoldInputRefusal|PrintoutRefusal)\(\s*"([a-z-]+)"/g)].map((m) => m[1]))])];
+  assert.ok(words.length > 25, String(words.length));
+  const two = [{ slug: "sable/a-wick", path }, { slug: "sable/a-wick-2", path: "WORLD/marks/sable/a-wick-2/mark.md" }];
+  for (const why of words) assert.deepEqual([...leftBy(new PrintoutRefusal(why, "sable/a-wick can't be written"), two)], [["sable/a-wick", why]], why);
+  assert.deepEqual([...leftBy(new Error("no name in it"), two).keys()], two.map((h) => h.slug), "one that names none of them leaves them all");
+  const clean = () => { git(WORLD, "reset", "-q", "--hard"); git(WORLD, "clean", "-fdq", "--", "WORLD"); };
+  const each = async (window) => { for (const why of ["mark-frame-unresolved", "path-held-by-another-id"]) {
+    let asked = 0;
+    const d = await as("clearing_job", (q) => printSettlement((sql, args) => { if (/DISTINCT ON \(slug\) slug, window_id/.test(sql) && args[1].includes("sable/a-wick")) { asked += 1; throw new PrintoutRefusal(why, "sable/a-wick can't be written"); } return q(sql, args); }, { world: WORLD, window, dryRun: true, stakes: STAKES() }));
+    assert.deepEqual([asked, d.status, d.written.map((w) => w.id), leftAs(d)["sable/a-wick"], text(path)], [1, "dry", ["sable/a-stool"], why, was], why);
+    clean();
+  } };
+  const p = await settle({ byHand: each, through: trips(() => text(path) !== was) });
+  assert.deepEqual([p.wrote, leftAs(p)["sable/a-wick"], text(path), git(WORLD, "status", "--porcelain", "--", "WORLD")], [["sable/a-stool"], "printout-tripped", was, ""]);
+  await put("sable/a-shelf", null, { at: { x: 8400, y: 5000 } });
+  const shelf = fileAt("WORLD/marks/sable/a-shelf/mark.md"), base = git(WORLD, "rev-parse", "HEAD");
+  await assert.rejects(settle({ through: trips(() => existsSync(shelf)) }), /something later refuses/);
+  assert.equal(git(WORLD, "rev-parse", "HEAD"), base, "nothing was printed");
+  clean();
+  assert.deepEqual((await settle()).wrote, ["sable/a-shelf", "sable/a-wick"], "and the next one prints both");
 });
 
 // THE FLIP: take § TWO MARKS, ONE PLACE out of store-writedown.mjs § filingHolds.

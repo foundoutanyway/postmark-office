@@ -934,7 +934,7 @@ const NOW = { at: 0, key: null, value: null };
 export const REFRESH_MS = 60_000;
 
 /** Test seam: forget every cached read. */
-export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); NOW.at = 0; NOW.key = null; NOW.value = null; }
+export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); PRINTED.clear(); NOW.at = 0; NOW.key = null; NOW.value = null; }
 
 /** A seal's words, read once per digest: a sealed settlement's words never change. */
 async function sealWordsOf(p, header, { worldRepo }) {
@@ -1019,6 +1019,94 @@ export function graphOnSettlement(view, settled) {
     as_of: {
       ...view.as_of, settlement: settled.settlement, digest: settled.digest,
       settlement_note: "mark nodes are the served settlement's (opposed marks absent); a mark cleared after this graph's hydration is not drawn until it is hydrated from the settlement",
+    },
+  };
+}
+
+// ── THE TOWN'S OWN WORDS ON ITS OWN MARKS ARE THE PRINTED WORLD'S (POS-2050, A) ──
+//
+// The town writes its own marks in the World's repository, and nothing carries such an edit into the store any more (the
+// marks ingest was retired at the paired cutover, DEPLOY.md). So the doors, which read the printed files, and this read, which
+// is the store's sealed fold, could disagree about what the town said. For the town's own marks only, every field the town
+// wrote is taken from the World that same settlement printed: WORLD/world-state.json at its tag's commit, which the printout
+// folds from the files with the World's own fold, so it speaks the same fields as the store's. Never the newest World for an
+// older settlement, never a mark the store's answer does not hold (an opposed mark stays away), never another household's.
+//
+// WHAT STAYS THE STORE'S: what the store derives or what is in hands. Identity (id, kind, by, the households), place (at,
+// extent, points, placementParent, sovereign, and `parent`: a predicate's, a naming's or a property's parent is its filing,
+// the mark it stands under, which the fold derives and draws its edges from: marks-fold.mjs § loadMarks), the hands (held_by, owned_by: who holds it and whose it is, so a thing's state
+// in hands never goes stale), standing (tier, property_tier), stamps (stamps, weight and its parts, ledger_weight, kept) and
+// this read's own labels. A thing's own holding words (`holder: true`, its capacity and the rest) are words the town wrote,
+// as the printout weighs them too (settlement-printout.mjs § townEditKept). `meta.town_authored` says what was taken and from
+// which commit; the seal's digest covers the store's fields only, and says nothing of these.
+const STORE_KEPT = new Set([
+  "id", "kind", "by", "household", "declared_household",
+  "at", "extent", "points", "placementParent", "sovereign", "parent",
+  "held_by", "owned_by",
+  "tier", "property_tier",
+  "stamps", "weight", "weight_parts", "ledger_weight", "kept",
+  "town_stance", "awaiting",
+]);
+// a class has no store row: its node is the law's own file at law_sha already (law_projection), so it is never taken from the tag
+const isTownMark = (m) => (m?.by === "the-town" || m?.household === "the-town") && m?.kind !== "class";
+const PRINTED = new Map();      // `${worldRepo}\0${tag_sha}` -> { byId } | { unread, at }: a commit's file never changes
+/** The town's own marks as a settlement's tag printed them, read once per commit (a failed read is tried again after REFRESH_MS). */
+async function printedTownMarks(worldRepo, tagSha, now) {
+  const key = `${worldRepo}\0${tagSha}`;
+  const hit = PRINTED.get(key);
+  if (hit && (!hit.unread || now - hit.at < REFRESH_MS)) return hit;
+  let got;
+  try {
+    const { readJsonAtRef } = await import("./world-branches.mjs");
+    const state = readJsonAtRef(worldRepo, tagSha, "WORLD/world-state.json");   // shared parse: read, never written
+    got = { byId: new Map((state?.marks ?? []).filter(isTownMark).map((m) => [String(m.id), m])) };
+  } catch (e) {
+    got = { unread: plainReason(e, "files", "the printed World"), at: now };
+  }
+  PRINTED.set(key, got);
+  if (PRINTED.size > 8) PRINTED.delete(PRINTED.keys().next().value);
+  return got;
+}
+
+/**
+ * The served marks with the town's own taking their authored fields from the printed World of `header`'s settlement, and the
+ * `meta.town_authored` that says so. Each changed mark is a copy; the marks handed in (the SERVED and LABELLED caches') are
+ * never written. `{ marks, meta }`, or `{}` when the answer holds no mark of the town's.
+ */
+export async function townAuthoredFields(marks, header, { worldRepo, now = Date.now() }) {
+  const town = marks.filter(isTownMark);
+  if (!town.length) return {};
+  const caveat = "the seal's digest covers the store's fields only; these marks' authored fields are the printed World's, not the seal's";
+  const tag = header?.tag_sha ?? null;
+  if (!tag) return { meta: { town_authored_unread: "this settlement names no commit, so the town's marks are the store's as sealed" } };
+  const printed = await printedTownMarks(worldRepo, tag, now);
+  if (printed.unread) return { meta: { town_authored_unread: `the World this settlement printed could not be read, so the town's marks are the store's as sealed: ${printed.unread}` } };
+  const taken = [], unprinted = [];
+  const out = marks.map((m) => {
+    if (!isTownMark(m)) return m;
+    const file = printed.byId.get(String(m.id));
+    if (!file) { unprinted.push(m.id); return m; }
+    const copy = { ...m };
+    let moved = false;
+    for (const k of new Set([...Object.keys(m), ...Object.keys(file)])) {
+      if (STORE_KEPT.has(k)) continue;
+      if (file[k] === undefined) { if (copy[k] !== undefined) moved = true; delete copy[k]; continue; }
+      if (JSON.stringify(file[k]) !== JSON.stringify(m[k])) { copy[k] = file[k]; moved = true; }
+    }
+    if (!moved) return m;
+    taken.push(m.id);
+    return copy;
+  });
+  return {
+    marks: out,
+    meta: {
+      town_authored: {
+        from: `WORLD/world-state.json at ${tag}, the World this settlement printed`,
+        marks: town.length, taken: taken.sort(),
+        ...(unprinted.length ? { not_printed: unprinted.sort() } : {}),
+        store_keeps: "identity, place and parent, the hands (held_by, owned_by), tier and stamps",
+        digest: caveat,
+      },
     },
   };
 }
@@ -1119,6 +1207,9 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
   const { __vetoes, ...world } = state;
   const labels = await labelsFor(p, header, world, applied, { worldRepo, servedKey, seal: asked ? seal : null });
   if (labels.marks) world.marks = labels.marks;
+  // the town's own words, from the World this same settlement printed (POS-2050): copies, after the labels
+  const authored = await townAuthoredFields(world.marks ?? [], header, { worldRepo, now });
+  if (authored.marks) world.marks = authored.marks;
   const n = Number(header.settlement);
   return {
     ...world,
@@ -1161,6 +1252,7 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
       ...(built ? { built: "derived from the snapshot's sources on this read, and kept" } : {}),
       ...(labels.unread ? { labels_unread: labels.unread } : {}),
       ...(labels.omitted ? { labels_omitted: labels.omitted } : {}),
+      ...(authored.meta ?? {}),
       // A limit the World still shows as an admissibility error was found and
       // NOT applied (an engine older than the first-claim order, world#166).
       ...(() => {

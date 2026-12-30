@@ -92,6 +92,7 @@ import { scopeSecret, sealedItem } from "./sealed.mjs";
 import { settlementAtOrBefore } from "./world-forecast.mjs";
 import { enteredBy, occupancyIfRoomed, roomUnknown, sightedLiving, stackedAt } from "./creature-sight.mjs";
 import { asPayload, lawReady, msOf } from "./creature-bits.mjs";
+import { coveredEcho } from "./covered-words.mjs"; // a creature can say again a word a household asks us to hide
 import {
   ENCOUNTER_KEEP_MS, ENCOUNTER_VERBS, NERVE_ACTION, encounterDial, encounterRowOf, isFinishable, isStrikable, nerveOf, resolveOf,
   easeScope, applyEase, fillsEase, pressMenu, pressLanding, ringRoster, queueFlee, strikesOn, windowAt, endingSaid, liveShieldOn,
@@ -1060,7 +1061,7 @@ export const heardWords = (said) => {
 };
 
 /** The words a remembered or stored reaction's line was filled with (POS-672): what was offered, what was repeated. */
-export const lineWords = (r) => ({ offered: r?.offered?.name ?? r?.offered?.kind ?? null, heard: typeof r?.heard === "string" ? r.heard : null,
+export const lineWords = (r) => ({ offered: r?.offered?.name ?? r?.offered?.kind ?? null, heard: typeof r?.heard === "string" ? coveredEcho(r.heard) : null,
   // whom a finishable creature's press landed on (encounter.mjs): the line's {target}
   target: typeof r?.target === "string" ? r.target : typeof r?.press?.on === "string" ? r.press.on : null,
   // whom a creature that tempts named beside the target (the line's {ally})

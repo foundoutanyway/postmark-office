@@ -979,6 +979,7 @@ export function emissionOf(row) {
       props: {
         spoken_by: e.spoken_by ?? row.actor,
         text: e.text ?? "",
+        ...(e.words_note ? { words_note: e.words_note } : {}), // a read that covered a part says so (src/covered-words.mjs); a stored act never carries it
         aboard: Boolean(e.aboard),
         place: e.place ?? null,
         human: Boolean(e.human),

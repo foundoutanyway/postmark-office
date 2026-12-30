@@ -30,6 +30,11 @@ const grammarOf = async () => import(pathToFileURL(join(CLONE, "tools", "enter-e
 const HINT = "That mark is not available to enter from here. Choose a doorway visible from where you stand. Nothing was recorded.";
 const POINT = "a mark you can step inside has a place and an extent; a point has no inside";
 
+// LAW (World tools/door-law.mjs § DOOR_LAW, WLD-253, ruled 2026-11-25): "into, lands_at and requires are door's alone, and door answers
+// makers: false for making and for amending: a door is the town's, or one of the 44 the town re-kinded". So every portal here is a door,
+// the town's, writing its door fields flat; `entry` keeps only its word. POS-1401: until the suite's World pin crossed WLD-253 (S214),
+// these portals were quill's sited marks carrying into and lands_at inside entry, which that World refuses by name.
+const TOWN = "the-town";
 const KEEP = "quill/the-keep";
 const marks = () => [
   { id: "quill/yard", kind: "sited", by: "quill", at: { x: 1000, y: 1000 }, extent: { w: 500, h: 400 }, body: "The open yard." },
@@ -37,15 +42,15 @@ const marks = () => [
   { id: "quill/porch", kind: "sited", by: "quill", at: { x: 880, y: 1000 }, extent: { w: 50, h: 50 }, body: "The porch." },
   { id: "quill/gallery", kind: "sited", by: "quill", at: { x: 1030, y: 1000 }, extent: { w: 200, h: 200 }, body: "The gallery." },
   { id: "quill/lane", kind: "sited", by: "quill", at: { x: 820, y: 1000 }, extent: { w: 30, h: 30 }, body: "The lane." },
-  { id: "quill/gate-out", kind: "sited", by: "quill", at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The gate.",
-    entry: { word: "neutral", into: "quill/porch", lands_at: "quill/gate-in" } },
-  { id: "quill/gate-in", kind: "sited", by: "quill", at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
-    entry: { word: "neutral", into: "quill/lane" } },
-  { id: "quill/gallery-door", kind: "sited", by: "quill", at: { x: 900, y: 1000 }, extent: { w: 2, h: 2 }, body: "To the gallery.",
-    entry: { word: "neutral", into: ["quill/gallery", "quill/lane"] } },
+  { id: "quill/gate-out", kind: "door", by: TOWN, at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The gate.",
+    entry: { word: "neutral" }, into: "quill/porch", lands_at: "quill/gate-in" },
+  { id: "quill/gate-in", kind: "door", by: TOWN, at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
+    entry: { word: "neutral" }, into: "quill/lane" },
+  { id: "quill/gallery-door", kind: "door", by: TOWN, at: { x: 900, y: 1000 }, extent: { w: 2, h: 2 }, body: "To the gallery.",
+    entry: { word: "neutral" }, into: ["quill/gallery", "quill/lane"] },
   // a portal with a real extent, in the gallery: from the porch it is on the far side of a wall
-  { id: "quill/gallery-back", kind: "sited", by: "quill", at: { x: 935, y: 1000 }, extent: { w: 2, h: 2 }, body: "Back.",
-    entry: { word: "neutral", into: "quill/porch", lands_at: "quill/gallery-door" } },
+  { id: "quill/gallery-back", kind: "door", by: TOWN, at: { x: 935, y: 1000 }, extent: { w: 2, h: 2 }, body: "Back.",
+    entry: { word: "neutral" }, into: "quill/porch", lands_at: "quill/gallery-door" },
   // a genuine point, out in the open: a place and no extent
   { id: "quill/lamp", kind: "sited", by: "quill", at: { x: 300, y: 300 }, body: "A lamp post." },
 ];

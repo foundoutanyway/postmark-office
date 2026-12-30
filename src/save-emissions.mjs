@@ -43,8 +43,11 @@
 // line, and a public file must not carry a guessed one. The save refuses by
 // name and writes nothing, as it does for an unreachable register.
 
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.saveEmissions); // POS-1697: this module's pen borrows say whose they are
 import { composeAnchor } from "./world-journal.mjs";
+import { coveredAct } from "./covered-words.mjs"; // POS-2087: a line covered before it is saved never reaches the public log
 
 export const SOUND = "sound";
 
@@ -69,7 +72,7 @@ export function emissionRowsFromActs(acts, { centreOf, cls, ttlMs, earshotM }) {
   const unplaced = [];
   const taken = new Set();
   for (const a of acts) {
-    const payload = typeof a.payload === "string" ? JSON.parse(a.payload) : (a.payload ?? {});
+    const payload = coveredAct({ ...a, action: "say", payload: typeof a.payload === "string" ? JSON.parse(a.payload) : (a.payload ?? {}) });
     const source = payload.stood_with ?? a.actor;
     const bornMs = ms(a.at);
     const pos = composeAnchor({ anchor: a.at_anchor, dx: a.at_dx, dy: a.at_dy }, centreOf);
@@ -86,6 +89,7 @@ export function emissionRowsFromActs(acts, { centreOf, cls, ttlMs, earshotM }) {
       props: {
         spoken_by: a.actor,
         text: payload.text ?? "",
+        ...(payload.words_note ? { words_note: payload.words_note } : {}),
         aboard: Boolean(payload.aboard),
         place: payload.place ?? null,
         human: a.actor !== source,

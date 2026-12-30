@@ -21,7 +21,7 @@
 // that is not `open` refuses another household at the door.
 
 import { foldUnits, kindEdgesOf, totalOf, unitCount, refuseOverCarry, UNIT_ACTION } from "./world-stacks.mjs";
-import { holdingsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./world-hold.mjs";
+import { holdingsOf, slotsOf, sameHousehold, holdTurn, liveHolder, rowsFor } from "./world-hold.mjs";
 import { MAKE_FACE, CONSUME_FACE, WITHDRAW_FACE, madeWords, eatenWords, withdrawnWords, madeIdTaken } from "./named-making.mjs"; // POS-766: one named thing, made into a holder
 import { liveHolders, weightOf, refuseNesting } from "./holder-tree.mjs"; // the walks, cycle-safe; counts confer up
 import { chestRoomGuard, chestEmptyGuard } from "./chest-lock.mjs";
@@ -31,7 +31,7 @@ import { standsWithin, EARSHOT_M } from "./reach.mjs";
 import { ownedBy } from "./ownership.mjs"; // the printed `owned_by`, null when the maker owns it (pure, no I/O)
 import {
   makeableKind, holderLawOf, roomIn, refuseOverRoom, blurOf, planMake, planTakeKinds, planGiveKinds,
-  oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder, potLuck,
+  oneHolderOf, drawSeed, affordedActions, selectKind, refuseSecondHolder,
 } from "./kind-holding.mjs";
 
 const bounce = (code, defect, hint, extra = {}) => {
@@ -44,10 +44,11 @@ const isHolderId = (h) => typeof h === "string" && h.includes("/");
 const makerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
 /**
  * Whose a holder is NOW. "Its OWNER is the one with the say, and starts as the maker" (LOGOS/classes.md § Maker and
- * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold;
- * without that reader (a hand-built record) the printed `owned_by` answers, then the maker.
+ * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold,
+ * with the household map it was folded by, so the two are of one moment; without that reader (a hand-built record) the printed
+ * `owned_by` answers, then the maker.
  */
-const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : ownedBy(mark) ?? makerOf(mark, id));
+const ownerNow = async (deps, mark, id) => deps.ownerOf ? deps.ownerOf(String(id)) : { owner: String(ownedBy(mark) ?? makerOf(mark, id)), householdOf: deps.householdOf };
 
 /**
  * Which kind act this hold call is, or null when it is another door's: a
@@ -158,12 +159,11 @@ async function holderOrThrow(deps, id, view) {
  */
 async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
   if (law.open !== false) return;
-  let owner;
-  try { owner = await ownerNow(deps, mark, id); } catch {
+  let owner, householdOf;
+  try { ({ owner, householdOf } = await ownerNow(deps, mark, id)); } catch {
     throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
   }
-  const same = sameHousehold(owner, actor, deps.householdOf);
-  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
+  if (!sameHousehold(owner, actor, householdOf).same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
 }
 
 /** A holder that names what it takes in (`accepts`, WLD-5 B): anything else is refused at the
@@ -231,8 +231,8 @@ async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
 
 /**
  * Every holder in reach that holds the kind (or anything, with no kind): the
- * candidates for a take that names no `from` — each with its owner and its
- * distance from where the actor stands.
+ * candidates for a take that names no `from` — each with its printed owner and
+ * its distance from where the actor stands. No owner is read here: the caller holds the turn.
  */
 async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = () => null, { view = null } = {}) {
   const here = await deps.standpoint(actor);
@@ -263,7 +263,7 @@ async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = 
     const place = deps.holderPlace ? await deps.holderPlace(holder, mark) : null;
     if (!near && !(place?.holder === String(actor)) && !place?.moved) continue;
     try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch { continue; }
-    out.push({ id: holder, owner: await ownerNow(deps, mark, holder).catch(() => makerOf(mark, holder)), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
+    out.push({ id: holder, owner: ownedBy(mark) ?? makerOf(mark, holder), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
   }
   return out;
 }
@@ -289,7 +289,7 @@ async function makeInto({ args, key, actor, deps, view, via = "leave-mark" }) {
     const { units, attachments } = await deps.readRows();
     const fold = foldUnits(units);
     // a resident's hands count each thing 1; a holder counts each holder in it 1 and all it holds (counts confer up)
-    const things = law.resident ? holdingsOf(attachments, to).length : wholeLoadIn(attachments, fold, to);
+    const things = law.resident ? slotsOf(attachments, to, await deps.leftTheWorld?.()) : wholeLoadIn(attachments, fold, to);
     const room = roomIn({ capacity: law.capacity, fold, holder: to, things, inFlight });
     refuseOverRoom({ n, room, name: law.resident ? to : `the ${law.className ?? "holder"} ${to}`, capacity: law.capacity, holding: totalOf(fold, to) + things + inFlight });
     const above = law.resident ? [] : await refuseOverRoomAbove({ deps, view, fold, attachments, holder: to, n, nothing: "Nothing was made." });
@@ -339,7 +339,7 @@ async function makeNamed({ args, key, actor, deps, view }) {
     // A NAME A HOLD ROW HAS EVER CARRIED IS TAKEN (G2): a thing made in hand, eaten or not, or a published thing once held
     if (rowsFor(attachments, made.id).length) { const t = madeIdTaken(made.id); throw bounce(t.code, t.defect, t.hint); }
     const fold = foldUnits(units);
-    if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: holdingsOf(attachments, to).length, adding: 1, cap: law.capacity });
+    if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: slotsOf(attachments, to, await deps.leftTheWorld?.()), adding: 1, cap: law.capacity });
     let above = [];
     if (!law.resident) {
       const things = wholeLoadIn(attachments, fold, to);
@@ -405,7 +405,7 @@ export async function withdrawHeldMade({ thing, maker, key, deps }) {
     const { attachments } = await deps.readRows();
     const made = deps.made ? await deps.made() : null;
     if (!made?.has(thing))
-      throw bounce(404, `no mark "${thing}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made and hold; check world_my_marks");
+      throw bounce(404, `no mark "${thing}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made and hold; check world { read: \"leave-mark\" }");
     // its MAKER withdraws it (the make record's own `by`), never whoever holds it: the door's key check is not the only lock
     const madeBy = String(made.get(thing).by ?? String(thing).split("/")[0]);
     if (madeBy !== String(maker))
@@ -456,21 +456,25 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
   });
 }
 
+/** What a take's title rests on: the record as it stands, and the household map it was folded by; null when either is unread. */
+export const titleNow = async () => { const rec = await holdRecordNow({ decides: true }).catch(() => null); return rec?.owners ? { owners: rec.owners, look: rec.houses.look } : null; };
+
 /**
  * Does this take out of `from` pass ownership (POS-688)? The holder open, and the
  * thing put in it by its owner's house: the kept record's fold says who put it in.
- * False when the record or the household map cannot say: a take is a borrow
- * unless the record proves the bowl.
+ * False when the record holds nothing on it: a take is a borrow unless the
+ * record proves the bowl. When whose it is can't be read, the take waits
+ * (POS-1977): a 503, nothing written, try again.
  */
-async function takeOwnsNow(thing, from, actor, law) {
-  try {
-    const [{ ownershipOf, takeOwns }, { householdLookup }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs")]);
-    const rec = await holdRecordNow();
-    const st = rec?.owners?.get(String(thing));
-    if (!st) return false;
-    const look = await householdLookup().catch(() => null);
-    return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look?.(h)?.key ?? `solo:${h}` });
-  } catch { return false; }
+async function takeOwnsNow(thing, from, actor, law, read = titleNow) {
+  if (law?.open === false) return false; // shut: nothing taken out of it changes hands, whoever owns it
+  const [{ ownershipOf, takeOwns }, { world2Enabled }] = await Promise.all([import("./ownership.mjs"), import("./world2-acts.mjs")]);
+  if (!world2Enabled()) return false; // this office keeps no hold record
+  const now = await read();
+  if (!now) throw ownerUnread(thing);
+  const st = now.owners.get(String(thing));
+  if (!st) return false;
+  return takeOwns({ ...ownershipOf(now.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => now.look(h)?.key ?? `solo:${h}` });
 }
 
 /** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open, the carry. */
@@ -487,7 +491,7 @@ export async function thingFromHolder({ args, key, actor, deps, view }) {
     const holder = liveHolder(attachments, thing);
     if (holder !== from) throw bounce(409, `${from} is not holding ${thing}`, holder ? `${holder} is. Nothing was changed.` : "it stands on the ground. Nothing was changed.");
     refuseIfAnyStolenNow(deps, await carriedClasses({ thing, mark, fold: foldUnits(units), attachments, markById: deps.markById }));
-    refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: holdingsOf(attachments, actor).length, adding: 1, cap: carryOf(view) });
+    refuseOverCarry({ who: actor, units: totalOf(foldUnits(units), actor) + inFlight, things: slotsOf(attachments, actor, await deps.leftTheWorld?.()), adding: 1, cap: carryOf(view) });
     await refuseSecondHolder({ who: actor, actor, adding: [thing], held: holdingsOf(attachments, actor), markById: deps.markById, view });
     const owns = await takeOwnsNow(thing, from, actor, law);
     const w = await writeThingHolding(deps, key, actor, attachments, { did: "take", thing, holder: String(actor), previous: from, madeBy: makerOf(mark, thing), owns });
@@ -535,12 +539,15 @@ export async function callKinds(route, args, key, actor, deps) {
         refuseIfKept({ id: from, law });
         await reachHolder(from, mark, actor, deps, { verb: "take" });
       }
-      return holdTurn(async () => {
+      let several = null;
+      const took = await holdTurn(async () => {
         const inFlight = await inFlightFor(actor, deps); // BEFORE the rows
         const { units, attachments } = await deps.readRows();
         const fold = foldUnits(units);
         if (from == null) {
-          from = oneHolderOf(await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view }), { kind, verb: "take" });
+          const found = await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view });
+          if (found.length > 1) { several = found; return null; }
+          from = oneHolderOf(found, { kind, verb: "take" });
           const { mark, law } = await holderOrThrow(deps, from, view);
           await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
           refuseIfKept({ id: from, law });
@@ -555,7 +562,7 @@ export async function callKinds(route, args, key, actor, deps) {
         for (const t of plan.things ?? []) drawn.push(await carriedClasses({ thing: t, mark: await deps.markById(t).catch(() => null), fold, attachments, markById: deps.markById }));
         refuseIfAnyStolenNow(deps, (now) => [...plan.moves.filter((m) => m.n > 0).map((m) => m.kind), ...drawn.flatMap((f) => f(now))]);
         try {
-          refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: holdingsOf(attachments, actor).length, adding: n, cap });
+          refuseOverCarry({ who: actor, units: totalOf(fold, actor) + inFlight, things: slotsOf(attachments, actor, await deps.leftTheWorld?.()), adding: n, cap });
         } catch (e) {
           // WHAT THE DRAW FELL ON, when your hands have no slots for it (POS-679 B; Darko 2026-10-18 12:04 and 12:17):
           // a holder the draw lands on comes over whole, with what it holds, and takes 1 slot. Words only.
@@ -584,10 +591,10 @@ export async function callKinds(route, args, key, actor, deps) {
         // ONE EDGE, ONE TRANSACTION (review-610 S4): the draw's record (its seed, its kinds, the whole
         // marks it took) and each whole mark's own holding act commit together, or nothing moves
         const also = [];
-        let rows = attachments;
+        let rows = attachments, title = null; // the title's reads, once for the whole draw
         for (const t of plan.things) {
           const m = await deps.markById(t).catch(() => null);
-          const owns = await takeOwnsNow(t, from, actor, (await holderOrThrow(deps, from, view).catch(() => null))?.law ?? null);
+          const owns = await takeOwnsNow(t, from, actor, (await holderOrThrow(deps, from, view).catch(() => null))?.law ?? null, () => (title ??= titleNow()));
           const { entry, at } = await thingHoldingEntry(deps, key, actor, rows, { did: "take", thing: t, holder: String(actor), previous: from, madeBy: makerOf(m, t), owns }, stamp);
           also.push(entry);
           rows = [...rows, { entity: String(actor), target: t, policy: "cascade", born_at: at }];
@@ -599,6 +606,14 @@ export async function callKinds(route, args, key, actor, deps) {
           took: blurOf({ edges: plan.moves.map((m) => ({ kind: m.kind, count: m.n })), things: inside.filter((x) => plan.things.includes(x.thing)).map((x) => x.class), extendsOf: view.extendsOf }),
           holds: await shownIn(after, actor, rows, view, deps), holder: await shownIn(after, from, rows, view, deps) };
       });
+      if (!several) return took;
+      // TAKE FROM WHICH? Nothing is taken, so the turn is over before the owners are read, once for the whole answer (POS-1977)
+      if (deps.ownerOf) {
+        const [now, { ownershipOf }] = await Promise.all([titleNow(), import("./ownership.mjs")]);
+        if (!now) throw ownerUnread(several[0].id);
+        several = several.map((c) => ({ ...c, owner: ownershipOf(now.owners, c.id).owner }));
+      }
+      return oneHolderOf(several, { kind, verb: "take" }); // refuses, naming each
     }
     case "give": {
       const n = unitCount(args.count);
@@ -620,7 +635,7 @@ export async function callKinds(route, args, key, actor, deps) {
         const fold = foldUnits(units);
         const plan = planGiveKinds({ fold, actor, to, kind: args.kind ?? null, n });
         refuseIfStolenNow(deps, () => plan.moves[0].kind);
-        if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: holdingsOf(attachments, to).length, adding: n, cap });
+        if (law.resident) refuseOverCarry({ who: to, units: totalOf(fold, to) + inFlight, things: slotsOf(attachments, to, await deps.leftTheWorld?.()), adding: n, cap });
         let above = [];
         if (!law.resident) {
           const things = wholeLoadIn(attachments, fold, to); // each holder in it 1 and all it holds (counts confer up)
@@ -673,7 +688,8 @@ export async function callKinds(route, args, key, actor, deps) {
         const { units, attachments } = await deps.readRows();
         const fold = foldUnits(units);
         const counted = kindEdgesOf(fold, actor).filter((e) => isEdible(e.kind));
-        // THE NAMED ONES IN HAND JOIN THE DRAW (POS-766/f): a kind counts its counted marks and its named ones
+        // WHICH KINDS ARE IN HAND: a kind counts its counted marks and its named ones, so a named-only kind is answered
+        // (below) rather than told it isn't held. Named things join no draw: a kind eats only counted ones (POS-1709/a)
         const mine = await madeHeldBy(actor, attachments, deps);
         const named = mine.filter((t) => isEdible(t.class));
         const edible = [...counted.map((e) => ({ ...e }))];
@@ -690,18 +706,19 @@ export async function callKinds(route, args, key, actor, deps) {
         }
         const edge = selectKind(edible, args.kind ?? null, { where: "your hands", verb: "consume" });
         refuseIfStolenNow(deps, () => edge.kind);
-        // POT LUCK WITHIN THE KIND, over the counted ones and the named ones alike (POS-766/f; the take draw's own potLuck)
+        // A KIND EATS A COUNTED ONE, NEVER A NAMED THING BY CHANCE (postmark#5579). A counted mark has no name, so its
+        // kind is the only way to reach it; a named thing has its own, consume { thing }. Before, a kind drew pot luck
+        // over both (POS-766/f), so eating a nameless unit could use up a named thing the resident was keeping, and an
+        // eaten thing never comes back. Now a counted one of the kind is eaten when there is one; when the kind in hand
+        // is only named things, nothing is drawn: the door names them and asks for one by name.
         const ofKind = named.filter((t) => t.class === edge.kind);
-        if (ofKind.length) {
-          const stamp = await deps.stamp(actor);
-          const d = potLuck({ edges: counted.filter((e) => e.kind === edge.kind), things: ofKind, n: 1,
-            seed: drawSeed({ actor, from: actor, crossing: deps.crossing(), at: stamp.at, ordinal: units.length }) });
-          if (d.things?.length) {
-            const thing = d.things[0];
-            const w = await eatNamed(deps, key, actor, attachments, thing, stamp);
-            const after = [...attachments, { entity: String(actor), target: thing, policy: "detach", born_at: new Date().toISOString() }];
-            return { did: "consume", thing, kind: edge.kind, count: 1, draw: `pot luck within ${edge.kind}`, ...w, holds: await shownIn(fold, actor, after, view, deps) };
-          }
+        const countedOfKind = counted.some((e) => e.kind === edge.kind && e.count > 0);
+        if (!countedOfKind && ofKind.length) {
+          const ids = ofKind.map((t) => String(t.thing)).sort();
+          const shown = ids.slice(0, 10).join(", ") + (ids.length > 10 ? `, and ${ids.length - 10} more` : "");
+          throw bounce(409, `eat which ${edge.kind}? the ${ids.length === 1 ? "one" : `${ids.length}`} in your hands ${ids.length === 1 ? "has a name" : "have names"}`,
+            `a kind eats a counted one, never a named thing by chance, and your hands hold no counted ${edge.kind}; you hold ${shown}. Eat one by its name: consume { thing: "${ids[0]}" }. Nothing was changed.`,
+            { things: ids });
         }
         const plan = { action: UNIT_ACTION.consume, object: String(actor), moves: [{ from: String(actor), to: null, kind: edge.kind, n: 1 }], edge: { giver: String(actor), receiver: null } };
         const w = await writeKinds(deps, key, actor, plan, { words: `${actor} consumed 1 ${edge.kind}` });
@@ -769,7 +786,8 @@ export async function usableAt({ actor, here, markIds = [], residents = [] }) {
   let householdOf = null;
   try { householdOf = await (await import("./households.mjs")).householdLookup(); } catch { householdOf = null; }
   const pointWithinMark = await world.pointWithinMarkFn().catch(() => null);
-  return usablePairs({ actor, here, marks, residents, fold, attachments, places,
+  const leftTheWorld = await (await import("./held-view.mjs")).leftTheWorldNow();
+  return usablePairs({ actor, here, marks, residents, fold, attachments, places, leftTheWorld,
     view: classViewOf(lawSnapshot()), householdOf, pointWithinMark, made, owners: owners ?? null });
 }
 
@@ -786,7 +804,7 @@ async function keeper() {
   const [guards, { actsQuery }, journal, world, { holdRecordKeeper, HOLD_TOP_SQL }] = await Promise.all([
     import("./world2-guards.mjs"), import("./world2-acts.mjs"), import("./world-journal.mjs"), import("./world.mjs"), import("./hold-record.mjs"),
   ]);
-  const { OWNER_WORDS_SQL, KEEPER_TOP_SQL } = await import("./hold-record.mjs");
+  const [{ OWNER_WORDS_SQL, KEEPER_TOP_SQL }, { housesPrint }] = await Promise.all([import("./hold-record.mjs"), import("./registry-store.mjs")]);
   _keeper = holdRecordKeeper({
     readTop: async () => (await actsQuery(KEEPER_TOP_SQL, []).catch(() => null))?.[0]?.top ?? null,
     // the settlement window the office counts by: one full read per settlement (hold-record § ONE FULL READ PER SETTLEMENT)
@@ -794,11 +812,11 @@ async function keeper() {
     readHolding: ({ afterId = null } = {}) => guards.storeHoldingRows(afterId != null ? { afterId } : {}),
     readAttachments: ({ afterId = null } = {}) => guards.storeAttachmentRows(afterId != null ? { afterId } : {}),
     // the owner's words (POS-688), and the household map they are folded by
-    readWords: async ({ afterId = null } = {}) => (await actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]).catch(() => null)) ?? [],
-    houses: async () => {
-      const look = await (await import("./households.mjs")).householdLookup().catch(() => null);
-      return (h) => look?.(h)?.key ?? `solo:${h}`;
-    },
+    // (unread is said as unread: hold-record § WHO OWNS WHAT, OR UNREAD)
+    readWords: ({ afterId = null } = {}) => actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]),
+    // the map and its print, from the same rows
+    houses: async () => { const look = await housesNow(); return look && Object.assign((h) => look(h)?.key ?? `solo:${h}`, { look, print: look.print }); },
+    housesPrint: () => housesPrint(),
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();
@@ -814,7 +832,22 @@ async function keeper() {
   });
   return _keeper;
 }
-export async function holdRecordNow() { return (await keeper()).now(); }
+/**
+ * The kept record. `owners`: the caller needs whose a thing is, and waits while unread owners are asked again; null is still "could
+ * not be read". `decides`: a door that acts on the answer, so only a read begun after it asked will do (hold-record.mjs).
+ */
+export async function holdRecordNow({ owners = false, decides = false } = {}) { return (await keeper()).now({ owners, decides }); }
+
+/** The household map whose-it-is rests on, with its rows' print, or null when it is unread: no answer, or not one house in it though the town's roll has names. */
+export async function housesNow() {
+  const [{ loadRegistryRows, housesPrint }, { registryFromRows, pinsFromRows }, { householdLookupOf }] = await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./households.mjs")]);
+  const rows = await loadRegistryRows();
+  if (!rows || (!rows.households.length && (rows.pins.length || Object.keys(rows.meta).length))) return null;
+  return Object.assign(householdLookupOf(registryFromRows(rows), pinsFromRows(rows)), { print: await housesPrint(rows) });
+}
+
+/** What a door says when it needs whose a thing is and can't read it (POS-1977). */
+export const ownerUnread = (thing) => bounce(503, `whose ${thing} is could not be read`, "the record of who owns it did not answer. Nothing was changed; try again shortly.");
 /** The production keeper's own counters (rebuilds, full reads, the epoch it stands in), for the falsifier that pins its wiring. */
 export async function holdRecordStats() { return (await keeper()).stats(); }
 
@@ -851,11 +884,12 @@ export async function investigateMark(id, usable = null, { here = null } = {}) {
  * used of the capacity (each top-level thing 1, each counted unit 1: the number
  * the carry cap is judged by, world-stacks § refuseOverCarry), and the things in
  * all, counting each carried holder and everything inside it (heldLoadOf, the
- * holders' own count). "7 of 24 slots · 21 things in all".
+ * holders' own count). "7 of 24 slots · 21 things in all". A thing that has left
+ * the World is still one of the things, and fills no slot (`left`; town #5753).
  */
-export function handsCount({ fold, attachments, handle, cap }) {
+export function handsCount({ fold, attachments, handle, cap, left = null }) {
   const h = String(handle);
-  const used = totalOf(fold, h) + holdingsOf(attachments, h).length;
+  const used = totalOf(fold, h) + slotsOf(attachments, h, left);
   const inAll = heldLoadOf(attachments, fold, h);
   const of = Number.isInteger(cap) ? cap : null;
   return { slots: { used, of }, in_all: inAll,
@@ -874,6 +908,6 @@ export async function kindsHeldBy(handle) {
     const { fold, attachments } = await holdRecordNow();
     const view = classViewOf(lawSnapshot());
     return { holder: String(handle), ...blurOf({ edges: kindEdgesOf(fold, String(handle)), extendsOf: view.extendsOf, sharp: true }),
-      hands: handsCount({ fold, attachments, handle, cap: carryOf(view) }) };
+      hands: handsCount({ fold, attachments, handle, cap: carryOf(view), left: await (await import("./held-view.mjs")).leftTheWorldNow() }) };
   } catch { return null; }
 }

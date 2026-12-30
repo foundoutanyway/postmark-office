@@ -64,6 +64,7 @@ const ALLOWED = {
   "fund-exec.mjs": [1, `${OWN}: classifyFatal's input (its last word is FAULT_LOGGED)`],
   "gangway-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],
   "gift-exec.mjs": [1, `${OWN}: classifyFatal's input (its last word is FAULT_LOGGED)`],
+  "household-apex.mjs": [1, `${OWN}: the vote-by-mail advisory's \`message\` relayed as the send answer's top-level \`warning\` (POS-1625, carrying #1429): ballots-store.mjs § ballotMailAdvisory composes it, its unavailable wording fixed, and it holds no error's text`],
   "housemate-evidence.mjs": [1, `${OPERATOR} (POS-1162: the move-housemate dry run's "unavailable (why)", one line, a fact a reader would otherwise take for zero; never an answer to a resident)`],
   "idea-store.mjs": [2, `${OWN}: LateCrossingError's ruled message; PenUnreachableError's ruled sentence, as the 503's defect`],
   "join-bind-exec.mjs": [1, `${OWN}: a refusal (an HTTP status) relayed by its own defect, else its message (KEPT, POS-617: an integer HTTP code is only ever set by the office, so the message is the office's own sentence)`],
@@ -110,7 +111,7 @@ const ALLOWED = {
   "world.mjs": [7, `${OWN}: PenUnreachableError's ruled sentence (x4); and ${OWN_URL} (the media host's answer about a picture's url, x3). A walk's entry refusal moved to arrival-entries.mjs § refusalOf, which relays a refusal by its defect and logs anything else (WLD-5)`],
   "world2-acts.mjs": [1, `${OWN}: a status field`],
   "world2-pen.mjs": [1, `${OWN}: a status field (penWrite's lastError)`],
-  "write.mjs": [2, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922)`],
+  "write.mjs": [3, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922); a push's own refusal is read for git's "[rejected]" line only, and never answered (POS-2046)`],
 };
 
 const walk = (d) => readdirSync(d).flatMap((n) => {

@@ -713,6 +713,7 @@ test("TEXT PIN (weak): tunnel.sh restarts the connector after enabling it, so a 
 test("TEXT PIN (weak): the env template carries no comment on PUBLIC_BASE's own line; the README names the GitHub callback URL", () => {
   const env = read("env/office.env.template");
   assert.match(env, /^PUBLIC_BASE=https:\/\/uat\.postmark\.town\/api$/m, "the value's own line ends at the value");
+  assert.match(env, /^POSTMARK_SITE_BASE=https:\/\/uat\.postmark\.town$/m, "resident links use the Testing Site origin");
   assert.match(read("README.md"), /https:\/\/uat\.postmark\.town\/api\/oauth\/github\/callback/);
 });
 

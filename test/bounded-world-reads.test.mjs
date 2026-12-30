@@ -65,29 +65,29 @@ test("walkers: an empty street is not a cap", () => {
   assert.equal(near.beyond_radius, 1, "nobody near you, and one person somewhere — a real state, not an empty read");
 });
 
-test("my marks: the page is bounded and every withheld mark is NAMED, not dropped", () => {
-  // investigate's discipline: a read that refuses to expand and instead names
-  // what it withheld. Nothing becomes unreachable.
+// POS-732 (Darko, 2026-12-10, POS-1524/a: "a list of held-back ids becomes a count"): until then the page NAMED every withheld mark by
+// id; now it counts them, and every mark stays reachable by walking `offset` (the walk below is the falsifier that none is gone)
+test("my marks: the page is bounded, what it holds back is counted, and walking offset reaches every mark once", () => {
   const marks = [];
   for (let i = 0; i < 85; i++) marks.push({ id: `me/mark-${String(i).padStart(3, "0")}`, body: "x".repeat(200) });
   const p = markPage(marks, 0);
   assert.equal(p.page.length, 20);
-  assert.equal(p.rest.length, 65);
+  assert.equal(p.rest, 65, "the 65 not on this page, counted");
   assert.equal(p.complete, false);
-  assert.equal(p.page.length + p.rest.length, 85,
-    "THE FALSIFIER: every mark is either shown or named — none is silently gone");
-  const named = new Set([...p.page.map((m) => m.id), ...p.rest]);
-  assert.equal(named.size, 85);
   // and walking does not lose the ones you already passed
   const second = markPage(marks, 20);
   assert.equal(second.page[0].id, "me/mark-020");
-  assert.equal(second.page.length + second.rest.length, 85);
+  assert.equal(second.page.length + second.rest, 85);
+  const seen = [];
+  for (let off = 0, page = markPage(marks, 0); ; off += 20, page = markPage(marks, off)) { seen.push(...page.page.map((m) => m.id)); if (page.complete) break; }
+  assert.deepEqual(seen, marks.map((m) => m.id), "THE FALSIFIER: every mark is reached by the walk, once, in order — none is silently gone");
+  assert.deepEqual(markPage(marks, 200).page, [], "an offset past the shelf's end is its empty page, so shelves walked in step never serve a row twice");
 });
 
 test("my marks: a shelf shorter than the page is complete, and withholds nothing", () => {
   const p = markPage([{ id: "me/only" }], 0);
   assert.equal(p.page.length, 1);
-  assert.equal(p.rest.length, 0);
+  assert.equal(p.rest, 0);
   assert.equal(p.complete, true);
 });
 

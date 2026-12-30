@@ -54,7 +54,7 @@ const WORLD = tempDir("pm-media-world-").replace(/\\/g, "/");
 process.env.WORLD_CLONE = WORLD;
 
 const { mediaUrlOk, mediaLedgerRows, mediaQuota, uploadMedia } = await import("../src/media.mjs");
-const { BYTE_ACCOUNTING_LAW, EMBED_SURFACES, HOUSEHOLD_GRAIN_LAW, MEDIA_LAW, mediaRead } = await import("../src/household-media.mjs");
+const { BYTE_ACCOUNTING_LAW, EMBED_SURFACES, HOUSEHOLD_GRAIN_LAW, MEDIA_LAW, embeddedScan, mediaRead } = await import("../src/household-media.mjs");
 const { householdApex } = await import("../src/household-apex.mjs");
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
@@ -276,7 +276,7 @@ test("embedded: true where the URL hangs on one of your own published marks", as
     { id: "someone/borrowed", by: "someone", body: "borrowed", image: stranger.url },
   ]);
 
-  const r = await mediaRead(key(), { odb: db });
+  const r = await mediaRead(key(), { odb: db, embedded: (a) => embeddedScan({ ...a, held: { made: new Map(), last: new Map() } }) });
   const at = (url) => r.uploads.find((u) => u.url === url);
   assert.deepEqual(r.embedded_check.unreadable, undefined, "the world clone opened");
   assert.equal(at(hung.url).embedded, true);
@@ -319,6 +319,108 @@ test("an unreadable surface does not un-find what a readable one already found",
     embedded: async () => ({ hits: new Set([found.url]), unreadable: ["window (tester) — EACCES"] }),
   });
   assert.equal(r.uploads.find((u) => u.url === found.url).embedded, true);
+});
+
+// ── things made in hand, while they're held (postmark#5762) ──────────────────
+// A thing made straight into hands is never printed into canon while it is
+// held, so the published sweep cannot see its picture and the read answered
+// `embedded: false` for a picture hanging on a cup in somebody's hands. The
+// hold record is handed in, the way mediaRead is handed its scan, so every
+// case below runs without a store. Each true case should FAIL on the old
+// code; that is what makes them tests of this fix and not of the fixtures.
+
+/** A hold record carrying exactly these made marks, each held by `entity`
+ *  unless its row says otherwise. `made` is the mark whole, as foldMade
+ *  keeps it; `last` is the latest hold row per thing, cascade-and-entity
+ *  being what heldMadeMarks reads as held now. */
+const holdRecord = (entries) => ({
+  made: new Map(entries.map(([id, mark]) => [id, mark])),
+  last: new Map(entries.map(([id, , row]) => [id, row ?? { policy: "cascade", entity: "tester" }])),
+});
+const scanWith = (held) => (a) => embeddedScan({ ...a, held });
+
+test("embedded: true where the URL hangs on a thing made in hand and still held", async () => {
+  const db = odb();
+  const cup = await upload(svg("cup"), key(), db);
+  const loose = await upload(svg("loose-in-hand"), key(), db);
+  publishMarks([]);
+  const held = holdRecord([
+    ["tester/a-cup", { id: "tester/a-cup", by: "tester", body: "a cup", image: cup.url }],
+  ]);
+  const r = await mediaRead(key(), { odb: db, embedded: scanWith(held) });
+  const at = (url) => r.uploads.find((u) => u.url === url);
+  assert.deepEqual(r.embedded_check.unreadable, undefined, "every surface opened");
+  assert.equal(at(cup.url).embedded, true, "the picture is hanging on the cup, in hands");
+  assert.equal(at(loose.url).embedded, false, "nothing points at it, and the scan could look everywhere");
+  assert.ok(r.embedded_check.surfaces.some((s) => /made in hand/.test(s)),
+    "and the answer names the new surface among the places it looked");
+});
+
+test("embedded: a thing given away is still hanging — maker, not holder", async () => {
+  const db = odb();
+  const gift = await upload(svg("gift"), key(), db);
+  const borrowed = await upload(svg("borrowed-in-hand"), key(), db);
+  publishMarks([]);
+  const held = holdRecord([
+    // ours, held by another household: given away is still hanging
+    ["tester/a-gift", { id: "tester/a-gift", by: "tester", body: "a gift", image: gift.url },
+      { policy: "cascade", entity: "someone" }],
+    // another household's make, held by us, carrying our picture: the surface
+    // is about our own makes, and `by` decides, exactly as on published marks
+    ["someone/a-thing", { id: "someone/a-thing", by: "someone", body: "a thing", image: borrowed.url }],
+  ]);
+  const r = await mediaRead(key(), { odb: db, embedded: scanWith(held) });
+  const at = (url) => r.uploads.find((u) => u.url === url);
+  assert.equal(at(gift.url).embedded, true, "the maker is asked, not the holder");
+  assert.equal(at(borrowed.url).embedded, false, "someone else's make is not one of your surfaces");
+});
+
+test("embedded: held covers contained — a thing in a bag counts", async () => {
+  const db = odb();
+  const lamp = await upload(svg("lamp-in-bag"), key(), db);
+  publishMarks([]);
+  const held = holdRecord([
+    ["tester/a-lamp", { id: "tester/a-lamp", by: "tester", body: "a lamp", image: lamp.url },
+      { policy: "cascade", entity: "tester/a-bag" }],
+  ]);
+  const r = await mediaRead(key(), { odb: db, embedded: scanWith(held) });
+  assert.equal(r.uploads.find((u) => u.url === lamp.url).embedded, true,
+    "inside something else is held, and the picture is hanging there");
+});
+
+test("embedded: eaten and withdrawn things no longer hold their pictures up", async () => {
+  const db = odb();
+  const eaten = await upload(svg("eaten"), key(), db);
+  const withdrawn = await upload(svg("withdrawn"), key(), db);
+  publishMarks([]);
+  const held = holdRecord([
+    // the made mark remains, and the latest row is a detach: gone
+    ["tester/a-cake", { id: "tester/a-cake", by: "tester", body: "a cake", image: eaten.url },
+      { policy: "detach", entity: "tester" }],
+    ["tester/a-note", { id: "tester/a-note", by: "tester", body: "a note", image: withdrawn.url },
+      { policy: "detach", entity: "tester" }],
+  ]);
+  const r = await mediaRead(key(), { odb: db, embedded: scanWith(held) });
+  const at = (url) => r.uploads.find((u) => u.url === url);
+  assert.deepEqual(r.embedded_check.unreadable, undefined, "the record opened; the things are simply gone");
+  assert.equal(at(eaten.url).embedded, false, "eaten is not hanging anywhere");
+  assert.equal(at(withdrawn.url).embedded, false, "withdrawn is not hanging anywhere");
+});
+
+test("embedded: no hold record to ask answers null — unknown, never false", async () => {
+  const db = odb();
+  const hung = await upload(svg("hung-no-record"), key(), db);
+  const loose = await upload(svg("loose-no-record"), key(), db);
+  publishMarks([{ id: "tester/the-lit-house", by: "tester", body: "a house", image: hung.url }]);
+  // nothing handed in: this file has no store, so the office's reader answers
+  // null by itself, and the surface reports unreadable in its own name
+  const r = await mediaRead(key(), { odb: db });
+  const at = (url) => r.uploads.find((u) => u.url === url);
+  assert.equal(at(hung.url).embedded, true, "found on a readable surface stays found");
+  assert.equal(at(loose.url).embedded, null, "not found, and one surface could not be asked");
+  assert.ok(r.embedded_check.unreadable.some((s) => /made in hand/.test(s)),
+    "and the unreadable list names the surface that would not open");
+  assert.match(r.embedded_check.note, /unknown, never false/);
 });
 
 // ── the door is reachable, and says so ───────────────────────────────────────

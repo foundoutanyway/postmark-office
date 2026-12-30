@@ -38,6 +38,7 @@ import { isPinStop, pinStopHint, townToolArgv } from "./town-tool.mjs"; // POS-9
 import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { lastLedgerLine } from "./stamp-tail.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { PAYMENT_DEFECT, PAYMENT_HINT, isUnconfirmed } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -135,6 +136,8 @@ async function main() {
     ], `fund: $${usd} witnessed for ${from} → pot ${pot} (${rail} rail, via ${via})`);
     // A payer reads this, so it says what happened to the MONEY: nothing. The
     // receipt was not kept, and the same transaction verifies once when retried.
+    // POS-2046: not known is not "nothing was recorded"; the ledger takes one line for a transaction, so asking again is safe
+    if (isUnconfirmed(landing?.error)) return refusal(landing.error.code, PAYMENT_DEFECT, PAYMENT_HINT);
     if (landing?.error) return refusal(landing.error.code, landing.error.defect,
       "the office lost its race with other town traffic, so this payment is not witnessed yet and nothing was recorded — your payment itself is untouched; verify the same transaction again and it is recorded once");
     const unrecorded = landing?.unrecorded ?? null;

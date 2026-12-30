@@ -10,8 +10,9 @@
 //
 //   reported → confirmed → reproduced → diagnosed → briefed → fixed → shipped
 //
-// with two side exits from reported or confirmed: `duplicate` (naming the post
-// it duplicates, `of`) and `not-a-bug`. Finished: shipped, duplicate, not-a-bug.
+// with two side exits: `duplicate` (naming the post it duplicates, `of`), from
+// reported or confirmed, and `not-a-bug`, from reported, confirmed, reproduced
+// or diagnosed (POS-1810). Finished: shipped, duplicate, not-a-bug.
 //
 // Any resident posts a bug as themselves. The town's hands (BUG_HANDS) move it,
 // and may also post one on a resident's behalf (`for`), crediting the reporter.
@@ -76,9 +77,19 @@ export const STATE_NOT_A_BUG = "not-a-bug";
 /** The main line, in order. An advance moves one rung along it; a rung no one earned is skipped on the record (POS-713). */
 export const BUG_STAGES = Object.freeze([STATE_REPORTED, STATE_CONFIRMED, STATE_REPRODUCED, STATE_DIAGNOSED,
   STATE_BRIEFED, STATE_FIXED, STATE_SHIPPED]);
-/** The side exits, and the states they leave from. */
+/** The side exits, and the states each leaves from. */
 export const BUG_SIDE_EXITS = Object.freeze([STATE_DUPLICATE, STATE_NOT_A_BUG]);
-export const SIDE_EXIT_FROM = Object.freeze([STATE_REPORTED, STATE_CONFIRMED]);
+// DIAGNOSED IS THE LAST NOT-A-BUG EXIT (POS-1810; Emily, for Quality, 2026-12-22: "The cause is the last rung where someone can look
+// at a bug and find that the town is working as designed. After that the ladder is about fixes … So diagnosed is the last exit, and
+// briefed and fixed don't need one."). Leaving that way is a classing call, Quality's, made by the same hands; it pays nothing, and
+// every stage earned or paid before it stands ("What's paid stays paid, and the cause that shows it earns its rung"). A duplicate is
+// still found early: its exits are unchanged.
+export const SIDE_EXIT_FROM = Object.freeze({
+  [STATE_DUPLICATE]: Object.freeze([STATE_REPORTED, STATE_CONFIRMED]),
+  [STATE_NOT_A_BUG]: Object.freeze([STATE_REPORTED, STATE_CONFIRMED, STATE_REPRODUCED, STATE_DIAGNOSED]),
+});
+/** "a or b", "a, b, c or d": the states named in a sentence (the gate's refusal, and town-post.mjs's served advance description). */
+export const orList =(xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} or ${xs.at(-1)}`);
 /** Every state, and the ones a bug is finished in (the Posts project: "every class declares its finished states"). */
 export const BUG_STATES = Object.freeze([...BUG_STAGES, ...BUG_SIDE_EXITS]);
 export const BUG_FINISHED = Object.freeze([STATE_SHIPPED, STATE_DUPLICATE, STATE_NOT_A_BUG]);
@@ -429,8 +440,8 @@ export function judgeAdvance(fields, prev, roll) {
   if (BUG_FINISHED.includes(from))
     throw refuse(409, `"${prev.id}" is finished (${from})`, "a finished bug moves no further; post a new one if it came back");
   if (BUG_SIDE_EXITS.includes(to)) {
-    if (!SIDE_EXIT_FROM.includes(from))
-      throw refuse(409, `a bug leaves as ${to} only from ${SIDE_EXIT_FROM.join(" or ")}`, `"${prev.id}" stands ${from}; move it forward along ${BUG_STAGES.join(" → ")}`, { field: "to" });
+    if (!SIDE_EXIT_FROM[to].includes(from))
+      throw refuse(409, `a bug leaves as ${to} only from ${orList(SIDE_EXIT_FROM[to])}`, `"${prev.id}" stands ${from}; move it forward along ${BUG_STAGES.join(" → ")}`, { field: "to" });
   } else if (BUG_STAGES.indexOf(to) <= BUG_STAGES.indexOf(from)) {
     throw refuse(409, `"${prev.id}" already stands ${from}`, `an advance moves forward: ${BUG_STAGES.slice(BUG_STAGES.indexOf(from) + 1).join(", ")}`, { field: "to" });
   } else if (BUG_STAGES.indexOf(to) > BUG_STAGES.indexOf(from) + 1) {

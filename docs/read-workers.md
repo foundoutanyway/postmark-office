@@ -73,6 +73,7 @@ read, or a departure from outside that commits under an id already passed.
 | Read | RAM |
 |---|---|
 | `GET /world/conversations` | `voices.mjs`: the voices window. A worker's copy hydrates the log once and never re-reads it. Teaching the window to take a message is a change to voices.mjs, which belongs to O1. |
+| `GET /world/conversations/version` | the voices window again, asked whether it changed (`world.mjs § worldConversationsVersion`). A worker's token would never move, and the conversations page fetches the list only when it does. |
 | `GET /world/apex?read=say` | the voices window again: the listen is kept home by its query (`read-workers.mjs § listensToVoices`), as the MCP `world { read: "say" }` is by `mcpWorkerTakes`. The apex's other reads go to workers. |
 | `GET /world/dynamic` | `channel.mjs`: `acts_by_channel`, counted per act |
 | `GET /household` | the standing read's `world_writes`, the bouncer's live budget |

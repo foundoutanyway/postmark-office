@@ -41,6 +41,7 @@ import { __setPoolForTest as __setActsPool } from "../src/world2-acts.mjs";
 import { __setPoolForTest as __setPenPool } from "../src/world2-pen.mjs";
 import { __clearHouseCache, resolveHouse } from "../src/household-deriver.mjs";
 import { registryFromRows, pinsFromRows } from "../src/registry-rows.mjs";
+import { housesPrint } from "../src/registry-store.mjs";
 
 /** The `identities` view's `handle, household` over seeded registry rows, by handle. */
 function identitiesOf(households, pins) {
@@ -90,6 +91,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     rolledBack: 0,
     household: null,      // the last `app.household` declared, so a suite can assert the scoping happened
     householdKeys: [],    // and the spelling set declared beside it (POS-160 / #165)
+    applicationName: null, // the session's caller name as last set (POS-1697)
+    labels: [],            // every name set, in order: a lease's caller, then the pool's own back
   };
 
   const answer = async (sql, params = []) => {
@@ -106,6 +109,15 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
       throw new Error(`acts-pen-stub was told to fail this query: ${q.slice(0, 120)}`);
     }
 
+    // THE LEASE'S CALLER NAME (POS-1697): every pen borrow names its fixed caller
+    // in the session's `application_name` before its first statement and sets the
+    // pool's own name back after. Kept as Postgres keeps it, and answered as
+    // `set_config` answers, the value it set; `labels` is the order it was given.
+    if (/^SELECT set_config\('application_name', \$1, false\)$/i.test(q)) {
+      state.applicationName = params[0] ?? null;
+      state.labels.push(state.applicationName);
+      return { rows: [{ set_config: state.applicationName }], rowCount: 1 };
+    }
     if (/^BEGIN/i.test(q)) return { rows: [], rowCount: 0 };
     // A TRANSACTION-SCOPED ADVISORY LOCK (WLD-27: the mark's stake lock, the
     // drop's and the chest's) is granted at once: this pen is one client with
@@ -174,9 +186,11 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     // forgot to parse a string here would not be flattered.
     //
     // The class filter is honoured because the callers pass one; an ORDER other
-    // than `id` falls through to the throw rather than being quietly ignored.
+    // than `id`, or the hold record's own two (the act's instant, then its id; and who-holds-what's, the same with the frozen era first), falls through to the throw rather than being quietly ignored.
     if (/^SELECT/i.test(q) && /FROM acts/i.test(q)) {
-      if (/ORDER BY/i.test(q) && !/ORDER BY id/i.test(q)) {
+      const eraFirst = /ORDER BY COALESCE\(\(payload->>'at'\)::timestamptz, acts\.at\), \(action <> 'legacy:attachment'\)/i.test(q);
+      const byInstant = eraFirst || /ORDER BY acts\.at, acts\.id/i.test(q);
+      if (/ORDER BY/i.test(q) && !/ORDER BY id/i.test(q) && !byInstant) {
         throw new Error(`acts-pen-stub only answers acts reads ordered by id; this one asks: ${q.slice(0, 200)}`);
       }
       const wantClass = /class = \$(\d+)/i.exec(q);
@@ -211,6 +225,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
           payload: typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload,
           witnesses: typeof r.witnesses === "string" ? JSON.parse(r.witnesses) : r.witnesses,
         }));
+      const bornAt = (r) => (eraFirst && r.payload?.at ? new Date(r.payload.at) : r.at), late = (r) => (eraFirst && r.action !== "legacy:attachment" ? 1 : 0);
+      if (byInstant) rows.sort((x, y) => bornAt(x) - bornAt(y) || late(x) - late(y) || Number(x.id) - Number(y.id));
       return { rows, rowCount: rows.length };
     }
 
@@ -323,7 +339,8 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
       const rows = identitiesOf(households, pins);
       return { rows, rowCount: rows.length };
     }
-    // The registry, as `registry-store.mjs`'s three fixed SELECTs ask for it.
+    // The registry, as `registry-store.mjs`'s three fixed SELECTs ask for it, and its print.
+    if (/^SELECT md5\(\(SELECT .* FROM households/i.test(q)) return { rows: [{ print: await housesPrint({ households, pins }) }], rowCount: 1 };
     if (/FROM households/i.test(q)) return { rows: households.map((r) => ({ ...r })), rowCount: households.length };
     if (/FROM household_pins/i.test(q)) return { rows: pins.map((r) => ({ ...r })), rowCount: pins.length };
     if (/FROM registry_meta/i.test(q)) return { rows: meta.map((r) => ({ ...r })), rowCount: meta.length };

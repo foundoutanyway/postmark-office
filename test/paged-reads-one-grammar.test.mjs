@@ -126,78 +126,19 @@ test("`note` is not used as a cursor sentence anywhere a cursor is answered", ()
 });
 
 // ── EVERY READ THAT LISTS THINGS TAKES `limit` AND `offset` (POS-732) ───────
-//
-// LAW (Darko, 2026-11-16 22:58 EST, POS-844 sitting): "Ooh, yes, paging unification. That sounds really good. We need
-// to do this." — `limit` (default 20, held under the ~10K ceiling) and `offset` in; `next_offset` and `more_note` out,
-// on every door.
-//
-// The probe above holds the spelling where a read ANSWERS a cursor. This holds the other half: that a read which lists
-// takes `limit` and `offset` at all. THE REGISTRIES ARE THE SOURCE (the household and town doors' own read tables), and
-// every read in them is CLASSIFIED below, so a read born tomorrow fails here until somebody says what it is:
-//   list     lists things: must declare `limit` and `offset` (a read with no `limit` fails)
-//   cursor   lists things and walks by a cursor instead (the feed's and stances', ruled): must declare `limit` and `cursor`
-//   bounded  one thing, or a fixed set the door itself names: says why
-//   debt     lists things and does not take `limit` + `offset` yet: named, and it can only shrink (a debt read that
-//            now takes both fails until it moves to `list`)
-// The world door's reads are not classified here: they follow under the same test (POS-732 stays open on them).
-import { HOUSEHOLD_READ_FIELDS } from "../src/household-apex.mjs";
-import { TOWN_READS } from "../src/town-apex.mjs";
+// The classification (list, cursor, bounded, debt) and its registries live in test/helpers/read-classes.mjs, shared with the
+// size-at-scale test; the law and the kinds are written there.
+import { HOUSEHOLD_CLASSES, TOWN_CLASSES, WORLD_CLASSES, WORLD_READS, FIELDS_OF, DOORS, STOPS, SHOWN_EXEMPTIONS } from "./helpers/read-classes.mjs";
+import { FIND_READ } from "../src/world-apex.mjs";
 import { TOOLS } from "../src/mcp.mjs";
 
-const HOUSEHOLD_CLASSES = {
-  doorstep: ["bounded", "a bundle of named segments, each a bounded read; its offset walks the correspondence ledger"],
-  mail: ["list"], window: ["bounded", "one pane"],
-  stances: ["cursor", "pages by size with a cursor (CORE-88)"],
-  outcomes: ["debt", "`crossings` sets how far back, and every row of those crossings comes (audit item 6)"],
-  rulings: ["bounded", "the old name of outcomes: a renamed pointer"],
-  stakes: ["list"],   // until 2026-11-17 (POS-1102, Darko: "Page it at 20") a debt: bare was every row (POS-902); now limit/offset page both parts at 20
-  address: ["bounded", "one card"], home: ["bounded", "one page"], standing: ["bounded", "one fixed block of numbers"],
-  stamps: ["list"],
-  quests: ["debt", "the board lists every pot, closed ones included (audit item 4)"],
-  fund: ["debt", "each open pot with all its patrons and stakers (audit item 4)"],
-  media: ["list"],
-  letter: ["bounded", "one letter"],
-  earpiece: ["debt", "every wake for one event, newest first, and no page"],
-  house: ["list"],
-  "needs-you": ["bounded", "pages by size, by part and cursor (CORE-88)"],
-  posts: ["list"],
-  closer: ["list"], correspondents: ["list"], happened: ["list"],
-  day: ["bounded", "one UTC day"], hearth: ["bounded", "one house's bundle"],
-  waiting: ["bounded", "groups with counts; its stubs open the paged reads (CORE-88)"],
-  marks: ["list"],
-  blocks: ["debt", "a house's mail blocks, one row each, uncapped"],
-  settings: ["bounded", "a fixed set of the house's settings"],
-  refusals: ["list"],
-};
-const TOWN_CLASSES = {
-  town: ["bounded", "the town at a glance"], bulletin: ["list"], metrics: ["bounded", "a fixed set of counts"],
-  residents: ["list"], resident: ["bounded", "one card"], home: ["bounded", "one page"],
-  votes: ["debt", "every open topic, no page"], stamps: ["list"], regions: ["list"], letters: ["list"],
-  letter: ["bounded", "one letter"],
-  commits: ["list"],
-  search: ["list"],
-  discover: ["debt", "takes `limit` (1 to 20) but no `offset`"],
-  marks: ["list"],
-  quests: ["debt", "the board lists every pot, closed ones included (audit item 4)"],
-  bounties: ["debt", "every notice on the board, no page"],
-  ideas: ["debt", "every published idea mark and every idea post beside it, no page"],
-  calendar: ["debt", "now, soon and ended, whole"], event: ["debt", "the calendar under the post machine's name"],
-  posts: ["list"], quest: ["list"],
-  asks: ["bounded", "the five buildings' plaques"],
-  feed: ["cursor", "the feed pages by cursor, ruled (POS-844)"],
-  pair: ["bounded", "two residents' summary"], docs: ["bounded", "the town's own docs, a fixed set"],
-};
-const schemaFields = (read) => {
-  const tool = TOOLS.find((t) => t.name === TOWN_READS[read].tool);
-  return Object.keys(tool?.inputSchema?.properties ?? {});
-};
-const FIELDS_OF = {
-  household: (read) => Object.keys(HOUSEHOLD_READ_FIELDS[read] ?? {}),
-  town: schemaFields,
-};
-const DOORS = { household: [HOUSEHOLD_CLASSES, Object.keys(HOUSEHOLD_READ_FIELDS)], town: [TOWN_CLASSES, Object.keys(TOWN_READS)] };
+test("the debt is exactly the reads a STOP stands on: none quietly joins it, and a paid one leaves the list", () => {
+  const debt = [];
+  for (const [door, [classes]] of Object.entries(DOORS)) for (const [read, [kind]] of Object.entries(classes)) if (kind === "debt") debt.push(`${door} ${read}`);
+  assert.deepEqual(debt.sort(), Object.keys(STOPS).sort(), "every debt read names its STOP, and every STOP is still a debt read");
+});
 
-test("every read on the household and town doors is classified: a new read must say whether it lists", () => {
+test("every read on the household, town and world doors is classified: a new read must say whether it lists", () => {
   const lost = [];
   for (const [door, [classes, reads]] of Object.entries(DOORS)) {
     for (const r of reads) if (!classes[r]) lost.push(`${door} { read: "${r}" } is unclassified: list, cursor, bounded or debt`);
@@ -209,9 +150,9 @@ test("every read on the household and town doors is classified: a new read must 
 test("a list read with no `limit` fails: every `list` read declares `limit` and `offset`, every `cursor` read `limit` and `cursor`", () => {
   const wrong = [];
   for (const [door, [classes]] of Object.entries(DOORS)) {
-    for (const [read, [kind]] of Object.entries(classes)) {
+    for (const [read, [kind, , walk]] of Object.entries(classes)) {
       const has = FIELDS_OF[door](read);
-      const need = kind === "list" ? ["limit", "offset"] : kind === "cursor" ? ["limit", "cursor"] : [];
+      const need = kind === "list" ? ["limit", "offset"] : kind === "cursor" ? (walk ?? ["limit", "cursor"]) : [];
       for (const f of need) if (!has.includes(f)) wrong.push(`${door} { read: "${read}" } lists things and does not take \`${f}\``);
     }
   }
@@ -264,9 +205,24 @@ test("the probe can fail: a list read missing `limit` is found, and the pagers' 
   // CONTROLS. A table that could not name a bad read would pass by being unable to fail.
   assert.ok(!FIELDS_OF.household("closer").includes("nonesuch") && FIELDS_OF.household("closer").includes("limit"),
     "closer's field list is read from the door's own table");
-  assert.ok(FIELDS_OF.household("quests").length === 0 || !FIELDS_OF.household("quests").includes("limit"),
-    "a debt read really lacks `limit` today: the classification is measured, not copied");
+  // until 2026-12-10 this control read household quests, then town ideas; both page now (Darko, POS-1524/a), and no household or town
+  // read is left in debt, so it reads a bounded one: the five plaques take no `limit`
+  assert.ok(!FIELDS_OF.town("asks").includes("limit"),
+    "a read with no page really lacks `limit` today: the classification is measured, not copied");
+  assert.ok(FIELDS_OF.world("give").includes("offset") && FIELDS_OF.world("who").includes("limit") && FIELDS_OF.world(FIND_READ).includes("offset"),
+    "the world door's fields are read from its own tables (WORLD_READ_FIELDS, BLOCK_READS, FIND_READ_FIELDS)");
+  assert.ok(WORLD_READS.includes("since:") && WORLD_READS.includes("say") && WORLD_READS.includes("who") && WORLD_READS.includes("watch"),
+    "the world registry takes in every table, the top-level crossing cursors and the creature verbs");
   assert.ok(FIELDS_OF.town("posts").includes("limit") && FIELDS_OF.town("posts").includes("offset"),
     "the town posts read takes both, for every class (POS-732 was: the bug class only)");
   assert.ok(FIELDS_OF.household("media").includes("offset"), "media said \"call again with offset\" and its door refused offset: both fields are now declared");
+});
+
+test("the named exemptions from the five fields' numbers are paged reads, each with its reason, and only these two", () => {
+  assert.deepEqual(Object.keys(SHOWN_EXEMPTIONS).sort(), ["town search", "world leave-mark"]);
+  for (const [read, why] of Object.entries(SHOWN_EXEMPTIONS)) {
+    const [door, name] = read.split(" ");
+    assert.equal(DOORS[door][0][name]?.[0], "list", `${read} is a paged read`);
+    assert.ok(why.length > 40, `${read} says why`);
+  }
 });

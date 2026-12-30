@@ -119,6 +119,7 @@ const { townStake } = await import("../src/town-stake.mjs");
 const { compareRebuild, dryRun } = await import("../world2/tools/events-rebuild.mjs");
 const { BUG_FINISHED } = await import("../src/bugs.mjs");
 const { foldPostActs } = await import("../src/events.mjs");
+const { planStages } = await import("../tools/bug-stage-plan.mjs"); // POS-1810: the stage pass, over this file's own advances
 
 // The real clock: the pen refuses a row stamped for a window older than the open one.
 const NOW = Date.now();
@@ -455,12 +456,16 @@ test("5 · the advance's law: forward only, a skip pays nothing, credit from rep
   assert.equal(jump.stamps, 5);
   assert.doesNotMatch(jump.receipt, /skipped/);
   await refusedWith(advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /already stands diagnosed/);
-  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported or confirmed/);
+  // POS-1810: not-a-bug may now leave from here (its own test below); a duplicate still may not, in its unchanged words
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /^a bug leaves as duplicate only from reported or confirmed /);
   await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn", size: "M" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /size is fixed's/);
   await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /briefed needs a grade/);
 
   const brief = await advanceAtTown({ post: ID, to: "briefed", credit: "finn", grade: "heavy", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL });
   assert.equal(brief.stamps, 5, "a heavy revision pays 5");
+  // POS-1810: diagnosed is the last not-a-bug exit; briefed has none
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409,
+    /^a bug leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed "errant\/the-door-sticks" stands briefed; move it forward along /);
   await refusedWith(advanceAtTown({ post: ID, to: "fixed", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /fixed needs a size/);
   const FINN_PR = pull("finn");
   const fix = await advanceAtTown({ post: ID, to: "fixed", credit: "finn", size: "M", critter: "Hinge Nibbler", link: FINN_PR }, WRIGHT, { now: NOW, roll: ROLL });
@@ -468,6 +473,8 @@ test("5 · the advance's law: forward only, a skip pays nothing, credit from rep
   const { links, ...rest } = posts.get(ID).fields;
   assert.deepEqual(rest, { grade: "heavy", size: "M", critter: "Hinge Nibbler", named_by: "finn" });
   assert.deepEqual(Object.keys(links), ["diagnosed", "briefed", "fixed"], "each earned stage keeps its link");
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed/);
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as duplicate only from reported or confirmed/);
   await refusedWith(advanceAtTown({ post: ID, to: "shipped", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /shipped pays nothing and credits no one/);
   const ship = await advanceAtTown({ post: ID, to: "shipped", link: tagFor(FINN_PR) }, WRIGHT, { now: NOW, roll: ROLL });
   assert.equal(ship.stamps, 0);
@@ -1073,6 +1080,77 @@ test("11 · the bug read carries history: the post and each advance, in order, w
     "a bug posted by its reporter has no hand, and another post's line is not its");
 });
 
+// ── POS-1810 · diagnosed is the last not-a-bug exit ─────────────────────────
+//
+// Emily, for Quality, 2026-12-22: "A bug post should be able to leave as not-a-bug from reproduced and from diagnosed as well … So diagnosed is
+// the last exit, and briefed and fixed don't need one." Kept with it: "What's paid stays paid, and the cause that shows it earns its rung."
+
+test("POS-1810 · not-a-bug leaves from diagnosed: it pays nothing and credits no one, and every stage earned before it, paid or owed, stands", async () => {
+  const { pen, posts, ledger } = setup();
+  await postAtTown(BUG, ERRANT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "confirmed" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL });
+  const CAUSE = comment("finn");
+  await advanceAtTown({ post: ID, to: "diagnosed", credit: "finn", link: CAUSE }, WRIGHT, { now: NOW, roll: ROLL });
+  // confirmed and reproduced already paid; diagnosed earned and not yet paid
+  ledger.lines = [stageLine("errant", 2, ID, "confirmed"), stageLine("finn", 3, ID, "reproduced")];
+  const before = (await postsAtOffice({ class: "bug", post: ID }, { now: NOW, roll: ROLL })).post.history;
+
+  // the exit takes no credit and no stage's fields, and a refusal writes nothing
+  const n0 = pen.rows().length;
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /not-a-bug pays nothing and credits no one/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", grade: "light" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /grade is briefed's/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /of is duplicate's/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, FINN, { now: NOW, roll: ROLL }), 403);
+  assert.equal(pen.rows().length, n0, "a refused exit wrote an act");
+
+  const out = await advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL });
+  assert.equal(out.stamps, 0, "the exit pays nothing");
+  assert.equal(posts.get(ID).state, "not-a-bug");
+  assert.equal(posts.get(ID).fields.links.diagnosed, CAUSE, "the cause that showed it stays on the post");
+
+  const after = (await postsAtOffice({ class: "bug", post: ID }, { now: NOW, roll: ROLL })).post.history;
+  assert.deepEqual(after.slice(0, before.length), before, "every earlier row stands as it was: credits, hands, links and what each was paid");
+  assert.deepEqual(after.slice(before.length).map(({ at, ...r }) => r),
+    [{ stage: "not-a-bug", state: "not-a-bug", hand: "wright", credit: null, link: null, stamps_paid: null }], "one row more, crediting no one");
+  assert.deepEqual(before.map((r) => [r.stage, r.credit, r.stamps_paid]),
+    [["reported", "errant", null], ["confirmed", "errant", 2], ["reproduced", "finn", 3], ["diagnosed", "finn", null]]);
+
+  // the stage pass reads the advances, not where the post now stands: the paid stay paid, the earned diagnosis is still owed, the exit is no row
+  const plan = planStages({ acts: pen.rows(), houseOf: (h) => ({ errant: "errant", finn: "finn" })[h] ?? null, isMeep: () => false,
+    paid: new Set([`${ID}/confirmed`, `${ID}/reproduced`]) });
+  assert.deepEqual(plan.map((r) => [r.stage, r.handle, r.n, r.owed, r.why]), [
+    ["confirmed", "errant", 2, false, "already paid"],
+    ["reproduced", "finn", 3, false, "already paid"],
+    ["diagnosed", "finn", 5, true, "owed"],
+  ]);
+
+  // and it is finished: no advance, skip or duplicate moves it again
+  await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn", grade: "light", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+  await refusedWith(advanceAtTown({ post: ID, skip: "briefed", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+});
+
+test("POS-1810 · not-a-bug leaves from reproduced; duplicate still leaves only from reported or confirmed, and briefed and fixed have no side exit", async () => {
+  const { posts } = setup();
+  await postAtTown(BUG, ERRANT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "confirmed" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL });
+  await postAtTown({ ...BUG, title: "The door sticks again" }, FINN, { now: NOW, roll: ROLL });
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/the-door-sticks-again" }, WRIGHT, { now: NOW, roll: ROLL }), 409,
+    /^a bug leaves as duplicate only from reported or confirmed "errant\/the-door-sticks" stands reproduced; /);
+  const out = await advanceAtTown({ post: ID, to: "not-a-bug", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL });
+  assert.equal(out.stamps, 0);
+  assert.equal(posts.get(ID).state, "not-a-bug");
+
+  // a post past diagnosed cannot leave that way, whether it got there by an advance or by a skip
+  const late = "finn/the-door-sticks-again";
+  await skipThrough(late, "briefed");
+  await refusedWith(advanceAtTown({ post: late, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed .* stands briefed;/);
+  await refusedWith(advanceAtTown({ post: late, to: "duplicate", of: ID }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as duplicate only from reported or confirmed .* stands briefed;/);
+  assert.equal(posts.get(late).state, "briefed");
+});
+
 test("11 · a store with no stamp chain, or no stamp_lines at all, still answers history, with stamps_paid null and unavailable saying why", async () => {
   const { ledger } = setup();
   const id = await throughFixed();
@@ -1129,13 +1207,36 @@ test("12 · the bug read pages in the office's grammar: total, shown, limit, off
   assert.deepEqual([p2.shown, p2.offset, p2.complete, "next_offset" in p2, "more_note" in p2], [1, 2, true, false, false]);
   assert.deepEqual([...p1.posts, ...p2.posts].map((p) => p.id), all.posts.map((p) => p.id), "the pages are not the one order, cut");
   for (const p of p1.posts) assert.ok(Array.isArray(p.history), "a paged row lost its history");
+  // until 2026-12-10 this asserted the bare read's page was BUG_PAGE (50) at every door; POS-732 (Rivet's Settled) moved the agent's
+  // doors to the one default, 20, and the plain REST list keeps the bug class's own 50 for its snapshot readers
   const bare = await postsAtOffice({ class: "bug" }, { now: NOW, roll: ROLL });
-  assert.equal(bare.limit, BUG_PAGE);
+  assert.equal(bare.limit, 20, "at the agent's doors the bug class's default page is the one default");
+  const plainList = await postsAtOffice({ class: "bug" }, { now: NOW, roll: ROLL, whole: true });
+  assert.equal(plainList.limit, BUG_PAGE, "and the plain REST list keeps the class's own");
   assert.equal(BUG_PAGE, 50);
   assert.equal((await postsAtOffice({ class: "bug", limit: 999 }, { now: NOW, roll: ROLL })).limit, 200);
   assert.equal((await postsAtOffice({ class: "bug", limit: "x", offset: -4 }, { now: NOW, roll: ROLL })).offset, 0);
   // one post is still one post, unpaged
   assert.equal((await postsAtOffice({ class: "bug", post: ID, limit: 1 }, { now: NOW, roll: ROLL })).post.id, ID);
+});
+
+test("12 · the town's glance shows the five newest open bugs, and says all that moved since a cursor, where the held read's page is cut", async () => {
+  setup();
+  // twelve older ones further along, which the read lists first, and eight newer
+  for (let i = 1; i <= 20; i++) {
+    const at = { now: NOW - (21 - i) * 60_000, roll: ROLL };
+    await postAtTown({ class: "bug", title: `Bug number ${i}`, body: `It broke ${i} times. `.repeat(28) }, ADA, at);
+    if (i <= 12) await advanceAtTown({ post: `ada/bug-number-${i}`, to: "confirmed" }, WRIGHT, at);
+  }
+  const held = await postsAtOffice({ class: "bug", limit: 200 }, { now: NOW });
+  assert.ok(held.posts.length < 20 && held.posts.every((p) => p.state === "confirmed"), `control: the cap leaves ${held.shown}, and none of the newer ones`);
+  const { townApex } = await import("../src/town-apex.mjs");
+  const { encodeCursor } = await import("../src/read-grammar.mjs");
+  const ctx = { readShape: "v2", nowMs: NOW, call: async () => ({ error: "bounce" }), canon: async () => null, registry: async () => null };
+  const bugs = (g) => g.posts.rows.filter((r) => r.startsWith("bug ")).map((r) => /bug-number-(\d+)/.exec(r)[1]).join(" ");
+  assert.equal(bugs(await townApex({}, null, ctx)), "20 19 18 17 16");
+  const moved = await townApex({ since: encodeCursor({ crossing: 1, ms: NOW - 3.5 * 60_000 }) }, null, ctx);
+  assert.deepEqual([bugs(moved), moved.posts.rows_shown], ["20 19 18", "3 of 3"]);
 });
 
 test("12 · every page carries the catchers over the whole record: stamps paid and bugs credited per handle; a bug ruled not a bug credits only a stage that paid", async () => {
@@ -1162,7 +1263,8 @@ test("12 · the bug read walks the jar's order across a page cut: open by the fu
   setup();
   const at = { now: NOW, roll: ROLL };
   const post = async (title, house) => { await postAtTown({ class: "bug", title, body: `${title}, as it happened.` }, house, at); };
-  const idOf = async (title) => (await postsAtOffice({ class: "bug", limit: 200 }, at)).posts.find((p) => p.title === title).id;
+  // the whole list, unheld: the plain REST list (POS-732 holds the agent's page under the cap, and bug rows carry their history)
+  const idOf = async (title) => (await postsAtOffice({ class: "bug", limit: 200 }, { ...at, whole: true })).posts.find((p) => p.title === title).id;
   // POS-713: the rungs below a stage are skipped on the record first; a side exit leaves from where it stands
   const go = async (title, to, extra = {}) => {
     const id = await idOf(title);
@@ -1179,7 +1281,7 @@ test("12 · the bug read walks the jar's order across a page cut: open by the fu
   await postAtTown({ class: "bug", title: "Reported, newer", body: "Reported, newer, as it happened.", for: "ada" }, WRIGHT, at);
   await post("A legacy fix, newer", ERRANT); await go("A legacy fix, newer", "shipped");
   const want = ["Fixed, named", "Confirmed", "Reported, newer", "Reported, older", "Shipped, named", "A legacy fix, newer", "The legacy fix, older", "Not one"];
-  const all = await postsAtOffice({ class: "bug", limit: 200 }, at);
+  const all = await postsAtOffice({ class: "bug", limit: 200 }, { ...at, whole: true });
   assert.deepEqual(all.posts.map((p) => p.title), want);
   const pages = [];
   for (let offset = 0; offset < all.total; offset += 3) pages.push((await postsAtOffice({ class: "bug", limit: 3, offset }, at)).posts.map((p) => p.title));

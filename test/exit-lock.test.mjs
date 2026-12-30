@@ -30,17 +30,26 @@ const HAVE = !!CLONE && existsSync(join(CLONE, "tools", "portals.mjs"))
 const SKIP = !HAVE && (CLONE ? `the world clone at ${CLONE} predates WLD-5's exit lock (no lockedPassage)` : NO_WORLD);
 const grammarOf = async () => import(pathToFileURL(join(CLONE, "tools", "enter-exit.mjs")).href);
 
+// LAW (World tools/door-law.mjs § DOOR_LAW, WLD-253, ruled 2026-11-25): "into, lands_at and requires are door's alone, and door answers
+// makers: false for making and for amending: a door is the town's, or one of the 44 the town re-kinded". So the Gilded Doors' faces are
+// doors, the town's, writing their door fields flat (`entry` keeps only its word), and the Spire's own way in from its outline (WLD-63)
+// rides the town's porch door drawn round it, as the World's own dungeon-into.test.mjs has it. POS-1401: until the suite's World pin
+// crossed WLD-253 (S214), the faces were the spire's sited marks carrying into and lands_at inside entry, and the Spire itself wrote its
+// way in inside its entry; that World refuses each by name.
+const TOWN = "the-town";
 const SPIRE = "spire/the-spire";
+const PORCH = "spire/the-spire-porch";
 const marks = () => [
   { id: "spire/grounds", kind: "sited", by: "spire", at: { x: 1000, y: 1000 }, extent: { w: 500, h: 400 }, body: "The open Grounds." },
-  { id: SPIRE, kind: "sited", by: "spire", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The Spire.",
-    entry: { into: "spire/vestibule", lands_at: "spire/doors-inside" } },
+  { id: SPIRE, kind: "sited", by: "spire", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The Spire." },
+  { id: PORCH, kind: "door", by: TOWN, at: { x: 1000, y: 1000 }, extent: { w: 302, h: 302 }, body: "The Spire's porch.",
+    into: "spire/vestibule", lands_at: "spire/doors-inside" },
   { id: "spire/vestibule", kind: "sited", by: "spire", at: { x: 880, y: 1000 }, extent: { w: 50, h: 50 }, body: "The vestibule." },
   { id: "spire/the-approach", kind: "sited", by: "spire", at: { x: 820, y: 1000 }, extent: { w: 30, h: 30 }, body: "The approach." },
-  { id: "spire/doors-outside", kind: "sited", by: "spire", at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The Gilded Doors.",
-    entry: { word: "neutral", into: "spire/vestibule", lands_at: "spire/doors-inside" } },
-  { id: "spire/doors-inside", kind: "sited", by: "spire", at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
-    entry: { word: "neutral", into: "spire/the-approach" } },
+  { id: "spire/doors-outside", kind: "door", by: TOWN, at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The Gilded Doors.",
+    entry: { word: "neutral" }, into: "spire/vestibule", lands_at: "spire/doors-inside" },
+  { id: "spire/doors-inside", kind: "door", by: TOWN, at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
+    entry: { word: "neutral" }, into: "spire/the-approach" },
 ];
 const key = (...h) => ({ handles: new Set(h) });
 const ms = (iso) => Date.parse(iso);
@@ -152,10 +161,12 @@ test("LOCKED OUT: the portal refuses with a 403 naming when, its extras carry th
   assert.equal(o.lands.length, 0);
 });
 
+// POS-1401: "the dungeon itself from its outline" is its porch since WLD-253 (the porch is drawn round the whole Spire); until the pin
+// crossed WLD-253 the Spire itself was entered here
 test("LOCKED OUT: the dungeon itself from its outline, and from 150 m away the lock is said, not the walk", { skip: SKIP }, async () => {
   for (const standing of [{ x: 1100, y: 1100 }, { x: 700, y: 1150 }]) {
     const o = await officeWith({ standing, ledger: onTheGrounds(), locks: [LOCK], nowIso: "2026-10-19T17:30:00.000Z" });
-    const e = await enterViaOffice(CLONE, { mark: standing.x > 1000 ? SPIRE : "spire/doors-outside" }, key("ann"), o.deps).catch((x) => x);
+    const e = await enterViaOffice(CLONE, { mark: standing.x > 1000 ? PORCH : "spire/doors-outside" }, key("ann"), o.deps).catch((x) => x);
     assert.equal(e.code, 403, `standing at (${standing.x}, ${standing.y})`);
     assert.equal(e.walk, undefined, "no walk is offered to a door that will not open");
   }
@@ -244,7 +255,7 @@ test("WLD-132 · A FLEE SAYS WHY: the cause the exit act recorded reaches the re
   assert.deepEqual(bounceExtras(e), { dungeon: SPIRE, law: "the-town/dungeon (WLD-5)", locked_until: "2026-10-19T18:00:00.000Z" }, "no new field on the envelope");
   assert.equal(o.records.length, 0);
   assert.equal(o.lands.length, 0);
-  assert.equal((await enterLocked([FLED_LOCK], "2026-10-19T17:30:00.000Z", SPIRE, { x: 1100, y: 1100 })).e.defect, FLED_LINE, "the dungeon from its outline says the same");
+  assert.equal((await enterLocked([FLED_LOCK], "2026-10-19T17:30:00.000Z", PORCH, { x: 1100, y: 1100 })).e.defect, FLED_LINE, "the dungeon from its outline (its porch) says the same");
 });
 
 test("WLD-132 · AN EXIT THE RESIDENT MADE, AND EVERY LOCK WITHOUT A CAUSE, KEEP THEIR WORDS BYTE FOR BYTE", { skip: SKIP }, async () => {

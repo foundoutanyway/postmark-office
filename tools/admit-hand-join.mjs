@@ -88,6 +88,7 @@ import { currentKeysOf, planHouseKey, appendHouseKey, houseKeyBounce, ledgerTail
 import { NOT_LANDED, penTransaction } from "../src/write.mjs";
 import { LANDED_UNRECORDED, UNRECORDED_EXIT, stampedCommit, stampLinesOn, unrecordedOf } from "../src/stamp-lines.mjs";
 import { REGISTRY_PATH, PINS_PATH } from "../src/residency.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697, met at its take of main)
 import { settleUnderLock, ledgerKnowsUnbound, sealedHouseLine } from "../src/settle-join.mjs";
 import { githubGet } from "../src/bug-credit.mjs";
 import { pinnedToolsDir, importTownTool } from "../src/town-tool.mjs";
@@ -351,7 +352,7 @@ export async function storeKeyCheck(clone, { handle, pin, login, env = process.e
   if (!stampLinesOn(env)) return { asked: false };
   try {
     const engine = await importTownTool(clone, "stamp-mint.mjs");
-    const reader = readStore ?? (async (fn) => (await import("../src/world2-pen.mjs")).officeRead(fn, { env }));
+    const reader = readStore ?? (async (fn) => (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.admitHandJoin).officeRead(fn, { env }));
     const entries = await reader(async (q) => (await q.query("SELECT canonical FROM stamp_lines ORDER BY seq")).rows);
     const sealedOn = sealedDatesOf(engine, entries);
     const rooms = new Map([[handle, login]]);

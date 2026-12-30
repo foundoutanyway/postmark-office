@@ -65,6 +65,7 @@
 // CREATURE_TICK=off (the operator's door).
 
 import { createHash, createHmac } from "node:crypto";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -164,7 +165,7 @@ export function townRow({ action, object, payload, place = null, now, effect }) 
  * Answers { prior, row } with the row as the fold reads it.
  */
 export async function writeOnce(row, { officeWrite: ow = null, insertAct: ins = null } = {}) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.creatureTick);
   const officeWrite = ow ?? pen.officeWrite;
   const insertAct = ins ?? pen.insertAct;
   return officeWrite(async (client) => {
@@ -415,7 +416,7 @@ export const THING_HOLD_ROWS_SQL = `SELECT 1 AS here FROM acts WHERE class = 'ho
 export async function holdTown(thing, creatureId, { query = actsQuery, now = Date.now(), officeWrite: ow = null } = {}) {
   const [standing] = (await query(THING_STANDING_SQL, [thing])) ?? [];
   if (!standing) return { wrote: false, held: `the named creature ${creatureId}: what it carries, ${thing}, is not standing yet` };
-  const officeWrite = ow ?? (await import("./world2-pen.mjs")).officeWrite;
+  const officeWrite = ow ?? (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.creatureTick).officeWrite;
   return officeWrite(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`creature-tick:hold:${thing}`]);
     const { rows: before } = await client.query(THING_HOLD_ROWS_SQL, [thing]);

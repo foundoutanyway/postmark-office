@@ -16,6 +16,7 @@
 // came due in DUE_EVENTS_SQL, or had free-event drafting configured. Nothing here is a prerequisite of a spark or a stake's return.
 
 import * as talk from "../world2/tools/conversations.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { roomRecordOf, writeRooms, writeEventMembership, durableLanded, isClosed, eventsAlreadyFixed, composeProbe } from "./durable-rooms.mjs";
 import { eventEvidenceInputs, composeEventEvidence, eventWindow } from "./event-sparks.mjs";
 import { POST_COLUMNS, rowOf } from "./events-store.mjs";
@@ -159,7 +160,7 @@ export const fixEvent = (client, { row, m }, source) => writeEventMembership(cli
  * `{ landed: false }` and writes nothing. `edges` are the published settlements (ms); with none known nothing can be told, and nothing is written.
  */
 export async function keepDurable({ edges, nowMs = Date.now(), env = process.env, pen = null } = {}) {
-  const w = pen ?? (await import("./world2-pen.mjs"));
+  const w = pen ?? (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.durableKeep);
   if (!edges?.length) return { landed: null, wrote: false, note: "no published settlement is known, so no room's epoch is: nothing was fixed" };
   // the lease reads the inputs and is RELEASED; the composition of the unfixed talk runs with no connection held (POS-1203)
   const input = await w.officeRead((client) => loadDurableInputs(client, { edges, nowMs, newOnly: true }), { env, by: "durableKeep" });

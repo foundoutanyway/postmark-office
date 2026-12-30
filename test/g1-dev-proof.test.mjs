@@ -40,8 +40,9 @@ const PROBE = join(HERE, "..", "tools", "g1-dev-proof.mjs");
  * reads answer 200 with nothing of the act in them, which is the failure mode a
  * counter-only probe would sail past. `blindMarks` / `blindSay` blind ONE
  * reader, so a red can be pinned to the class and the door that lost it.
- * `draftWithheld` files the draft past the page bound, by id only, the way
- * `markPage` does for a household with more drafts than one page holds.
+ * `draftWithheld` files the draft past the page bound, on the page `next_offset`
+ * names, the way the portfolio pages (world.mjs ยง portfolioTail, POS-732) for a
+ * household with more drafts than one page holds.
  */
 function stubOffice({ journalPerWrite = 0, blindReader = false, blindMarks = false, blindSay = false, draftWithheld = false } = {}) {
   let head = 100, journal = 100, movements = 50;
@@ -89,8 +90,13 @@ function stubOffice({ journalPerWrite = 0, blindReader = false, blindMarks = fal
       if (!/^Bearer\s+\S/.test(req.headers.authorization ?? "")) return send(401, { error: "bounce", defect: "no key at the door" });
       const ids = blindReader || blindMarks ? [] : marks.map((s) => `probe/${s}`);
       const other = { id: "probe/an-older-draft", by: "probe" };
+      // past the page bound, the way the door pages since POS-732: the first page holds one draft and names `next_offset`; the
+      // rest are on the page at that offset, and `withheld` only counts them
+      const at = Number(url.searchParams.get("offset") ?? 0);
       return send(200, draftWithheld
-        ? { household: "probe", drafts: [other], withheld: { drafts: ids }, complete: ids.length === 0 }
+        ? (at === 0
+          ? { household: "probe", drafts: [other], withheld: ids.length, complete: ids.length === 0, ...(ids.length ? { next_offset: 1 } : {}) }
+          : { household: "probe", drafts: ids.map((id) => ({ id, by: "probe" })), complete: true })
         : { household: "probe", drafts: [other, ...ids.map((id) => ({ id, by: "probe" }))], complete: true });
     }
     if (url.pathname === "/world2/walks") return send(200, blindReader ? { records: [] } : { records: walkers.map((h) => ({ handle: h })) });
@@ -151,7 +157,7 @@ test("POS-199: a draft INVISIBLE to /world2/investigate is a GREEN mark class โ€
   } finally { server.close(); }
 });
 
-test("POS-199: a draft past the page bound, named only in withheld.drafts, is still found", async () => {
+test("POS-199: a draft past the page bound, on the page next_offset names, is still found", async () => {
   const { server, base } = await stubOffice({ journalPerWrite: 0, draftWithheld: true });
   try {
     const r = await runProbe(base);

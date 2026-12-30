@@ -25,8 +25,9 @@
 // a sentence the town says to a resident about their own work, and it was wrong
 // for as long as it was computed off a record that had not been written yet." A
 // second copy of that sentence in this file would be a copy of a law, and copies
-// drift. Same for `markPage`: the page bound and its `withheld` naming are
-// 1.0's, imported, so a bound and its count stay one change and never two.
+// drift. Same for the pager (1.0's `portfolioTail`, since POS-732; `markPage`
+// before it): the page bound and its `withheld` count are 1.0's, handed in, so
+// a bound and its count stay one change and never two.
 //
 // ── WHAT THE STORE CANNOT ANSWER, NAMED ─────────────────────────────────────
 //
@@ -159,50 +160,19 @@ export function splitLive(live = []) {
  * the body, so the counts/pager/labels decision is provable with no Postgres,
  * no clone and no key.
  *
- * `pager` is 1.0's `markPage`, handed in rather than imported, so this module
- * stays free of `src/` and the falsifier can hold the port to the ORIGINAL
- * function rather than to a copy of it.
+ * `pager` is 1.0's `portfolioTail` (world.mjs; POS-732, Darko's POS-1524/a: the
+ * five lists page in step under one `limit` and `offset`, and what a page holds
+ * back is a count), handed in rather than imported, so this module stays free of
+ * `src/` and the falsifier can hold the port to the ORIGINAL function rather
+ * than to a copy of it.
  */
-export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], offset = 0, pager }) {
-  if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's markPage as `pager` — a second pager is a second page bound");
+export function portfolioAnswerFrom({ household, residents = [], live = [], locked = [], published = [], backed = [], offset = 0, limit = null, pager }) {
+  if (typeof pager !== "function") throw new Error("portfolioAnswerFrom: pass 1.0's portfolioTail as `pager` — a second pager is a second page bound");
   const { drafts, docket } = splitLive(live);
-
   // COUNT FIRST, SLICE AFTER — 1.0's own ordering, and its reason: "a bound and
-  // its count are one change, never two".
-  const counts = {
-    drafts: drafts.length,
-    docket: docket.length,
-    locked: locked.length,
-    published: published.length,
-    backed: backed.length,
-  };
-  const d = pager(drafts, offset);
-  const k = pager(docket, offset);
-  const lk = pager(locked, offset);
-  const p = pager(published, offset);
-  const b = pager(backed, offset);
-  const withheld = d.rest.length + k.rest.length + lk.rest.length + p.rest.length + b.rest.length;
-
-  return {
-    household,
-    residents,
-    drafts: d.page,
-    docket: k.page,
-    locked: lk.page,
-    published: p.page,
-    backed: b.page,
-    labels: PORTFOLIO_LABELS,
-    counts,
-    shown: { drafts: d.page.length, docket: k.page.length, locked: lk.page.length, published: p.page.length, backed: b.page.length },
-    complete: withheld === 0,
-    ...(withheld === 0 ? {} : {
-      offset: p.offset,
-      withheld: { ...(d.rest.length ? { drafts: d.rest } : {}),
-        ...(k.rest.length ? { docket: k.rest } : {}),
-        ...(lk.rest.length ? { locked: lk.rest } : {}),
-        ...(p.rest.length ? { published: p.rest } : {}),
-        ...(b.rest.length ? { backed: b.rest } : {}) },
-      withheld_note: `${withheld} of your marks are named above by id rather than shown in full — counts is the whole of what you own, and world { read: "leave-mark", args: { mark: "<by>/<slug>" } } opens any one of them`,
-    }),
-  };
+  // its count are one change, never two" (the pager counts the whole lists before it cuts them).
+  return pager({ drafts, docket, locked, published, backed }, { offset, limit }, ({ counts, shown, ...rest }) => {
+    const { drafts: d, docket: k, locked: lk, published: p, backed: b, ...pages } = rest;
+    return { household, residents, drafts: d, docket: k, locked: lk, published: p, backed: b, labels: PORTFOLIO_LABELS, counts, shown, ...pages };
+  });
 }

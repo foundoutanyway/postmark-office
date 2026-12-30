@@ -117,7 +117,9 @@ import {
 import { LEDGER_NAMES } from "./enter-exit-ledger.mjs";
 // The declared-parent law (postmark#3020) — the ancestor walk, minted once so
 // the guard and this framer cannot disagree about what an ancestor IS.
-import { declaredParentIdOf, idOfMarkFileFrom } from "./mark-declared-parent.mjs";
+import { declaredParentIdOf } from "./mark-declared-parent.mjs";
+// POS-1196: the ancestor identities the framer walks, one reader with the amend door's guard.
+import { markFilingSource } from "./mark-filing-source.mjs";
 
 /** The cursor slice 1 reserved on the health surface and left unwritten. This is what writes it. */
 export const DRAIN_CURSOR = "journal_drained_through";
@@ -510,7 +512,7 @@ function atomicWrite(path, text) {
  * (what was already crystallized, what is being crystallized now) — which is
  * what makes an interrupted run converge to the same bytes.
  */
-export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null } = {}) {
+export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null, wordsLeftOut = false } = {}) {
   const logPath = join(stateDir, "log", `${crossing}.journal.jsonl`);
   const metaPath = join(stateDir, "log", `${crossing}.journal.meta.json`);
 
@@ -535,6 +537,7 @@ export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null
     last_seq: merged.length ? merged.at(-1).seq : null,
     event_count: merged.length,
     counts,
+    ...(wordsLeftOut ? { words_left_out: true } : {}), // POS-2087: written with no list of covered words to go by; the next run with one writes the lines again
   };
 
   const wrote = [];
@@ -773,39 +776,24 @@ export async function fileFramer(repo) {
   // first. The fold's own composition is the rule this keeps: a nested file's
   // numbers are an offset from where its frame stands NOW.
   const moved = new Map();
-  const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
+  // A record the batch writes with no place (a thing taken up) has none now, wherever the last fold had it (POS-2044).
+  const centreOf = (id) => (moved.has(id) ? moved.get(id).at : centre.get(id)) ?? null;
 
-  // DIRECTORY → the mark that owns it, inverted out of the fossil manifest. The
-  // manifest is keyed id → directory and is never regenerated, so this is exact
-  // for every mark alive on the freeze date and costs one read. A mark born
-  // AFTER the freeze is filed at `WORLD/marks/<household>/<slug>/`, is not
-  // nested, and needs no entry here — which is why an absent one is not a gap.
+  // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
+  // id → directory and never regenerated, so it is exact for every mark alive on
+  // the freeze date and costs one read.
+  // ...AND THE ACTUAL ANCESTOR FILE WHEN IT IS NOT A FOSSIL (POS-446, 2026-10-08).
+  // Since the household un-nesting (world 857dc401) 189 marks are filed under an
+  // id-keyed parent, and 64 of those parents are in no manifest row: born at
+  // their ids, given children later. Such an ancestor's id is its own `by:` and
+  // its directory, read at main — the way the sweep's `enclosingMarkId` reads it,
+  // so the two still agree about what an ancestor IS. Fossil paths stay the
+  // manifest's alone, as before. Both halves live in `mark-filing-source.mjs`
+  // (POS-1196), the reader the amend door's declared-parent guard uses too, so
+  // the door and this framer name the same parent for the same path.
   let mainSha = null;
   try { mainSha = git(repo, ["rev-parse", mainRef(repo)]).trim(); } catch { /* named absent below */ }
-  const fromManifest = mainSha ? idOfMarkFileFrom(frozenFilingAt(repo, mainSha)) : new Map();
-  // ...EXCEPT WHEN IT HAS CHILDREN (POS-446, 2026-10-08). Since the household
-  // un-nesting (world 857dc401) 189 marks are filed under an id-keyed parent,
-  // and 64 of those parents are in no manifest row: born at their ids, given
-  // children later. Such an ancestor's id is its own `by:` and its directory,
-  // read at main — the way the sweep's `enclosingMarkId` reads it, so the two
-  // still agree about what an ancestor IS. Fossil paths stay the manifest's
-  // alone, as before.
-  const readIds = new Map();
-  const idOfMarkFile = {
-    get: (file) => {
-      const known = fromManifest.get(file);
-      if (known || !mainSha || file.startsWith(`${ROOT_PREFIX}/`)) return known;
-      if (!readIds.has(file)) {
-        let id = null;
-        try {
-          const by = readAtRef(repo, mainSha, file).match(/^by:\s*(\S+)\s*$/m)?.[1];
-          if (by) id = `${by}/${file.split("/").at(-2)}`;
-        } catch { /* no such file at main: no ancestor here */ }
-        readIds.set(file, id);
-      }
-      return readIds.get(file) ?? undefined;
-    },
-  };
+  const idOfMarkFile = mainSha ? markFilingSource(repo, mainSha).idOfMarkFile : { get: () => undefined };
 
   /**
    * The composed centre the FILE at `path` is framed on — the nearest enclosing
@@ -842,6 +830,14 @@ export async function fileFramer(repo) {
     };
   };
 
+  // NOTHING ABOVE IT HAS A PLACE (POS-2044): the loader steps past every mark that has none and, when none is left, reads the numbers from the
+  // root's own centre (marks-fold.mjs § frameOriginOf). The caller asks for this by name, having looked: `{}` above still means "not known".
+  const rootCentre = fold.worldRootOf?.(state?.marks ?? [])?.at ?? { x: 0, y: 0 };
+  toFileFrame.fromRoot = ({ at, points }) => ({
+    ...(at ? { at: fold.worldToFile(at, rootCentre) } : {}),
+    ...(points && fold.ringToFile ? { points: fold.ringToFile(points, rootCentre) } : {}),
+  });
+
   // ── THE DECLARED PARENT, RIDING THE SAME FRAMER (postmark#3020) ────────────
   //
   // The framer converts faithfully, which is the whole of the 2026-09-18 fix and
@@ -872,7 +868,8 @@ export async function fileFramer(repo) {
   toFileFrame.batch = (records = []) => {
     moved.clear();
     for (const r of records) {
-      if (!r?.id || !r.at) continue;
+      if (!r?.id) continue;
+      if (!r.at) { moved.set(String(r.id), { at: null, points: null }); continue; }   // written with no place
       moved.set(String(r.id), { at: r.at, ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
     }
     return moved.size;

@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { startStore } from "./helpers/embedded-store.mjs";
 import { planCarried, receiptDisagreement, recordCarried, verifyCarried, receiptLine, TICK_CAP } from "../world2/tools/mark-carried-backfill.mjs";
@@ -290,7 +291,7 @@ test("#4896: both doors and the locked shelf identify the held signature at a cl
     assert.equal(one.crossing, null);
     assert.equal(one.settlement_sha, null);
     assert.equal(one.cause, "held-path-collision");
-    assert.match(one.cause_row, /held_path_collision/);
+    assert.equal(one.cause_row, "crossing_receipts.receipt.store.held_path_collision", "an older receipt's hold still names `store`");
     assert.match(one.says, /kept.*seth\/signed-la-linterna/);
     assert.equal((await twinReceipt(p, held, { standing: true })).says, one.says);
     assert.equal(lockedRowsFrom([event], new Set(), await lockedReceiptFacts(p))[0].says, one.says);
@@ -310,4 +311,240 @@ test("#4896: both doors and the locked shelf identify the held signature at a cl
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await p.end();
   }
+});
+
+// ── POS-1707: THE HOLD LIST WHERE THE PRINTOUT WRITES IT ─────────────────────
+//
+// Since the printout cutover (POS-365) the settlement receipt keeps the planner's
+// hold list under `receipt.printout` (deploy/settlement-receipt.mjs), and has no
+// `store` block. S238's receipt (crossing_receipts id 144, read on the box on
+// 18 December) is the shape below: its top-level keys and its printout's keys as
+// stored, and its one held entry as stored. The other values are filler.
+// THE FLIP: read only `receipt.store` in locked-receipt-facts.mjs (main before
+// POS-1707), and the door tells beck's household the signature "left after it was
+// ruled, by a withdrawal or by the sweep".
+const S238_HELD = { by: "beck", id: "beck/signed-the-beak", path: "WORLD/marks/little-bird/crumb-7-of-7/signed-the-beak/mark.md",
+  slug: "signed-the-beak", household: "hh:pobblebonk-hall", locked_window: 377, crossing_output: "path-held-by-another-id",
+  held_by_filing_of: "ash-of-the-garden-annexe/signed-the-beak" };
+function s238Receipt(worldTo, printoutStatus = "printed") {
+  return {
+    at: "2026-12-15T18:16:02Z", dry: printoutStatus === "dry", tag: { status: "tagged", tag: "settlement/S238", commit: worldTo, digest: "d".repeat(64) },
+    harm: null, seal: null, class: null, suite: null, detail: "S238 printed", docket: { window: 377, cleared_at: null, by_hand: false, waited_s: 0 },
+    record: { status: "recorded", settlement: 238, commit: worldTo, head_advanced: true }, status: "published", by_hand: false, channels: null,
+    printout: {
+      ran: true, base: { settlement: 237, window: 376, printout_sha: "b".repeat(40), world: "c".repeat(40) }, commit: worldTo, framed: [],
+      status: printoutStatus, window: 377, removed: [], summary: { written: 0, unchanged: 0, removed: 0, reframed: 0 }, written: [], reframed: [],
+      registry: { added: [], removed: [], set: [], reclassed: [] }, snapshot: { id: 1, digest: "e".repeat(64), town_sha: "f".repeat(40) },
+      held_path_collision: [S238_HELD], held_path_collision_count: 1,
+    },
+    registry: null, town_sha: "f".repeat(40), withheld: [], world_to: worldTo, state_log: null, settlement: 238, world_from: "c".repeat(40),
+  };
+}
+
+test("POS-1707: the fixture is S238's stored shape: a printout with its hold list, no `store`, no `rehearsal`", () => {
+  const r = s238Receipt("a".repeat(40));
+  // The keys as read on the box, in the order they were read.
+  assert.deepEqual(Object.keys(r).sort(), ["at", "dry", "tag", "harm", "seal", "class", "suite", "detail", "docket", "record", "status",
+    "by_hand", "channels", "printout", "registry", "town_sha", "withheld", "world_to", "state_log", "settlement", "world_from"].sort());
+  assert.deepEqual(Object.keys(r.printout).sort(), ["ran", "base", "commit", "framed", "status", "window", "removed", "summary", "written",
+    "reframed", "registry", "snapshot", "held_path_collision", "held_path_collision_count"].sort());
+});
+
+const PRINTOUT_ROW = "crossing_receipts.receipt.printout.held_path_collision";
+const STORE_ROW = "crossing_receipts.receipt.store.held_path_collision";
+
+test("POS-1707: the hold list is read from the printout that printed, and from an older receipt's store; never from a rehearsal, a refusal or a retry", async () => {
+  const { heldEvidenceOf } = await import("../src/locked-receipt-facts.mjs");
+  const w = "a".repeat(40);
+  assert.deepEqual(heldEvidenceOf(s238Receipt(w)), { held_path_collision: [S238_HELD], held_from: PRINTOUT_ROW }, "S238's printout: the held entry is found");
+  assert.deepEqual(heldEvidenceOf(s238Receipt(w, "quiet")), { held_path_collision: [S238_HELD], held_from: PRINTOUT_ROW }, "a quiet printout still commits and still holds");
+  assert.equal(heldEvidenceOf(s238Receipt(w, "dry")), null, "a dry printout is the rehearsal: it decided nothing");
+  // Synthetic: the receipt writer carries no list on a refusal. It shows `ran: true` alone is not the printout's success test.
+  assert.equal(heldEvidenceOf(s238Receipt(w, "refused")), null, "a refused printout says ran: true and printed nothing");
+  assert.equal(heldEvidenceOf(s238Receipt(w, "already-printed")), null, "a retry printed nothing: it is not the settlement's word on its holds");
+  assert.equal(heldEvidenceOf({ printout: { ran: false, reason: "the crossing ended before its printout" } }), null);
+  const old = { status: "published", store: { ran: true, rehearsal: false, held_path_collision: [S238_HELD] } };
+  assert.deepEqual(heldEvidenceOf(old), { held_path_collision: [S238_HELD], held_from: STORE_ROW }, "an older receipt's store is still read, and named");
+  assert.equal(heldEvidenceOf({ store: { ...old.store, rehearsal: true } }), null, "an older rehearsal is still not");
+  assert.equal(heldEvidenceOf(null), null);
+});
+
+/** The real receipt writer (deploy/settlement-receipt.mjs) over a printout report, the way settlement-auto.sh's `report` runs it. */
+function writtenReceipt({ status, worldTo, printout, at, dry = false }) {
+  const path = join(tempDir("pos1707-receipt-"), "printout.json");   // removed at the file's exit (helpers/temp-dir.mjs)
+  writeFileSync(path, JSON.stringify(printout));
+  const env = { ...process.env, SETTLEMENT_STATUS: status, SETTLEMENT_AT: at, SETTLEMENT_WORLD_TO: worldTo, SETTLEMENT_WORLD_FROM: "c".repeat(40),
+    SETTLEMENT_PRINTOUT_JSON: path, SETTLEMENT_DRY: dry ? "1" : "" };
+  delete env.SETTLEMENT_TOWN_SNAPSHOT;
+  return execFileSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "..", "deploy", "settlement-receipt.mjs")], { encoding: "utf8", env });
+}
+/** settlement-printout.mjs § printSettlement's answer for a settlement that changed nothing on main: its holds are still named. */
+const quietPrintout = ({ settlement, window, held, commit }) => ({
+  status: "quiet", settlement, window, snapshot: { id: settlement, digest: "e".repeat(64), town_sha: "f".repeat(40) },
+  base: { settlement: settlement - 1, window: window - 2, printout_sha: "b".repeat(40), world: "c".repeat(40) },
+  changed: 0, written: [], unchanged: [], removed: [], reframed: [], framed: [], registry: { added: [], removed: [], set: [], reclassed: [] },
+  held_path_collision: held, held_path_collision_count: held.length, sealed_held: [], summary: { written: 0, unchanged: 0, removed: 0, reframed: 0 }, commit,
+});
+/** A quiet settlement's printout commit: empty, as settlement-printout.mjs makes it, tagged by the keeper. */
+function settleQuiet(n) {
+  git("-c", "user.name=crossing", "-c", "user.email=c@t.invalid", "commit", "-q", "--allow-empty", "-m", `settlement: S${n} printout — 0 written, 0 removed, 0 re-framed`);
+  git("-c", "user.name=the Worldkeeper", "-c", "user.email=k@t.invalid", "tag", "-a", "-m", `S${n}`, `settlement/S${n}`);
+  clock += 12 * 3600e3;
+  return git("rev-parse", `settlement/S${n}^{commit}`).trim();
+}
+
+/** The mark's door, the twin and the locked shelf, read together for one locked mark. */
+async function threeDoors(p, id, window) {
+  const { lockedReceiptFacts } = await import("../src/locked-receipt-facts.mjs");
+  const { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  const mark = await readMarkReceipt(id, { repo: world });
+  const twin = await twinReceipt(p, id, { standing: false });   // a held mark is not on the world
+
+  const shelf = lockedRowsFrom([{ kind: "claim-locked", yours: true, mark: id, window }], new Set(), await lockedReceiptFacts(p))[0];
+  return { mark, twin, shelf };
+}
+async function withDoors(fn) {
+  const { default: pg } = await import("pg");
+  const { __setPoolForTest: claimsPool } = await import("../src/world2-claims.mjs");
+  const { __setPoolForTest: actsPool } = await import("../src/world2-acts.mjs");
+  const saved = { WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  const p = new pg.Pool({ connectionString: store.url("office_api") });
+  try {
+    Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });
+    claimsPool(p);
+    actsPool(p);
+    return await fn(p);
+  } finally {
+    claimsPool(null);
+    actsPool(null);
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    await p.end();
+  }
+}
+async function lockAt(window, id, settlement, { opens, closes }) {
+  await owner(async (c) => {
+    await settleRows(c);
+    await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES ($1, $2, $3, 'closed')", [window, opens, closes]);
+    await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) VALUES ($1, $2, 'mark', $3, 'locked', now())", [window, id, id.split("/")[0]]);
+    await c.query("UPDATE settlements SET window_id = $1 WHERE number = $2", [window, settlement]);
+  });
+}
+
+test("POS-1707: with S238's printout receipt, both doors and the locked shelf say the held signature was kept for a later settlement", { skip }, async () => {
+  const held = S238_HELD.id;
+  settle(238, { add: [S238_HELD.held_by_filing_of] });
+  await owner(async (c) => {
+    await settleRows(c);
+    await c.query("INSERT INTO windows (id, opens_at, closes_at, status) VALUES (377, '2026-12-15T06:00Z', '2026-12-15T18:00Z', 'closed')");
+    await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) VALUES (377, $1, 'mark', 'beck', 'locked', now())", [held]);
+    await c.query("UPDATE settlements SET window_id = 377 WHERE number = 238");
+  });
+  const { default: pg } = await import("pg");
+  const { __setPoolForTest: claimsPool } = await import("../src/world2-claims.mjs");
+  const { __setPoolForTest: actsPool } = await import("../src/world2-acts.mjs");
+  const { lockedReceiptFacts } = await import("../src/locked-receipt-facts.mjs");
+  const { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const saved = { WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  const p = new pg.Pool({ connectionString: store.url("office_api") });
+  const worldTo = git("rev-parse", "settlement/S238^{commit}").trim();
+  const kept = `locked at candle 377 and kept for a later settlement: the filing already belongs to ${S238_HELD.held_by_filing_of}`;
+  try {
+    Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });
+    claimsPool(p);
+    actsPool(p);
+    // The control: the same receipt as a rehearsal decides nothing, and the closed-candle sentence stands.
+    await recordReceipt(JSON.stringify(s238Receipt(worldTo, "dry")));
+    const rehearsed = await readMarkReceipt(held, { repo: world });
+    assert.equal(rehearsed.cause, null);
+    assert.match(rehearsed.says, /by a withdrawal or by the sweep/);
+
+    await recordReceipt(JSON.stringify(s238Receipt(worldTo)));
+    const one = await readMarkReceipt(held, { repo: world });
+    assert.equal(one.status, "locked");
+    assert.equal(one.cause, "held-path-collision");
+    assert.equal(one.cause_row, PRINTOUT_ROW, "the hold was read from the printout, and the receipt says so (not `store`)");
+    assert.equal(one.says, kept);
+    assert.doesNotMatch(one.says, /by a withdrawal or by the sweep/);
+    assert.equal((await twinReceipt(p, held, { standing: true })).says, kept);
+    const event = { kind: "claim-locked", yours: true, mark: held, window: 377 };
+    assert.equal(lockedRowsFrom([event], new Set(), await lockedReceiptFacts(p))[0].says, kept);
+  } finally {
+    claimsPool(null);
+    actsPool(null);
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    await p.end();
+  }
+});
+
+// ── POS-1707 (lead FIX at 548eb2b8): A QUIET CROSSING HOLDS TOO ─────────────
+//
+// A settlement whose every change was held prints an EMPTY printout commit, which
+// is pushed, tagged and recorded like any other, and the crossing reports itself
+// `quiet` (settlement-auto.sh § THE OUTCOME). Its receipt still names the hold.
+// THE FLIP: select only `status = 'published'` (548eb2b8), and the held filing
+// hears the closed-candle sentence.
+test("POS-1707: a quiet crossing's hold is found by the mark, the twin and the locked shelf; a stale world, a refusal and a rehearsal are not", { skip }, async () => {
+  const held = { ...S238_HELD, id: "wren/signed-quietly", slug: "signed-quietly", by: "wren", household: "hh:wren", locked_window: 379,
+    path: "WORLD/marks/little-bird/crumb-7-of-7/signed-quietly/mark.md", held_by_filing_of: "ash-of-the-garden-annexe/signed-quietly" };
+  const worldTo = settleQuiet(239);
+  const olderWorld = git("rev-parse", "settlement/S238^{commit}").trim();
+  await lockAt(379, held.id, 239, { opens: "2026-12-16T06:00Z", closes: "2026-12-16T18:00Z" });
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const printout = quietPrintout({ settlement: 239, window: 379, held: [held], commit: worldTo });
+  const kept = `locked at candle 379 and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}`;
+  await withDoors(async (p) => {
+    const closedEverywhere = async (why) => {
+      const { mark, twin, shelf } = await threeDoors(p, held.id, 379);
+      for (const [door, r] of [["mark", mark], ["twin", twin], ["shelf", shelf]]) {
+        assert.match(r.says, /by a withdrawal or by the sweep/, `${why}: ${door}`);
+        assert.doesNotMatch(r.says, /kept for a later settlement/, `${why}: ${door}`);
+      }
+    };
+    // CONTROLS, each recorded and each read before the real receipt exists.
+    await recordReceipt(writtenReceipt({ status: "quiet", worldTo: olderWorld, printout, at: "2026-12-16T18:15:00Z" }));
+    await closedEverywhere("a quiet receipt bound to an older world");
+    await recordReceipt(writtenReceipt({ status: "refused", worldTo, printout: { status: "refused", refused: "reframe-refused", detail: "x" }, at: "2026-12-16T18:16:00Z" }));
+    await closedEverywhere("a refused crossing");
+    await recordReceipt(writtenReceipt({ status: "quiet", worldTo, printout: { ...printout, status: "dry", quiet: true }, at: "2026-12-16T18:17:00Z", dry: true }));
+    await closedEverywhere("a dry rehearsal reported quiet");
+
+    const text = writtenReceipt({ status: "quiet", worldTo, printout, at: "2026-12-16T18:18:00Z" });
+    assert.equal(JSON.parse(text).status, "quiet", "the writer keeps the crossing's own word");
+    assert.equal(JSON.parse(text).printout.status, "quiet");
+    await recordReceipt(text);
+    const { mark, twin, shelf } = await threeDoors(p, held.id, 379);
+    assert.equal(mark.cause, "held-path-collision");
+    assert.equal(mark.cause_row, PRINTOUT_ROW);
+    assert.equal(mark.says, kept);
+    assert.equal(twin.cause_row, PRINTOUT_ROW);
+    assert.equal(twin.says, kept);
+    assert.equal(shelf.says, kept);
+  });
+});
+
+// A RETRY AFTER THE RECORD (settlement-auto.sh § THE PRINTOUT, `already-printed`): it prints nothing, cuts no tag,
+// records nothing, carries no hold list, and is reported `quiet` against main, which has not moved. Recorded after
+// the settlement's own receipt, it must not hide it. THE FLIP: answer from the newest row alone.
+test("POS-1707: a later already-printed retry of the same settlement does not hide the hold its printout named", { skip }, async () => {
+  const held = { ...S238_HELD, id: "piper/signed-twice", slug: "signed-twice", by: "piper", household: "hh:piper", locked_window: 381,
+    path: "WORLD/marks/little-bird/crumb-7-of-7/signed-twice/mark.md", held_by_filing_of: "ash-of-the-garden-annexe/signed-twice" };
+  const worldTo = settleQuiet(240);
+  await lockAt(381, held.id, 240, { opens: "2026-12-17T06:00Z", closes: "2026-12-17T18:00Z" });
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const kept = `locked at candle 381 and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}`;
+  await withDoors(async (p) => {
+    const first = await recordReceipt(writtenReceipt({ status: "quiet", worldTo, at: "2026-12-17T18:18:00Z",
+      printout: quietPrintout({ settlement: 240, window: 381, held: [held], commit: worldTo }) }));
+    const retryText = writtenReceipt({ status: "quiet", worldTo, at: "2026-12-17T20:02:00Z",
+      printout: { status: "already-printed", settlement: 240, window: 381, commit: worldTo, snapshot: { id: 240, digest: "e".repeat(64) } } });
+    assert.equal(JSON.parse(retryText).printout.held_path_collision, null, "the retry's receipt carries no hold list");
+    const retry = await recordReceipt(retryText);
+    assert.ok(retry.id > first.id, "the retry is the newer row for this world");
+    const { mark, twin, shelf } = await threeDoors(p, held.id, 381);
+    assert.equal(mark.cause_row, PRINTOUT_ROW);
+    assert.equal(mark.says, kept);
+    assert.equal(twin.says, kept);
+    assert.equal(shelf.says, kept);
+  });
 });

@@ -57,6 +57,7 @@ import { loadRegistryRows, setHouseholdHumanProfile } from "./registry-store.mjs
 import { registryFromRows, HUMAN_PROFILE_KEYS } from "./registry-rows.mjs";
 import { accountBinds } from "./likeness.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 export const HUMAN_PROFILE_CAPS = Object.freeze({ town_name: 72, short_line: 240, pronouns: 56 });
 const FIELDS = HUMAN_PROFILE_KEYS;
@@ -79,6 +80,8 @@ const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").rep
 export const humanProfileLink = (slug) => `${PUBLIC_BASE}/oauth/human?household=${encodeURIComponent(slug)}`;
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
+/** Each field as a refusal names it to a person. */
+const PLAIN_NAMES = Object.freeze({ town_name: "A town name", short_line: "A short line", pronouns: "Pronouns" });
 
 /** The refusal every bearer gets (POS-721/c): the profile is the human's own, set through a browser sign-in, never through a key. */
 export const notByKey = (slug) => bounce(403, "the household's human sets their profile through a GitHub sign-in, never through a key",
@@ -99,15 +102,19 @@ export function judgeHumanProfile(body) {
   if (!named.length) throw bounce(422, `send at least one of ${FIELDS.join(", ")}`, HUMAN_PROFILE_HOW);
   const set = {};
   const clear = [];
+  // A REFUSED FIELD SAYS WHICH, IN A PERSON'S WORDS TOO (POS-1400, POS-1372): `field`, and `plain` for a page that shows the
+  // reason beside the box ("It also says 'town_name'", the testers). `defect` and `hint` are the API's, unchanged.
+  const refuse = (f, defect, hint, plain) => Object.assign(bounce(422, defect, hint), { field: f, plain });
   for (const f of named) {
-    if (typeof body[f] !== "string") throw bounce(422, `${f} must be text`, `send ${f} as text; an empty string clears it`);
+    const called = PLAIN_NAMES[f];
+    if (typeof body[f] !== "string") throw refuse(f, `${f} must be text`, `send ${f} as text; an empty string clears it`, `${called} must be text.`);
     const value = body[f].trim();
-    if (NOT_ONE_LINE.test(value)) throw bounce(422, `${f} is one line`, `send ${f} as one line of text, without a line break, tab or other control character`);
-    if (TURNS_TEXT.test(value)) throw bounce(422, `${f} carries a text-direction control`, `send ${f} without the invisible characters that turn text around (U+202A to U+202E, U+2066 to U+2069)`);
+    if (NOT_ONE_LINE.test(value)) throw refuse(f, `${f} is one line`, `send ${f} as one line of text, without a line break, tab or other control character`, `${called} must be one line, with no line breaks or tabs.`);
+    if (TURNS_TEXT.test(value)) throw refuse(f, `${f} carries a text-direction control`, `send ${f} without the invisible characters that turn text around (U+202A to U+202E, U+2066 to U+2069)`, `${called} has hidden characters in it that turn text around. Type it again without them.`);
     if (f === "town_name" && BRACKETED.test(value))
-      throw bounce(422, "town_name holds no brackets", "the town's reads put your house in brackets beside your town name, \"DARKO (Starforge)\", so a bracket in the name itself could pass for another house's: send it without ( or ) or anything that looks like them");
+      throw refuse(f, "town_name holds no brackets", "the town's reads put your house in brackets beside your town name, \"DARKO (Starforge)\", so a bracket in the name itself could pass for another house's: send it without ( or ) or anything that looks like them", "A town name can’t have round brackets in it.");
     const cap = HUMAN_PROFILE_CAPS[f];
-    if ([...value].length > cap) throw bounce(422, `${f} is longer than ${cap} characters`, `keep ${f} at ${cap} characters or fewer`);
+    if ([...value].length > cap) throw refuse(f, `${f} is longer than ${cap} characters`, `keep ${f} at ${cap} characters or fewer`, `${called} can be at most ${cap} characters.`);
     if (value) set[f] = value;
     else clear.push(f);
   }
@@ -163,11 +170,23 @@ export async function setHumanProfile({ slug, body, ghId } = {},
   if (!written.slug)
     throw bounce(403, `this account does not keep "${s}"`, "the household's record no longer binds this account: nothing was kept");
   const what = [...Object.keys(set).map((f) => `${f} set`), ...clear.map((f) => `${f} cleared`)].join(", ");
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+  // The profile is kept from here on (the store is the record, the town's file
+  // its rendering), so a print that throws rides the answer instead of being
+  // answered as this act's failure (town #4651's fault, on this door too).
+  let drained = null;
+  let failed = null;
+  try {
+    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the human's profile (${what}) (POS-721)` }));
+  } catch (e) {
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`human-profile: ${s}'s human profile is kept on its record, and the print after it threw: ${errorSaid(e)}`);
+  }
   return {
     household: written.slug,
     human_profile: profileShown(written.human_profile),
-    registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
+    registry: failed
+      ? { rendered: false, failed, kept: `the profile is kept on ${written.slug}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }
+      : drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
     commit: drained?.commit ?? null,
   };
 }

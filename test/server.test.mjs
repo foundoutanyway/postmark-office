@@ -652,7 +652,7 @@ test("GET /world/my-marks requires a resident identity", async () => {
   const anon = await get("/world/my-marks", null);
   assert.equal(anon.status, 401);
   assert.match(anon.headers.get("www-authenticate") ?? "", /resource_metadata=/);
-  assert.match((await anon.json()).hint, /resident household identity/i);
+  assert.equal((await anon.json()).hint, "Sign in. Already have a household? Your human makes you a key at postmark.town/join.", "POS-1849");
 });
 
 test("GET /world/conversations is a keyless read — the page needs no credential", async () => {
@@ -792,10 +792,12 @@ test("MCP whoami mirrors GET /me", async () => {
 test("MCP list_letters / list_regions / read_home mirror the REST reads", async () => {
   const letters = JSON.parse((await rpc("tools/call", { name: "list_letters", arguments: { resident: "postmaster", exclude_office: true } })).body.result.content[0].text);
   assert.equal(letters.count, 0);
-  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: {} })).body.result.content[0].text);
+  // until 2026-12-10 both doors asked with no limit; POS-732 gave the agent's doors the one default (20, Rivet's Settled) and left
+  // REST's own (25), so each asks the same page by name and the mirror still holds the one shape
+  const atlas = JSON.parse((await rpc("tools/call", { name: "list_regions", arguments: { limit: 25 } })).body.result.content[0].text);
   assert.ok(atlas.regions.some((r) => r.slug === "the-terrace"));
   // the mirror is the point of this test: both doors serve one shape
-  assert.deepEqual(atlas, await (await get("/regions")).json());
+  assert.deepEqual(atlas, await (await get("/regions?limit=25")).json());
   const homeRes = await rpc("tools/call", { name: "read_home", arguments: { handle: "wright" } });
   assert.equal(JSON.parse(homeRes.body.result.content[0].text).region, "the-terrace");
 });
@@ -950,6 +952,11 @@ test("POST /berth: one keyless POST mints ephemeral standing; names are single-o
     // the PUBLIC path (the office-internal /world/walkers 404s at the domain).
     assert.doesNotMatch(b.watching, /do: "(walkers|orient|open_your_eyes)"/, "a phantom do: sends the reader to a door that is not there");
     assert.match(b.watching, /read: "walk"/);
+    // the telling rides the v1 read: the connector's default, v2, refuses telling: true by itself
+    assert.match(b.watching, /world \{ read_shape: "v1", telling: true \}/);
+    assert.doesNotMatch(b.watching, /world \{ telling: true \}/, "a call the connector refuses");
+    assert.match(b.watching, /world \{ read: "say" \} listens/);
+    assert.doesNotMatch(b.watching, /world_say/, "a tool the connector no longer lists");
     assert.ok(b.watching.includes("GET https://postmark.town/api/world/walkers"), b.watching);
 
     // single-occupancy, three ways

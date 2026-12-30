@@ -26,7 +26,7 @@ import { fixtureTown, putValues } from "./fixture.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
 import { overlayStakes, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { INVENTED_WORLD, INVENTED_STAKE_ROWS } from "./fixtures/pos896-invented-world.mjs";   // POS-896: a made-up world for two asks, below
 import { PSA_SLUG } from "../src/queries.mjs";
@@ -164,8 +164,13 @@ function inventedWorldAsk(which) {
   });
 }
 // the twin's answer as recorded (helpers/twin-golden.mjs), against the store's
+// POS-732 (2026-12-10): a doorstep's or a house's bulletin segment is the teaser, which now carries `limit` and `offset` (twin-golden.mjs §
+// withoutTeaserPager): taken out of the live side where the answer carries a teaser at all (a refused doorstep carries none)
+const TEASER_LABEL = (label) => /^(doorstep |residentSegments |houseBundle|ask [37]$)/.test(label); // asks 3 and 7: read_doorstep, household doorstep
 const same = async (label, newAnswer) => {
-  const n = await inRecordForm(steady(bytes(await newAnswer) ?? "undefined")), o = expectedFor(label);
+  let n = await inRecordForm(steady(bytes(await newAnswer) ?? "undefined"));
+  if (TEASER_LABEL(label) && n.includes('"entries"')) n = withoutTeaserPager(label, n);
+  const o = expectedFor(label);
   if (n !== o) assert.fail(`${label}: ${firstDiff(JSON.parse(n), JSON.parse(o))}`);
 };
 
@@ -229,7 +234,9 @@ test("every moved REST door answers as the unswitched office did", async (t) => 
       delete body.rev;
       text = JSON.stringify(body);
     }
-    const got = steady({ status: b.status, body: steady(text) }), was = TWINS.of(`REST ${door}`, { dark: DARK.has(`REST ${door}`) });
+    let got = steady({ status: b.status, body: steady(text) });
+    if (door.startsWith("/doorstep/") && b.status === 200) got = withoutTeaserPager(`REST ${door}`, got); // POS-732: the bulletin segment's two new keys
+    const was = TWINS.of(`REST ${door}`, { dark: DARK.has(`REST ${door}`) });
     if (got !== was) assert.fail(`${door}: ${firstDiff(JSON.parse(got), JSON.parse(was))}`);
   }
 });

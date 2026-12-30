@@ -69,13 +69,14 @@
 
 import { placedCentreOfRow } from "../../src/held.mjs"; // a held anchor's last place (POS-688, W4)
 import { markIdOf, sayIdOf, sayLines, circleIndex, findConversation, ROOM_VOICES_MAX } from "../../src/circles.mjs"; // POS-1035: the one flat say line and its circle, shared with voices.mjs
+import { coveredVoice } from "../../src/covered-words.mjs"; // a word in a spoken line that a household asks us to hide: the one list, shared with voices.mjs
 import { roomOpen } from "../../src/hearing-window.mjs"; // CORE-97: the ONE room-across-a-settlement policy
 import { roomsOf, roomsOfInSteps, roomIdOf, roomKeyOf, isRoomId } from "../../src/rooms.mjs"; // POS-1185: which room a say is in, decided once — shared with voices.mjs, never a second copy
 export { roomsOf, roomsOfInSteps }; // the record's rooms, for every reader of this module (the door's kept rooms, an event's rooms)
 
 export const VENDOR = Object.freeze({
   voices: { repo: "postmark-town/postmark-office", path: "src/voices.mjs",
-            blob: "50cd724801d80f24c2456ae40b33aa61dbe1a15a", at: "c7eaf1d3bce9af069c181bf59148cdae261d07d9" }, // POS-1549: say, spendOrSpeak and speak carry the door's roll to the pen and the listener only (chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1232: voices.mjs hands the opt-in room voice page (roomLines) to findConversation; the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). POS-1185: voices.mjs names a say's room before its act is penned and its rooms are src/rooms.mjs's (imported by both, not vendored); the vendored clusterVoices is unchanged, and threadOf and rootPlaceOf take the room's own name in both copies (the equality tests hold)
+            blob: "9909d7f8658a5309359efce9e11a769a3790b9b6", at: "04b788871b79f82a1cbec0b2ec13777503fec204" }, // POS-1839 joined with POS-2084 on week 54 (its log line and memory cover a word, covered-words.mjs); before it POS-1839: place_note says a shared name's household is not added where the wider place named after it is the same household's (words only; chains/clusterVoices/threadOf/pagedThread untouched, the equality tests hold). POS-1859 (office #1679 carried onto week 54 through the week 53 carry 43026165, merge 9917c388): two refusal hints name world { do: "walk" } and household { do: "send" } (unplaced and the voice's length bound; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1839 (carried onto week 54 over POS-1836, #1633; the merged voices.mjs pinned at merge 883fbb6e): conversations() hands each live thread's latest voice point out through `latestOut` (never in the answer) and its place_note says whose place a shared name is on the office's /world/conversations page; it composes with POS-1836's filing in separate hunks, and the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). POS-1836 FIX: the distance-alone count moves after append (speak only). POS-1836: voices.mjs files an unaddressed say by the parcel household it stands on (§ THE GROUND: filingAt, recordedGroundOf, the `ground`/`root_ground` log fields, the counted distance fallback), in nameRoom and openConversationAt only; the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). POS-1522 (week 53 merged in at fcf45ec2, merge 25ca6711): voices.mjs gains conversationsStamp (the conversations page's version read) and a page revision counted in append and hydrate; the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). #5396 changes reply selection only. Vendored thread derivation is unchanged. POS-1549: say, spendOrSpeak and speak carry the door's roll to the pen and the listener only (chains/clusterVoices/threadOf untouched, the equality tests hold). (week 53 takes main at 3f647634) POS-732 (and the week-52 merge, 09c0f387): a hear's reply held under the page budget and its people lists capped (reply() and openConversationAt only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1230: a reply's cursor never lags a voice it carries (reply() only; chains/clusterVoices/threadOf untouched, the equality tests hold). POS-1232: voices.mjs hands the opt-in room voice page (roomLines) to findConversation; the vendored chains/clusterVoices/threadOf/pagedThread are unchanged (the equality tests hold). POS-1185: voices.mjs names a say's room before its act is penned and its rooms are src/rooms.mjs's (imported by both, not vendored); the vendored clusterVoices is unchanged, and threadOf and rootPlaceOf take the room's own name in both copies (the equality tests hold)
   journal: { repo: "postmark-town/postmark-office", path: "src/world-journal.mjs",
              blob: "70c5a1f8ee751062678c696aee40975fcf969cd7", at: "207cdaa52314ffc4ab16109c10dddbead1c92bdd" },
 });
@@ -262,7 +263,7 @@ export function pagedThread(cluster, { live, voiceCap, voicesBefore = null, memo
 }
 
 /** The feed's own teaching (POS-951), the same words voices.mjs `conversations()` carries (test/pos-779-vendor-equality.test.mjs holds them equal). */
-export const PLACE_NOTE = "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.";
+export const PLACE_NOTE = "a thread's `place` label is the name where its LATEST voice stands, and it WANDERS as a room moves (one party read six names in an hour while everyone stood still): never filter or anchor on it. On the office's `/world/conversations` page, where another place in the town bears the same name, a live thread's label also says whose place it is, by its household's public name (\"The Hall, Castle Solange\"), unless the wider place named after it is the same household's; a closed thread keeps the words it was spoken with. Its `at` is that same latest voice's point and its `extent` a box over the voices it holds, so both are SNAPSHOTS that move and grow with the room. The steady things are the thread's `id` and what each voice recorded: its own `x`, `y` and `at_ms`; anchor a listener on the ground by distance from those, not on the label.";
 export const voicesNote = (voiceCap) => `a thread shows its newest ${voiceCap} voices (\`voice_count\` says how many it holds); \`voices_earlier\` on a thread gives the \`voices_before\` stamp to pass back (?voices_before=<ms or ISO>) for the voices before them, live threads included; this feed is the office's memory, and a ?before= page of closed threads is read from the record and takes the same ?voices_before=. A page keeps every voice tied on its oldest instant, so paging back neither skips a line nor repeats one.`;
 
 
@@ -341,7 +342,7 @@ export function voiceOf(row, centreOf = null) {
       return { refused: true, reason: `act ${row?.id} is a sound emission missing handle/at/x/y — the record cannot say who spoke, when, or where` };
     }
     return { era: "crystallized", voice: {
-      handle, text: String(e.text ?? ""), at, x: e.x, y: e.y,
+      handle, text: String(e.text ?? ""), ...coveredVoice({ id: row.id, at, handle, text: e.text }), at, x: e.x, y: e.y,
       place: e.place ?? null, aboard: Boolean(e.aboard), act_id: String(row.id) } };
   }
 
@@ -362,7 +363,7 @@ export function voiceOf(row, centreOf = null) {
     // act is the crossing save's emission, not a say, so it carries no say id: old talk stays a timeline (call 13).
     const id = sayIdOf(row.id), replyTo = sayIdOf(p?.reply_to);
     return { era: "live", voice: {
-      handle, text: String(p?.text ?? ""), at, x: point.x, y: point.y,
+      handle, text: String(p?.text ?? ""), ...coveredVoice({ id: row.id, at, handle, text: p?.text }), at, x: point.x, y: point.y,
       place: p?.place ?? null, aboard: Boolean(p?.aboard), act_id: String(row.id),
       ...(id != null ? { id } : {}), ...(replyTo != null ? { reply_to: replyTo } : {}),
       // POS-1185: the conversation this say joined, as its act recorded it when it was spoken (`payload.conversation`, a room id). An act
@@ -440,7 +441,11 @@ export function sayActsAsEmissions(rows, { centreOf = null, earshotM, fadeMs } =
   const unplaced = [];
   let live = 0;
   for (const row of rows ?? []) {
-    if (row?.action !== "say") { out.push(row); continue; }
+    if (row?.action !== "say") {
+      const e = row?.payload?.payload, shown = e ? coveredVoice({ id: row.id, at: Date.parse(row.payload.at ?? row.at), handle: e.spoken_by ?? row.actor ?? null, text: e.text }) : null;
+      out.push(shown ? { ...row, payload: { ...row.payload, payload: { ...e, ...shown } } } : row);
+      continue;
+    }
     const r = voiceOf(row, centreOf);
     if (r.unplaced) { unplaced.push({ act_id: r.act_id, anchor: r.anchor, reason: r.reason }); continue; }
     if (!r.voice) continue; // a say with no actor or instant: no one to hear
@@ -448,7 +453,7 @@ export function sayActsAsEmissions(rows, { centreOf = null, earshotM, fadeMs } =
     const born = new Date(v.at).toISOString();
     live += 1;
     out.push({ id: row.id, at: born, actor: v.handle, action: "say", payload: { at: born, payload: {
-      class: SOUND, x: v.x, y: v.y, text: v.text, spoken_by: v.handle, aboard: v.aboard, place: v.place,
+      class: SOUND, x: v.x, y: v.y, text: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), spoken_by: v.handle, aboard: v.aboard, place: v.place,
       radius_m: earshotM, ttl_min: fadeMs / 60_000, ttl_expires_at: new Date(v.at + fadeMs).toISOString(), _live: true,
     } } });
   }

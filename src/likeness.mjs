@@ -43,6 +43,7 @@ import { requestLikeness, answerOf, ownerLikeness, officialUseFor } from "./hous
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { resolveHouse } from "./household-deriver.mjs";
 import { drainRegistry } from "../tools/registry-drain.mjs";
+import { errorSaid } from "./fault-words.mjs";
 
 const PUBLIC_BASE = (process.env.PUBLIC_BASE ?? "https://postmark.town/api").replace(/\/+$/, "");
 
@@ -229,11 +230,25 @@ export async function setLikeness({ slug, answer, ghId, ghLogin } = {},
     throw bounce(409, "the household record is not open", "the office is not pointed at the town's record right now: nothing was kept; try again shortly");
   if (!written.slug)
     throw bounce(403, `this account does not keep "${s}"`, "only an account the town's record binds to this household can answer for it");
-  const drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the likeness question answered ${answer} (WLD-83)` }));
+  // The answer is kept from here on (the store is the record, the town's file
+  // its rendering). A print that throws must not be answered as this act's
+  // failure: its hint says nothing was recorded, and a household that said no
+  // to being drawn would be told its no was not kept (town #4651's fault, on
+  // this door too). It rides the answer, and the next print renders the record.
+  let drained = null;
+  let failed = null;
+  try {
+    drained = await penTransaction(clone, () => drain({ clone, env, note: `${s}: the likeness question answered ${answer} (WLD-83)` }));
+  } catch (e) {
+    failed = e?.defect ?? "the town's file could not be printed";   // never the raw error: that is the log's
+    console.warn(`likeness: ${s}'s answer is kept on its record, and the print after it threw: ${errorSaid(e)}`);
+  }
   return {
     household: written.slug,
     likeness: { answer, at: likeness.at, by: likeness.by, words: likeness.words },
-    registry: drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
+    registry: failed
+      ? { rendered: false, failed, kept: `the answer is kept on ${written.slug}'s record; the town's file is printed from that record again at the next print, so there is nothing to send again` }
+      : drained?.refused ? { rendered: false, refused: drained.refused } : { rendered: Boolean(drained?.ran) },
     commit: drained?.commit ?? null,
   };
 }

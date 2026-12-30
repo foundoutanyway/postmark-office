@@ -99,7 +99,7 @@ import { stakesFromStore } from "../world2/tools/fold-input.mjs";
 // The CANDLE'S OWN escrow reader, not a second one — § THE DOCKET ROW says why.
 import { escrowPresenceAt } from "../world2/tools/escrow-presence.mjs";
 import { blessedRef, materializeAtRef } from "./world-branches.mjs";
-import { WORLD_CLONE, placeWordsFrom, markPage, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
+import { WORLD_CLONE, placeWordsFrom, portfolioTail, thingStandsBlock, hearingWindowAt, settlementsKnown, settlementsRecorded, heldPlaced } from "./world.mjs";
 import { hearable, roomOpen, ROOM_GRACE_MS } from "./hearing-window.mjs";
 import { storedRoomFor, storedClosedRooms, storedRoomOfActs, storedSaysOfRooms } from "./durable-rooms.mjs"; // POS-1203: a closed room is a fixed record, looked up and listed
 import { HEARING_WINDOW } from "./voices.mjs";
@@ -223,12 +223,12 @@ const CARRIAGE_UNKNOWN = "the newest window a settlement closed could not be rea
  * cannot widen the answer.
  *
  * Every list is composed by `portfolio-reads.mjs` and every decision it makes is
- * 1.0's own function — `markPage` for the bound, `backedRow` for the backed row.
+ * 1.0's own function — `portfolioTail` for the bound (POS-732), `backedRow` for the backed row.
  * The two fields 1.0 answers that this tier cannot are named on the answer under
  * `tree_only`; see that module's header for why each is absent rather than
  * approximated.
  */
-export async function world2MyMarks(key, { offset = 0, p: injected = null, refusedReader = myMarksRefused, lockedReader = myMarksLocked } = {}) {
+export async function world2MyMarks(key, { offset = 0, limit = null, p: injected = null, refusedReader = myMarksRefused, lockedReader = myMarksLocked } = {}) {
   const p = injected ?? await pool();
   const { household, households = [], disclosure } = await keyHouseholdOf(p, key);
 
@@ -345,7 +345,7 @@ export async function world2MyMarks(key, { offset = 0, p: injected = null, refus
   const lockedBlock = await lockedReader([...handles], { key, facts, canonIds: new Set(carriedRows.map((m) => m.id)) });
 
   const body = portfolio.portfolioAnswerFrom({
-    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, pager: markPage,
+    household, residents, live: liveMarks, locked: lockedBlock.rows, published, backed, offset, limit, pager: portfolioTail,   // POS-732: 1.0's pager, the five lists in step
   });
 
   return {
@@ -1112,7 +1112,7 @@ async function readRooms(p, entries) {
  * to a point needs the anchor mark's centre, retired marks too: a say happened where its anchor stood at the time. A say whose
  * anchor is in no row at all is left out and disclosed by count; it never fails the read (#351).
  */
-async function conversationsFromRecord(p, searchParams, { settlements = settlementsRecorded, hearingWindow = hearingWindowAt } = {}) {
+async function conversationsFromRecord(p, searchParams, { settlements = settlementsRecorded, hearingWindow = hearingWindowAt, latestOut = null } = {}) {
   const at = clockOf(searchParams);
   if (at.error) return at.error;
   const n = (k, d) => { const v = Number(searchParams?.get(k)); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -1178,6 +1178,12 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     if (!e?.unknownVoiceEra) throw e;
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
+  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
+  // withCurrentPlaces, which qualifies only the live ones; a fixed room's recorded places stay history. Never part of the body.
+  if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
+    const last = room.voices[room.voices.length - 1];
+    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+  }
   if (body.find?.refused) return { code: 422, body: { error: "bounce", ...body.find.refused } };
   // POS-1035 (CORE-82): a circle read carries the ACCEPTED sparks under it — standing marks only, by the spine (on it / below it)
   if (body.find?.circle_read) {
@@ -1206,7 +1212,7 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
   } };
 }
 
-export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null } = {}) {
+export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null, latestOut = null } = {}) {
   if (!world2ServeEnabled()) return null;
   const p = injected ?? await pool();
 
@@ -1725,7 +1731,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // sentence's natural home.
     //
     // THE EAR'S WINDOW, NOT THE ROW'S TTL (POS-693). Every say within earshot
-    // stays hearable until the next settlement (POS-226), and this read asks the
+    // stays hearable until its room closes (POS-226, CORE-97), and this read asks the
     // live ear's own reader where that window opened (world.mjs §
     // hearingWindowAt, hearing-window.mjs § hearable). Each row's
     // `ttl_expires_at` is the sound class's `hearing_ttl_min`, five minutes; a
@@ -1825,7 +1831,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
   if (path === "/world2/conversations") { await speakerBook(); /* POS-1132: the book the line shapers read */ 
     // POS-1185: the record reads EVERY published settlement (hearing-window § recorded), so no room is too old to open; hearing's
     // own list (the newest sixty, `settlementsKnown`) is the say read's. A caller that hands in its own list (a test) is heard.
-    return conversationsFromRecord(p, searchParams, { settlements: settlements === settlementsKnown ? settlementsRecorded : settlements, hearingWindow });
+    return conversationsFromRecord(p, searchParams, { settlements: settlements === settlementsKnown ? settlementsRecorded : settlements, hearingWindow, latestOut });
   }
 
   if (path === "/world2/occupancy") {

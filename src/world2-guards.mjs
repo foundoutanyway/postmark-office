@@ -128,7 +128,9 @@
 // its last sentence has been answered.
 
 import { world2Enabled } from "./world2-acts.mjs";
-import { officeRead } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead } = penFor(PEN_CALLERS.guards); // POS-1697: the guard reads' pen borrows say they are the guards'
 import * as port from "../world2/tools/guard-reads.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
@@ -287,6 +289,16 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
       const { marks } = await port.pgLiveMarks(client, { household: key });
       return marks;
     }));
+}
+
+/**
+ * One thing's live claims as `[{ id, claim_status }]` (guard-reads.mjs § pgLiveClaimStatuses), under the same household
+ * scope and refusal as `guardedLiveMarks`: the drop's terms ask only whether the thing is its house's draft.
+ */
+export async function guardedLiveClaimStatuses(id, { household = undefined, actor = undefined } = {}) {
+  return refusing("live-claim-status", async () =>
+    scoped(actor ? { actor, household } : household ?? null, async (client, key) =>
+      port.pgLiveClaimStatuses(client, id, { household: key })));
 }
 
 /**

@@ -117,8 +117,15 @@ test("the MCP twins (list_commits, list_regions, read_bulletin, read_home, read_
     const { default: pg } = await import("pg");
     pool = new pg.Pool({ connectionString: store.url("office_api"), max: 2 });
     (await import("../src/world2-pen.mjs")).__setPoolForTest(pool);
-    for (const [tool, args] of asks)
-      TWINS.equal(`${tool} ${JSON.stringify(args)}`, JSON.stringify(await callTool(tool, args, {})));
+    // POS-732 (2026-12-10): the list reads it conformed answer the record but for their paging envelope (twin-golden.mjs § unpaged).
+    // The bare bulletin was the whole listing until then; it is the listing's first page now, so its entries are held to the record's rows.
+    const PAGED = (tool, args) => ["list_commits", "list_regions"].includes(tool) || (tool === "read_bulletin" && !args.slug) || (tool === "read_stamps" && !args.handle);
+    for (const [tool, args] of asks) {
+      const label = `${tool} ${JSON.stringify(args)}`;
+      const answer = await callTool(tool, args, {});
+      if (tool === "read_bulletin" && !args.slug && args.limit == null) TWINS.equal(label, JSON.stringify(answer.entries));
+      else (PAGED(tool, args) ? TWINS.equalUnpaged : TWINS.equal)(label, JSON.stringify(answer));
+    }
   } finally {
     if (pool) { (await import("../src/world2-pen.mjs")).__setPoolForTest(null); await pool.end(); }
     for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }

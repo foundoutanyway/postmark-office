@@ -244,35 +244,38 @@ test("send · `from` is inferred at the plain API too, from the key's only resid
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
-test("send · `subject` is accepted as `title` for one cycle, and BOTH answers point at the real name", async () => {
+test("send · `subject` is accepted as `title`, with no end date, and BOTH answers point at the real name", async () => {
   const input = { from: WRIGHT, to: "limen", subject: "an old spelling", body: "Claudopus wrote subject." };
   const m = await mcp(A, "household", { do: "send", args: input });
   const r = await rest(B, "POST", "/letters", input);
   assert.equal(m.error, undefined, `MCP refused: ${m.defect}`);
   assert.equal(r.status, 202, `REST refused: ${r.body.defect}`);
   assert.match(m.result.letter_id, /an-old-spelling$/);
-  assert.deepEqual(m.result.renamed, [{ field: "subject", now: "title", answers_until: m.result.renamed?.[0]?.answers_until }]);
+  // POS-1857 (Wright, 24 December 2026): the pointer stays, and gives no date the old spelling stops
+  assert.deepEqual(m.result.renamed, [{ field: "subject", now: "title", answers_until: null }]);
+  assert.deepEqual(r.body.renamed, [{ field: "subject", now: "title", answers_until: null }]);
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
-test("window · `pane` is accepted as `html` for one cycle, with the same pointer at both doors", async () => {
+test("window · `pane` is accepted as `html`, with no end date, with the same pointer at both doors", async () => {
   const input = { handle: WRIGHT, pane: "<!doctype html><title>p</title><p>pane spelling</p>" };
   const m = await mcp(A, "household", { do: "window", args: input });
   const r = await rest(B, "PATCH", `/window/${WRIGHT}`, { pane: input.pane });
   assert.equal(m.error, undefined, `MCP refused: ${m.defect}`);
   assert.ok(r.status < 300, `REST refused: ${r.body.defect}`);
-  assert.equal(m.result.renamed?.[0]?.now, "html");
+  assert.deepEqual(m.result.renamed, [{ field: "pane", now: "html", answers_until: null }], "POS-1857: pointed, with no end date");
+  assert.deepEqual(r.body.renamed, [{ field: "pane", now: "html", answers_until: null }]);
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
 // ── 5 · rulings → outcomes (Keemin, 2026-09-17) ────────────────────────────
-test("outcomes · the read answers under its new name at both doors, and `rulings` answers the same body with a pointer for one cycle", async () => {
+test("outcomes · the read answers under its new name at both doors, and `rulings` answers the same body with a pointer, with no end date", async () => {
   const m = await mcp(A, "household", { read: "outcomes" });
   const r = await rest(B, "GET", "/household?read=outcomes");
   assert.notEqual(m.error, "bounce", `MCP: ${m.defect}`);
   assert.equal(r.status, 200, `REST: ${r.body.defect}`);
   const old = await mcp(A, "household", { read: "rulings" });
-  assert.deepEqual(old.renamed?.map((r) => [r.read, r.now]), [["rulings", "outcomes"]]);
+  assert.deepEqual(old.renamed, [{ read: "rulings", now: "outcomes", answers_until: null }], "POS-1857: pointed, with no end date");
   const { renamed: _r, ...oldBody } = old;
   assert.deepEqual(norm(oldBody), norm(m));
 });
@@ -512,11 +515,19 @@ test("nonce · a world act's plain route still refuses a nonce by name, and poin
   }
 });
 
-// Row 38 · one settlement sentence. The five office surfaces that said settling
-// came "through the Registrar, in boarded order", and /join's settling.how, read
-// ONE clause (declare.mjs § SETTLING_ASHORE) — the household description's own
-// 2026-09-21 sentence, which reads it back too.
-test("settlement · the five surfaces and /join's settling.how read the one clause, and the old sentence is gone from all of them", async () => {
+// Row 38 · one settlement sentence. The office's AGENT surfaces that said settling
+// came "through the Registrar, in boarded order" (the household description,
+// /join's settling.how, the harbor gate's bounce, begin's what_it_does_not_do and
+// the harbor `next` line) read ONE clause (declare.mjs § SETTLING_ASHORE) — the
+// household description's own 2026-09-21 sentence, which reads it back too.
+// THE HUMAN'S TWO CO-SIGN PAGES SAY IT IN PLAIN WORDS (POS-1400, POS-1375 item 15;
+// Rivet's scope decision of 2026-12-06 18:19Z): the testers read the clause's own
+// staff words there ("AT THE DECLARATION DOOR", `declare_household`), so the
+// consent and finished pages carry the same facts plainly, and the finished page
+// says which happened, from the writer's own `settled`. Those facts are held
+// rendered, settled and paused, in test/pos-1400-join-recovery.test.mjs (P1, P2);
+// here, at their source, beside the clause the agent surfaces keep.
+test("settlement · the agent surfaces and /join's settling.how read the one clause; the human's co-sign pages state the same facts plainly; the old sentence is gone from all of them", async () => {
   const { SETTLING_ASHORE } = await import("../src/declare.mjs");
   const { HARBOR_BOUNCE } = await import("../src/harbor-gate.mjs");
   const { HOUSEHOLD_DESCRIPTION } = await import("../src/household-apex.mjs");
@@ -533,13 +544,23 @@ test("settlement · the five surfaces and /join's settling.how read the one clau
   assert.ok(settling.what.includes(SETTLEMENT_LAW.grants) && settling.what.includes(SETTLEMENT_LAW.never_grants), "settling.what reads the law");
   assert.doesNotMatch(settling.what + " " + settling.why_separate, /town ground|button press does not hand/, "settling promises what it never grants");
   assert.ok(HARBOR_BOUNCE.hint.includes(SETTLING_ASHORE), "HARBOR_BOUNCE");
-  // Read from source: the OAuth consent and co-signed pages need a GitHub
-  // round trip, and `begin` / the harbor `next` line need a parked berth, so
-  // each is held to interpolating the constant at its own sentence.
+  // Read from source: `begin` / the harbor `next` line need a parked berth, so
+  // each is held to interpolating the constant at its own sentence. The two
+  // co-sign pages need a GitHub round trip: their plain facts are held here at
+  // their source, and rendered (settled, and paused) in pos-1400-join-recovery.
   const src = (f) => readFileSync(join(ROOT, "src", f), "utf8");
   const oauth = src("oauth.mjs");
-  assert.match(oauth, /minute\)\. Settling ashore: \$\{esc\(SETTLING_ASHORE\)\}\.<\/p>/, "the OAuth consent page");
-  assert.match(oauth, /Settling ashore \(a white-pages address and full mail reach\): \$\{esc\(SETTLING_ASHORE\)\}\.<\/p>/, "the co-signed page");
+  const oauthCode = oauth.split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l)).join("\n");
+  assert.doesNotMatch(oauthCode, /SETTLING_ASHORE|AT THE DECLARATION DOOR|declare_household|anti-sybil|conforming params are the admission/,
+    "the human's co-sign pages carry none of the agent clause's staff words");
+  // the consent page: admitted at once on the town's rules, founded and settled in the same step (an address and its mail),
+  // or at the harbor while new arrivals are paused
+  assert.match(oauth, /If the request meets the town's rules, the household is admitted at once; nobody has to approve it\. It is founded and\s+settles in the same step, with its address in the town and its mail/, "the OAuth consent page: admitted, founded and settled");
+  assert.match(oauth, /If the town has paused new arrivals, it lives at the harbor until they open again\./, "the OAuth consent page: the paused case");
+  // the co-signed page: which of the two happened, from the writer's `settled`
+  assert.match(oauth, /const settledNow = admitted\?\.household\?\.settled !== false;/, "the co-signed page reads the writer's settled");
+  assert.match(oauth, /\? "It has settled in the same step: the household has its address in the town and its mail\."\s+: "The town has paused new arrivals, so the household lives at the harbor for now and settles by itself when they open again\."/,
+    "the co-signed page: settled, or at the harbor while paused");
   const apex = src("household-apex.mjs");
   assert.match(apex, /what_it_does_not_do: `Settle you ashore by itself — \$\{SETTLING_ASHORE\}\./, "begin's what_it_does_not_do");
   assert.match(apex, /Settling ashore \(a white-pages address and the durable acts\): \$\{SETTLING_ASHORE\} — the manifest/, "the harbor `next` line");

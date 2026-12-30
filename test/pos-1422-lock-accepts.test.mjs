@@ -231,6 +231,22 @@ test("POS-1422 · [] is the law's existing empty allow-list: kept through creati
   assert.deepEqual(nm[0].payload.made.accepts, []);
 });
 
+test("POS-1422 · A LOCK SET DOWN BEFORE IT IS PUBLISHED KEEPS ITS LIST (postmark#5740): its draft moves to the set-down place, still a draft, and every holder word the door takes is one a set-down carries", { skip }, async () => {
+  await seed();
+  const id = "sbx-vermillion/carried-lock", SET_DOWN = { x: 1010, y: 10 };
+  const made = await worldApex({ do: "leave-mark", args: lock({ slug: "carried-lock" }) }, KEY);
+  assert.equal(made.error, undefined, JSON.stringify(made).slice(0, 600));
+  const { refileSetDownClaim, AMEND_CARRIES } = await import("../src/world-hold.mjs");
+  const out = await refileSetDownClaim({ thing: id, stood: SET_DOWN, key: KEY, actor: "sbx-vermillion", actId: 901 });
+  assert.deepEqual([out?.filed, out?.draft, out?.put_forward], [true, true, false], JSON.stringify(out));
+  const rec = await persisted(id);
+  assert.deepEqual([rec.at, rec.accepts, rec.claim_status], [SET_DOWN, [KEY_ID], "draft"], "the one draft, at the set-down place, with its list");
+  assert.deepEqual([rec.holder, rec.capacity, rec.open], ["true", 4, "false"], "and its other holder words");
+  // a holder word the door takes and a set-down does not carry is refused at every set-down, as accepts was
+  const { HOLDER_FIELDS } = await import("../src/kind-holding.mjs");
+  assert.deepEqual(HOLDER_FIELDS.filter((f) => !AMEND_CARRIES.includes(f)), []);
+});
+
 test("POS-1422 · the legacy chest path refuses a sent accepts rather than silently dropping it, and a chest without it is made as before", { skip }, async () => {
   await seed();
   const chest = (over = {}) => ({ slug: `a-chest-${++n}`, kind: "sited", class: "chest", at: { x: 1012, y: 12 }, extent: { w: 1, h: 1 }, body: "A bowl of sweets by the door.", ...over });

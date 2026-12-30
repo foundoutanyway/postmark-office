@@ -268,3 +268,15 @@ test("pgAmendmentBefore: a pending claim AND a private draft of one slug are bot
     assert.deepEqual(live.map((r) => Object.keys(r).filter((k) => k.startsWith("on_"))).flat().sort(), ["on_draft", "on_pending"], "neither row is dropped");
   }
 });
+
+test("pgAmendmentBefore: live declarations come back NEWEST FIRST by submitted_at, whatever order the rows arrive in (postmark#5105, Carry's one earlier version)", async () => {
+  const older = { slug: "alfa/the-shed", class: "sited", body: "older", geometry: {}, data: { by: "alfa", which: "older" }, submitted_at: new Date("2026-11-01T00:00:00Z") };
+  const newer = { slug: "alfa/the-shed", class: "sited", body: "newer", geometry: {}, data: { by: "alfa", which: "newer" }, submitted_at: new Date("2026-11-02T00:00:00Z") };
+  for (const rows of [[older, newer], [newer, older]]) {
+    const asked = [];
+    const client = { async query(sql) { asked.push(sql); return { rows: /FROM marks/.test(sql) ? [] : rows }; } };
+    const { live } = await guards.pgAmendmentBefore(client, "alfa/the-shed", { keys: ["gh:1"] });
+    assert.deepEqual(live.map((r) => r.which), ["newer", "older"]);
+    assert.match(asked.find((s) => /FROM claims/.test(s)), /ORDER BY submitted_at DESC/);
+  }
+});

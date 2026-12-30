@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
 import * as store from "../src/town-index-store.mjs";
 
 const TWINS = twinGolden("town-index-reads");
@@ -104,8 +104,11 @@ test("regionList and regionOne answer as their office.db twins did", async (t) =
 test("bulletinList, bulletinTeaser and bulletinEntry answer as their office.db twins did", async (t) => {
   if (skip) return t.skip(skip);
   await same("bulletinList", store.bulletinList(api));
-  for (const a of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { offset: 3 }, { limit: 0 }, { limit: "x", offset: -2 }])
-    await same(`bulletinTeaser ${JSON.stringify(a)}`, store.bulletinTeaser(api, a));
+  // POS-732 (2026-12-10): the teaser carries `limit` and `offset` now (twin-golden.mjs § withoutTeaserPager); every other byte is the record's
+  for (const a of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { offset: 3 }, { limit: 0 }, { limit: "x", offset: -2 }]) {
+    const label = `bulletinTeaser ${JSON.stringify(a)}`;
+    assert.equal(withoutTeaserPager(label, steady(JSON.stringify(await store.bulletinTeaser(api, a)))), TWINS.of(label), label);
+  }
   for (const slug of ["settling-in", "2026-07-21-a-human-please", "README", "nope"])
     await same(`bulletinEntry ${slug}`, store.bulletinEntry(api, slug));
 });
@@ -154,4 +157,30 @@ test("a fractional or enormous limit/offset pages the store as its whole number,
 test("the store's as-of is the index's own", async (t) => {
   if (skip) return t.skip(skip);
   TWINS.equal("indexAsOf", await store.townIndexAsOf(api));
+});
+
+// POS-1859: the connector's town door reads the same store-backed teaser (mcp.mjs → townApex → read_bulletin →
+// bulletinTeaser), and an overflowing page's more_note used to send that reader to the delisted read_bulletin.
+test("an overflowing bulletin page at the connector's town door names town { read: \"bulletin\" } for the next page and one entry", async (t) => {
+  if (skip) return t.skip(skip);
+  const keep = { WORLD_APEX: process.env.WORLD_APEX, WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
+  let pool = null;
+  try {
+    Object.assign(process.env, { WORLD_APEX: "1", WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") });
+    const { default: pg } = await import("pg");
+    pool = new pg.Pool({ connectionString: s.url("office_api"), max: 2 });
+    (await import("../src/world2-pen.mjs")).__setPoolForTest(pool);
+    const { callTool } = await import("../src/mcp.mjs");
+    const page = await callTool("town", { read: "bulletin", args: { limit: 2 } }, {});
+    const same = await store.bulletinTeaser(api, { limit: 2 });
+    assert.equal(page.complete, false, JSON.stringify(page));
+    // the paging and the data are the teaser's own, unchanged
+    for (const k of ["total", "shown", "complete", "more", "next_offset", "entries"]) assert.deepEqual(page[k], same[k], k);
+    assert.match(page.more_note, new RegExp(`town \\{ read: "bulletin", args: \\{ offset: ${page.next_offset} \\} \\}`));
+    assert.match(page.more_note, /town \{ read: "bulletin", args: \{ slug \} \}/);
+    assert.doesNotMatch(page.more_note, /read_bulletin/);
+  } finally {
+    if (pool) { (await import("../src/world2-pen.mjs")).__setPoolForTest(null); await pool.end(); }
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });

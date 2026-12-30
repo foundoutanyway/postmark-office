@@ -175,10 +175,22 @@ export function heldMadeMarks(view, marks = []) {
     // POS-1155: a made thing's declared size stays in the MADE record (what a set-down reads); a held read carries no footprint at
     // all, exactly as a published thing in hands drops its extent (placedMark above), so no reader sees a size with no place
     const { extent: _declared, ...held } = m;
-    if (row?.policy === "cascade" && row.entity != null) out.push({ ...held, [HELD_BY]: String(row.entity) });
+    // household is the maker's handle, as on every mark on the ground: the record's is the key's, and can be an account's name
+    if (row?.policy === "cascade" && row.entity != null) out.push({ ...held, household: m.by, [HELD_BY]: String(row.entity) });
   }
   return out;
 }
+
+/**
+ * HAS A HELD THING LEFT THE WORLD (town #5753)? Its maker withdrew it, or a settlement let it go, while somebody
+ * else had it in hand: neither writes a holding act, so the hold record still says "taken". PURE. True only when
+ *   · canon has no mark by this id, and none is on its way there, put forward again by its maker (`standing` holds both), and
+ *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
+ *   · its holder is not of its maker's household (`sameHouse`), the one house that may hold an unpublished draft
+ *     (world-hold.mjs § refuseOutOfReach, clause 4). For everybody else, only what was published ever changed hands.
+ */
+export const leftTheWorld = (id, holder, { standing, made, sameHouse }) =>
+  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id)) && !sameHouse(String(id).split("/")[0], String(holder));
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

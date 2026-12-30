@@ -34,6 +34,9 @@ world-shadow-diff.jsonl*
 # the world store's window: regenerated at the end of every hydration, ~850 KiB
 # each, and rebuildable from world.db at any moment
 *.gexf
+# and the hydration's seal beside them (world2/tools/unchanged-seal.mjs): this
+# machine's own receipt for what it last wrote, remade by the next full hydration
+world-graph.seal.json*
 .probe/
 # the subscription endpoint book (world#18 § The subscription). The act log
 # carries a FINGERPRINT of each `deliver_to` and never the URL — `acts` is

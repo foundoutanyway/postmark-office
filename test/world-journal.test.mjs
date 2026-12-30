@@ -188,6 +188,13 @@ put("WORLD/marks/let-there-be-light/the-neighbour-parcel/mark.md", ["---", "kind
 put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }));
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: PUBLISHED, parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }, { id: "neighbour/the-neighbour-parcel", household: "neighbour", at: { x: -300, y: 300 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 
+// THE GROUND THE LEAVE DOOR'S WALK READS (POS-625): the door's minimum stake is the settlement's standing walk over the store, so the
+// canon above stands in a real store of its own for it, the roll holding alpha's house as the guard store below does (alpha and
+// alphamate one house, POS-545). The guard store stays this suite's record; nothing stubs the walk (test/helpers/walk-store.mjs).
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "world_journal_walk",
+  houses: { "alpha-house": ["alpha", "alphamate"], "beta-house": ["beta"] }, marks: PUBLISHED });
+after(() => walk.stop());
+
 // THE FROZEN FILING MANIFEST (the freeze, 2026-08-25) — seeded on MAIN, before
 // any sketchbook branch exists, because that is where the real one lives and
 // every draft branch has to inherit it. It names the two pre-freeze filings this
@@ -1123,6 +1130,8 @@ const guardStore = ({ claims = [], identities = { alpha: "hh:alpha-house", beta:
           return { rows: claims.filter((c) => statuses.includes(c.status) && (keys == null || keys.includes(c.household))) };
         }
         if (/^(BEGIN|COMMIT|ROLLBACK)/.test(sql.trim())) return { rows: [] };
+        // the lease's caller name (POS-1697): set before BEGIN and set back after; `set_config` answers the value it set
+        if (/^SELECT set_config\('application_name', \$1, false\)$/.test(sql.trim())) return { rows: [{ set_config: args[0] }], rowCount: 1 };
         // the withdrawal's mark lock (WLD-27 A): one client, nothing to wait on
         if (/^SELECT pg_advisory_(xact_)?(un)?lock(_shared)?\(hashtext\((\$1|'[^']*')\)\)$/.test(sql.trim())) return { rows: [{}] };
         // the withdrawal's replay question (WLD-27 D, R2): has a withdrawal of this mark returned a set-down unit? Never, here

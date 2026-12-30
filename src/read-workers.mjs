@@ -56,6 +56,10 @@ export const IN_READ_WORKER = !isMainThread && workerData?.readWorker === true;
  *                          on the main thread; a worker's copy hydrates the log
  *                          once and would never see another voice. voices.mjs is
  *                          O1's, so the window is not taught to listen here.
+ *   /world/conversations/version — the same window, asked "has it changed?"
+ *                          (world.mjs § worldConversationsVersion): a worker's
+ *                          answer would never move, and the conversations page
+ *                          would never fetch another voice.
  *   /world/dynamic       — `acts_by_channel` (channel.mjs), counted per act on
  *                          the main thread.
  *   /household           — the standing read carries `world_writes`, the
@@ -67,7 +71,7 @@ export const IN_READ_WORKER = !isMainThread && workerData?.readWorker === true;
  * A read not named here, not refused by `workerSafe` and not the REST listen
  * (`listensToVoices` below) goes to a worker.
  */
-export const MAIN_ONLY_READS = new Set(["/world/conversations", "/world/dynamic", "/household", "/world/say/stream"]);
+export const MAIN_ONLY_READS = new Set(["/world/conversations", "/world/conversations/version", "/world/dynamic", "/household", "/world/say/stream"]);
 
 /**
  * GET /world/apex?read=say is the one read whose answer is the voices window by
@@ -120,6 +124,8 @@ export function workerTakes(method, path, query = null, key = null) {
  * the worker answers it and refuses anything this list does not name.
  */
 const MCP_WORKER_TOOLS = new Set(["world_orient", "world_open_your_eyes"]);
+/** A `read` that is no text names no read: the main thread takes the call, and its door says so (POS-1093). */
+const namesARead = (args) => args.read == null || typeof args.read === "string";
 export function mcpWorkerTakes(messages) {
   if (!Array.isArray(messages) || !messages.length) return false;
   return messages.every((m) => {
@@ -131,6 +137,7 @@ export function mcpWorkerTakes(messages) {
     if (name === "doorstep") return doorstepReadOnWorker(args);
     if (name !== "world" || typeof args !== "object" || Array.isArray(args)) return false;
     if (args.do != null && args.do !== "") return false;
+    if (!namesARead(args)) return false;
     return String(args.read ?? "").trim() !== "say";
   });
 }
@@ -153,6 +160,7 @@ export function mcpWorkerTakes(messages) {
 export const HOUSEHOLD_WORKER_READS = new Set(["doorstep", "stamps", "quests", "stances", "outcomes", "stakes", "waiting", "marks", "needs-you", "happened", "closer", "correspondents", "posts", "standing"]);
 function householdReadOnWorker(args) {
   if (typeof args !== "object" || Array.isArray(args)) return false;
+  if (!namesARead(args)) return false;
   if ((args.do != null && args.do !== "") || args.explain != null) return false;
   const read = String(args.read ?? "").trim();
   // the bare call is the glance (v2) or the checklist (v1): both carry the standing's world_writes
@@ -162,6 +170,7 @@ function householdReadOnWorker(args) {
 /** `doorstep` (the apex of apexes): a read, never an act; its `world` item carries `heard`, so it takes the earshot too. */
 function doorstepReadOnWorker(args) {
   if (typeof args !== "object" || Array.isArray(args)) return false;
+  if (!namesARead(args)) return false;
   if ((args.do != null && args.do !== "") || args.explain != null) return false;
   const read = String(args.read ?? "").trim();
   return read === "" || read === "bundle";

@@ -25,7 +25,8 @@ import { tmpdir } from "node:os";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, unpaged, withoutStakerCount } from "./helpers/twin-golden.mjs";
+import { readAllInStep } from "../src/page-rows.mjs";
 import { overlayRegistry, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
 import { townClone, townModuleUrl } from "./fixture-paths.mjs";
 import * as store from "../src/town-index-store.mjs";
@@ -128,7 +129,15 @@ const rawQuests = () => JSON.parse(readFileSync(join(TOWN, "quest-registry.json"
 // household-stamps.mjs's own; every other byte, the key order and the arithmetic stand as recorded.
 const RECORDED_ESCROW_NOTE = "total is your escrow across every stake; by_pot is the keeping-stake share, folded from the sealed ledger. `elsewhere` is ballots and world marks — their own doors itemise those.";
 const POS1659_BOOKS = [[JSON.stringify(RECORDED_ESCROW_NOTE), JSON.stringify(ESCROW_NOTE)], ['"public_read":', `"settling":${JSON.stringify(BOOKS_SETTLING)},"public_read":`]];
-const CHANGED = { estateRead: POS1659_BOOKS, 'household {"read":"stamps"}': POS1659_BOOKS };
+// AND WHAT IS LEFT IS THE HOUSEHOLD'S (postmark#5872): limen shares a house, and the record holds the count that forgot it. A housemate had
+// sent 1 of the house's 5 and limen none, so 4 were left and not 5. The two daily rows of a shared house say `household_done` as well;
+// wright's rows (a house of one) stand as recorded.
+const BUG5872_LEFT = [
+  ['"title":"Reach out","done":0,"of":5,"left":5', '"title":"Reach out","done":0,"of":5,"household_done":1,"left":4'],
+  ['"title":"Be reached","done":3,"of":5,"left":2', '"title":"Be reached","done":3,"of":5,"household_done":3,"left":2'],
+];
+const ESTATE_CHANGED = [...POS1659_BOOKS, ...BUG5872_LEFT];
+const CHANGED = { estateRead: ESTATE_CHANGED, 'household {"read":"stamps"}': ESTATE_CHANGED };
 const expectedFor = (label) => {
   let was = overlayRegistry(TWINS.of(label), { rawQuests: rawQuests(), fixturePotIds: FIXTURE_POT_IDS });
   for (const [then, now] of CHANGED[label] ?? []) {
@@ -137,10 +146,17 @@ const expectedFor = (label) => {
   }
   return was;
 };
-const eq = (label, value) => assert.equal(steady(value), expectedFor(label), label);
+// POS-732 (Darko, 2026-12-10, POS-1524/a): a pot's stakers carry their count beside the list, so the live side is compared but for
+// those keys and the teach sentence's new words (twin-golden.mjs § withoutStakerCount); a pot board where it finds no staker list is stale
+const live = (label, text) => {
+  const { out, found } = withoutStakerCount(label, text);
+  if (/^potBoard/.test(label)) assert.ok(found > 0, `${label}: no pot carries a staker list, so the strip is stale`);
+  return out;
+};
+const eq = (label, value) => assert.equal(live(label, steady(value)), expectedFor(label), label);
 const eqResponse = async (label, response, message = label) => {
   const body = await response.text();
-  assert.equal(steady({ status: response.status, body: steady(body) }), expectedFor(label), message);
+  assert.equal(live(label, steady({ status: response.status, body: steady(body) })), expectedFor(label), message);
   return body;
 };
 
@@ -194,8 +210,10 @@ test("read_quests through callTool answers as the unswitched office did", async 
     const norm = (o) => { const c = structuredClone(o); if (c?.today) c.today = { day: c.today.day }; return JSON.stringify(c); };
     Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }); // the registry (POS-550)
     pen.__setPoolForTest(pool);
+    // POS-732 (Darko, 2026-12-10, POS-1524/a): the quests and pots.list page in step at the agent's door (the record's board is
+    // ~16.8K, past the page budget), so the board is read over every page (page-rows.mjs § readAllInStep) and compared whole
     for (const h of ["wright", null])
-      eq(`read_quests ${h}`, norm(await callTool("read_quests", { handle: h }, { clone: TOWN })));
+      eq(`read_quests ${h}`, norm(await readAllInStep((page) => callTool("read_quests", { handle: h, ...page }, { clone: TOWN }), ["quests", "pots.list"])));
   } finally {
     pen.__setPoolForTest(null); await pool.end();
     for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
@@ -216,7 +234,19 @@ test("household { read: stamps | quests | fund } answers through the store as it
   try {
     Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: s.url("office_api") }); // the registry (POS-550)
     pen.__setPoolForTest(pool);
-    for (const a of asks) eq(`household ${JSON.stringify(a)}`, norm(await householdApex(a, KEY, CTX)));
+    for (const a of asks) {
+      const label = `household ${JSON.stringify(a)}`;
+      // POS-732: household quests pages its quests and pots.list in step (Darko, 2026-12-10, POS-1524/a), so it is read over every page
+      const got = norm(a.read === "quests"
+        ? await readAllInStep((page) => householdApex({ ...a, args: page }, KEY, CTX), ["quests", "pots.list"])
+        : await householdApex(a, KEY, CTX));
+      // POS-732 (2026-12-10): fund's pots page, so its answer is the record's but for the paging envelope (twin-golden.mjs § unpaged)
+      if (a.read === "fund") {
+        const paged = unpaged(label, live(label, steady(got)));
+        assert.ok(paged.found, `${label}: the live fund carries no paging envelope, so this strip is stale`);
+        assert.equal(paged.out, unpaged(label, expectedFor(label)).out, label);
+      } else eq(label, got);
+    }
     // the store gone: a pool whose every connect fails
     pen.__setPoolForTest({ connect: async () => { throw new Error("ECONNREFUSED"); } });
     for (const a of asks) {

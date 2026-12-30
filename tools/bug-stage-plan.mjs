@@ -89,6 +89,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 
 import { BUG_CLASS, BUG_LADDER, CONFIRMED_CAP, SKIPPED_RECREDIT_STAGES, STATE_CONFIRMED, stageAmount } from "../src/bugs.mjs";
 import { ACT_ADVANCE, ACT_RECREDIT, ACT_SKIP } from "../src/events.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const TZ = () => process.env.TOWN_TZ ?? "America/New_York";
 
@@ -385,7 +386,7 @@ export async function townEngine(town) {
  * no house holds, and an unresolved resident must stay unresolved here (null).
  */
 export async function storeFacts({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.bugStagePlan);
   const { houseOfVia } = await import("../src/household-deriver.mjs");
   return officeRead(async (client) => {
     const { rows } = await client.query(
@@ -506,10 +507,12 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
 /** The pass's written lines, landed (POS-1309, src/stamp-landing.mjs § landLedger). Says what became of them. */
 async function landWritten(town, { env, log, err }) {
   const { landLedger } = await import("../src/stamp-landing.mjs");
+  const { isUnconfirmed, putBackSaid } = await import("../src/unconfirmed.mjs"); // POS-2046
   const out = await landLedger(town, { message: "mint: bug stage pass (by hand, via bug-stage-plan --land)", env, log: err });
   if (out.unrecorded) err(`[bug-stage-plan] LANDED, NOT RECORDED: ${out.unrecorded.defect}. ${out.unrecorded.hint}`);
   else if (out.landed) log(`[bug-stage-plan] landed ${out.lines} line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`);
   else if (out.nothing) log("[bug-stage-plan] nothing new on the ledger to land");
+  else if (isUnconfirmed(out.error)) err(`[bug-stage-plan] NOT CONFIRMED: ${out.error.defect} ${putBackSaid(out.error)}`);
   else err(`[bug-stage-plan] NOT LANDED: ${out.refused ?? out.error?.defect ?? "the pen's push could not land"} — the lines stay on disk, uncommitted; land them with tools/stamp-land.mjs once that is fixed`);
   return out;
 }

@@ -191,17 +191,24 @@ export function paperDoor(act, impl) {
   };
 }
 
-// No log: the replay, and every office with TOWN_SINGLE_LOG off. Synchronous.
+// No log: the replay, and every office with TOWN_SINGLE_LOG off. Synchronous,
+// except for an act that answers with a promise: an address edit carrying the
+// household: line reads and writes the household record (edit.mjs §
+// householdLineAct, CORE-299), so its answer is settled here when it arrives.
+// A replay never meets that act: it passes `replay`, and writes the card alone.
 function paperDoorLogless(act, impl, args, key, db, clone) {
   const nonce = String(args?.nonce ?? "").trim() || null;
   const { nonce: _nonce, ...actArgs } = args ?? {};
   const out = impl(args && Object.prototype.hasOwnProperty.call(args, "nonce") ? actArgs : args, key, db, clone);
-  if (out?.error) return out;
-  // FLAG-OFF, DISCLOSED exactly as the send discloses it (send-at-door.mjs):
-  // an office with no town log cannot remember a key, and says so.
-  if (nonce && !townLogEnabled())
-    return { ...out, nonce, nonce_honoured: false, nonce_note: PAPER_NONCE_NOT_HONOURED };
-  return out;
+  const settle = (out) => {
+    if (out?.error) return out;
+    // FLAG-OFF, DISCLOSED exactly as the send discloses it (send-at-door.mjs):
+    // an office with no town log cannot remember a key, and says so.
+    if (nonce && !townLogEnabled())
+      return { ...out, nonce, nonce_honoured: false, nonce_note: PAPER_NONCE_NOT_HONOURED };
+    return out;
+  };
+  return out && typeof out.then === "function" ? out.then(settle) : settle(out);
 }
 
 async function paperDoorLogged(act, impl, args, key, db, clone, odb) {
@@ -230,7 +237,8 @@ async function paperDoorLogged(act, impl, args, key, db, clone, odb) {
     if (spent) return paperDuplicateReceipt(spent, nonce);
   }
   const { nonce: _nonce, ...actArgs } = args ?? {};
-  const out = impl(args && Object.prototype.hasOwnProperty.call(args, "nonce") ? actArgs : args, key, db, clone);
+  // awaited: the household line's act answers with a promise (CORE-299), every other act with its answer
+  const out = await impl(args && Object.prototype.hasOwnProperty.call(args, "nonce") ? actArgs : args, key, db, clone);
   // AFTER success only. A bounce throws out of `impl` and never reaches this
   // line, so no row can ever claim an edit that did not happen — and so a
   // bounced first call spends no key.
@@ -392,7 +400,9 @@ export function replayPaperAct(row, { doors, key, db, clone }) {
   // `replay: true` tells the door this act was already judged — at the door,
   // when the row was written — so a rule the door gained since (POS-224: a
   // founding needs its title) is not applied to it retroactively. It is set
-  // after `key` so no caller's key can take it off a replay.
+  // after `key` so no caller's key can take it off a replay. It is also why an
+  // address edit's household: line replays as the card alone: the record's
+  // name was amended at the door, in the act that wrote this row (CORE-299).
   const asKey = { household: row.household, handles: new Set([row.handle]), ghId: row.ghId, ghLogin: row.ghLogin, ...key, replay: true };
   return { row, result: door(row.payload?.args ?? {}, asKey, db, clone) };
 }

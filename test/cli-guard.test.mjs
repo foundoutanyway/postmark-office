@@ -148,6 +148,7 @@ const ROSTER = {
   // POS-737: an unknown flag is a usage refusal before the paper or the store is opened
   "tools/media-sweep.mjs": { args: ["--nowhere"], code: 2, needle: "media-sweep: unknown --nowhere" },
   // POS-737: no --url is a usage refusal before the paper is opened
+  "tools/cover-word.mjs": { args: [], code: 2, needle: "cover-word: usage: node tools/cover-word.mjs --act <n>" },
   "tools/media-takedown.mjs": { args: [], code: 2, needle: "media-takedown: which file? --url" },
   // POS-722: with no telemetry dir it refuses by name before reading anything
   "tools/mcp-usage.mjs": { args: ["--since", "2026-10-20", "--dir", NOWHERE], code: 2, needle: "no telemetry at" },
@@ -251,6 +252,8 @@ const ROSTER = {
   // STAR-237: the keep tick's Hearth joins and queued entry pay — no arguments, so it answers its usage and touches nothing
   "deploy/hearth-joins.mjs": { args: [], code: 2, needle: "usage: node deploy/hearth-joins.mjs" },
   "deploy/settlement-escalate.mjs": { args: ["--dry-run", "--credentials", NOWHERE], code: 0, needle: "" },
+  // POS-1732: the candle's Actions reader; with no --repo/--sha it answers its usage before any request
+  "deploy/settlement-candle-remote.mjs": { args: [], code: 2, needle: "usage: settlement-candle-remote.mjs --repo" },
   // POS-1412: the live line; with no --repo/--to it refuses before reading a credential or the network
   "deploy/live-line.mjs": { args: [], code: 2, needle: "usage: node deploy/live-line.mjs" },
   // --recurring answers with an exit code and no words, by design (settlement-auto.sh reads it

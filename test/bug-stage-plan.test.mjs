@@ -341,6 +341,22 @@ test("6 · (POS-298) the critter changes no amount: the plan for a fixed bug is 
   assert.deepEqual(withName.map((x) => [x.stage, x.n]), [["diagnosed", 5], ["briefed", 5], ["fixed", 50]]);
 });
 
+test("6 · (POS-1810) a bug that leaves as not-a-bug from diagnosed: what is paid stays paid, the earned stages are still owed, and the exit is no row", async () => {
+  setup();
+  const id = await confirmed("carol", "The lamp goes dark at dusk");
+  await advanceAtTown({ post: id, to: "reproduced", credit: "ada" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: id, to: "diagnosed", credit: "ada", link: ADA_LETTER }, WRIGHT, { now: NOW, roll: ROLL });
+  const earned = (await plan({ paid: new Set([`${id}/confirmed`]) })).map((r) => [r.stage, r.handle, r.n, r.why]);
+  await advanceAtTown({ post: id, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL });   // the cause showed the town worked as designed
+  const rows = await plan({ paid: new Set([`${id}/confirmed`]) });
+  assert.deepEqual(rows.map((r) => [r.stage, r.handle, r.n, r.why]), earned, "the exit changed nothing the pass plans");
+  assert.deepEqual(earned, [["confirmed", "carol", 2, "already paid"], ["reproduced", "ada", 3, "owed"], ["diagnosed", "ada", 5, "owed"]]);
+  assert.match(renderPlan(rows), /^bug stage plan — 3 paid stage\(s\) recorded, 1 already paid, 0 pay nothing, 2 owed \(8 stamps\)$/m);
+  // once the pass has paid them, a later plan owes nothing more: nothing is replayed and nothing is refunded
+  const settled = await plan({ paid: new Set([`${id}/confirmed`, `${id}/reproduced`, `${id}/diagnosed`]) });
+  assert.deepEqual(settled.map((r) => [r.stage, r.why, r.owed]), [["confirmed", "already paid", false], ["reproduced", "already paid", false], ["diagnosed", "already paid", false]]);
+});
+
 // ── 8 · the corrections (POS-649, Darko 2026-10-15 12:51) ───────────────────
 //
 // A `recredit` act owes the town two lines, written together by its

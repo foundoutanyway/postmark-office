@@ -206,13 +206,49 @@ test("B · the same commons idea when the stake lands → both receipt fields de
   assert.match(r.visible, /locks or is refused by name at the next settlement/);
 });
 
+// POS-2046: a stake whose landing could not be learned is neither of the two above. Wright, 30 December 2026: "We couldn't confirm whether its
+// stake was recorded. Look before you stake again: stake_bounce says how.", beside a plain word that the act itself went through.
+test("B2 · the same commons idea when the stake is not confirmed → the idea went through, its stake is not known, and no line asks for it again", { skip }, async () => {
+  await seedWindow();
+  stakes.length = 0;
+  const { STAKE_UNCONFIRMED, UNCONFIRMED_DEFECT, stampsHint, wentRead } = await import("../src/unconfirmed.mjs");
+  const hint = stampsHint(wentRead());
+  const r = await post("an-unconfirmed-idea", { x: COMMONS.x + 6, y: COMMONS.y }, async (args) => { stakes.push(args); return { error: "bounce", code: 503, defect: UNCONFIRMED_DEFECT, hint }; });
+  assert.equal(stakes.length, 1, "control: the stake was asked");
+  assert.equal(r.put_forward, true, "control: and the claim is on the docket");
+  assert.deepEqual(r.stake_bounce, { defect: UNCONFIRMED_DEFECT, hint }, "the stake's own answer, whole");
+  assert.deepEqual(r.publishing, { note: `The mark itself went through. ${STAKE_UNCONFIRMED}` });
+  assert.equal(r.visible, `The post itself went through: your household's sketchbook holds it, put forward. ${STAKE_UNCONFIRMED}`);
+  assert.doesNotMatch(JSON.stringify(r), /did not land|do: \\"stake\\"/, "nothing in the answer says it did not land, or hands back the call that stakes it");
+});
+
 test("C · an idea on the poster's own parcel whose stake bounces → still the promise: nothing needs buying there, so it publishes free", { skip }, async () => {
   await seedWindow();
-  const r = await post("an-idea-at-home", YARD, lockBusy);
-  assert.equal(r.put_forward, true);
-  assert.ok(r.stake_bounce, "control: the stake bounced here too");
-  assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
-  assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  // POS-625: the door's ground is the settlement's standing walk over the store, so the poster's house and parcel stand THERE, as the
+  // settlement holds them (the roll names mari's house; the yard is a standing parcel of it), for this case only
+  const yardId = "c0000000-0000-4000-8000-0000000000c1", geometry = JSON.stringify({ slug: `${WHO}/yard`, at: YARD, extent: { w: 25, h: 25 } });
+  const bbox = `((${YARD.x - 12.5},${YARD.y - 12.5}),(${YARD.x + 12.5},${YARD.y + 12.5}))`;
+  await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, 0, 'Mari', ARRAY[$1], '2026-08-01', $1)`, [WHO]);
+    await c.query(`INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, $1, 601, '2026-08-01')`, [WHO]);
+    await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'locked', now(), 'A synthetic parcel.', $5, $6::box, 0, '{}', $7)`, [yardId, WINDOW, WHO, `hh:${WHO}`, geometry, bbox, `${WHO}/yard`]);
+    await c.query(`INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+                   VALUES ($1, $2, 'parcel', $3, $4, 'A synthetic parcel.', $5, $6::box, 'standing', $7, '{"tier":"home"}')`, [yardId, `${WHO}/yard`, WHO, `hh:${WHO}`, geometry, bbox, WINDOW]);
+  });
+  try {
+    const r = await post("an-idea-at-home", YARD, lockBusy);
+    assert.equal(r.put_forward, true);
+    assert.ok(r.stake_bounce, "control: the stake bounced here too");
+    assert.equal(r.publishing?.heads_up, undefined, "control: no publish note on the poster's own ground (publishNoteFor)");
+    assert.equal(r.visible, TOWN_POST_VISIBLE, "own ground: the bounce cost nothing, and the promise is still true");
+  } finally {
+    await owner(async (c) => {
+      await c.query("DELETE FROM marks WHERE id = $1", [yardId]);
+      await c.query("DELETE FROM household_pins WHERE handle = $1", [WHO]);
+      await c.query("DELETE FROM households WHERE slug = $1", [WHO]);
+    });
+  }
 });
 
 // The line's second road, driven: once the candle has refused the unbacked claim (written as the clearing writes it, by its

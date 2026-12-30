@@ -124,6 +124,7 @@ import { houseKeysOf } from "../src/household-deriver.mjs"; // POS-1398: the one
 
 import { townDate } from "./bug-stage-plan.mjs";
 import { verifyArgv, lockedArgv, scheduled, ON_THE_BOX } from "./post-award-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const MAIL_LEDGER_REL = join("WHITE_PAGES", "mail-ledger.md");
@@ -570,7 +571,7 @@ export function townHouseholds(town) {
 
 /** The residents' GitHub bindings, from the store: gh_id / gh_login → handles, oldest resident first. */
 export async function storeBindings({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.questPayPlan);
   return officeRead(async (client) => (await client.query(
     "SELECT handle, household, gh_login, gh_id::text AS gh_id, since FROM identities WHERE status <> 'retired' ORDER BY since NULLS LAST, handle")).rows, { env });
 }
@@ -680,6 +681,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
+  const { putBackSaid } = await import("../src/unconfirmed.mjs"); // POS-2046
   const { landStampedTold, UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
   const source = QUEST_SOURCES[quest];
   const pass = async () => {
@@ -733,7 +735,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     const message = receiptMessage(owed, { quest });
     // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
     const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
-    if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). Put back, nothing written.` };
+    if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). ${putBackSaid(landed.error)}` };
     if (landed?.unrecorded) return { written: owed, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded };
     return { written: owed, commit: landed };
   };

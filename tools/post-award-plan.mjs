@@ -98,6 +98,7 @@ import { importTownTool, townToolArgv } from "../src/town-tool.mjs"; // POS-994:
 
 import { IDEA_CLASS, ACT_AWARD, AWARD_HANDS, AWARD_MAX } from "../src/ideas.mjs";
 import { townDate } from "./bug-stage-plan.mjs";
+import { PEN_CALLERS } from "../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -268,7 +269,7 @@ export async function townEngine(town) {
 
 /** The idea class's award acts, from the office's store, oldest first. */
 export async function storeFacts({ env = process.env } = {}) {
-  const { officeRead } = await import("../src/world2-pen.mjs");
+  const { officeRead } = (await import("../src/world2-pen.mjs")).penFor(PEN_CALLERS.postAwardPlan);
   return officeRead(async (client) => {
     const { rows } = await client.query(
       "SELECT id, actor, action, object, payload, at FROM acts WHERE class = $1 AND action = $2 ORDER BY id", [IDEA_CLASS, ACT_AWARD]);
@@ -332,6 +333,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
+  const { putBackSaid } = await import("../src/unconfirmed.mjs"); // POS-2046
   const { landStampedTold } = await import("../src/stamp-lines.mjs");
   const pass = async () => {
     if (apply && env.TOWN_PUSH === "1") git(town, "pull", "--ff-only", "-q");
@@ -372,7 +374,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     const message = `mint: the reviewed award pass (POS-290), ${owed.length} award line(s)\n\n${owed.map((r) => `post:${r.post}/${r.label} → ${r.handle} · ${r.n} · by: ${r.hand} (act ${r.act})`).join("\n")}`;
     // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
     const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
-    if (landed?.error) return { error: `post-award-plan: the award lines could not land (${landed.error.defect ?? landed.error.code}) — ${landed.error.hint ?? ""}. Put back, nothing written.` };
+    if (landed?.error) return { error: `post-award-plan: the award lines could not land (${landed.error.defect ?? landed.error.code}) — ${landed.error.hint ?? ""}. ${putBackSaid(landed.error)}` };
     if (landed?.unrecorded) return { written: owed, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded };
     return { written: owed, commit: landed };
   };

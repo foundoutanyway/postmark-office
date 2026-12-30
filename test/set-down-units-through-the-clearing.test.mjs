@@ -137,7 +137,7 @@ const seedClearing = () => owner(async (c) => {
 });
 const MO = keyOf("sbx-mo");
 
-test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and published by the real clearing: the same holder id holds them inside, a full 30 and a mixed 2 named + 28 counted; a reader takes one out; a second clearing doubles nothing", { skip }, async () => {
+test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and published by the real clearing: the same holder id holds them inside, a full 30 and a mixed 2 named + 28 counted; a reader takes one out; the next clearing doubles nothing", { skip }, async () => {
   await seedClearing();
   // the producer: the real leave-mark door makes counted units into a made holder in hand (the review's F2 probe, now a test)
   const full = await fullBag("full-bag", { who: "sbx-mo", slips: 0, units: 30 });
@@ -186,8 +186,9 @@ test("F2 · COUNTED UNITS IN A MADE HOLDER, set down at the real door and publis
   assert.equal(await unitsIn(full.bag), 28, JSON.stringify(took).slice(0, 300));
   assert.equal(await unitsIn("sbx-mo"), 2, "two taken out of the published holder into hand");
 
-  // a second clearing of the same candle: nothing printed, nothing moved, no unit doubled
-  const r2 = clear();
+  // the next clearing: nothing printed, nothing moved, no unit doubled (300 again is refused before it reads a thing, so it proves nothing)
+  const r2 = clear(301);
+  assert.equal(r2.code, 0, r2.out);
   assert.doesNotMatch(r2.out, /⚑ hold:/, r2.out);
   assert.equal((await q("SELECT count(*)::int AS n FROM marks WHERE status = 'standing' AND slug = ANY($1)", [[full.bag, mixed.bag]]))[0].n, 2);
   assert.equal(await unitsIn(full.bag), 28);
@@ -212,7 +213,12 @@ const clearOpen = async () => {
   assert.equal(r.code, 0, r.out);
   return r;
 };
-const house = (who, ord) => owner((c) => c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1) ON CONFLICT DO NOTHING", [who, ord]));
+/** A house written to the register, and this process's copies of it dropped, as the join ceremony does. Each connection keeps a copy for
+ *  up to a minute; one read before this row looks for the house's draft under `solo:<handle>` and answers 404. */
+const house = async (who, ord) => {
+  await owner((c) => c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by) VALUES ($1, $2, $1, ARRAY[$1], '2026-08-01', $1) ON CONFLICT DO NOTHING", [who, ord]));
+  (await import("../src/household-deriver.mjs")).__clearHouseCache();
+};
 /** A full holder set down where its maker does not own the ground (sbx-mo's parcel, at the Origin), no stamp behind it. */
 async function setDownUnbacked(who, ord, slug, { slips = 1, units = 3 } = {}) {
   await seedClearing();
@@ -344,7 +350,7 @@ test("HELD FOR REVIEW · not withdrawn while the review is open, and its maker's
   const held = await worldInvestigate({ mark: bag }, key);
   assert.equal(held.receipt?.status, "held_review", JSON.stringify(held.receipt).slice(0, 400));
   assert.match(held.receipt?.next ?? "", /not stranded, only waiting.*It cannot be withdrawn while the review is open/);
-  assert.doesNotMatch(held.receipt?.next ?? "", /world_withdraw_mark/, "no forbidden withdrawal offered");
+  assert.doesNotMatch(held.receipt?.next ?? "", /world_withdraw_mark|world \{ do: "withdraw"/, "no forbidden withdrawal offered");
   // the outcome: the review refuses it, through the tool that writes rulings
   const [{ id }] = await q("SELECT id::text FROM claims WHERE slug = $1 AND status = 'held_review'", [bag]);
   const RULE = join(dirname(fileURLToPath(import.meta.url)), "..", "world2", "tools", "review-rule.mjs");
@@ -368,10 +374,10 @@ test("F3 · THE HONEST READ of a refused full holder: its maker is told it was n
   const next = look.receipt?.next ?? "";
   assert.match(next, /^it was not set down: the clearing refused its claim \(unbacked: a mark on ground that is not its maker's publishes only with a stamp behind it\)/);
   assert.match(next, /a refused claim does not go back on the docket, so staking it now puts nothing forward/);
-  assert.match(next, /It still holds 3 units and 1 whole thing, inside it and keyed to it: withdraw it \(world_withdraw_mark \{ mark: "sbx-ns\/told-bag" \}\) and it comes back whole to sbx-ns's hands/);
+  assert.match(next, /It still holds 3 units and 1 whole thing, inside it and keyed to it: withdraw it \(world \{ do: "withdraw", args: \{ mark: "sbx-ns\/told-bag" \} \}\) and it comes back whole to sbx-ns's hands/);
   assert.match(look.receipt?.says ?? "", /refused at candle \d+ — unbacked.*withdraw it/);
   const theirs = await worldInvestigate({ mark: bag }, keyOf("sbx-dee")).catch((e) => ({ error: e }));
-  assert.doesNotMatch(JSON.stringify(theirs?.receipt ?? {}), /world_withdraw_mark/, "only its maker's household is told how to take it back");
+  assert.doesNotMatch(JSON.stringify(theirs?.receipt ?? {}), /world_withdraw_mark|world \{ do: \\"withdraw\\"/, "only its maker's household is told how to take it back");
   // and the way it names works
   assert.equal((await withdrawMarkViaOffice(repo, { mark: bag }, key)).put_back, 1);
 });

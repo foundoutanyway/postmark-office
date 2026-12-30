@@ -34,7 +34,7 @@ function doors(over = {}) {
       happening_here: [{ what: "Halloween in Postmark", kind: "event", phase: "underway", place: { id: "the-town/the-quay-reach", name: "the Quay Reach", body: "The mail's own water at Ferry's crossing — the reach between the quays, where the stone steps go down until the water takes them." } }] },
     "town:posts": { posts: [{ state: "open", terms: { title: "Read v2 feedback", reward: "5 stamps, once per household" } }, { state: "closed", terms: { title: "old" } }] },
     "town:calendar": { now: [{ title: "Halloween in Postmark", place: { mark: "the-town/the-quay-reach", name: "the Quay Reach" } }], coming: [] },
-    "town:votes": { topics: [{ topic: "a", status: "open" }, { topic: "b", status: "closed" }] },
+    "town:votes": { topics: [{ topic: "a", status: "staking" }, { topic: "b", status: "closed" }] },
     "town:bulletin": { entries: [{ title: "Release notes — every bug its own card (2026-w42)" }] },
     ...over,
   };
@@ -71,6 +71,14 @@ test("bare: three parts, every line naming its door, within the budget as served
   assert.deepEqual(d.here[0].within.map((m) => m.id), ["the-town/the-town-centre", "the-town/the-quay-reach"]);
   assert.deepEqual(unbodied(d.here[0], { words: ["what"] }), [], "every place the words name has its row");
   assert.equal(d.town.find((i) => i.from === "town.calendar").place.body.length > 0, true);
+});
+
+test("a quest past its last town day is neither named nor counted among the open ones (POS-857)", async () => {
+  const q = (title, ends) => ({ state: "open", terms: { title, ...(ends ? { ends } : {}) } });
+  const posts = { posts: [q("Reach out"), q("Be reached"), q("Budding friendship"), q("A first idea", "2026-10-13"), q("Write your card")] };
+  const lines = async (ms) => (await doorstepApex({}, KEY, { ...doors({ "town:posts": posts }).ctx, now: () => ms })).town.map((i) => i.what);
+  assert.ok((await lines(Date.parse("2026-10-14T03:30:00Z"))).includes("2 more open quests"), "still 13 October in town: its last day");
+  assert.ok((await lines(T0)).includes("1 more open quests"), "two days on it isn't counted");
 });
 
 // WLD-83: the line hands the agent the household's own clickable link, whole, to paste

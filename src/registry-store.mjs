@@ -31,6 +31,7 @@
 // tools/households.json and tools/github-ids.json are printed from it by
 // tools/registry-drain.mjs.
 
+import { createHash } from "node:crypto";
 import { actsQuery } from "./world2-acts.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 
@@ -71,6 +72,28 @@ const PINS_SQL = `
   SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to
     FROM household_pins
    ORDER BY handle`;
+
+// WHICH HOUSE EACH HANDLE IS OF, AS ONE SHORT PRINT (POS-1977): the columns `resolveHouse` walks for a handle and no other, so it moves
+// when somebody joins, leaves or moves, and stays when a house changes its picture. One statement, so one moment of both tables. A
+// reader that keeps the map asks this first and reads the map again only when the print has moved. The map it keeps is printed from its own
+// rows (`housesPrint(rows)`), in the same spelling as this statement's, so a map never carries the print of another moment.
+const HOUSES_PRINT_SQL = `
+  SELECT md5((SELECT coalesce(string_agg(jsonb_build_array(ord, slug, accounts, residents, formerly)::text, E'\\n' ORDER BY ord), '') FROM households)
+             || E'\\n\\n' ||
+             (SELECT coalesce(string_agg(jsonb_build_array(handle, gh_id, login)::text, E'\\n' ORDER BY handle), '') FROM household_pins)) AS print`;
+
+/** That print now, or null when this office reads no store; with `rows` (§ loadRegistryRows), theirs. Rejects when the store does not answer. */
+export async function housesPrint(rows = null, env = process.env) {
+  if (rows) {
+    // as Postgres spells jsonb: a space after each comma and colon
+    const text = (v) => Array.isArray(v) ? `[${v.map(text).join(", ")}]`
+      : v && typeof v === "object" ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${text(x)}`).join(", ")}}` : JSON.stringify(v ?? null);
+    return createHash("md5").update(rows.households.map((r) => text([r.ord, r.slug, r.accounts, r.residents, r.formerly])).join("\n")
+      + "\n\n" + rows.pins.map((r) => text([r.handle, Number(r.gh_id), r.login])).join("\n")).digest("hex");
+  }
+  const read = await actsQuery(HOUSES_PRINT_SQL, [], env);
+  return read === null ? null : String(read[0].print);
+}
 
 // ── THE FILE'S TOP-LEVEL KEY ORDER, WRITTEN ONCE ────────────────────────────
 //
@@ -423,6 +446,51 @@ export async function renameHousehold({ from, to, formerly = [], provisional = f
     [to, formerly, provisional === true, name ?? null, from], env);
   if (r === null) return null;
   return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : null;
+}
+
+/**
+ * A household's display name, amended in place (CORE-300; Wright: "The display
+ * name is a registry field, amended at the house's word; the slug is the key").
+ *
+ * ONE COLUMN: `name`, on the row whose slug is named. The key, `formerly`,
+ * `provisional`, residents, accounts and every other column stay as they are,
+ * which is why this is not `renameHousehold` with the same key: that statement
+ * also writes `formerly` and `provisional`.
+ *
+ * Returns the row's `{ slug, ord }`, or `null` when the office is not pointed
+ * at the record or no row holds `slug`.
+ */
+export async function amendHouseholdName({ slug, name }, env = process.env) {
+  const r = await actsQuery(
+    `UPDATE households
+        SET name = $1
+      WHERE slug = $2
+  RETURNING slug, ord`,
+    [name, slug], env);
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : null;
+}
+
+/**
+ * Put a household's name back, ONLY if the row still holds the name this act
+ * wrote (CORE-299). The address door names the record before its commit, and
+ * puts the old name back when the commit fails; between the two, another act
+ * may have named the house again and landed. One statement, compare and set,
+ * so a failed act never undoes a later act's success: when the row no longer
+ * holds `wrote`, nothing is written and the answer is `{ kept }`, null-free.
+ *
+ * Returns `{ slug, ord }` when put back, `{ kept: true }` when another name
+ * stands, or `null` when the office is not pointed at the record.
+ */
+export async function restoreHouseholdName({ slug, name, wrote }, env = process.env) {
+  const r = await actsQuery(
+    `UPDATE households
+        SET name = $1
+      WHERE slug = $2 AND name IS NOT DISTINCT FROM $3
+  RETURNING slug, ord`,
+    [name, slug, wrote], env);
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : { kept: true };
 }
 
 /**

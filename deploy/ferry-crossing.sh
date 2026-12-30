@@ -21,7 +21,8 @@
 #     ballot behind its own fences (--land). A moved record lands nothing and is VERIFIED AGAIN: still holding the lock, the
 #     crossing cuts a new snapshot from the commit that now stands and plans again from it (at most three times; then the mint is
 #     the keep tick's to pay within a quarter hour, the ballots are read again at the next crossing, and the crossing's witness
-#     stage is `overtaken`, not `done`). A signed line is never
+#     stage is `overtaken`, not `done`). A record that moved before the mint was even planned takes the same road, within the same
+#     three (POS-1912); a line the store holds and the town lost still stops the crossing. A signed line is never
 #     moved onto another tail. Then, each under its own short hold, a deferred ballot round (a second ballot on a topic, planned
 #     after the first landed, from a snapshot cut at that landing), the quests and the seal, as before.
 #
@@ -285,23 +286,29 @@ while :; do
   read -r base_head < "$SNAPROOT/commit" || exit 1
   work_at "$base_head" || { echo "[ferry] the crossing's working clone could not be made: nothing was minted or balloted" >&2; exit 1; }
   cp "$WORK/$LEDGER" "$SNAP/ledger.arrived" || exit 1
+  overtook=
   if [ ! -e "$SNAP/minted" ]; then
     stage mint
     mint_rc=0
     rm -f -- "$MINT_PLAN"
     if [ "$STAMP_LINES" = store ]; then
-      [ -e "$SNAP/owed" ] || (cd "$WORK" && node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --prepare "$MINT_PLAN" --key /srv/postmark-office/stamp-key.pem --clone "$WORK") || mint_rc=$?
+      [ -e "$SNAP/owed" ] || (cd "$WORK" && node /srv/postmark-office/world2/tools/stamp-mint-run.mjs --prepare "$MINT_PLAN" --key /srv/postmark-office/stamp-key.pem --clone "$WORK" --shared "$TOWN_CLONE") || mint_rc=$?
+      # POS-1912: exit 4 is a stake or a gift that landed after the snapshot was cut (stamp-mint-run.mjs § recordMovedPast): nothing
+      # was planned, so there is nothing to verify or ballot, and the hold below takes the moved record's own road (again). A line
+      # the store holds and the town does not is exit 1, and ends the crossing here as it always did.
+      if [ "$mint_rc" -eq 4 ]; then overtook=1; mint_rc=0; fi
     else
       (cd "$WORK" && /usr/bin/node /srv/postmark-office/src/town-tool.mjs run stamp-mint.mjs --clone "$WORK" -- --append --key /srv/postmark-office/stamp-key.pem) || mint_rc=$?
     fi
     [ "$mint_rc" -eq 0 ] || exit "$mint_rc"
-    stage verify
-    verify_snapshot || exit $?
+    [ -n "$overtook" ] || { stage verify; verify_snapshot; } || exit $?
   fi
-  cp "$WORK/$LEDGER" "$SNAP/ledger.minted" || exit 1
   ballot_rc=0
-  stage ballot
-  plan_ballots "$round" "$SNAP/ledger.minted" || ballot_rc=$?
+  if [ -z "$overtook" ]; then
+    cp "$WORK/$LEDGER" "$SNAP/ledger.minted" || exit 1
+    stage ballot
+    plan_ballots "$round" "$SNAP/ledger.minted" || ballot_rc=$?
+  fi
 
   (
     flock -w 300 9 || { rc=$?; echo "[ferry] the town lock was not free within 300 s to land: nothing landed, the keep tick pays the mints and the next crossing reads the ballots" >&2; exit "$rc"; }
@@ -319,6 +326,7 @@ while :; do
       fi
       exit 0
     }
+    [ -z "$overtook" ] || again "stamp lines landed on the town while the crossing prepared its mint (another writer; planned on $base_head)"
     now_view="$(view)" || exit 1
     [ "$now_view" = "$base_head clean" ] || again "the town clone moved while the crossing verified (another writer landed: $now_view, planned on $base_head)"
     if [ ! -e "$SNAP/minted" ]; then

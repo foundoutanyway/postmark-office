@@ -181,14 +181,32 @@ const REAL = ["deploy/settlement-auto.sh", "deploy/settlement-receipt.mjs", "dep
 
 let seq = 0;
 
+/** The harm gate's prefix under `raceMain`: once (the clone dir is the marker), another writer lands WORLD/raced.md on origin's main. */
+const racer = (origin, dir) => `import { execFileSync as racerGit } from "node:child_process";
+import { existsSync as racerHas, mkdirSync as racerMk, writeFileSync as racerWrite } from "node:fs";
+if (!racerHas(${JSON.stringify(dir)})) {
+  const rg = (...a) => racerGit("git", a, { stdio: "ignore" });
+  rg("clone", "-q", ${JSON.stringify(origin)}, ${JSON.stringify(dir)});
+  racerMk(${JSON.stringify(join(dir, "WORLD"))}, { recursive: true });
+  racerWrite(${JSON.stringify(join(dir, "WORLD", "raced.md"))}, "a write that landed mid-crossing\\n");
+  rg("-C", ${JSON.stringify(dir)}, "add", "-A");
+  rg("-C", ${JSON.stringify(dir)}, "-c", "user.name=racer", "-c", "user.email=r@x.invalid", "commit", "-qm", "raced: a disjoint write on main");
+  rg("-C", ${JSON.stringify(dir)}, "push", "-q", "origin", "HEAD:main");
+}
+`;
+
 /**
  * ONE PRINTOUT CROSSING, IN A BOTTLE. `harm` makes the harm gate name a mark
  * (`"env"`: only under BOTTLE_HARM=1); `suiteRed` reddens the post-push
  * checker; `registryN` seeds the world's households file so a crossing's
  * refresh can be made to change nothing. Origin's hook logs every push it
  * receives to `pushes`, one line per ref, so a test can count them.
+ * `raceMain` makes the harm gate, which runs after the printout and before
+ * publish_main, land one commit on origin's main from another clone, once per
+ * bottle, touching only WORLD/raced.md: a race on paths disjoint from
+ * everything the crossing wrote (POS-1629).
  */
-export function bottle({ harm = false, suiteRed = true, registryN = null, suiteReds = null, realEscalate = false } = {}) {
+export function bottle({ harm = false, suiteRed = true, registryN = null, suiteReds = null, realEscalate = false, raceMain = false } = {}) {
   const root = join(scratch, `b${++seq}`);
   const office = join(root, "office");
   mkdirSync(join(root, "harbor"), { recursive: true });
@@ -211,7 +229,8 @@ export function bottle({ harm = false, suiteRed = true, registryN = null, suiteR
   writeFileSync(join(seed, "WORLD", "marks", "alpha", "old", "mark.md"), "---\nkind: sited\nby: alpha\n---\n\nold\n");
   if (registryN != null) writeFileSync(join(seed, "WORLD", "households.json"), JSON.stringify({ alpha: ["alpha"], n: String(registryN) }) + "\n");
   // The gate records the acts it was handed, so a test reads what the printout declared.
-  const gateArgs = `import { appendFileSync, readFileSync } from "node:fs";\nconst i = process.argv.indexOf("--sweep");\nif (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, "harm-gate " + process.argv.slice(2).join(" ") + " ACTS " + readFileSync(process.argv[i + 1], "utf8").replace(/\\s+/g, "") + "\\n");\n`;
+  const gateArgs = `import { appendFileSync, readFileSync } from "node:fs";\nconst i = process.argv.indexOf("--sweep");\nif (process.env.STUB_LOG) appendFileSync(process.env.STUB_LOG, "harm-gate " + process.argv.slice(2).join(" ") + " ACTS " + readFileSync(process.argv[i + 1], "utf8").replace(/\\s+/g, "") + "\\n");\n`
+    + (raceMain ? racer(join(root, "world.git"), join(root, "raced")) : "");
   // `harm: "crash"` is a gate that cannot gate (exit 2, no report); `harm: "absent"` is a world with no gate at all.
   if (harm !== "absent") writeFileSync(join(seed, "tools", "harm-gate.mjs"), gateArgs + (harm === "env"
     ? 'if (process.env.BOTTLE_HARM === "1") { process.stdout.write(JSON.stringify({ ok: false, checks: [{ name: "moved", ok: false, count: 1, rows: ["alpha/one: moved with no act"] }] }) + "\\n"); process.exit(1); }\nprocess.stdout.write(JSON.stringify({ ok: true, checks: [] }) + "\\n");\n'

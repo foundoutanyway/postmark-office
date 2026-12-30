@@ -38,6 +38,7 @@ import { landSource } from "./arrival-source.mjs";
 import { meepLawAtOffice } from "./fund-holder.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -220,7 +221,8 @@ async function main() {
     const landing = await landStampedTold(CLONE, paths, plan.settled
       ? `harbor: ${decl.handle} arrives and settles ashore · household ${decl.slug} declared (via postmark-office, join-as-declaration)`
       : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`);
-    if (landing?.error) return landing;
+    // POS-2046: a card that settled ashore shows in the resident's public read, which needs no key; a berth has no read of its own
+    if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(plan.settled ? residentRead(decl.handle) : null)) };
     const unrecorded = landing?.unrecorded ?? null;
     const commit = unrecorded ? unrecorded.commit : landing;
 
@@ -253,7 +255,10 @@ async function main() {
     // against this declarer's GitHub id lands as the new house's came_from,
     // privately. After the commit, best-effort, and never in the answer.
     await landSource({ ghId: decl.ghId, household: plan.slug });
+    // THE CONTINUITY DATE THE CARDS IN THIS COMMIT HOLD (POS-1400), and the note when a date sent was not the one kept: this
+    // process wrote them, so its answer is the authority, as for `settled`.
     return { slug: plan.slug, handle: decl.handle, commit, settled: plan.settled, gangway: plan.gangway, registry: registryOutcome, files: plan.files.map((f) => f.path),
+      since: plan.since, ...(plan.since_note ? { since_note: plan.since_note } : {}),
       ...(unrecorded ? { unrecorded } : {}),
       ...(ashore ? { ashore: ashore.recorded } : {}),
       ...(heardLine ? { heard_about: heardLine } : {}),

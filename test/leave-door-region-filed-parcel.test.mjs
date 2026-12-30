@@ -250,6 +250,11 @@ const READERHOUSE = rowsFromRegistry({ schema_version: 1, households: {
 } }, {});
 const pen = installActsPen({ households: READERHOUSE.households, pins: READERHOUSE.pins, meta: [] });
 after(() => { uninstallActsPen(); delete process.env.WORLD2_PG; delete process.env.WORLD2_PG_URL; });
+// POS-625: the leave door's ground is the settlement's standing walk over the store, so this canon and the same house stand in a real
+// store of its own for it (test/helpers/walk-store.mjs); the record stays the in-memory pen above
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "leave_door_region_walk",
+  houses: { readerhouse: ["reader", "sailor", "pica", "builder"] }, marks: PUBLISHED });
+after(() => walk.stop());
 
 const keyFor = (household, ...handles) => ({ household, handles: new Set(handles) });
 const HOUSE = keyFor("readerhouse", "reader", "sailor", "pica", "builder");
@@ -433,6 +438,7 @@ test("POS-493: a mark 0.5 m outside the parcel's edge warns, names the parcel's 
       extent: { w: 1, h: 1 }, at: { x: 300, y: 312 }, preview: true }, "the caller's own call, at the corrected point, as a preview");
     assert.match(off.note, /writes nothing/);
     assert.equal(out._ground_own, undefined, "the internal field never leaves the door");
+    assert.equal(out._ground_unread, undefined, "nor POS-625's");
   }
 });
 
@@ -474,13 +480,16 @@ test("POS-493: the leave-mark read (world_my_marks) names your household's parce
   assert.deepEqual(r.your_ground.find((g) => g.parcel === "reader/the-keepers-flat"), { parcel: "reader/the-keepers-flat", x: "287.5..312.5", y: "287.5..312.5" });
 });
 
-// ── LEG 12 · the verdict reads the store (POS-545) ──────────────────────────
+// ── LEG 12 · the verdict reads the store (POS-545, then POS-625) ────────────
 //
 // The household is in the store's registry and missing from the world clone's
 // WORLD/households.json (the bottle's export lists only the stranger). A ✦0
 // mark on a housemate's parcel is on the household's own ground, so it goes
 // forward; the stranger, whose household holds no parcel here, is still on the
-// commons. THE FLIP: read the file again at world.mjs § groundMinimumStake and
+// commons. Since POS-625 the verdict is the settlement's standing walk over the
+// store (world2-claims.mjs § candidateGroundClass), which reads the store's
+// roll and standing rows, never the world clone's export: the walk store below
+// holds this canon and the registry's house. THE FLIP: read the export again and
 // the reader's ✦0 is held back as commons (put_forward false, ✦1 asked).
 
 test("POS-545: the ground verdict reads the store's registry: ✦0 on a housemate's parcel goes forward though WORLD/households.json lacks the house", async () => {
@@ -489,6 +498,7 @@ test("POS-545: the ground verdict reads the store's registry: ✦0 on a housemat
   const out = await leave(shed, HOUSE);
   assert.equal(out.ok, true, JSON.stringify(out));
   assert.equal(out.put_forward, true, `✦0 on the household's own ground goes forward: ${JSON.stringify(out)}`);
+  assert.deepEqual(out.ground_forecast, { standing: "home", stake_needed: 0 });
   const stranger = await leave({ ...shed, by: "stranger", slug: "the-strangers-shed" }, STRANGER);
   assert.equal(stranger.ok, true, JSON.stringify(stranger));
   assert.equal(stranger.put_forward, false, "the same spot is the commons to another household");
@@ -496,33 +506,34 @@ test("POS-545: the ground verdict reads the store's registry: ✦0 on a housemat
 
 // ── LEG 13 · a store blip is "could not tell", never "commons" (POS-545 review)
 //
-// `markStandsOnOwnGround` feeds the stake door's `unbackedRefusalFor`, which
-// takes a zero-balance promotion back off the docket only on `false`. Without
-// the registry the verdict falls to the solo grain, which cannot see a
-// housemate's parcel, so a blip read as `false` would retract a lawful
-// own-ground promotion. THE FLIP: return `min === 0` again and the blip leg
-// answers false, and the refusal fires.
+// `markStandsOnOwnGround` fed the stake door's `unbackedRefusalFor`, which
+// takes a zero-balance promotion back off the docket only on `false` (the stake
+// door asks the walk itself since POS-674). A walk that could not be read, read
+// as `false`, would retract a lawful own-ground promotion. THE FLIP: return
+// `min === 0` on an unread walk and the blip leg answers false, and the refusal
+// fires.
 
 test("POS-545: with the registry unreadable, a mark on a housemate's parcel reads null (could not tell), and the promotion is not taken back", async () => {
   const { markStandsOnOwnGround } = await import("../src/world.mjs");
   const { unbackedRefusalFor } = await import("../src/world-stake.mjs");
-  const { __setPoolForTest } = await import("../src/world2-acts.mjs");
+  const claims = await import("../src/world2-claims.mjs");
   const shed = { by: "reader", kind: "sited", at: { x: 500, y: 500 }, extent: { w: 2, h: 2 } };
   const far = { ...shed, at: { x: 1500, y: -1500 } };
   assert.equal(await markStandsOnOwnGround(shed), true, "with the registry, the housemate's parcel is the household's own ground");
   assert.equal(await markStandsOnOwnGround(far), false, "CONTROL: with the registry, open ground is the commons");
 
+  // the walk's store blips (POS-625: the registry and the ground are read in the one walk)
   const blip = () => { throw Object.assign(new Error("Connection terminated unexpectedly (synthetic blip, POS-545)"), { code: "57P01" }); };
-  __setPoolForTest({ query: async () => blip(), connect: async () => blip() });
+  claims.__setWalkPoolForTest({ query: async () => blip(), connect: async () => blip() });
   try {
     const onMates = await markStandsOnOwnGround(shed);
     assert.equal(onMates, null, "the registry could not be read, so the office cannot tell");
     assert.equal(unbackedRefusalFor({ mark: "reader/the-shed", n: 1, promoted: true, applied: 0, ownGround: onMates }), null,
       "and a lawful own-ground promotion stays on the docket");
-    assert.equal(await markStandsOnOwnGround({ ...shed, at: { x: 300, y: 300 } }), true,
-      "the author's OWN parcel is still a finding without the registry");
+    assert.equal(await markStandsOnOwnGround({ by: "reader", kind: "parcel", at: { x: 300, y: 300 } }), true,
+      "a parcel is its own ground, a finding with no walk at all (POS-233)");
   } finally {
-    __setPoolForTest(pen);
+    claims.__setWalkPoolForTest(walk.pool);
   }
   assert.equal(await markStandsOnOwnGround(shed), true, "and the store's answer is back");
 });

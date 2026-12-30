@@ -18,7 +18,7 @@
 //   - <date> · <handle> → stake:<topic>/<candidate> · <n> · via: <api|mail:letter-id> · sig: <...>
 //   - <date> · stake:<topic>/<candidate> → <handle> · <n> · for: close · sig: <...>
 //   - <date> · <sender> → <recipient> · <n> · via: mail:<letter-id> · sig: <...>   (transfer — LIVE under the `pays:` blessing, stamps-spend silver 2026-07-14; a delivered letter carrying `pays: N` moves N sender→recipient)
-//   - <date> · void · mail:<letter-id> · from <sender> to <recipient> · <n> · <reason> · sig: <...>   (a `pays:` that could not settle — moves nothing; reason ∈ {insufficient-balance, meep-party, self-pay})
+//   - <date> · void · mail:<letter-id> · from <sender> to <recipient> · <n> · <reason> · sig: <...>   (a `pays:` that could not settle — moves nothing; reason ∈ {insufficient-balance, meep-party, self-pay, transfers-ended})
 //   - <date> · MINT → <handle> · <n> · for: gift:<slug> · by: <founder>   (founder gift — case-by-case award, principal-blessed 2026-07-18; drawn from MINT like any mint, recipient never a meep)
 //   - <date> · MINT → <handle> · <n> · for: friendship:<other> (via <letter-id>)   (stamps-v3 budding-friendship milestone — a DERIVED mint that rides the replay; both sides of a qualifying pair, forward-only from the v3 law date)
 //   - <date> · MINT → <treasury> · <n> · for: issuance:<purpose> · by: <who> · note: <provenance>   (town issuance — the town minting into its own treasury under MINT-AT-DEMAND: resting state zero, income spent first, a mint only for the shortfall, every line naming why. Recipient must be the handle ECONOMY-DIALS.json declares; purposes the dial names one-shot may appear once; note is the terminal free-text field and may hold no `·`. The founding grant is this class's FIRST instance, not a special shape.)
@@ -84,7 +84,9 @@
 //      nothing at delivery: if the sender's balance can't cover N, the transfer
 //      VOIDS with an honest ledger note and the letter still delivered. A
 //      `pays:` to or from a meep handle voids too — meeps stay outside the
-//      currency. Voids move nothing; conservation is untouched.
+//      currency. Voids move nothing; conservation is untouched. From 1 January
+//      2027 stamps no longer move between households: a `pays:` delivered on or
+//      after that day voids as transfers-ended (CORE-347, § settlementDecision).
 //   7. stamps-v3 (budding-friendship milestone, 2026-07-22, gold plan postmark-
 //      budding-friendship): when a CROSS-HOUSEHOLD pair of NON-meep handles
 //      reaches a rung threshold in BOTH directions — 5 each way, then 10; the
@@ -125,6 +127,10 @@ import {
   HOUSEHOLD_KEY, HOLO_MINT_RE,
 } from './census-fold.mjs';
 export { parseLadder, STAGE_LADDER, RECREDIT_STAGES, KEEPING_RAILS, classifyEntry, parseStampLedger, foldPrimaryMint };
+// The town day is crossings.mjs' townDay(), the town's one "what day is it". The mint keeps
+// no copy of its expression (POS-918 F-57, ruled 2026-11-06: "just fold it in");
+// tools/stamp-mint-town-day.test.mjs pins the days the mint read before the fold.
+import { townDay } from './crossings.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO = resolve(SCRIPT_DIR, '..');
@@ -873,14 +879,33 @@ export function combineDerived(deliveries, corrMints, friendshipMints) {
 // mint's append path and the verifier's replay call this same function against
 // their own balance fold — there is no second copy of the law.
 //
+//   - delivered on or after TRANSFERS_END_DATE → void: transfers-ended (stamps
+//       no longer move between households; first, ahead of every other rule)
 //   - self-pay (from == to)              → void: self-pay   (paying yourself is
 //       not correspondence; an explicit `pays:` request is refused LOUDLY — the
 //       absence of a mint on self-mail is silence, a void is a spoken "no")
 //   - either party a meep at the date    → void: meep-party (meeps hold nothing)
 //   - sender balance < N                 → void: insufficient-balance
 //   - otherwise                          → transfer
+//
+// TRANSFERS END (CORE-347; Darko, 2026-12-23, "1 yes to both": no stamps
+// between households from the 1st, as a hotfix). From 1 January 2027 stamps no
+// longer move between households. A `pays:` delivery whose mail-ledger date is
+// on or after this day settles as `void · … · transfers-ended` and moves
+// nothing. A dated constant, not a law line: a new law line would change the
+// ledger grammar, and this changes only which void a dated delivery gets.
+// Everything delivered before the day replays exactly as it was recorded.
+//
+// The date is the delivery line's, which the ferry stamps in the town's day
+// (TOWN_TZ, America/New_York), so the 00:00 UTC crossing of 1 January 2027 is
+// still dated 2026-12-31. The envelope law refuses `pays:` from that crossing
+// on (tools/envelope.mjs § TRANSFERS_END_CROSSING_AT), and the ferry sends such
+// a letter back to its sender; this void is the backstop behind it.
+export const TRANSFERS_END_DATE = '2027-01-01';
+
 export function settlementDecision(d, senderBalance, isMeep) {
   const base = { date: d.date, from: d.from, to: d.to, n: d.pays, id: d.id };
+  if (d.date >= TRANSFERS_END_DATE) return { kind: 'void', ...base, reason: 'transfers-ended' };
   if (d.from === d.to) return { kind: 'void', ...base, reason: 'self-pay' };
   if (isMeep(d.from) || isMeep(d.to)) return { kind: 'void', ...base, reason: 'meep-party' };
   if (senderBalance < d.pays) return { kind: 'void', ...base, reason: 'insufficient-balance' };
@@ -1127,9 +1152,9 @@ export const inviteInviterLine = ({ date, handle, invited, inviter, activated })
   return `- ${date} · MINT → ${handle} · ${INVITE_PAY.inviter} · for: invite:${invited}/${inviter}/inviter/${activated} · by: the-town`;
 };
 
-// The town day an instant falls on: the clock every ledger date is written on.
-export const townDayOf = (instant, tz = process.env.TOWN_TZ ?? 'America/New_York') =>
-  new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date(instant));
+// The town day an instant falls on: the clock every ledger date is written on, read
+// through the shared townDay() (imported above).
+export const townDayOf = (instant) => townDay(new Date(instant));
 const dayGap = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5);
 
 // ONE HOUSE, TWO SPELLINGS (2026-09-20, cloud-phi; moved here from
@@ -2451,7 +2476,7 @@ function main(registrySource = null) {
     const roll = currentHouseholds(repo, { base: keyBase() });
     const { laws } = parseLaws(existing);
     const isMeep = meepChecker(laws);
-    const today = arg('--date') ?? new Intl.DateTimeFormat('en-CA', { timeZone: process.env.TOWN_TZ ?? 'America/New_York' }).format(new Date());
+    const today = arg('--date') ?? townDay();
     const registry = welcomeRegistry();
     const pins = registry ? (registry.pins ?? {}) : (() => {
       try { return JSON.parse(readFileSync(join(repo, 'tools', 'github-ids.json'), 'utf8')); }

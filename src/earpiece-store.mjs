@@ -29,12 +29,16 @@
 // query reads `claims` (a draft is a claim) or a letter, so nothing private
 // can reach an envelope by this road.
 
-import { officeRead, officeWrite } from "./world2-pen.mjs";
+import { penFor } from "./world2-pen.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
+const { officeRead, officeWrite } = penFor(PEN_CALLERS.earpiece); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { composeAnchor } from "./world-journal.mjs";
+import { coveredVoice } from "./covered-words.mjs";
 import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";
 import { standpointHandle, announcementsOf } from "./events-store.mjs";
 import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT, standingFirstRsvps } from "./earpiece.mjs";
+import { pageRows } from "./page-rows.mjs";
 
 const EVENT_COLUMNS = "id, title, host, household, place_mark, place_x, place_y, doors_open, starts, ends, cancelled";
 const iso = (v) => (v == null ? null : new Date(v).toISOString());
@@ -90,9 +94,14 @@ export async function tapRows(client, event, since, until) {
   const markRow = event.place_mark
     ? (await client.query("SELECT slug, geometry FROM marks WHERE slug = $1", [event.place_mark])).rows[0] ?? null
     : null;
-  const { rows: voiceActs } = await client.query(
-    `SELECT actor, at, at_anchor, at_dx, at_dy, payload FROM acts
+  const { rows: spoken } = await client.query(
+    `SELECT id, actor, at, at_anchor, at_dx, at_dy, payload FROM acts
       WHERE class = 'voice' AND action = 'say' AND at > $1 AND at <= $2 ORDER BY at, id`, [since, until]);
+  // a word covered at a household's asking is covered in the letter too (covered-words.mjs)
+  const voiceActs = spoken.map((a) => {
+    const shown = coveredVoice({ id: a.id, at: new Date(a.at).getTime(), handle: a.actor, text: a.payload?.text });
+    return shown ? { ...a, payload: { ...a.payload, ...shown } } : a;
+  });
   const anchors = [...new Set(voiceActs.map((a) => a.at_anchor).filter(Boolean))];
   const centres = new Map();
   if (anchors.length) {
@@ -175,12 +184,13 @@ export async function earpieceAtOffice(fields, key, { env = process.env } = {}) 
       const wakes = await wakesOf(c, event, handle);
       const budget = Number(rs[0].budget);
       const used = wakes.filter((w) => w.kind !== KIND_ANNOUNCEMENT && CHARGED.includes(w.status)).length;
-      return {
+      // POS-732: the wakes page (`limit`, default 20, and `offset`); the budget is counted over every wake, before the cut
+      const rows = wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
+        budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) }));
+      return pageRows(rows, { limit: fields?.limit, offset: fields?.offset }, { noun: "wake", key: "wakes", around: {
         event, handle, harness: rs[0].harness, budget, budget_left: Math.max(0, budget - used),
-        wakes: wakes.map((w) => ({ kind: w.kind ?? KIND_NEWS, wake_n: w.wake_n, sent_at: w.sent_at, status: w.status, harness: w.harness,
-          budget_left: w.budget_left, ...(w.detail ? { detail: w.detail } : {}) })),
         note: "your own wakes for this event, newest first; delivered and fell_back are charged to the budget, failed is not; an announcement's wake (kind: \"announcement\", wake_n is its number) is never charged",
-      };
+      } });
     }, { env, household });
   } catch (e) {
     if (e && typeof e.code === "number" && typeof e.defect === "string") throw e;

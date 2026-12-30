@@ -26,6 +26,7 @@
 // ENCOUNTER_VERBS refuses every verb with its reason and shows none.
 
 import { sightedCreatures, occupancyIfRoomed, stackedAt } from "./creature-sight.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 import { capOf, creatureRow, dial, distanceM, judgeMode, recordFinish, ringHolds, ringRosterNow, askJev, JEV_TIMEOUT_MS, seesCreature, advanceFight, unmaskFight } from "./creatures.mjs";
 import { BARS_NOTE, GLANCES, HURLED_ACTION, PRIOR_HURLED_SQL, barsOf, isDisguised, isSetPiece, openHurls, pieceOf, writeOnce } from "./set-pieces.mjs";
 import { AIM_ACTIONS, AIM_GUARD_SQL, SIGHT_M, windowLeftS } from "./creature-verbs.mjs";
@@ -504,7 +505,7 @@ async function aidAt({ d, key, verb, actor, target, here, cr }) {
 /** Inside one transaction: the outcome's rows, unless this temptation was already resolved (its lock, then the look). */
 export const PRIOR_TEMPTED_SQL = `SELECT 1 AS hit FROM acts WHERE class = 'creature' AND actor = $1 AND action = '${TEMPTED_ACTION}' AND payload->>'tempt' = $2 LIMIT 1`;
 export async function writeTempted(tempt, rows, { officeWrite: ow = null, insertAct: ins = null } = {}) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.encounter);
   const officeWrite = ow ?? pen.officeWrite, insertAct = ins ?? pen.insertAct;
   return officeWrite(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`creature-tempted:${tempt.id}`]);
@@ -785,7 +786,7 @@ export async function worldSpeakFor(args = {}, key = null, deps = {}) {
 
 /** The live row, under the creature's lock: refused past its window's limit (the store's count). */
 export async function writeLive(c, action, target, payload, { limit, officeWrite: ow = null, insertAct: ins = null } = {}) {
-  const pen = ow && ins ? null : await import("./world2-pen.mjs");
+  const pen = ow && ins ? null : (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.encounter);
   const officeWrite = ow ?? pen.officeWrite, insertAct = ins ?? pen.insertAct;
   const r = creatureRow(c, action, target, payload, action === "tempt" ? `the ${c.kind} tempts ${target}` : `the ${c.kind} speaks to ${target}`);
   return officeWrite(async (client) => {

@@ -33,25 +33,35 @@ const SKIP = !HAVE && (CLONE ? `the world clone at ${CLONE} predates WLD-5 (no t
 const verbsOf = async () => import(pathToFileURL(join(CLONE, "tools", "world-verbs.mjs")).href);
 const grammarOf = async () => import(pathToFileURL(join(CLONE, "tools", "enter-exit.mjs")).href);
 
+// LAW (World tools/door-law.mjs § DOOR_LAW, WLD-253, ruled 2026-11-25): "into, lands_at and requires are door's alone, and door answers
+// makers: false for making and for amending: a door is the town's, or one of the 44 the town re-kinded". So every portal here is a door,
+// the town's, writing its door fields flat; `entry` keeps only its word. POS-1401: until the suite's World pin crossed WLD-253 (S214),
+// these portals were the spire's sited marks carrying into and lands_at inside entry, which that World refuses by name.
+const TOWN = "the-town";
 const HEIST = "spire/the-gilded-doo-YOULL-NEVER-CATCH-ME";
 const SPIRE = "spire/the-spire";
-function marks({ heist = false, spireInto = false } = {}) {
+const PORCH = "spire/the-spire-porch";
+// `spireInto`: "porch" draws the town's porch door round the Spire (WLD-63's way in, as WLD-253 has it ride a door); "own" has the Spire
+// itself write its way in inside its entry, as it could before 2026-11-25 (the refused shape)
+function marks({ heist = false, spireInto = null } = {}) {
+  const wayIn = { into: "spire/vestibule", lands_at: "spire/doors-inside" };
   return [
     { id: "spire/grounds", kind: "sited", by: "spire", at: { x: 1000, y: 1000 }, extent: { w: 500, h: 400 }, body: "The open Grounds." },
     { id: SPIRE, kind: "sited", by: "spire", class: "dungeon", at: { x: 1000, y: 1000 }, extent: { w: 300, h: 300 }, body: "The Spire.",
-      // WLD-63: the Starforge Spire's own entry, "into: spire/<vestibule> with lands_at: <the Gilded Doors>"
-      ...(spireInto ? { entry: { into: "spire/vestibule", lands_at: "spire/doors-inside" } } : {}) },
+      ...(spireInto === "own" ? { entry: wayIn } : {}) },
+    // WLD-63: the Starforge Spire's way in, "into: spire/<vestibule> with lands_at: <the Gilded Doors>", on a porch drawn round the whole place
+    ...(spireInto === "porch" ? [{ id: PORCH, kind: "door", by: TOWN, at: { x: 1000, y: 1000 }, extent: { w: 302, h: 302 }, body: "The Spire's porch.", ...wayIn }] : []),
     { id: "spire/vestibule", kind: "sited", by: "spire", at: { x: 880, y: 1000 }, extent: { w: 50, h: 50 }, body: "The vestibule." },
     { id: "spire/hall", kind: "sited", by: "spire", at: { x: 1030, y: 1000 }, extent: { w: 200, h: 200 }, body: "The hall." },
     { id: "spire/the-approach", kind: "sited", by: "spire", at: { x: 820, y: 1000 }, extent: { w: 30, h: 30 }, body: "The approach." },
-    { id: "spire/doors-outside", kind: "sited", by: "spire", at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The Gilded Doors.",
-      entry: { word: "neutral", into: "spire/vestibule", lands_at: heist ? HEIST : "spire/doors-inside" } },
-    { id: "spire/doors-inside", kind: "sited", by: "spire", at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
-      entry: { word: "neutral", into: "spire/the-approach" } },
-    { id: "spire/hall-door", kind: "sited", by: "spire", at: { x: 900, y: 1000 }, extent: { w: 2, h: 2 }, body: "To the hall.",
-      entry: { word: "neutral", into: ["spire/hall", "spire/the-approach"] } },
-    { id: "spire/hall-back", kind: "sited", by: "spire", at: { x: 935, y: 1000 }, extent: { w: 2, h: 2 }, body: "Back.",
-      entry: { word: "neutral", into: "spire/vestibule", lands_at: "spire/hall-door" } },
+    { id: "spire/doors-outside", kind: "door", by: TOWN, at: { x: 845, y: 1000 }, extent: { w: 4, h: 2 }, body: "The Gilded Doors.",
+      entry: { word: "neutral" }, into: "spire/vestibule", lands_at: heist ? HEIST : "spire/doors-inside" },
+    { id: "spire/doors-inside", kind: "door", by: TOWN, at: { x: 860, y: 1000 }, extent: { w: 4, h: 2 }, body: "From inside.",
+      entry: { word: "neutral" }, into: "spire/the-approach" },
+    { id: "spire/hall-door", kind: "door", by: TOWN, at: { x: 900, y: 1000 }, extent: { w: 2, h: 2 }, body: "To the hall.",
+      entry: { word: "neutral" }, into: ["spire/hall", "spire/the-approach"] },
+    { id: "spire/hall-back", kind: "door", by: TOWN, at: { x: 935, y: 1000 }, extent: { w: 2, h: 2 }, body: "Back.",
+      entry: { word: "neutral" }, into: "spire/vestibule", lands_at: "spire/hall-door" },
   ];
 }
 const key = (...h) => ({ handles: new Set(h) });
@@ -63,7 +73,7 @@ const ENTERED_BY_THE_DOORS = { action: "enter", object: "spire/vestibule",
 /** A whole office in a closure: the fixture world, one resident standing where
  *  we put them, an in-memory ledger, a pen that appends, the acts the journal
  *  holds, and a `stop` that records where it was asked to set the body down. */
-async function officeWith({ standing, ledger = "", heist = false, spireInto = false, at = 300, acts = [] } = {}) {
+async function officeWith({ standing, ledger = "", heist = false, spireInto = null, at = 300, acts = [] } = {}) {
   const thresholds = await grammarOf();
   const worldState = { marks: marks({ heist, spireInto }) };
   let text = ledger;
@@ -154,25 +164,44 @@ test("A1 keys on entering, never on standing: on ground you have not entered, a 
   assert.equal(o.lands.length, 0);
 });
 
-// WLD-63: ENTERING A DUNGEON GOES THROUGH ITS `into` (the WLD-5 ruling, as
-// built). The Spire carrying its own entry is entered from anywhere in its
-// extent, straight through to the vestibule, and set down inside the doors.
+// WLD-63: ENTERING A DUNGEON GOES THROUGH AN `into` (the WLD-5 ruling, as
+// built), a door's since WLD-253 (2026-11-25: "into, lands_at and requires are
+// door's alone"). The town's porch drawn round the Spire is entered from
+// anywhere in its extent, straight through to the vestibule, and set down
+// inside the doors. POS-1401: until the suite's World pin crossed WLD-253
+// (S214), this asserted the Spire ITSELF, writing into and lands_at in its own
+// entry, was the way in; that World refuses the Spire's own way in by name,
+// which the next test holds through the office.
 const SPIRE_HAS_INTO = "the world clone predates WLD-63 (a dungeon's own into)";
 const verbsHaveWld63 = HAVE && readFileSync(join(CLONE, "tools", "portals.mjs"), "utf8").includes("passageTargetOf");
-test("WLD-63: the Spire itself is a way in: entered from its far corner, through to the vestibule, set down inside the doors", { skip: SKIP || (!verbsHaveWld63 && SPIRE_HAS_INTO) }, async () => {
-  const o = await officeWith({ standing: { x: 1140, y: 1140 }, spireInto: true });
-  const a = await enterViaOffice(CLONE, { mark: SPIRE }, key("ann"), o.deps);
-  assert.equal(a.via, SPIRE);
+const verbsHaveDoorLaw = HAVE && existsSync(join(CLONE, "tools", "door-law.mjs"));
+const NO_DOOR_LAW = "the world clone predates WLD-253 (no tools/door-law.mjs)";
+test("WLD-63: the Spire's porch is a way in: entered from the Spire's far corner, through to the vestibule, set down inside the doors", { skip: SKIP || (!verbsHaveWld63 && SPIRE_HAS_INTO) || (!verbsHaveDoorLaw && NO_DOOR_LAW) }, async () => {
+  const o = await officeWith({ standing: { x: 1140, y: 1140 }, spireInto: "porch" });
+  const a = await enterViaOffice(CLONE, { mark: PORCH }, key("ann"), o.deps);
+  assert.equal(a.via, PORCH);
   assert.deepEqual(a.entered, [SPIRE, "spire/vestibule"]);
-  assert.equal(o.records[0].via, SPIRE, "the journal names the Spire as the way in");
-  assert.deepEqual(a.landed, { x: 863.5, y: 1000, mark: "spire/doors-inside", clamped: false, recorded: true, via: SPIRE });
-  assert.deepEqual(o.lands, [{ who: "ann", to: { x: 863.5, y: 1000 }, via: SPIRE, why: "passage" }], "no walk to a door: landed, a step in");
+  assert.equal(o.records[0].via, PORCH, "the journal names the porch as the way in");
+  assert.deepEqual(a.landed, { x: 863.5, y: 1000, mark: "spire/doors-inside", clamped: false, recorded: true, via: PORCH });
+  assert.deepEqual(o.lands, [{ who: "ann", to: { x: 863.5, y: 1000 }, via: PORCH, why: "passage" }], "no walk to a door: landed, a step in");
   assert.deepEqual(o.stops, []);
   // from outside its extent: the reach refusal, with the walk, nothing written
-  const far = await officeWith({ standing: { x: 800, y: 1180 }, spireInto: true });
-  await assert.rejects(() => enterViaOffice(CLONE, { mark: SPIRE }, key("ann"), far.deps),
-    (e) => e.code === 409 && /not at that portal/.test(e.defect) && e.walk?.mark === SPIRE);
+  const far = await officeWith({ standing: { x: 800, y: 1180 }, spireInto: "porch" });
+  await assert.rejects(() => enterViaOffice(CLONE, { mark: PORCH }, key("ann"), far.deps),
+    (e) => e.code === 409 && /not at that portal/.test(e.defect) && e.walk?.mark === PORCH);
   assert.equal(far.written.length, 0);
+});
+
+test("WLD-253: a dungeon that writes its own way in is refused by the door law's own words, from its far corner, and nothing is written", { skip: SKIP || (!verbsHaveDoorLaw && NO_DOOR_LAW) }, async () => {
+  const o = await officeWith({ standing: { x: 1140, y: 1140 }, spireInto: "own" });
+  const e = await enterViaOffice(CLONE, { mark: SPIRE }, key("ann"), o.deps).catch((x) => x);
+  assert.ok(e instanceof Error, "the Spire's own way in is not a passage");
+  assert.equal(e.code, 422);
+  assert.match(e.defect, /^spire\/the-spire writes entry\.into and entry\.lands_at, and it is a dungeon, not a door — into, lands_at and requires are door's alone/,
+    'LAW: "into, lands_at and requires are door\'s alone" (tools/door-law.mjs, WLD-253)');
+  assert.equal(o.written.length, 0);
+  assert.deepEqual(o.lands, []);
+  assert.deepEqual(o.stops, []);
 });
 
 test("WLD-63: the act door's rebuilt bounce carries a wrong pick's ways and a dungeon's ways in (they were dropped)", { skip: SKIP }, async () => {

@@ -38,6 +38,7 @@
 // in as one array and every one of them comes back from one round trip.
 
 import { currentCrossing } from "./crossings.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs"; // POS-1697: this module's pen borrows say whose they are
 
 /**
  * The newest act per handle from each source, one row per (handle, source).
@@ -156,7 +157,7 @@ export async function stampRows(rows, { find = null, env = process.env } = {}) {
       const handles = list.map((r) => r.handle);
       if (find) found = await find(handles);
       else {
-        const { officeRead } = await import("./world2-pen.mjs");
+        const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.lastActive);
         found = await officeRead((c) => lastActiveFor(c, handles), { env, by: "lastActive" });
       }
     } catch { found = null; }

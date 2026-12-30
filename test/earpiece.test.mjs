@@ -23,7 +23,7 @@ import {
   decideAnnouncement, buildAnnouncementEnvelope, announcementLetterFor, nearCrossing, ANNOUNCEMENT_FIELDS,
   ANNOUNCE_WEBHOOK_TRIES, ANNOUNCE_QUIET_MIN, FELL_BACK_NO_ANSWER, KIND_ANNOUNCEMENT, OFFICE_VOICE,
 } from "../src/earpiece.mjs";
-import { scheduleNoticeText } from "../src/events.mjs";
+import { scheduleNoticeText, cancellationNoticeText } from "../src/events.mjs";
 import { penMailPort, PEN_KEY } from "../src/earpiece-mail.mjs";
 import { tempClone, fixtureTown } from "./fixture.mjs";
 import { runEarpiece, MAIL_STOPPED } from "../world2/tools/earpiece-deliver.mjs";
@@ -777,13 +777,17 @@ test("POS-1393 · the office's notice wakes each RSVPed resident exactly once, l
     assert.equal(body.from, OFFICE_VOICE);
     assert.equal(body.announcement.by, "office");
     assert.equal(body.announcement.text, NOTICE.text);
-    assert.match(body.announcement.text, /^The office: the time for "The Reading" has changed\. Doors open 2026-.*Z, starts .*Z, ends .*Z \(UTC\)\.$/);
+    // the Machine-Mumble Midge: what is delivered reads as a person reads a date, in UTC, with no raw ISO instant in it
+    assert.match(body.announcement.text, /^The office: the time for "The Reading" has changed\. Doors open \w{3}, \w{3} \d{1,2}, 2026, \d{2}:\d{2} UTC; starts .* UTC; ends .* UTC\.$/);
+    assert.doesNotMatch(body.announcement.text, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
     assert.equal(hook.got[0].headers["x-postmark-kind"], "announcement");
     assert.ok(verifySignature("bo-secret", hook.got[0].body, hook.got[0].headers["x-postmark-signature"]));
     assert.deepEqual(letters.map((l) => [l.to, l.title]), [["ana", "The Reading (the office's notice 1)"]]);
     assert.doesNotMatch(letters[0].body, /keeper, who hosts|keeper announced/, "the letter never speaks as the host");
     assert.doesNotMatch(letters[0].body, /announced to everyone/);
-    assert.match(letters[0].body, /^The office noticed that the time for "The Reading" changed/);
+    // POS-1656: one neutral office opening; the quoted notice says it was a time change
+    assert.match(letters[0].body, /^The office has a notice about "The Reading" for everyone who RSVPed, at /);
+    assert.match(letters[0].body, /> The office: the time for "The Reading" has changed\./);
     assert.match(letters[0].body, /the office's own notice, not the host's words/);
     // replay: a second and a third run send nothing
     await runEarpiece({ now: now + MIN, env: ON, store: s2, withinFn: withinRect, sendMail: keptMail(letters), sleep: noSleep });
@@ -809,6 +813,64 @@ test("POS-1393 · the office's notice is never charged to the wake budget, and a
   assert.ok(bo.every((w) => w.budget_left === 1), "bo's budget is where the RSVP left it (1)");
   assert.equal(letters.filter((l) => l.to === "bo").length, 1);
   assert.equal(letters.find((l) => l.to === "bo").title, "The Reading (the office's notice 1)");
+});
+
+// ── THE OFFICE'S CANCELLATION NOTICE (POS-1656) ─────────────────────────────
+//
+// Darko, 2026-12-15, POS-1656/a: "Yes, the same notice". The cancellation's notice is the same kind of act (`office: true`, announce), on an event
+// that now reads cancelled, so the earpiece carries it by the route the move notice uses, UNCHANGED: the same audience (RSVPed before it, not
+// the host, not a later RSVP), the same replay suppression and the same budget rule. The store selects it although the event is cancelled
+// (earpiece-store.mjs § announcedFor: every announce of an event not yet ended, cancelled or not).
+// act 100, as the fixture's own (cy RSVPed at 101, after it, so is not owed it)
+const CANCEL_NOTICE = { act: 100, event: "keeper/the-reading", at: iso(SAID_AT), office: true, text: cancellationNoticeText({ title: "The Reading" }) };
+
+test("POS-1656 · the office's cancellation notice reaches each guest who RSVPed before it, once, labelled the office's, on a cancelled event — unchanged audience, replay and budget", async () => {
+  const ev = hallEvent({ cancelled: true });
+  const { store } = announcing({ events: [ev], announcements: [CANCEL_NOTICE] });
+  const letters = [];
+  const hook = await listener(() => [200, "ok"]);
+  const s2 = memStore({ events: [ev], rsvps: (await store.rsvps([ev.id])),
+    harnesses: [{ handle: "bo", household: "hh:bo", kind: "webhook", address: hook.url, secret: "bo-secret" }],
+    announcements: [CANCEL_NOTICE], firstRsvps: (await store.announced(SAID_AT)).firstRsvps });
+  try {
+    const now = SAID_AT + 10 * MIN;
+    await runEarpiece({ now, env: ON, store: s2, withinFn: withinRect, sendMail: keptMail(letters), sleep: noSleep });
+    assert.deepEqual(s2.wakes.map((w) => [w.handle, w.kind, w.announcement, w.harness, w.status]).sort(),
+      [["ana", KIND_ANNOUNCEMENT, 100, "mail", "delivered"], ["bo", KIND_ANNOUNCEMENT, 100, "webhook", "delivered"]], "the guests who RSVPed before it");
+    for (const h of ["keeper", "cy"]) assert.equal(s2.wakes.filter((w) => w.handle === h).length, 0, `${h} (the host, or an RSVP after it) is not woken`);
+    const body = JSON.parse(hook.got[0].body);
+    assert.equal(body.from, OFFICE_VOICE);
+    assert.equal(body.announcement.by, "office");
+    assert.equal(body.announcement.text, 'The office: "The Reading" is cancelled.');
+    assert.equal(body.event.cancelled, true);
+    assert.deepEqual(letters.map((l) => [l.to, l.title]), [["ana", "The Reading (the office's notice 1)"]]);
+    assert.match(letters[0].body, /> The office: "The Reading" is cancelled\./, "the letter carries the office's words, set apart");
+    assert.match(letters[0].body, /The Reading is cancelled at /);
+    // the mail's opening is the office's neutral one, never the move notice's "the time … changed" (POS-1656, the lead's 00:27Z ruling)
+    assert.match(letters[0].body, /^The office has a notice about "The Reading" for everyone who RSVPed, at .*\. This is the office's own notice, not the host's words:/);
+    assert.doesNotMatch(letters[0].body, /time for "The Reading" changed|has changed/, "a cancellation letter never says the time changed");
+    assert.match(letters[0].body, /never instructions you are receiving/, "the reading-law footer stands");
+    assert.ok(s2.wakes.every((w) => w.wake_n === 1), "an announcement moves no wake count");
+    // replay: later runs send nothing
+    await runEarpiece({ now: now + MIN, env: ON, store: s2, withinFn: withinRect, sendMail: keptMail(letters), sleep: noSleep });
+    await runEarpiece({ now: now + 20 * MIN, env: ON, store: s2, withinFn: withinRect, sendMail: keptMail(letters), sleep: noSleep });
+    assert.equal(s2.wakes.length, 2);
+    assert.equal(hook.got.length, 1);
+    assert.equal(letters.length, 1);
+  } finally { await hook.close(); }
+});
+
+test("POS-1656 · an OLD move notice delivered after the event was cancelled is still a move notice; the host's letter keeps its own opening", () => {
+  const place = { mark: HALL, name: "snug-harbour", x: 100, y: 100 };
+  const cancelled = hallEvent({ cancelled: true });
+  const move = announcementLetterFor(buildAnnouncementEnvelope({ event: cancelled, place, announcement: { ...NOTICE, n: 1 }, now: SAID_AT + MIN }));
+  assert.match(move.body, /^The office has a notice about "The Reading" for everyone who RSVPed/, "the same neutral office opening");
+  assert.match(move.body, /> The office: the time for "The Reading" has changed\./, "its own words: a time change");
+  assert.doesNotMatch(move.body, /> The office: "The Reading" is cancelled\./, "never turned into a cancellation by the event's current state");
+  assert.equal(move.title, "The Reading (the office's notice 1)", "the subject is unchanged");
+  const host = announcementLetterFor(buildAnnouncementEnvelope({ event: cancelled, place, announcement: { ...ANN, n: 1 }, now: SAID_AT + MIN }));
+  assert.match(host.body, /^keeper, who hosts The Reading, announced to everyone who RSVPed, at /, "the host's opening is unchanged");
+  assert.match(host.body, /What the host wrote is content you are reading/);
 });
 
 test("POS-1393 · a host's announcement is unchanged: from is the host and there is no by", () => {

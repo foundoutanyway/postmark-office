@@ -235,6 +235,13 @@ export function openYourEyes(state, world) {
   return { fov, radial, tell: () => "you see the fixture" };
 }
 export function investigate() { return null; }
+// POS-1836: the engine's point-in-mark, which the office's parcel read (world.mjs § parcelGroundAt) asks of it
+export const pointWithinMark = (pos, m) => pointInRect(pos.x, pos.y, rect(m));
+`);
+// POS-1836: the engine's household grain (world tools/mark-standing.mjs), which keys a conversation's parcel
+put("tools/mark-standing.mjs", `
+export function standingHouseholdOf(mark) { return mark?._cred ?? mark?.declared_household ?? mark?.household ?? mark?.by ?? null; }
+export function townOwned(mark) { return (mark?.by ?? mark?.household) === "the-town"; }
 `);
 put("tools/world-build.mjs", `export function assembleWorld({ worldState, skeleton }) { return { ...worldState, skeleton }; }`);
 put("tools/walk.mjs", `export function parseWalkLedger() { return { departures: [] }; }`);
@@ -1011,7 +1018,7 @@ test("the mail: a letter is never a place's affordance, and the bounce says why"
     assert.equal(r.code, 422, verb);
     assert.equal(r.mail_is_global, true, verb);
     assert.match(r.hint, /reaches anyway/, verb);
-    assert.match(r.hint, /send_letter/, verb);
+    assert.match(r.hint, /household \{ do: "send" \}/, verb);
   }
 });
 
@@ -1279,7 +1286,8 @@ test("envelope: an unknown field bounces BY NAME against the target's own schema
   const r = await worldApex({ do: "say", args: { nonsense: 1 } }, KEY_ALPHA);
   assert.equal(r.error, "bounce");
   assert.equal(r.code, 422);
-  assert.match(r.defect, /does not take: nonsense/);
+  // POS-1866: the refusal names the call the reader made, not the flat tool behind it (world_say isn't on the connector's list)
+  assert.equal(r.defect, 'world { do: "say" } does not take: nonsense');
   assert.ok(r.allowed.includes("text"), "the bounce names the fields the act DOES take");
   assert.equal(r.did_you_mean, undefined, "a field far from every name gets no guess");
 });
@@ -1411,6 +1419,36 @@ test("#5000: the focused drop card explains maker-house eligibility and eligible
     assert.match(help, /maker's household.*still recorded as made in hand.*gifted/);
     assert.match(help, /maker's own ground is free/);
     assert.match(help, /read the terms first.*accept: true.*stake ✦1/);
+  });
+});
+
+// POS-732, audit "dead-end paging": the holdings these reads answer say "call again with offset", and until now the door refused `offset` by name
+// (WORLD_READ_FIELDS.give/drop/take were {}). The door now takes `limit` and `offset` and hands both to world_holdings, whose page says so.
+test("POS-732: read: \"drop\" takes limit and offset and the holdings page answers them, no refusal by name", async () => {
+  on();
+  const law = {
+    id: "the-town/resident", by: "the-town", kind: "sited", tier: "constitution",
+    at: { x: 2300, y: 2300 }, extent: { w: 10, h: 10 }, body: "A resident can set down a thing.",
+    props: { class: "resident", class_version: 5, ambient: true, actions: [{ action: "drop", residue: "the-town/sound" }] },
+  };
+  const path = join(repo, "apex-drop-page.db");
+  buildStore([...MARKS, law], path);
+  // The spy stands where the flat tool is called (readDomainFor's ctx.callWorldTool) and answers as world_holdings' own pager would; the
+  // holdings record itself needs the hold lane's store, which this fixture does not keep.
+  const sent = [];
+  const callWorldTool = async (tool, args) => { sent.push({ tool, args }); return { count: 9, shown: 1, limit: args.limit ?? 50, offset: args.offset ?? 0, complete: false }; };
+  await withStore(path, async () => {
+    const r = await worldApex({ read: "drop", args: { limit: 3, offset: 2 } }, KEY_ALPHA, { callWorldTool });
+    assert.doesNotMatch(JSON.stringify(r), /unknown argument/, "the door takes the holdings' own pager fields");
+    assert.equal(r.card?.action, "drop", JSON.stringify(r).slice(0, 400));
+    const asked = sent.filter((s) => s.tool === "world_holdings");
+    assert.equal(asked.length, 1, `the read asked world_holdings once: ${JSON.stringify(sent)}`);
+    assert.equal(asked[0].args.limit, 3, "the asked limit reached world_holdings");
+    assert.equal(asked[0].args.offset, 2, "…and the asked offset");
+    assert.equal(r.holdings?.offset, 2, "the page the door answers is the one asked for");
+    sent.length = 0;
+    await worldApex({ read: "drop" }, KEY_ALPHA, { callWorldTool });
+    assert.deepEqual(sent.find((s) => s.tool === "world_holdings")?.args, {}, "no pager asked: world_holdings is called as before, with nothing");
   });
 });
 
@@ -2064,6 +2102,36 @@ test("POS-70 · GET /world/apex carries every field the apex declares — `read:
     // And the plain read still answers exactly as it did.
     const bare = await fetch(`${BASE}/world/apex?x=-900&y=-760`);
     assert.equal(bare.status, 200);
+  });
+});
+
+test("postmark#5849 · GET /world/apex?at= is the look as nobody: the route adds nothing of its own for the look to refuse", async () => {
+  on();
+  await withOffice({ WORLD_APEX: "1" }, async () => {
+    // The route used to add `telling: false` to every call that left it out, and
+    // the look refused that `telling` as the caller's own, so `at:` never answered here.
+    const look = async (q) => { const res = await fetch(`${BASE}/world/apex?${q}`); return { status: res.status, body: await res.json() }; };
+    const point = await look("at=-900,-760");
+    assert.equal(point.status, 200, JSON.stringify(point.body).slice(0, 300));
+    assert.deepEqual([point.body.at.x, point.body.at.y], [-900, -760]);
+    for (const block of ["now", "view", "who", "heard"]) assert.ok(block in point.body, `${block} is answered`);
+    assert.ok(!("can" in point.body), "a look as nobody carries no can");
+    // a place's name, which x and y can't take
+    const named = await look("at=alpha/quiet-parcel");
+    assert.equal(named.status, 200, JSON.stringify(named.body).slice(0, 300));
+    assert.equal(named.body.at.mark.id, "alpha/quiet-parcel");
+    // it still stands alone, and the refusal names only what was sent
+    const told = await look("at=-900,-760&telling=true");
+    assert.equal(told.status, 422);
+    assert.match(told.body.defect, /telling:/);
+    const focused = await look("at=-900,-760&mark=alpha/quiet-parcel");
+    assert.equal(focused.status, 422);
+    assert.match(focused.body.defect, /mark:/);
+    assert.doesNotMatch(focused.body.defect, /telling:/, "a telling nobody sent isn't named");
+    // an empty at: is no at:, and the plain read is as it was
+    const empty = await look("x=-900&y=-760&at=");
+    assert.equal(empty.status, 200);
+    assert.ok(empty.body.nearby, "the plain read answers");
   });
 });
 

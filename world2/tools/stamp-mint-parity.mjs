@@ -45,6 +45,7 @@ import { importTownTool, pinnedToolsDir } from "../../src/town-tool.mjs"; // POS
 import { uatHandoff, withHandoff } from "../../src/stamp-trust.mjs"; // POS-1214: UAT's trust, the same policy as the other verifiers
 
 import { mintInputsVia, keyBaseOf, sealedDatesOf, deliveriesOf, takesKeyBase } from "../../src/mint-inputs.mjs";
+import { PEN_CALLERS } from "../../src/pen-caller-labels.mjs"; // this tool's fixed pen caller name (POS-1697)
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -177,7 +178,7 @@ async function main() {
   if (!existsSync(join(clone, "tools", "stamp-mint.mjs"))) { console.error(`no town clone with tools/stamp-mint.mjs at ${clone}`); return 2; }
   const engine = await importTownTool(clone, "stamp-mint.mjs");
   const { verifyStampLedger } = await importTownTool(clone, "stamp-verify.mjs");
-  const { officeRead } = await import("../../src/world2-pen.mjs");
+  const { officeRead } = (await import("../../src/world2-pen.mjs")).penFor(PEN_CALLERS.stampMintParity);
   const { stampLinesVia } = await import("../../src/stamp-lines.mjs");
   let store;
   try {

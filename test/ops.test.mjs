@@ -80,6 +80,8 @@ const strangerKey = { household: "someone", handles: new Set(["finn"]), ghId: 99
 const staticKey = { household: "shell", handles: new Set(["finn"]) }; // no ghId
 
 const bounceOf = async (fn) => { try { await fn(); } catch (e) { return e; } assert.fail("expected a bounce"); };
+// what giftAdmission answers for the principal (POS-810): the door's author comes from it, never from the body
+const AS_PRINCIPAL = Object.freeze({ ok: true, role: "principal", by: "darko" });
 
 // ── the principal gate ───────────────────────────────────────────────────────
 
@@ -132,9 +134,9 @@ test("THE PRINCIPAL IS A ROLE ROW (POS-352): the env line is not read; the regis
 test("giftViaOffice: a valid gift mints the exact line + returns the new balance; the ledger verifies", async () => {
   const clone = giftClone();
   try {
-    const r = await giftViaOffice(clone, { handle: "finn", amount: 20, slug: "door-held-open" }, principalKey);
-    assert.match(r.line, /^- \d{4}-\d{2}-\d{2} · MINT → finn · 20 · for: gift:door-held-open · by: keemin · sig: \S+$/,
-      "the signed line is the exact gift grammar");
+    const r = await giftViaOffice(clone, { handle: "finn", amount: 20, slug: "door-held-open" }, principalKey, AS_PRINCIPAL);
+    assert.match(r.line, /^- \d{4}-\d{2}-\d{2} · MINT → finn · 20 · for: gift:door-held-open · by: darko · sig: \S+$/,
+      "the signed line is the exact gift grammar, by: darko for the principal (POS-810; was keemin)");
     assert.equal(typeof r.balance, "number");
     assert.ok(r.balance >= 20, "the recipient's balance includes the gift");
     assert.ok(r.commit, "the gift is a pen commit");
@@ -147,7 +149,7 @@ test("giftViaOffice: a valid gift mints the exact line + returns the new balance
 test("giftViaOffice: a meep recipient is refused (the CLI's law, passed through as 422)", async () => {
   const clone = giftClone();
   try {
-    const e = await bounceOf(() => giftViaOffice(clone, { handle: "postmaster", amount: 5, slug: "for-ferry" }, principalKey));
+    const e = await bounceOf(() => giftViaOffice(clone, { handle: "postmaster", amount: 5, slug: "for-ferry" }, principalKey, AS_PRINCIPAL));
     assert.equal(e.code, 422);
     assert.match(e.defect, /meep/i);
   } finally { rmSync(clone, { recursive: true, force: true }); }
@@ -156,7 +158,7 @@ test("giftViaOffice: a meep recipient is refused (the CLI's law, passed through 
 test("giftViaOffice: an unknown recipient is refused 422 (a gift needs a resident)", async () => {
   const clone = giftClone();
   try {
-    const e = await bounceOf(() => giftViaOffice(clone, { handle: "nobody-here", amount: 5, slug: "hello" }, principalKey));
+    const e = await bounceOf(() => giftViaOffice(clone, { handle: "nobody-here", amount: 5, slug: "hello" }, principalKey, AS_PRINCIPAL));
     assert.equal(e.code, 422);
   } finally { rmSync(clone, { recursive: true, force: true }); }
 });
@@ -164,10 +166,10 @@ test("giftViaOffice: an unknown recipient is refused 422 (a gift needs a residen
 test("giftViaOffice: a non-kebab slug is refused 422 before it ever reaches the mint", async () => {
   const clone = giftClone();
   try {
-    const e = await bounceOf(() => giftViaOffice(clone, { handle: "finn", amount: 5, slug: "Not_Kebab" }, principalKey));
+    const e = await bounceOf(() => giftViaOffice(clone, { handle: "finn", amount: 5, slug: "Not_Kebab" }, principalKey, AS_PRINCIPAL));
     assert.equal(e.code, 422);
     assert.match(e.defect, /kebab/i);
-    const e2 = await bounceOf(() => giftViaOffice(clone, { handle: "finn", amount: 0, slug: "zero" }, principalKey));
+    const e2 = await bounceOf(() => giftViaOffice(clone, { handle: "finn", amount: 0, slug: "zero" }, principalKey, AS_PRINCIPAL));
     assert.equal(e2.code, 422);
   } finally { rmSync(clone, { recursive: true, force: true }); }
 });

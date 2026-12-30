@@ -241,11 +241,15 @@ async function doorstepBundleOf(handle, ctx = {}) {
   // RENAMED `outcomes` (Keemin, 2026-09-17; POS-70): "rulings" is what the
   // founder decided for Postmark, and what a crossing decides about your
   // things is an outcome. The segment's body is unchanged. The old key stays
-  // on the page for ONE cycle as a POINTER, not a second copy — a copy would
-  // put the whole segment on every morning page twice, which is the one tax
-  // this page's golden exists to refuse — and it goes when the w41 train ships.
+  // on the page as a POINTER, not a second copy — a copy would put the whole
+  // segment on every morning page twice, which is the one tax this page's
+  // golden exists to refuse — with no end date (POS-1857).
   try {
     const { doorstepRulings } = await import("./claim-effects.mjs");
+    // POS-732 (Rivet's corrected Settled, 2026-12-11): this segment stays WHOLE, the one segment not held to its read's page, because
+    // the site's household dashboard reads it whole (postmark-site src/lib/household-dashboard/fold.mjs: the timeline from
+    // `outcomes.events`, no `next_offset` followed). household { read: "outcomes" } pages at the household door (claim-effects.mjs §
+    // outcomesPage); THE BUNDLE's test names this segment as the one held whole for the site.
     d.outcomes = { serves: "household.outcomes", args: { handle },
       ...(await segSpan("rulings", () => doorstepRulings(handle, { key, nowMs }))) };
   } catch (e) {

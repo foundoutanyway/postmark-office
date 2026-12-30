@@ -525,7 +525,9 @@ test("THE PAGE (POS-720): stances and stakes are counts with their reads named; 
   assert.deepEqual([p.stakes.published, p.stakes.at_risk], [2, 1]);
   assert.match(p.stakes.read, /household \{ read: "stakes" \}/);
   assert.ok(p.stakes.read.endsWith(` ${FRAME_LIMIT}`), `the house page's at_risk count states its frame: ${p.stakes.read}`); // WLD-51
-  assert.deepEqual(Object.keys(p.stakes), ["serves", "scope", "published", "at_risk", "next_settlement", "read"], "no new field: the frame rides the existing `read` prose");
+  // POS-732 (Darko, 2026-12-10, POS-1524/a): `scope` left out, as it only repeated `ashore`; the shape line says it once
+  assert.deepEqual(Object.keys(p.stakes), ["serves", "published", "at_risk", "next_settlement", "read"], "no new field: the frame rides the existing `read` prose");
+  assert.ok(!["stances", "outcomes", "stakes"].some((b) => "scope" in p[b]) && /each over every member in `ashore`/.test(p.shape), "scope is said once, in the shape line");
   assert.ok(!("rows" in p.stakes));
   assert.deepEqual(calls.stances, [["r000", "r001", "r002"]], "asked once, for the whole house");
   assert.deepEqual(calls.stakesFor, [["r000", "r001", "r002"]]);
@@ -771,7 +773,7 @@ test("read: \"waiting\" and read: \"marks\" answer through the store: needs-you 
   assert.ok(Number.isInteger(w.count) && "stances_awaiting" in w && "stakes_at_risk" in w, "needs-you's own answer, whole");
   const m = await householdApex({ read: "marks", args: { limit: 5 } }, key, ctx);
   assert.equal(m.read, "marks", JSON.stringify(m).slice(0, 300));
-  for (const k of ["drafts", "pending", "standing"]) {
+  for (const k of ["drafts", "pending", "standing", "made_in_hand"]) {
     assert.ok(Number.isInteger(m[k].total) && Array.isArray(m[k].rows), `the ${k} list, paged`);
     // review of #678, item 4: every list says its window and whether it is whole
     assert.deepEqual([m[k].limit, m[k].offset, typeof m[k].complete], [5, 0, "boolean"]);
@@ -780,8 +782,9 @@ test("read: \"waiting\" and read: \"marks\" answer through the store: needs-you 
   assert.ok("decided" in m && Array.isArray(m.at_risk.rows));
   assert.ok(m.note.endsWith(` at_risk: ${FRAME_LIMIT}`), `the marks read's note states the at_risk frame: ${m.note}`); // WLD-51
   assert.ok(m.note.startsWith("drafts are your residents' own; pending is on the public docket;"), "and the note's own words are as they were");
+  assert.ok(m.note.includes('One mark whole: world { mark: "<id>" }.'), `the close look it names is the one the world door takes for a mark: ${m.note}`);
   const one = await householdApex({ read: "marks", args: { state: "standing" } }, key, ctx);
-  assert.deepEqual(["drafts", "pending", "standing"].filter((k) => k in one), ["standing"], "state: narrows to one list");
+  assert.deepEqual(["drafts", "pending", "standing", "made_in_hand"].filter((k) => k in one), ["standing"], "state: narrows to one list");
   const bad = await householdApex({ read: "marks", args: { state: "retired" } }, key, ctx);
   assert.match(bad.defect ?? "", /state/, "a state the read does not list is refused by name");
 });

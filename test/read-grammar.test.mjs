@@ -241,7 +241,7 @@ test("postmark#5776: every read a door offers by name is explained by that name"
       assert.equal(r.explains, read);
       assert.ok(typeof r.what === "string" && r.what.length > 0, `${door} ${read} says what it answers`);
       const needs = { town: TOWN_READ_NEEDS, household: HOUSEHOLD_READ_NEEDS }[door]?.[read];
-      if (r.read) assert.equal(r.deeper, `${door} { read: "${read}"${needs ? `, args: { ${needs} }` : ""} } answers it`);
+      if (r.read) assert.equal(r.deeper, `${door} { read: "${read}"${needs ? `, args: { ${[needs].flat().join(" } or { ")} }` : ""} } answers it`);
     }
   }
   const standing = await householdApex({ explain: "standing" }, null, {});
@@ -311,7 +311,8 @@ test("a read that needs a subject is explained with the fields it needs; one wit
   const house = async (explain) => (await householdApex({ explain }, null, {})).deeper;
   assert.equal(await town("letter"), 'town { read: "letter", args: { id } } answers it');
   assert.equal(await town("pair"), 'town { read: "pair", args: { a, b } } answers it');
-  assert.equal(await town("marks"), 'town { read: "marks", args: { handle } } answers it', "bare it asks whose, though its tool requires nothing");
+  assert.equal(await town("marks"), 'town { read: "marks", args: { handle } or { sort: "stamps" } } answers it', "bare it asks whose, though its tool requires nothing: one resident's, or the whole town's");
+  assert.ok(schemas.read_marks.sort.enum.includes("stamps"), "and that is a ranking the read takes");
   assert.equal(await town("quests"), 'town { read: "quests" } answers it', "bare, it is the town's own board");
   assert.equal(await house("earpiece"), 'household { read: "earpiece", args: { event } } answers it');
   assert.equal(await house("hearth"), 'household { read: "hearth", args: { household } } answers it');
@@ -320,6 +321,6 @@ test("a read that needs a subject is explained with the fields it needs; one wit
   for (const [read, spec] of Object.entries(TOWN_READS)) for (const field of read === "quests" ? [] : schemaRequired[spec.tool] ?? [])
     assert.ok((TOWN_READ_NEEDS[read] ?? "").includes(field), `${read} needs ${field}`);
   for (const [needs, takes] of [[TOWN_READ_NEEDS, (r) => schemas[TOWN_READS[r].tool]], [HOUSEHOLD_READ_NEEDS, (r) => HOUSEHOLD_READ_FIELDS[r]]])
-    for (const [read, words] of Object.entries(needs)) for (const field of words.replace(/: "[^"]*"/g, "").split(", "))
+    for (const [read, words] of Object.entries(needs)) for (const field of [words].flat().flatMap((w) => w.replace(/: "[^"]*"/g, "").split(", ")))
       assert.ok(Object.hasOwn(takes(read) ?? {}, field), `${read} takes ${field}`);
 });

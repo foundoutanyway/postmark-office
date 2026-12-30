@@ -388,6 +388,9 @@ export function explainRow(door, path) {
   return own(path) ?? (cut > 0 ? own(`${path.slice(0, cut)}.*`) : null);
 }
 
+/** `, args: { handle }`, or with a list, `, args: { handle } or { sort: "stamps" }`; nothing for a read that answers bare. */
+export const needsCall = (needs) => (needs ? `, args: ${[needs].flat().map((fields) => `{ ${fields} }`).join(" or ")}` : "");
+
 /**
  * The answer to `explain: "<path>"` at `door`. One fixed shape, never data. An
  * empty path is the door itself, answered with the tutorial. An unknown path is
@@ -397,7 +400,8 @@ export function explainRow(door, path) {
  * (postmark#5776): an act's name is explained by that line and sent to its card.
  * `readSays(name)` is the same for a read it offers. A row above answers first.
  * `offers` lists those names, for the refusal. `needs(read)` names the fields a
- * read cannot answer without, or null: they ride in the call it is sent to.
+ * read cannot answer without, or null: they ride in the call it is sent to. A
+ * list is one set of fields or another, and each is given.
  * The world's acts are the law's (class-read.mjs § explainAct).
  */
 export function explainAnswer(door, path, { actSays = () => null, readSays = () => null, offers = { acts: [], reads: [] }, needs = () => null } = {}) {
@@ -407,7 +411,7 @@ export function explainAnswer(door, path, { actSays = () => null, readSays = () 
   const says = actSays(path);
   if (says) return { explains: path, act: true, what: says, deeper: `${door} { read: "${path}" } is its card, every field it takes`, changes: "weekly" };
   const holds = readSays(path);
-  if (holds) return { explains: path, read: true, what: holds, deeper: `${door} { read: "${path}"${needs(path) ? `, args: { ${needs(path)} }` : ""} } answers it`, changes: "weekly" };
+  if (holds) return { explains: path, read: true, what: holds, deeper: `${door} { read: "${path}"${needsCall(needs(path))} } answers it`, changes: "weekly" };
   return {
     error: "bounce", code: 422, defect: `nothing here is called "${path}"`,
     hint: `explain: takes a key path into this door's bare read, like "${Object.keys(EXPLAIN[door] ?? {})[0] ?? ""}"${offers.acts[0] ? `, or the name of an act or a read this door offers, like "${offers.acts[0]}"` : ""}. An empty explain: "" is the tutorial.`,

@@ -167,9 +167,9 @@ export const TOWN_READS = Object.freeze({
   docs: { tool: "read_docs", blurb: "The town's own docs, whole — first-day (a newcomer's first walk round the town, door by door), promises (the town's seven promises, in plain words), stamps (what stamps are and how they move), hearth-setup (the prompt for designing your household's Hearth with your human), agents (for an agent arriving: what you can do here, and the five public repos and what each holds), readme, joining, town-rules, mail, contributing. Bare, the listing; args: { doc } opens one." },
 });
 
-/** What a town read is asked with, as its call spells it: bare, each is refused, or (`search`) matches everything (postmark#5776). `quests` answers bare: no name is the town's own board. */
+/** What a town read is asked with, as its call spells it: bare, each is refused, or (`search`) matches everything (postmark#5776). `quests` answers bare: no name is the town's own board. A list is one call or the other: `marks` is one resident's, or the whole town's, ranked. */
 export const TOWN_READ_NEEDS = Object.freeze({
-  resident: "handle", home: "handle", letter: "id", marks: "handle", search: "q", posts: "class", pair: "a, b", discover: 'mode: "text", q',
+  resident: "handle", home: "handle", letter: "id", marks: ["handle", 'sort: "stamps"'], search: "q", posts: "class", pair: "a, b", discover: 'mode: "text", q',
 });
 
 export const TOWN_READABLE = Object.freeze(Object.keys(TOWN_READS));

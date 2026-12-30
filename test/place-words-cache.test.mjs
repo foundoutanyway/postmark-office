@@ -354,6 +354,11 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
       const [nameOf, prepared] = await world.currentPlacesReady(), broken = { ...prepared, prep: { ...prepared.prep, get byName() { throw new Error("a fault"); } } };
       const still = await world.withCurrentPlaces({ live: [thread("t-g", held)] }, latest, Promise.resolve([nameOf, broken]));
       assert.equal(still.live[0].place, "the Porch, Gael (Mama / the Lighthouse), the Square");
+      // nor does an engine whose exact test can't be had
+      for (const geom of [null, {}]) {
+        const without = await world.withCurrentPlaces({ live: [thread("t-g", held)] }, latest, Promise.resolve([nameOf, { ...prepared, geom }]));
+        assert.equal(without.live[0].place, "the Porch, Gael (Mama / the Lighthouse), the Square");
+      }
     });
   } finally { uninstallActsPen(); world.__setWorldForTest(null); }
 });
@@ -376,6 +381,19 @@ test("POS-1839 · without the chain: a shared inner name says whose it is, and w
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/around", S1839.ground, 700)), undefined, "a larger place around the outer one");
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/beside", { x: 19500, y: 0 }, 1000)), undefined, "a larger place that only overlaps it");
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/across", { x: 19700, y: 0 }, 420)), undefined, "a smaller place that sticks out of it");
+  const kite = placeMark("sea/kite", "sited", S1839.porchG, 40, "sea/kite"); kite[0].points = [{ x: 19880, y: -20 }, { x: 19920, y: -20 }, { x: 19900, y: 400 }];
+  assert.equal(plain("the Porch, the Square", S1839.porchG, world.currentPlacePrep({ marks: [...MARKS_INNER, ...kite] }, verbs)), undefined, "a smaller place whose outline sticks out of it, though its extent doesn't");
+});
+
+test("POS-1839 · without the chain: a smaller place that sticks out of a drawn outline between its corners is left to the chain, whose words there name one place", { skip: NO_WORLD || false }, () => {
+  // recorded in the review of #1766 (seed 77, world 2153, cut down): all nine points of the inner box are inside the outline, too few of its cells are, and the old label got a household
+  const ring = [[401, -238], [346, -12], [124, 64], [-24, 268], [-202, 71], [-511, 139], [-431, -153], [-435, -324], [-511, -615], [-267, -717], [-14, -822], [94, -497], [303, -442]].map(([x, y]) => ({ x, y }));
+  const sited = (id, at, extent, more = {}) => ({ id, by: id.split("/")[0], kind: "sited", tier: "public", at, extent, ...more }), named = (parent, value) => ({ id: `${parent}-n`, by: parent.split("/")[0], kind: "naming", parent, value });
+  const marks = [FRAME, sited("o0/outer", { x: -55, y: -277 }, { w: 912, h: 1090 }, { points: ring }), named("o0/outer", "Outer 0"), sited("i1/in", { x: -261, y: 65 }, { w: 187, h: 26 }), named("i1/in", "Inner 1"),
+    sited("i5/in", { x: -220, y: -364 }, { w: 182, h: 182 }), named("i5/in", "Inner 1")];   // elsewhere: it makes "Inner 1" a shared name
+  const w = { marks }, prep = world.currentPlacePrep(w, verbs), at = { x: -261, y: 65 }, nameOf = (m) => `House ${m.by}`;
+  assert.equal(world.currentPlaceFrom(w, at, verbs, nameOf, prep).words, "Inner 1", "the engine's words");
+  assert.equal(world.plainPlaceFrom(prep, "Inner 1, Outer 0", at, alone, nameOf, geom), undefined);
 });
 
 test("POS-1839 · without the chain, over the pinned World: the engine's own answer at every shared name's place, at its edges and where places overlap", { skip: NO_WORLD || false }, () => {

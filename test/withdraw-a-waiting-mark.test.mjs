@@ -385,3 +385,50 @@ test("A TITLE THAT IS ANOTHER MAKER'S FOLDER: taken back and left again under an
   assert.notEqual(now.id, old.id, "another title is another mark, its own id");
   assert.equal(now.parent, old.parent, "on the same parent");
 });
+
+// ── THE DOOR'S CANON A SETTLEMENT BEHIND THE STORE'S PRINTOUT RECORD (Truey F1's finding A on ae02355b; the lead's FIX, option a) ──
+// The door's canon is the newest `settlement/S<n>` tag in the office's World clone (world-branches.mjs § blessed). The store's
+// printout record can be newer: the office clone fetches on its own tick, and a printout can be recorded by hand before it is
+// blessed. A mark that printout printed is then absent from the door's canon, and called waiting it would be filed
+// `was_published: false` for good, outside its house's public record (hearth-public.mjs). So the commit the door's ids were read at
+// must have reached the newest recorded printout; until it has, nothing is written and the door says so (503). The reviewer's probe,
+// kept: the World is blessed once, then a settlement prints and records with no new blessing, standing in for the clone's next
+// fetch. LAST in the file, since from here the World is tagged and canon follows its tags.
+test("THE DOOR'S CANON BEHIND THE PRINTOUT: a printed mark and a held one both refused, 503 and nothing written; caught up, the printed one withdraws as published and the held one as waiting", { skip }, async () => {
+  const { canonForGuards } = await import("../src/world.mjs");
+  const before = git(WORLD, "rev-parse", "HEAD");
+  git(WORLD, "tag", "-a", "settlement/S1", "-m", "the blessing before", before);
+  assert.deepEqual([canonForGuards().sha, canonForGuards().ids.has(YARD.slug)], [before, true], "the door's canon is that blessing");
+  const CANDLE = "sable/a-candle";
+  assert.equal((await leave("sable", "a-candle", { kind: "naming", parent_id: PLOT.slug, value: "A-CANDLE", stamps: 0 })).put_forward, true);
+  // and the note titled `mari` again: the same id revived, its folder still holding mari's note, so the same settlement holds it again
+  assert.equal((await leave("sable", "mari", { kind: "naming", parent_id: PLOT.slug, value: "MARI", stamps: 0 })).put_forward, true);
+  const { printed } = await settle([...STAKES(), { mark: "mari/a-wish", holder: "mari", n: 1 }]);
+  // THE PREMISE: it really printed, its printout is recorded, and the door's canon is still the blessing before
+  assert.deepEqual(printed.written.map((x) => [x.id, x.path]), [[CANDLE, "WORLD/marks/sable/the-plot/a-candle/mark.md"]]);
+  assert.deepEqual(printed.held_path_collision.map((h) => [h.id, h.crossing_output]), [["sable/mari", "title-is-a-maker-folder"]]);
+  const [newest] = await read("SELECT printout_sha FROM world_snapshots WHERE printout_sha IS NOT NULL ORDER BY sealed_settlement DESC LIMIT 1");
+  assert.equal(newest.printout_sha, printed.commit, "the store records the printout");
+  assert.ok(printedIds().has(CANDLE), "main holds it");
+  assert.deepEqual([canonForGuards().sha, canonForGuards().ids.has(CANDLE)], [before, false], "the door's canon does not, yet");
+  const withdrawals = async (id) => (await actsOf(id)).filter((a) => a.action === "withdraw").map((a) => a.payload.was_published);
+  const priorMari = await withdrawals("sable/mari");
+  for (const id of [CANDLE, "sable/mari"]) {
+    const refused = await refusal(withdraw("sable", id));
+    assert.ok(refused, `${id} was withdrawn while the door's canon is behind the printout that may have printed it`);
+    const [code, defect] = refused;
+    assert.equal(code, 503, `${id}: ${defect}`);
+    assert.match(defect, new RegExp(`^the office's copy of the World has not caught up with the last printed settlement \\(S${printed.settlement}\\), so whether "${id}" was printed there cannot be told yet$`));
+  }
+  assert.deepEqual([await withdrawals(CANDLE), await withdrawals("sable/mari")], [[], priorMari], "nothing written for either");
+  // CAUGHT UP: the printout blessed, as the settlement tags it, and the door's canon is that commit
+  git(WORLD, "tag", "-a", `settlement/S${printed.settlement}`, "-m", "the printout, blessed", printed.commit);
+  assert.deepEqual([canonForGuards().sha, canonForGuards().ids.has(CANDLE)], [printed.commit, true]);
+  const w = await withdraw("sable", CANDLE);
+  assert.deepEqual([w.withdrawn, w.was_published], [true, true], "the printed mark is withdrawn as the printed mark it is");
+  assert.match(w.effect, /^your sketchbook lets it go now; canon lets it go at the next settlement/);
+  const held = await withdraw("sable", "sable/mari");
+  assert.deepEqual([held.withdrawn, held.was_published], [true, false], "the held one, caught up, is waiting and is withdrawn as waiting");
+  assert.match(held.effect, /^it was waiting to be printed and never was/);
+  assert.deepEqual([await withdrawals(CANDLE), await withdrawals("sable/mari")], [[true], [...priorMari, false]], "one withdraw act each, and the truth in it");
+});

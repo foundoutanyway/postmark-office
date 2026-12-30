@@ -1128,6 +1128,12 @@ export async function markStandingStatus({ slug }, env = process.env) {
                AND (k.parent = m.id OR k.data->>'parent_id' = m.slug)) AS standing_children,
             EXISTS (SELECT 1 FROM world_snapshots s
                      WHERE s.printout_sha IS NOT NULL AND s.window_id >= m.locked_window) AS own_settlement_printed,
+            -- the NEWEST recorded printout (POS-2054, Truey F1's finding A): the one the door's canon must have reached before a
+            -- mark absent from it is called waiting, since any printout up to it may have printed the mark
+            (SELECT s.printout_sha FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+              ORDER BY s.sealed_settlement DESC LIMIT 1) AS newest_printout_sha,
+            (SELECT s.sealed_settlement FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+              ORDER BY s.sealed_settlement DESC LIMIT 1) AS newest_printout_settlement,
             (SELECT c.window_id FROM claims c JOIN windows w ON w.id = c.window_id
               WHERE c.slug = $1 AND c.status = 'pending' AND w.status = 'open'
               ORDER BY c.window_id DESC LIMIT 1) AS docket_window
@@ -1136,6 +1142,8 @@ export async function markStandingStatus({ slug }, env = process.env) {
   if (!rows.length) return { known: true, found: false };
   return { known: true, found: true, status: rows[0].status, owner: rows[0].owner, standing_children: Number(rows[0].standing_children ?? 0),
            locked_window: rows[0].locked_window == null ? null : Number(rows[0].locked_window), own_settlement_printed: rows[0].own_settlement_printed === true,
+           newest_printout: rows[0].newest_printout_sha == null ? null
+             : { sha: rows[0].newest_printout_sha, settlement: Number(rows[0].newest_printout_settlement) },
            retired: rows[0].status === "retired", retired_window: rows[0].retired_window,
            docket_window: rows[0].docket_window == null ? null : Number(rows[0].docket_window) };
 }

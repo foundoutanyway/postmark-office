@@ -4712,9 +4712,11 @@ async function draftWrite(worldClone, exec, payload, household, subject) {
 /** Published canon as the guards want it, plus the ids the replay needs to tell an addition from a modification. */
 // Exported for tools/town-signpost-amend.mjs (POS-606): its exact-record check reads the canon the guards read.
 export function canonForGuards() {
-  const state = publishedState(WORLD_CLONE).state ?? {};
+  const published = publishedState(WORLD_CLONE);
+  const state = published.state ?? {};
   const marks = state.marks ?? [];
-  return { marks, byId: new Map(marks.map((m) => [m.id, m])), ids: new Set(marks.map((m) => m.id)) };
+  // `sha`: the commit these ids were read at, captured with them (POS-2054: what journalWithdraw proves a printout against)
+  return { marks, byId: new Map(marks.map((m) => [m.id, m])), ids: new Set(marks.map((m) => m.id)), sha: published.sha ?? null };
 }
 
 /**
@@ -5857,7 +5859,20 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       if (ownStanding && standing.locked_window != null && !standing.own_settlement_printed) throw bounce(409,
         `"${id}" is locked for the settlement of candle ${standing.locked_window}, which has not been printed yet`,
         "its own settlement still takes it as it was locked, whatever is filed now; once that settlement has run, withdraw it here");
-      if (ownStanding && standing.own_settlement_printed) waiting = standing;
+      // AND ONLY ONCE THIS DOOR'S CANON HAS REACHED THE NEWEST RECORDED PRINTOUT (the lead's FIX on Truey F1's finding A): canon is
+      // the office clone's newest blessing, which can be a settlement behind the store's printout record (the clone fetches on its own
+      // tick; a printout can be recorded by hand before it is blessed). A mark that printout printed is then absent here too, and
+      // calling it waiting would file `was_published: false` for a printed mark, for good. So the very commit these ids were read at
+      // (`canon.sha`, captured with them) must descend from that printout; when git cannot say so, nothing is written and the door
+      // says why (503).
+      if (ownStanding && standing.own_settlement_printed) {
+        const printout = standing.newest_printout;
+        const reached = printout && canon.sha ? (await import("./world-tool.mjs")).worldCommitReaches(WORLD_CLONE, printout.sha, canon.sha) : 128;
+        if (reached !== 0) throw bounce(503,
+          `the office's copy of the World has not caught up with the last printed settlement${printout ? ` (S${printout.settlement})` : ""}, so whether "${id}" was printed there cannot be told yet`,
+          "nothing was written; withdraw it again once the office's copy of the World has caught up with that settlement");
+        waiting = standing;
+      }
       // A SET-DOWN UNIT'S MARK FROM A HOUSE ITS DROPPER HAS LEFT lands here too,
       // and stays here by ruling (Wright, AUTHORITY 2026-10-13T07:52:24.868Z,
       // WLD-27): the draft or pending claim belongs to the household that filed

@@ -89,7 +89,8 @@ import { isNestedFiling, marksBeneathAt } from "../../src/world-journal.mjs";
 import { noteHouseIn } from "../../src/households.mjs";
 import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { snapshotHeader, snapshotRows, snapshotRegisterRows, registerOfVersions, firstClaimedBySlug } from "../../src/world-snapshot.mjs";
+import { DERIVED as RECORD_DERIVED } from "../../src/mark-record.mjs";
+import { snapshotHeader, snapshotRows, snapshotRegisterRows, registerOfVersions, firstClaimedBySlug, canonicalJson } from "../../src/world-snapshot.mjs";
 import { keyOfSlug, resolveHouse } from "../../src/household-deriver.mjs";
 import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "./materialize.mjs";
 import { stakesFromStore } from "./fold-input.mjs";
@@ -273,8 +274,47 @@ async function setDownByHand(q, S, slugs) {
   return new Set(rows.map((r) => r.slug));
 }
 
+/**
+ * A TOWN MARK'S OWN FILE IS THE TOWN'S WORD WHERE NO ACT HAS SPOKEN SINCE (POS-2050, B). PURE.
+ *
+ * The town writes its own marks in the World's repository, and nothing carries that edit into the store (the marks ingest was retired
+ * at the paired cutover, DEPLOY.md). So when such a mark is printed again for another reason (a carry, a change of standing, a partial
+ * amendment the door filled in from the store's older words, a repair), rendering it whole from S's row put the older words back over
+ * the file's, and nothing said so. The boundary is the one this printout already stands on: P, the last printed settlement. A field
+ * whose value in S's row is the same as in P's was changed by no act since, so the file's value stands; a field an act changed since P
+ * is the act's, and prints as it always did. Never a date.
+ *
+ * Only the authored fields and the words are weighed. What the store keeps is S's whatever the file says: the kind and the maker, the
+ * standing (`tier`), the place (`at`, `extent`, `points`, `coords`), the hands (`held_by`, `owned_by`), what the store derives
+ * (mark-record.mjs § DERIVED) and the parser's own `_` keys. So the write-down still renders, frames and files the row as before.
+ *
+ * `{ row, fields }`, S's row with the file's values in it and the fields that took them, or null when nothing differs, when P held no
+ * row for it, or when the file is not one the World's reader reads whole (it names what it would lose: then the row prints as before).
+ */
+const TOWN_EDIT_STORE_KEYS = new Set(["kind", "by", "owner", "tier", "household", "at", "extent", "points", "coords", "held_by", "owned_by", "claimed_at", "footprints"]);
+const RECORD_DERIVED_SET = new Set(RECORD_DERIVED);
+export function townEditKept(sRow, pRow, canonText, { parseRecord, lossyValues, file = "mark.md" }) {
+  if (!sRow || !pRow || canonText == null) return null;
+  if (lossyValues(canonText).length) return null;
+  let fm;
+  try { fm = parseRecord(canonText, file); } catch { return null; }
+  const { body: fileBody, ...fileFields } = fm;
+  const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
+  const s = sRow.data ?? {}, p = pRow.data ?? {};
+  const authored = (k) => !k.startsWith("_") && !TOWN_EDIT_STORE_KEYS.has(k) && !RECORD_DERIVED_SET.has(k);
+  const data = { ...s }, fields = [];
+  for (const k of new Set([...Object.keys(s), ...Object.keys(p), ...Object.keys(fileFields)])) {
+    if (!authored(k) || !same(s[k], p[k]) || same(s[k], fileFields[k])) continue;   // the store's, an act's since P, or already the file's
+    if (fileFields[k] === undefined) delete data[k]; else data[k] = fileFields[k];
+    fields.push(k);
+  }
+  let body = sRow.body;
+  if ((sRow.body ?? "") === (pRow.body ?? "") && String(sRow.body ?? "").trim() !== fileBody) { body = fileBody; fields.push("body"); }
+  return fields.length ? { row: { ...sRow, data, body }, fields: fields.sort() } : null;
+}
+
 /** The write-down's mark entries for the changed slugs, rendered and FILED from S alone (never the live table). */
-async function entriesOf(q, S, sRows, changed, { houseOf, mayWait }) {
+async function entriesOf(q, S, sRows, changed, { houseOf, mayWait, townFile = null }) {
   const noHouse = [];
   if (!changed.length) return { entries: [], noHouse };
   const want = new Set(changed);
@@ -283,14 +323,16 @@ async function entriesOf(q, S, sRows, changed, { houseOf, mayWait }) {
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
   const setDown = await setDownByHand(q, S, versions.map((v) => v.slug));
   const entries = [];
-  for (const { slug, row } of versions) {
-    let household;
+  for (const { slug, row: sealed } of versions) {
+    let household, row = sealed;
     try { household = houseOf(row.owner); }
     catch (e) {   // POS-1776: a returning mark whose owner is on no household's list any more waits, and what hangs on it; any other refuses, as ever
       if (e?.reason !== "no-sealed-household" || !mayWait(slug)) throw e;
       noHouse.push({ id: slug, by: row.owner, slug: slug.slice(slug.indexOf("/") + 1), household: null, locked_window: sealedIn.get(slug) ?? null, path: null, held_by_filing_of: null, crossing_output: "no-sealed-household" });
       continue;
     }
+    // POS-2050: a town mark keeps the fields its file says where no act has spoken since the last printout (§ townEditKept)
+    if (townFile && isTheTown(household, row.owner)) row = townFile(slug, row) ?? row;
     entries.push({ slug, set_down: setDown.has(slug), kind: row.kind, by: row.owner, household,
       locked_window: sealedIn.get(slug) ?? null,
       founder_commit: row.data?.founder_commit ?? null,
@@ -600,8 +642,9 @@ export async function worldVerbsForPrintout(world) {
   worldToolAtHeadSaid(world, "marks-fold.mjs");
   const verbs = await import(pathToFileURL(join(world, "tools", "reparent-keep-world.mjs")).href);
   // POS-2044: the loader itself beside its verbs, so § keepPlacesAcrossFrames reads which mark frames a file, and where, in its own words
-  const { loadMarks } = await import(pathToFileURL(join(world, "tools", "marks-fold.mjs")).href);
-  return { ...verbs, loadMarks };
+  // POS-2050: and its reader of one file, so a town mark's own file is read as the World reads it (§ townEditKept)
+  const { loadMarks, parseRecord, lossyValues } = await import(pathToFileURL(join(world, "tools", "marks-fold.mjs")).href);
+  return { ...verbs, loadMarks, parseRecord, lossyValues };
 }
 
 /**
@@ -902,7 +945,21 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   hands.inIt = [...inHands].filter((slug) => !hands.left.has(slug)).map((slug) => ({ slug, path: publishedPathOf(slug) }));
   const changed = [...new Set([...delta.changed, ...owed, ...waited, ...inHands])].filter((slug) => !hands.left.has(slug)).sort();
   const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
-  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) || waited.has(slug) || inHands.has(slug) });
+  // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
+  const keep = await worldVerbsForPrintout(world);
+  // POS-2050: a town mark's own file, against P's row of it (§ townEditKept)
+  const pRowOf = new Map(pRows.map((r) => [r.slug, r]));
+  const townFile = (slug, row) => {
+    const prior = pRowOf.get(slug);
+    if (!prior || typeof keep.parseRecord !== "function" || typeof keep.lossyValues !== "function") return null;
+    for (const p of [publishedPathOf(slug), `${MARKS_REL}/${slug}/mark.md`]) {
+      const canon = p ? canonBytesAt(p) : null;
+      if (canon === null) continue;
+      return townEditKept(row, JSON.parse(prior.row), canon, { parseRecord: keep.parseRecord, lossyValues: keep.lossyValues, file: p })?.row ?? null;
+    }
+    return null;
+  };
+  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, townFile, mayWait: (slug) => hangsOn(slug, waiting) || waited.has(slug) || inHands.has(slug) });
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint), and so does any thing whose file names the wrong holder.
   const marks = entries.map((m) => {
     if (!isTheTown(m.household, m.by) && !inHands.has(m.slug)) return m;
@@ -919,8 +976,6 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   // POS-1776: a mark a late stamp brought back goes where it was last saved, and this clone's own history says where
   const savedPlaces = await savedPlacesOf(q, { window, slugs: changed, repos: [world], main: { repo: world, sha: head } });
 
-  // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
-  const keep = await worldVerbsForPrintout(world);
   const marksDir = join(world, MARKS_REL);
   const worldBefore = keep.snapshotWorld(marksDir);
 

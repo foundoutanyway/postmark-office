@@ -1220,6 +1220,25 @@ test("12 · the bug read pages in the office's grammar: total, shown, limit, off
   assert.equal((await postsAtOffice({ class: "bug", post: ID, limit: 1 }, { now: NOW, roll: ROLL })).post.id, ID);
 });
 
+test("12 · the town's glance shows the five newest open bugs, and says all that moved since a cursor, where the held read's page is cut", async () => {
+  setup();
+  // twelve older ones further along, which the read lists first, and eight newer
+  for (let i = 1; i <= 20; i++) {
+    const at = { now: NOW - (21 - i) * 60_000, roll: ROLL };
+    await postAtTown({ class: "bug", title: `Bug number ${i}`, body: `It broke ${i} times. `.repeat(28) }, ADA, at);
+    if (i <= 12) await advanceAtTown({ post: `ada/bug-number-${i}`, to: "confirmed" }, WRIGHT, at);
+  }
+  const held = await postsAtOffice({ class: "bug", limit: 200 }, { now: NOW });
+  assert.ok(held.posts.length < 20 && held.posts.every((p) => p.state === "confirmed"), `control: the cap leaves ${held.shown}, and none of the newer ones`);
+  const { townApex } = await import("../src/town-apex.mjs");
+  const { encodeCursor } = await import("../src/read-grammar.mjs");
+  const ctx = { readShape: "v2", nowMs: NOW, call: async () => ({ error: "bounce" }), canon: async () => null, registry: async () => null };
+  const bugs = (g) => g.posts.rows.filter((r) => r.startsWith("bug ")).map((r) => /bug-number-(\d+)/.exec(r)[1]).join(" ");
+  assert.equal(bugs(await townApex({}, null, ctx)), "20 19 18 17 16");
+  const moved = await townApex({ since: encodeCursor({ crossing: 1, ms: NOW - 3.5 * 60_000 }) }, null, ctx);
+  assert.deepEqual([bugs(moved), moved.posts.rows_shown], ["20 19 18", "3 of 3"]);
+});
+
 test("12 · every page carries the catchers over the whole record: stamps paid and bugs credited per handle; a bug ruled not a bug credits only a stage that paid", async () => {
   const { ledger } = setup();
   const id = await threeBugs();

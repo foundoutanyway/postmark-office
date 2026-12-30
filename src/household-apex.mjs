@@ -2634,6 +2634,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     judgedEnvelope = judged.fields;
     renamed = [...renamed, ...judged.renamed];
   }
+  // POS-1532: two previews that disagree. The one in `args` won in silence, so `preview: true` beside do with `false` in args acted.
+  if (args.preview !== undefined && envelope?.preview !== undefined && args.preview !== envelope.preview)
+    return bounce(422, "preview is true or false", `got ${JSON.stringify(args.preview)} beside do and ${JSON.stringify(envelope.preview)} in args — nothing was written`);
   const { do: _d, read: _r, args: _a, ...rest } = args;
   const fields = judgedEnvelope ? { ...rest, ...judgedEnvelope } : rest;
 

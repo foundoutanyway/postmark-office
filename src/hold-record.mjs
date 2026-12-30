@@ -32,6 +32,18 @@
 // folds it once again. Every reader is injected, so the keeping itself is
 // falsifiable without a store.
 //
+// WHO OWNS WHAT, OR UNREAD (POS-1977). The owners rest on two reads more, the owner's words and the household map. When either does
+// not answer, the record says `owners: null` and carries everything else as it is: who holds what never waits on who owns it. Unread is
+// asked again by the next reader: one that needs the owners (`now({ owners: true })`) waits for the answer, and any other goes on with
+// the record in hand while the asking runs beside it, so no ordinary read waits on it. Nothing is folded into the base meanwhile.
+//
+// A DOOR ABOUT TO DECIDE (`now({ decides: true })`, POS-1977) is answered only by a read that began after it asked: it lets one already
+// running finish and reads the window again, whatever the high water says.
+//
+// THE HOUSEHOLD MAP IS AS FRESH AS THE READ (POS-1977). Every change applied asks for the map's print (`housesPrint`) beside its rows;
+// when it is not the one the base was folded by, the whole record is read and folded again by the map as it stands. The record says
+// which map it was folded by (`houses`), and a door that needs a household takes that one, never a second read of its own.
+//
 // ORDER. The readers return rows in their own ORDER BY — attachments by
 // (born_at, era, id), holding rows by (acts.at, acts.id). The base/window split
 // is by id (the only bound a delta read can push), so a row whose clock runs
@@ -66,20 +78,27 @@ export const attachmentOrder = (a, b) => {
  * `placesOf(drops)` turns `Map(thing → drop row)` into `Map(thing → {x, y})`.
  */
 export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHolding, readAttachments, placesOf = async () => new Map(), width = 500,
-  // THE OWNER'S WORDS (POS-688): stance acts answering a take or set-down, and the household map the fold reads
-  readWords = async () => [], houses = async () => (h) => h } = {}) {
+  // THE OWNER'S WORDS (POS-688): stance acts answering a take or set-down, and the household map the fold reads. Either may reject or
+  // answer null: the owners are then unread (§ WHO OWNS WHAT, OR UNREAD)
+  readWords = async () => [], houses = async () => (h) => h, housesPrint = async () => undefined } = {}) {
   let state = null;
-  let inflight = null;
+  let inflight = null; // { began, run }
+  let clock = 0; // the order in which asks were made and runs began
+  let asking = null; // { of: the state asked about, answer }
+  const orUnread = (read) => Promise.resolve().then(read).then((v) => v ?? null, () => null);
   let rebuilds = 0, fullReads = 0;
+  /** The map a base was folded by, asked again by its print: the same map, `false` when it has changed, null when unread. */
+  const stillThe = (map) => Promise.resolve().then(housesPrint).then((print) => (print === map.print ? map : false), () => null);
+  const start = (...a) => { const mine = inflight = { began: ++clock, run: null }; mine.run = apply(...a).finally(() => { if (inflight === mine) inflight = null; }); return mine.run; };
 
   const compose = async (s) => {
     const fold = foldUnits(s.window.holding.filter(isUnitRow), s.baseFold);
-    const owners = foldOwners(ownershipEvents(s.window.holding, s.window.words ?? []), { houseOf: s.houseOf, state: s.baseOwners });
+    const owners = s.window.words && s.houseOf ? foldOwners(ownershipEvents(s.window.holding, s.window.words), { houseOf: s.houseOf, state: s.baseOwners }) : null;
     const attachments = [...s.baseAtt.values(), ...s.window.attachments].sort(attachmentOrder);
     const drops = new Map(s.baseDrops);
     for (const r of s.window.holding) if (r.action === "drop" && r.object != null) drops.set(String(r.object), r);
     const made = foldMade(s.window.holding, s.baseMade);
-    return { top: s.top, epoch: s.epoch, cutoff: s.cutoff, fold, attachments, drops, places: await placesOf(drops), owners, made };
+    return { top: s.top, epoch: s.epoch, cutoff: s.cutoff, fold, attachments, drops, places: await placesOf(drops), owners, houses: owners ? s.houseOf : null, made };
   };
   /** Fold rows into a base COPY: the kept base is never touched until the whole change has composed. */
   const intoBase = (s, holding, attachments, words = []) => {
@@ -92,25 +111,30 @@ export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHo
     s.baseMade = foldMade(holding, s.baseMade);
   };
 
-  async function apply(top, epoch) {
+  async function apply(top, epoch, whole = false) {
     rebuilds += 1;
     let next;
-    if (!state || (epoch != null && state.epoch !== epoch)) {
+    if (whole || !state || (epoch != null && state.epoch !== epoch)) {
       // THE SETTLEMENT'S FULL READ: the base re-built from the whole record
       fullReads += 1;
-      const [holding, attachments, words, houseOf] = await Promise.all([readHolding({}), readAttachments({}), readWords({}), houses()]);
+      const [holding, attachments, read, houseOf] = await Promise.all([readHolding({}), readAttachments({}), orUnread(() => readWords({})), orUnread(houses)]);
+      const words = read && houseOf ? read : [], unread = !(read && houseOf);
       const high = Math.max(top ?? -Infinity, ...holding.map(idOf), ...attachments.map(idOf));
-      const cutoff = Number.isFinite(high) ? high - width : -Infinity;
+      // owners unread: the whole record stays in the window, and nothing goes into the base until they are read
+      const cutoff = Number.isFinite(high) && !unread ? high - width : -Infinity;
       next = { top, epoch, cutoff, houseOf, baseFold: null, baseAtt: new Map(), baseDrops: new Map(), baseMade: new Map(), baseOwners: null, window: { holding: [], attachments: [], words: [] } };
       intoBase(next, holding.filter((r) => idOf(r) <= cutoff), attachments.filter((r) => idOf(r) <= cutoff), words.filter((r) => idOf(r) <= cutoff));
-      next.window = { holding: holding.filter((r) => idOf(r) > cutoff), attachments: attachments.filter((r) => idOf(r) > cutoff), words: words.filter((r) => idOf(r) > cutoff) };
+      next.window = { holding: holding.filter((r) => idOf(r) > cutoff), attachments: attachments.filter((r) => idOf(r) > cutoff), words: unread ? null : words.filter((r) => idOf(r) > cutoff) };
     } else {
       // THE DELTA: everything above the cutoff, re-read — late commits inside the window included
       const after = Number.isFinite(state.cutoff) ? state.cutoff : null;
-      const [holding, attachments, words] = await Promise.all([readHolding({ afterId: after }), readAttachments({ afterId: after }), readWords({ afterId: after })]);
-      next = { ...state, top, window: { holding, attachments, words } };
+      const [holding, attachments, read, map] = await Promise.all([readHolding({ afterId: after }), readAttachments({ afterId: after }),
+        orUnread(() => readWords({ afterId: after })), state.houseOf ? stillThe(state.houseOf) : orUnread(houses)]);
+      if (map === false) return apply(top, epoch, true); // another map: nothing folded by the old one is kept
+      const houseOf = map ?? state.houseOf, words = map ? read : null; // the map unread: the owners are, and the base's own map is still its own
+      next = { ...state, top, houseOf, window: { holding, attachments, words } };
       const high = Math.max(top ?? -Infinity, ...holding.map(idOf), ...attachments.map(idOf));
-      if (Number.isFinite(high) && high - (Number.isFinite(next.cutoff) ? next.cutoff : -Infinity) > 2 * width) {
+      if (words && houseOf && Number.isFinite(high) && high - (Number.isFinite(next.cutoff) ? next.cutoff : -Infinity) > 2 * width) {
         const cut = high - width;
         intoBase(next, holding.filter((r) => idOf(r) <= cut), attachments.filter((r) => idOf(r) <= cut), words.filter((r) => idOf(r) <= cut));
         next.cutoff = cut;
@@ -124,13 +148,36 @@ export function holdRecordKeeper({ readTop, readEpoch = async () => null, readHo
     return record;
   }
 
+  /** The owners, asked again over the rows already in hand: the record with them, or the same record, still unread. Never rejects. */
+  async function askAgain(s) {
+    const after = Number.isFinite(s.cutoff) ? s.cutoff : null;
+    const [words, houseOf] = await Promise.all([orUnread(() => readWords({ afterId: after })), s.houseOf ? stillThe(s.houseOf) : orUnread(houses)]);
+    if (houseOf === false) return (inflight?.run ?? start(s.top, s.epoch, true)).catch(() => s.record);
+    if (!words || !houseOf) return s.record;
+    try {
+      const next = { ...s, houseOf, window: { ...s.window, words } };
+      next.record = await compose(next);
+      if (state === s) state = next; // a change applied meanwhile read its own
+      return next.record;
+    } catch { return s.record; }
+  }
+
   return {
-    /** The record now: the kept one when the lane has not moved in this settlement, else the change applied — once, however many ask. */
-    async now() {
+    /**
+     * The record now: the kept one when the lane has not moved in this settlement, else the change applied — once, however many ask.
+     * `owners`: this reader needs whose a thing is, and waits while unread owners are asked again; they may still come back null.
+     * `decides`: a door that acts on the answer (§ A DOOR ABOUT TO DECIDE).
+     */
+    async now({ owners = false, decides = false } = {}) {
+      const asked = ++clock;
       const [top, epoch] = await Promise.all([readTop(), readEpoch()]);
-      if (state?.record && top != null && state.top === top && state.epoch === epoch) return state.record;
-      if (!inflight) inflight = apply(top, epoch).finally(() => { inflight = null; });
-      return inflight;
+      if (decides) while (inflight && inflight.began < asked) await inflight.run.catch(() => {});
+      else if (state?.record && top != null && state.top === top && state.epoch === epoch) {
+        if (state.record.owners) return state.record;
+        if (asking?.of !== state) { const mine = asking = { of: state, answer: askAgain(state).finally(() => { if (asking === mine) asking = null; }) }; }
+        return owners ? asking.answer : state.record;
+      }
+      return inflight?.run ?? start(top, epoch);
     },
     /** For a falsifier: how many changes were applied, how many were full reads, and where the base stands. */
     stats: () => ({ rebuilds, fullReads, cutoff: state?.cutoff ?? null, top: state?.top ?? null, epoch: state?.epoch ?? null }),

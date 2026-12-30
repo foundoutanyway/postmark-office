@@ -187,7 +187,7 @@ export function saysAt(voiceActs, place, { since, until, compose, withinFn, ears
     const p = typeof a.payload === "string" ? JSON.parse(a.payload) : (a.payload ?? {});
     const pos = compose({ anchor: a.at_anchor, dx: a.at_dx, dy: a.at_dy });
     if (!pos || atPlace(pos, place, { withinFn, earshotM }) !== true) continue;
-    out.push({ who: a.actor, at: new Date(t).toISOString(), text: String(p.text ?? "") });
+    out.push({ who: a.actor, at: new Date(t).toISOString(), text: String(p.text ?? ""), ...(p.words_note ? { words_note: p.words_note } : {}) });
   }
   return out.sort((a, b) => ms(a.at) - ms(b.at));
 }
@@ -346,7 +346,7 @@ export function buildEnvelope({ event, place, since, news, budget_left, wake_n, 
       ends_in_s: Math.round((ms(event.ends) - now) / 1000) },
     place: { mark: place.mark, name: place.name, x: place.x, y: place.y },
     since,
-    said: all.slice(cut).map((s) => ({ who: s.who, standing: standingOf(s.who), at: s.at, text: s.text })),
+    said: all.slice(cut).map((s) => ({ who: s.who, standing: standingOf(s.who), at: s.at, text: s.text, ...(s.words_note ? { words_note: s.words_note } : {}) })),
     ...(cut ? { said_truncated: cut } : {}),
     walked_in: [...(news.walked_in ?? [])],
     walked_out: [...(news.walked_out ?? [])],

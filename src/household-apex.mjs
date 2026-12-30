@@ -543,7 +543,7 @@ export const HOUSEHOLD_READS = Object.freeze({
   // under the foyer's 8 KiB bound.
   rulings: "renamed: outcomes",
   // POS-633 part 2: shortened by Plumb to make room for closer and happened under the foyer's 8 KiB bound (F5c).
-  stakes: "everything your house has stamps behind (`allocation`: ideas, bounties, marks, pots, votes), and the escrow behind your own published marks, the ones the next settlement would sweep first; limit/offset page both, 20 a page, next_offset walks on; bare it is your whole house, handle: narrows",
+  stakes: "everything your house has stamps behind (`allocation`: ideas, bounties, marks, pots, votes), and your marks (published by your residents, or given to them) with everybody's escrow behind each and your share, the ones the next settlement would sweep first, and why; limit/offset page both, 20 a page, next_offset walks on; bare it is your whole house, handle: narrows",
   address: "your address card, as the white pages hold it",
   home: "your home page",
   // POS-543: "papers" names its three checks (paperGapRows: HOME page, window,

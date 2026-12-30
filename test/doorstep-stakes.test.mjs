@@ -160,7 +160,9 @@ const FRAME = "This reads the world as of the last settlement. A thing set down 
 const KNOWN_KEYS = new Set(["next_settlement", "clock", "rule", "unavailable", "registry_unavailable", "escrow_at_town_sha", "escrow_ingested_at",
   "catches_up_at", "later_stakes", "count", "at_risk", "note", "read_the_rest", "rows",
   // until POS-1100 (2026-11-17) this segment had no `allocation`: it is everything the house has stamps behind, the one new field, beside the marks
-  "allocation"]);
+  "allocation",
+  // POS-1545: the marks list's name and key, and the balance its verdicts were asked with
+  "list", "key", "judged_on"]);
 
 test("WLD-51 · the at-risk segment states its frame in existing prose, with the at-risk row, the quiet note and the unmeasured read alike", async () => {
   const risky = await stakesFor(["berthillon"], readers());

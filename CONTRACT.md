@@ -608,10 +608,11 @@ case: the walk answers the town's marks there as everywhere. **A set-down is nev
 set-down by itself never puts a draft forward. A draft its own household sets down somewhere else moves there, and where the drop
 asks nothing (the walk's `home` for its owner, or `constitution` for a town draft) it stays a draft; only a stamp already behind
 it carries it forward, and a re-siting walk that could not be read leaves it a draft, which its receipt names. **Where the drop
-asks its ✦1** (`market`, the commons, a resident's draft on the Town Centre included, and wherever the drop's walk could not be
-read), **accepting that stamp puts the draft forward**: the stake promotes it and it is re-filed where it was set down. The drop's
-terms say so before the author accepts, give the free way (its owner's ground, where it stays a draft), and where the ground
-could not be read, say so and to try again shortly.
+asks its ✦1** (`market`, the commons, a resident's draft on the Town Centre included), **accepting that stamp puts the draft
+forward**: the stake promotes it and it is re-filed where it was set down. The drop's terms say so before the author accepts, and
+give the free way (its owner's ground, where it stays a draft). **Where the drop's walk could not be read, the set-down waits**
+(POS-1977), with or without `accept: true`: a `503` that says nothing was placed and no stamp was taken, and to try again shortly.
+Only a thing with stamps enough already behind it is set down then, since it is asked for none.
 
 **Outline cap (POS-1126, WLD-193).** `world_leave_mark`, its `amend: true`, the hold/set-down act that moves a
 mark, and every direct caller of the journal pass refuse a mark whose 2D `points:` outline is over the cap with `422`

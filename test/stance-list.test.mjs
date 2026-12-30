@@ -240,3 +240,68 @@ test("the list's reads are taken once, not once per mark", async () => {
   assert.ok(one > 0, "a single call reads the record");
   assert.ok(three < 3 * one, `three marks read the record ${three} times; one mark read it ${one} times`);
 });
+
+// A LIST STOPS WHERE WHOSE A MARK IS CAN'T BE READ (POS-1977). The owner's words are one of the reads that answer rests on: from the
+// `from`th time they are asked they do not answer, until the record is `back`.
+const goesQuiet = (from) => {
+  const seen = { asked: 0, back: false };
+  pen = installActsPen({ failOn: (q) => /payload->>'answers' IN \('take', 'set-down'\)/.test(q) && ++seen.asked >= from && !seen.back });
+  return seen;
+};
+const FOUR = [...THREE, "delta/far-away"];
+
+test("a list stops at the first mark whose owner can't be read: nothing after it is tried or written, and the count says so", async () => {
+  const record = goesQuiet(1);
+  await assert.rejects(speak({ on: FOUR[0], stance: "welcomed" }), (e) => e.code === 503);
+  const one = record.asked; // what one mark's call asks
+  const again = goesQuiet(1);
+  const r = await speak({ on: FOUR, stance: "welcomed" });
+  assert.equal(again.asked, one, "asked for one mark, and no more");
+  assert.deepEqual(r, {
+    marks: 4, landed: 0, refused: 1, not_tried: 3,
+    results: [
+      { on: FOUR[0], refused: { code: 503, defect: `whose ${FOUR[0]} is could not be read`, hint: "the record of who owns it did not answer. Nothing was changed; try again shortly." } },
+      ...FOUR.slice(1).map((on) => ({ on, not_tried: true })),
+    ],
+  });
+  assert.equal(acts().length, 0, "nothing written");
+});
+
+test("what landed before the list stopped is kept and reported as landed; the same list sent again goes through", async () => {
+  const record = goesQuiet(2);
+  const r = await speak({ on: THREE, stance: "welcomed" });
+  assert.deepEqual([r.marks, r.landed, r.refused, r.not_tried], [3, 1, 1, 1]);
+  assert.deepEqual([r.by, r.stance], ["alpha", "welcomed"], "what the landed word shares is still said at the top");
+  assert.deepEqual(r.results.map((x) => [x.on, x.landed ?? x.refused?.code ?? (x.not_tried && "not tried")]), [[THREE[0], true], [THREE[1], 503], [THREE[2], "not tried"]]);
+  assert.deepEqual(acts().map((a) => [String(a.object), a.payload.stance]), [[THREE[0], "welcomed"]], "the word that landed stands, and it is the only one");
+  assert.equal(String(r.results[0].seq), String(pen.rows().find((a) => a.class === CLASS_STANCE).id), "and its result names its act");
+
+  record.back = true;
+  const next = await speak({ on: THREE, stance: "welcomed" });
+  assert.deepEqual([next.marks, next.landed, next.refused, next.already_declared, next.not_tried], [3, 2, 0, 1, undefined]);
+  assert.equal(next.results[0].already_declared.seq, r.results[0].seq, "the word already standing is named, not written again");
+  assert.deepEqual(acts().map((a) => a.object), THREE, "each mark has its one word");
+});
+
+test("a refusal about one mark still doesn't stop the list, before or after a word that lands", async () => {
+  const r = await speak({ on: ["nobody/no-such-mark", THREE[0], "delta/far-away", THREE[1]], stance: "opposed" });
+  assert.deepEqual([r.marks, r.landed, r.refused, r.not_tried], [4, 2, 2, undefined]);
+  assert.deepEqual(r.results.map((x) => x.landed ?? x.refused.code), [404, true, 403, true]);
+  assert.deepEqual(acts().map((a) => a.object), [THREE[0], THREE[1]]);
+  // and in a list that does stop, the refusals before it are each answered for themselves
+  goesQuiet(2);
+  const stopped = await speak({ on: ["nobody/no-such-mark", "delta/far-away", THREE[0], THREE[1]], stance: "opposed" });
+  assert.deepEqual(stopped.results.map((x) => x.refused?.code ?? (x.not_tried && "not tried")), [404, 403, 503, "not tried"]);
+  assert.deepEqual([stopped.landed, stopped.refused, stopped.not_tried], [0, 3, 1]);
+  assert.equal(acts().length, 0);
+});
+
+test("one mark's word that can't be written answers its own 503, and the rest of the list is still spoken", async () => {
+  let writes = 0;
+  pen = installActsPen({ failOn: (q) => /^INSERT INTO acts/i.test(q) && ++writes === 1 });
+  const r = await speak({ on: THREE, stance: "welcomed" });
+  assert.deepEqual(r.results.map((x) => x.landed ?? x.refused.code), [503, true, true]);
+  assert.match(r.results[0].refused.defect, /nothing was written, and nothing was lost/);
+  assert.deepEqual([r.landed, r.refused, r.not_tried], [2, 1, undefined]);
+  assert.deepEqual(acts().map((a) => a.object), THREE.slice(1));
+});

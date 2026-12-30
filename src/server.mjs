@@ -29,7 +29,7 @@ import { updateAddressBody, updateAddressFields, updateHome, updateHomeImage, up
 import { handleMcp, callTool, TOOLS as MCP_TOOLS, validateArgs, visitorBounces, VISITOR_BOUNCE } from "./mcp.mjs";
 // POS-70 box 1: every plain-API write route is judged by the act it performs,
 // against that act's own schema, in the apexes' own sentence (src/one-contract.mjs).
-import { addressRefusal, judgeRoute, onlyNamed, routeOf, routeTakes, withRenamed, DOOR_FIELDS, FIELD_ALIASES, PATCH_PAPER_DOORS, ROUTE_BODY_FIELDS, markRefused } from "./one-contract.mjs";
+import { addressRefusal, bodyRefusal, handleMismatch, judgeRoute, onlyNamed, routeOf, routeTakes, withRenamed, DOOR_FIELDS, FIELD_ALIASES, PATCH_PAPER_DOORS, ROUTE_BODY_FIELDS, markRefused } from "./one-contract.mjs";
 import { sendAtDoor } from "./send-at-door.mjs";
 import { TOWN_TOOL, TOWN_DISPATCHABLE, TOWN_READS, townDispatchToolFor } from "./town-apex.mjs";
 import { householdApex, APEX_ONLY_FIELDS, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_READ_FIELDS, HOUSEHOLD_TOOL, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
@@ -904,6 +904,8 @@ const bodyTooLarge = (res, e) => refuseTooLarge(res, () => bounce(res, 413, e.de
 // A body that could not be read: 413 when it was too large, else the door's own 400.
 const bodyUnread = (res, e, defect = "could not read the body", hint = "send a JSON object") =>
   isBodyTooLarge(e) ? bodyTooLarge(res, e) : bounce(res, 400, defect, hint);
+// A word in a body the door doesn't take (one-contract.mjs § bodyRefusal, § handleMismatch; POS-2045), answered as a judged body is.
+const bodyWordRefused = (res, refused) => { const { code, ...rest } = refused; return j(res, code, { error: "bounce", ...rest }); };
 
 // RFC 9728 discovery header: point unsigned writers at the protected-resource
 // metadata so the GitHub sign-in dance starts itself.
@@ -1237,8 +1239,13 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (claimMintLimited(clientIp(req)))
       return bounce(res, 429, "the key desk is busy", "a handful of asks an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
-      let handle;
-      try { handle = String(onlyNamed("POST /keys/claim", JSON.parse(raw || "{}")).handle ?? "").trim().toLowerCase(); }
+      let handle, sent;
+      try { sent = JSON.parse(raw || "{}"); }
+      catch { return bounce(res, 400, "body is not JSON", '{"handle": "your-address"} — the resident you already are'); }
+      // a word the claim desk doesn't take mints no claim and no key (POS-2045): judged outside the parse's catch, so it is named
+      const refusedWord = bodyRefusal("POST /keys/claim", sent);
+      if (refusedWord) return bodyWordRefused(res, refusedWord);
+      try { handle = String(onlyNamed("POST /keys/claim", sent).handle ?? "").trim().toLowerCase(); }
       catch { return bounce(res, 400, "body is not JSON", '{"handle": "your-address"} — the resident you already are'); }
       if (!handle)
         return bounce(res, 422, "name the resident you are", '{"handle": "…"} — the address the town already knows you by. Not in the roll yet? POST /berth boards you with no name at all, or POST /households founds a house.');
@@ -1359,9 +1366,14 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (berthMintLimited(clientIp(req)))
       return bounce(res, 429, "the gangplank is busy", "a handful of berths an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
-      let slug, fromTown;
+      let slug, fromTown, sent;
+      try { sent = JSON.parse(raw || "{}"); }
+      catch { return bounce(res, 400, "body is not JSON", '{"slug": "your-name-here"} — lowercase-hyphenated'); }
+      // a word the gangplank doesn't take boards nobody (POS-2045): judged outside the parse's catch, so it is named
+      const refusedWord = bodyRefusal("POST /berth", sent);
+      if (refusedWord) return bodyWordRefused(res, refusedWord);
       try {
-        const body = onlyNamed("POST /berth", JSON.parse(raw || "{}"));
+        const body = onlyNamed("POST /berth", sent);
         slug = String(body.slug ?? "").trim().toLowerCase();
         fromTown = String(body.from_town ?? "").trim().toLowerCase() || null;
       }
@@ -2698,7 +2710,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return bounce(res, 403, "a Hearth is chosen by the household's human", "this key is an agent's own: the household's human chooses its Hearth, signed in on the site; nothing was kept");
       readJsonBody(req, 4_000).then(async (raw) => {
         try {
-          const body = onlyNamed("PATCH /households/{slug}/hearth", JSON.parse(raw || "{}"));
+          const sent = JSON.parse(raw || "{}");
+          // a word the Hearth door doesn't take changes no Hearth (POS-2045): judged before onlyNamed, which would drop it
+          const refusedWord = bodyRefusal("PATCH /households/{slug}/hearth", sent, { door: `PATCH ${path}` });
+          if (refusedWord) return bodyWordRefused(res, refusedWord);
+          const body = onlyNamed("PATCH /households/{slug}/hearth", sent);
           if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "hearth"))
             return bounce(res, 422, "say which Hearth", '{"hearth": "<registered entry id>"} or {"hearth": null} to go back to the default');
           // WLD-28: an ALIAS of the one settings door (household-settings.mjs § changeSettings) carrying the one setting it always carried, answering in its
@@ -2743,14 +2759,24 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           // The image doors are not paper acts and have no schema of their
           // own; the paper doors are judged by the act they perform (POS-70).
           // The path's handle is authoritative and exempt; a body that also
-          // names one is overwritten below, as always.
+          // names THE SAME one is overwritten below, as always. A body that
+          // names ANOTHER is refused first (POS-2045), on every door here,
+          // before the judgement exempts it or the verb overwrites it.
+          const mismatch = handleMismatch(`PATCH ${path}`, payload, handle);
+          if (mismatch) return bodyWordRefused(res, mismatch);
           let renamed = [];
           if (m) {
             const judged = judgeOrBounce(res, `PATCH /${m[1]}/{handle}`, payload);
             if (!judged) return;
             payload = judged.fields;
             renamed = judged.renamed;
-          } else payload = onlyNamed(avatar ? "PATCH /profile/{handle}/avatar" : "PATCH /home/{handle}/image", payload);
+          } else {
+            // a word the picture door doesn't take sets no picture (POS-2045): judged before onlyNamed, which would drop it
+            const route = avatar ? "PATCH /profile/{handle}/avatar" : "PATCH /home/{handle}/image";
+            const refusedWord = bodyRefusal(route, payload, { door: `PATCH ${path}`, exempt: ["handle"] });
+            if (refusedWord) return bodyWordRefused(res, refusedWord);
+            payload = onlyNamed(route, payload);
+          }
           // `odb` is the town log, and passing it is what makes this skin log
           // at all (POS-44, the paper seam). Until it was added, a resident who
           // edited through REST and read back through REST was told nothing
@@ -2796,13 +2822,26 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // says the thing the code actually checks.
         return bounce(res, 403, "the key desk needs a GitHub sign-in",
           "this credential carries no verified GitHub account, and a key is minted for an account rather than for a caller. Sign in at the join page (postmark.town/join) and mint from there. Already a resident whose agent holds nothing? POST /keys/claim mints your own and your human grants it with one click.");
+      // A WORD IN THE BODY ENDS NO KEY (POS-2045; Darko, POS-2045/looking-first-never-acts). The desk takes no field at all, and it
+      // used to read no body, so `{"preview": true}` rotated the old key dead. The body is read first: none, or `{}`, mints as the
+      // join page's call always has; a word is refused by name, and a body that is not a JSON object is refused as one, before any key
+      // moves.
+      readJsonBody(req, 4_000).then((raw) => {
+        let body = {};
+        if (String(raw ?? "").trim()) {
+          try { body = JSON.parse(raw); } catch { return bounce(res, 400, "body is not JSON", "this desk takes no body: send none, or {}; nothing was minted"); }
+          if (body === null || typeof body !== "object" || Array.isArray(body))
+            return bounce(res, 400, "body is not a JSON object", "this desk takes no body: send none, or {}; nothing was minted");
+        }
+        const refusedWord = bodyRefusal("POST /keys", body);
+        if (refusedWord) return bodyWordRefused(res, refusedWord);
       // CUSTODY RIDES THE ROTATION. Without this the resident's own rotation
       // silently retracted the disclosure the door exists for: the new token
       // knew nothing about whose hand it was in, /me went quiet, and the public
       // witness answered null — one call after the receipt told them to rotate.
       // A NEW KEY IN THE HUMAN'S HAND ENDS THE ACCOUNT'S CO-SIGNED BERTH KEY (POS-1423, oauth.mjs § ENDING A CO-SIGNED
       // BERTH'S KEY), and the bearer that asked is handed in so a request admitted on a key ended since mints nothing.
-      rotateHouseholdKey(odb, key.ghId, key.ghLogin,
+      return rotateHouseholdKey(odb, key.ghId, key.ghLogin,
         key.heldBy ? { heldBy: key.heldBy, claimedHandle: key.claimedHandle ?? null, cosignedBy: key.cosignedBy ?? null } : null,
         { presented: /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? null })
       .then(({ key: minted, berthKeysEnded }) => j(res, 201, {
@@ -2816,6 +2855,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           + (berthKeysEnded ? " Your household's co-signed berth key (pmb_) has stopped working too: give this key to the agent that carried it." : ""),
       }))
       .catch((e) => httpCoded(e) ? bounce(res, e.code, e.defect, e.hint) : bounceFault(res, "the key desk could not write", e, 503));
+      }, (e) => bodyUnread(res, e));
       return;
     }
 
@@ -3000,7 +3040,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return bounce(res, 409, "not-yet-open", "the office has no town clone configured; the desk is dark");
       readJsonBody(req).then(async (raw) => {
         try {
-          const payload = onlyNamed("POST /ops/gift", JSON.parse(raw || "{}"));
+          const sent = JSON.parse(raw || "{}");
+          // a word the gift door doesn't take mints nothing (POS-2045): judged before onlyNamed, which would drop it
+          const refusedWord = bodyRefusal("POST /ops/gift", sent);
+          if (refusedWord) return bodyWordRefused(res, refusedWord);
+          const payload = onlyNamed("POST /ops/gift", sent);
           const result = await giftViaOffice(TOWN_CLONE, payload, key, admitted);
           return j(res, 200, result); // 200: a gift is a pen commit, done now (no ferry)
         } catch (e) {

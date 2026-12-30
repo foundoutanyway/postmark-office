@@ -4247,12 +4247,12 @@ Box steps (Jetto's hand, never a lane's):
 
 The privacy page says we can hide something from the site and the town's current reads when somebody asks. The Office shows a listed part of a spoken line covered, wherever it shows the line's words (`src/covered-words.mjs`). The record, the voices log and the World's files are not changed by it.
 
-**Once, for an office that is to have a list.** The list lies only on the server, in a folder the office's user can write (it keeps a copy of the last good list beside it), and outside the release folder, which a deploy replaces:
+**Once, for an office that is to have a list.** The list lies only on the server, in a folder of its own inside the office's: the service may write only there (it keeps a copy of the last good list beside the list), and a deploy leaves a folder it does not know alone:
 
 ```sh
-sudo install -d -o meepo -g meepo -m 0700 /srv/postmark-covered
-sudo sh -c 'grep -q ^COVERED_WORDS_FILE= /etc/postmark-office.env || echo COVERED_WORDS_FILE=/srv/postmark-covered/words.json >> /etc/postmark-office.env'
-sudo -u meepo sh -c '[ -e /srv/postmark-covered/words.json ] || (umask 077; echo "[]" > /srv/postmark-covered/words.json)'
+sudo install -d -o meepo -g meepo -m 0700 /srv/postmark-office/covered-words
+sudo sh -c 'grep -q ^COVERED_WORDS_FILE= /etc/postmark-office.env || echo COVERED_WORDS_FILE=/srv/postmark-office/covered-words/list.json >> /etc/postmark-office.env'
+sudo -u meepo sh -c '[ -e /srv/postmark-office/covered-words/list.json ] || (umask 077; echo "[]" > /srv/postmark-office/covered-words/list.json)'
 sudo systemctl restart postmark-office      # only this once: the setting is read at a start, the list itself is read again when it changes
 ```
 

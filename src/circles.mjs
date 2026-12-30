@@ -79,6 +79,7 @@ export function sayLine(v, circle = null) {
     handle: v.handle,
     standing: standingOf(v.handle),
     said: v.text,
+    ...(v.covered ? { covered: true } : {}), // the line is shown with a word covered (covered-words.mjs); nothing says which or why
     at: iso(v.at),
     at_ms: v.at,
     x: Math.round(v.x),
@@ -231,6 +232,7 @@ export function circleStub(index, id) {
     circle: id,
     handle: top.handle,
     opener: words.length > STUB_OPENER_CHARS ? `${words.slice(0, STUB_OPENER_CHARS).join("")}…` : words.join(""),
+    ...(top.covered ? { covered: true } : {}),
     says: all.length,
     people: peopleOf(all),
     started: iso(top.at),

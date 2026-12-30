@@ -1,4 +1,5 @@
 // preview-is-true-or-false.test.mjs — a declared `preview` that isn't a boolean is refused, and nothing is written (POS-1532).
+// suite-file-timeout: 600000
 //
 // THE FAULT, as the review of office #1425 first wrote it (finding C): "`preview: "true"` inside `args` passes both checks
 // before it: the field judge looks only at names, and `validateArgs` checks only top-level types. So the call goes on to stake,

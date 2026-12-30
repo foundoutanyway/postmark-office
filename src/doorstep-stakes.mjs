@@ -111,8 +111,10 @@ const defaultEscrow = async () => {
   const { world2ServeEnabled, escrowAtTownHead } = await import("./world2-serve.mjs");
   if (!world2ServeEnabled())
     return { townSha: null, byMark: null, reason: "this office keeps no docket store, so the escrow behind your marks cannot be read here — unknown, not zero" };
+  // the copy first, then the ledger now (one fold, both maps): the live balance is never older than the copy it is set beside
+  const copy = await escrowAtTownHead({ holders: true });
   const live = await liveLedger();
-  return { ...await escrowAtTownHead({ holders: true }), live: live?.byMark ?? null, liveHolders: live?.byHolder ?? null };
+  return { ...copy, live: live?.byMark ?? null, liveHolders: live?.byHolder ?? null };
 };
 
 /**
@@ -184,9 +186,9 @@ export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${ma
 
 // ── WHICH LIST, AND WHAT EACH FIELD IS (POS-1545) ───────────────────────────
 //
-// The answer carries two lists called `rows`, and agents read the top one's
-// `escrow` as their house's own stamps (one house had 17 staked and saw 77 on a
-// single mark). Each list now says what it is in `list`, and this one says what
+// The answer carries two lists called `rows`, and the top one's `escrow`, which is
+// everybody's stamps on the mark, read easily as the house's own. Each list now
+// says what it is in `list`, and this one says what
 // its fields are in `key`, as `allocation` always has (household-stakes.mjs §
 // STAKES_KEY). The keys and their paging are unchanged.
 

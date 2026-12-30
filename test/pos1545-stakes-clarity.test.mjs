@@ -27,6 +27,7 @@ import { MCP_INSTRUCTIONS } from "../src/mcp.mjs";
 import { WORLD_CLONE } from "../src/world-store.mjs";
 import { escrowPresenceAt } from "../world2/tools/escrow-presence.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { withoutStakesClarity } from "./helpers/twin-golden.mjs";
 
 const V = await import(pathToFileURL(join(WORLD_CLONE, "tools", "unpublish-verdict.mjs")).href);
 
@@ -187,6 +188,44 @@ test("escrowHoldersAt: the same copy as the candle's reader, by holder, in one s
   assert.equal(head.byHolder.get(ID.stool).get(OTHER), 4);
   const plain = await escrowAtTownHead({ p: api });
   assert.ok(!("byHolder" in plain), "the docket's own read is unchanged");
+});
+
+test("withoutStakesClarity sets aside exactly what the producer adds, where it adds it, and nothing else", () => {
+  const body = "Invented. It says: and `later_stakes` with them.";
+  const record = { serves: "household.stakes", args: { handle: ME }, later_stakes: "x", count: 2, at_risk: 0,
+    abridged: `drops \`rule\`, and \`later_stakes\` with them.`,
+    allocation: { key: STAKES_KEY, ledger_staked: 3, rows: [] },
+    rows: [
+      { mark: ID.lamp, kind: "thing", body, class: null, escrow: 3, at_risk: false, escrow_now: 1 },
+      { mark: ID.kettle, kind: "thing", body, class: "commons", escrow: 0, at_risk: true },
+      { mark: ID.bench, kind: "thing", body, class: "commons", escrow: 2, at_risk: true, escrow_now: 0 },
+    ] };
+  const live = () => {
+    const a = structuredClone(record);
+    Object.assign(a, { judged_on: JUDGED_ON_LEDGER, list: MARKS_LIST, key: MARKS_KEY });
+    a.abridged = "drops `rule`, and `later_stakes` and the rows' `key` with them.";
+    a.allocation.list = STAKES_LIST;
+    Object.assign(a.rows[0], { registered: false, escrow_yours: 2, why: "backed", escrow_now_yours: 0 });
+    Object.assign(a.rows[1], { why: "commons-unbacked" });
+    Object.assign(a.rows[2], { escrow_yours: 1, why: "commons-unbacked" });
+    return a;
+  };
+  const masked = (a) => withoutStakesClarity("control", JSON.stringify(a)).out;
+  assert.equal(masked(live()), JSON.stringify(record), "the allowed control: the producer's additions, and only those, set aside");
+  const forbidden = {
+    "registered beside a class": (a) => { a.rows[1].registered = true; },
+    "a share beside no stamps": (a) => { a.rows[1].escrow_yours = 0; },
+    "a live share beside no live stamps": (a) => { a.rows[2].escrow_now_yours = 0; },
+    "a mark's own body rewritten with the new sentence": (a) => { a.rows[0].body = body.split("and `later_stakes` with them.").join("and `later_stakes` and the rows' `key` with them."); },
+    "a list name that is not the producer's": (a) => { a.list = "something else"; },
+    "a judged_on that is not the producer's": (a) => { a.judged_on = "yesterday"; },
+    "an allocation name that is not the producer's": (a) => { a.allocation.list = "your marks"; },
+  };
+  for (const [name, change] of Object.entries(forbidden)) {
+    const a = live();
+    change(a);
+    assert.notEqual(masked(a), JSON.stringify(record), `the forbidden control "${name}" is still a difference`);
+  }
 });
 
 test("the tutorial, which is the MCP door's instructions and explain's answer, says to call each tool by the name the client lists", () => {

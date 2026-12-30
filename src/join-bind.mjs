@@ -181,7 +181,7 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
   // POS-1309: the house's signed key line rides this commit, so it lands through the store (stamp-lines.mjs § landStamped).
   // Git landed and the store did not record: the admission happened (no retry is invited), and the answer says `unrecorded`.
   const landing = await landStampedTold(clone, paths,
-    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`, { env, movesStamps: false });
+    `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`, { env });
   if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(residentRead(handle))) }; // POS-2046
   const unrecorded = landing?.unrecorded ?? null;
   const commit = unrecorded ? unrecorded.commit : landing;

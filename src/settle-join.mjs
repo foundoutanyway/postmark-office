@@ -609,7 +609,7 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
   // the door and from the keep tick's settle pass alike.
   // Git landed and the store did not record: the settle happened (no retry is invited), and the answer says `unrecorded`.
   const landing = await landStampedTold(clone, [...paths, ...(ledger ? [ledger] : [])],
-    `address: ${h} settled · bound to ${slug} at the merge of #${pr}${admitMinted?.note ? ` · ${admitMinted.note}` : ""} (via postmark-office, settle-join)`, { env, movesStamps: false });
+    `address: ${h} settled · bound to ${slug} at the merge of #${pr}${admitMinted?.note ? ` · ${admitMinted.note}` : ""} (via postmark-office, settle-join)`, { env });
   if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(residentRead(h))) }; // POS-2046
   const unrecorded = landing?.unrecorded ?? null;
   const commit = unrecorded ? unrecorded.commit : landing;

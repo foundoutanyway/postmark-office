@@ -220,7 +220,7 @@ async function main() {
     // is the act's (no retry is invited), and it carries `unrecorded`, never a plain success.
     const landing = await landStampedTold(CLONE, paths, plan.settled
       ? `harbor: ${decl.handle} arrives and settles ashore · household ${decl.slug} declared (via postmark-office, join-as-declaration)`
-      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`, { movesStamps: false });
+      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`);
     // POS-2046: a card that settled ashore shows in the resident's public read, which needs no key; a berth has no read of its own
     if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(plan.settled ? residentRead(decl.handle) : null)) };
     const unrecorded = landing?.unrecorded ?? null;

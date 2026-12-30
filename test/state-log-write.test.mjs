@@ -29,6 +29,7 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 
 import { MERGE_HAZARD } from "../src/state-log-from-store.mjs";
 import { writeStateLog } from "../world2/tools/state-log-write.mjs";
+import { __forgetCoveredWords } from "../src/covered-words.mjs";
 
 const sweep = (d) => { try { rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* litter */ } };
 const scratch = tempDir("postmark-statelog-write-");
@@ -209,4 +210,40 @@ test("W6 · dryRun writes nothing and commits nothing", async () => {
   assert.equal(out.windows[0].lines, 1, "the plan is still computed");
   assert.equal(existsSync(join(repo, "STATE", "log", "178.journal.jsonl")), false);
   assert.deepEqual(realDirt(repo), []);
+});
+
+test("POS-2087 · an unreadable list of covered words holds no settlement: the spoken lines go out covered for now, and the next run with a list writes them again by itself", async (t) => {
+  const repo = world("covered"), list = join(scratch, "covered-list.json"), never = join(scratch, "covered-never-good.json"), quiet = console.error; console.error = () => {};
+  const set = (v, file_ = list) => { writeFileSync(file_, v); process.env.COVERED_WORDS_FILE = file_; __forgetCoveredWords(); };
+  t.after(() => { console.error = quiet; delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords(); });
+  const rows = { 178: [act(5001, "neth", "2026-09-09T01:00:00.000Z"), { ...act(5002, "neth", "2026-09-09T01:01:00.000Z"), action: "walk", class: "move", payload: { to: "a/b" } }], 179: [{ ...act(5003, "kai", "2026-09-09T13:00:00.000Z"), crossing: 179 }] };
+  const client = { async query(_sql, params) { return { rows: rows[params[0]] ?? [] }; } }, file = (n) => ["jsonl", "meta.json"].map((x) => readFileSync(join(repo, "STATE", "log", `${n}.journal.${x}`), "utf8"));
+  set("[]"); const plain = world("covered-plain"); await writeStateLog(client, { world: plain, windows: [178] });
+  const right = ["jsonl", "meta.json"].map((x) => readFileSync(join(plain, "STATE", "log", `178.journal.${x}`), "utf8"));
+
+  set("{ broken"); assert.equal((await writeStateLog(client, { world: plain, windows: [178] })).words_left_out, undefined, "with its last good copy beside it, a broken list costs nothing");
+  set("{ broken", never);
+  const out = await writeStateLog(client, { world: repo, windows: [178] });
+  assert.equal(out.refused, undefined); assert.ok(out.state_commit, "the settlement goes on"); assert.deepEqual(out.words_left_out, [178]);
+  const [said, walked] = file(178)[0].trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(said.payload, { text: "[covered]", words_note: "the words of this line are covered for now" }); assert.deepEqual(walked.payload, { to: "a/b" });
+  assert.equal(JSON.parse(file(178)[1]).words_left_out, true);
+  const still = await writeStateLog(client, { world: repo, windows: [179] });
+  assert.deepEqual([still.words_left_out, still.words_put_back, still.words_still_owed], [[179], undefined, undefined], "no list yet: nothing is tried again");
+
+  set("[]");
+  const mended = await writeStateLog(client, { world: repo, windows: [180] });
+  assert.deepEqual([mended.words_put_back, mended.words_left_out], [[178, 179], undefined]); assert.ok(mended.state_commit, "in the same commit as its own window");
+  assert.deepEqual(file(178), right, "byte for byte what it should have been"); assert.deepEqual(realDirt(repo), []);
+  assert.equal((await writeStateLog(client, { world: repo, windows: [180] })).words_put_back, undefined, "once");
+});
+
+test("POS-2087 · a crossing that can't be written again is named and holds nothing up", async (t) => {
+  const repo = world("covered-owed"), list = join(scratch, "covered-owed.json"), quiet = console.error; console.error = () => {};
+  t.after(() => { console.error = quiet; delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords(); });
+  writeFileSync(join(repo, "STATE", "log", "178.journal.meta.json"), JSON.stringify({ crossing: 178, words_left_out: true })); git(repo, "add", "-A"); git(repo, "commit", "-q", "-m", "owed");
+  writeFileSync(list, "[]"); process.env.COVERED_WORDS_FILE = list; __forgetCoveredWords();
+  const client = { async query(_sql, params) { if (params[0] === 178) throw new Error("the store let go"); return { rows: [{ ...act(5003, "kai", "2026-09-09T13:00:00.000Z"), crossing: 179 }] }; } };
+  const out = await writeStateLog(client, { world: repo, windows: [179] });
+  assert.deepEqual(out.words_still_owed, [178]); assert.ok(out.state_commit);
 });

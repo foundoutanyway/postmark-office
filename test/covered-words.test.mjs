@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { COVERED_LINE, PART_NOTE, WHOLE_NOTE, __forgetCoveredWords, __lookAgain, coverText, coveredVoice, lastGoodOf, parseCoveredWords } from "../src/covered-words.mjs";
+import { COVERED_LINE, FOR_NOW_NOTE, PART_NOTE, WHOLE_NOTE, __forgetCoveredWords, __lookAgain, coverText, coveredVoice, lastGoodOf, parseCoveredWords } from "../src/covered-words.mjs";
 import { createVoices } from "../src/voices.mjs";
 import { WORLD_ANCHOR, sayActsAsEmissions, voiceOf } from "../world2/tools/conversations.mjs";
 import { emissionsOfClass } from "../world2/tools/live-reads.mjs";
@@ -204,8 +204,8 @@ test("the list is broken or gone at a start: the copy of the last good one stand
 
 test("broken at a start with no copy to stand on: every spoken line is covered, and the lines come back when the list reads", (t) => {
   const l = list(t, "not a list"), o = office([{ id: "501", text: LINE }, { id: "502", text: "Hello", at: new Date(AT + 10).toISOString() }]);
-  assert.deepEqual(o.page(), [[COVERED_LINE, WHOLE_NOTE], [COVERED_LINE, WHOLE_NOTE]]);
-  assert.deepEqual(shownBy(older(77, LINE)), { text: COVERED_LINE, words_note: WHOLE_NOTE });
+  assert.deepEqual(o.page(), [[COVERED_LINE, FOR_NOW_NOTE], [COVERED_LINE, FOR_NOW_NOTE]]);
+  assert.deepEqual(shownBy(older(77, LINE)), { text: COVERED_LINE, words_note: FOR_NOW_NOTE });
   assert.match(l.said.join("\n"), /EVERY spoken line/);
   l.write([entry(LINE, WORD)]);
   assert.deepEqual(o.page(), [[SHOWN, PART_NOTE], ["Hello", undefined]]);
@@ -213,7 +213,7 @@ test("broken at a start with no copy to stand on: every spoken line is covered, 
 
 test("a named list that isn't there, nor its copy, is a list nobody can read: every line is covered, and it's said", (t) => {
   const l = list(t);
-  assert.deepEqual(shownBy(live(501, LINE)), { text: COVERED_LINE, words_note: WHOLE_NOTE }, "the folder went, or was never made");
+  assert.deepEqual(shownBy(live(501, LINE)), { text: COVERED_LINE, words_note: FOR_NOW_NOTE }, "the folder went, or was never made");
   assert.match(l.said.join("\n"), /EVERY spoken line/);
   l.write("not a list"); assert.equal(shownBy(live(501, LINE)).text, COVERED_LINE);
   renameSync(l.file, `${l.file}.away`); __lookAgain();

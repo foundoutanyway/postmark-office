@@ -1569,6 +1569,17 @@ export function classifySettlement({
     };
   }
 
+  // SPOKEN LINES THAT WENT OUT COVERED FOR NOW (POS-2087): the settlement had no list of covered words to go by, so it left the words out rather
+  // than hold the town up. It settled; the list wants a person, and the next settlement with a list puts the lines in by itself.
+  const without = [...(receipt.state_log?.words_left_out ?? []), ...(receipt.state_log?.words_still_owed ?? [])];
+  if (without.length) {
+    return {
+      verdict: "DEGRADED",
+      reason: `${sweep} published ${printedS} with every spoken line of crossing ${without.join(", ")} covered for now: the office's list of covered words could not be read. Mend the list (deploy/DEPLOY.md § A word in a spoken line); the next settlement writes the lines`,
+      detail,
+    };
+  }
+
   // A SWEEP WE CANNOT VERIFY: UNKNOWN inside the hour, STALE past it, and the
   // error is in the sentence so the reader knows which instrument failed.
   const unverifiable = (error) => (late

@@ -98,7 +98,7 @@ import { holdEdgeOnActs } from "../src/hold-edge.mjs";
 import { storeAttachmentRows } from "../src/world2-guards.mjs";
 import { laneFlipped } from "../src/world2-pen.mjs";
 import { emissionRowsFromActs, readSayActs } from "../src/save-emissions.mjs";
-import { coveredAct } from "../src/covered-words.mjs";
+import { carriesWords, coveredAct, coveredListUnknown } from "../src/covered-words.mjs";
 import { actsQuery } from "../src/world2-acts.mjs";
 import { worldToolModule } from "../src/dynamic-entities.mjs";
 
@@ -236,6 +236,43 @@ export function savedComplete(stateDir, n, boundaryMs) {
   catch { return false; }
 }
 
+/** The crossings saved while the list of covered words could not be read (POS-2087), from their own metas: saved, and not finished. */
+export function savesOwedWords(stateDir) {
+  const dir = join(stateDir, "log"), owed = [];
+  if (!existsSync(dir)) return owed;
+  for (const f of readdirSync(dir)) {
+    if (!/^\d+\.meta\.json$/.test(f)) continue;
+    try { if (JSON.parse(readFileSync(join(dir, f), "utf8")).words_left_out === true) owed.push(Number(f.split(".")[0])); } catch { /* savedComplete reads this one as not saved */ }
+  }
+  return owed.sort((a, b) => a - b);
+}
+
+/**
+ * Puts the words into one saved crossing that went out without them: its spoken lines and its creatures' repeated words, by their ids, from
+ * the same acts the save reads. Everything else in the file keeps its bytes. Answers the files changed, or null where a line's act was not
+ * found, which leaves the crossing owed.
+ */
+export async function putWordsIn(stateDir, crossing, { emissions = emissionsForSave, creatures = creatureRowsForSave } = {}) {
+  const logPath = join(stateDir, "log", `${crossing}.jsonl`), metaPath = join(stateDir, "log", `${crossing}.meta.json`);
+  const { words_left_out: _left, ...meta } = JSON.parse(readFileSync(metaPath, "utf8"));
+  // only the words are taken, so an anchor that has gone since costs nothing here: where each line was spoken stands in the file already
+  const said = new Map((await emissions({ fromIso: meta.covers_from, toIso: meta.covers_to, centres: async () => () => ({ x: 0, y: 0 }) })).map((e) => [e.id, e.props]));
+  const repeated = new Map((await creatures({ fromMs: Date.parse(meta.covers_from) - 1, toMs: Date.parse(meta.covers_to) })).map((r) => [r.id, r.payload]));
+  let whole = true;
+  const lines = readFileSync(logPath, "utf8").split("\n").filter((l) => l.trim()).map((raw) => {
+    const l = JSON.parse(raw);
+    if (!carriesWords(l)) return raw;
+    const now = l.type === "emission" ? said.get(l.id) : repeated.get(l.id);
+    if (!now) { whole = false; return raw; }
+    if (l.type !== "emission") return JSON.stringify({ ...l, payload: now });
+    const payload = {};
+    for (const [k, v] of Object.entries(l.payload)) if (k === "text") Object.assign(payload, { text: now.text ?? "" }, now.words_note ? { words_note: now.words_note } : {}); else if (k !== "words_note") payload[k] = v;
+    return JSON.stringify({ ...l, payload });
+  });
+  if (!whole || coveredListUnknown()) return null;
+  return [[logPath, lines.join("\n") + (lines.length ? "\n" : "")], [metaPath, stableJson(meta)]].filter(([p, text]) => writeIfChanged(p, text)).map(([p]) => p);
+}
+
 // ── `--unsaved`: THE LATE FALLBACK'S QUESTION (POS-714, Darko 2026-10-20) ────
 //
 // The save runs when the ferry finishes (postmark-ferry.service's OnSuccess=
@@ -258,11 +295,13 @@ async function unsavedVerdict() {
     const crossing = Math.floor(walk.fractionalCrossing(nowMs));
     const prev = crossing - 1;
     const boundaryMs = walk.CROSSING_EPOCH_UTC + crossing * walk.CROSSING_MS;
-    if (prev >= 0 && savedComplete(STATE_DIR, prev, boundaryMs)) {
+    const owed = savesOwedWords(STATE_DIR);
+    if (owed.length) console.log(`crossing-save · crossing ${owed.join(", ")} was saved without its spoken words — the save runs`);
+    else if (prev >= 0 && savedComplete(STATE_DIR, prev, boundaryMs)) {
       console.log(`crossing-save · crossing ${prev} is already saved COMPLETE — the late run has nothing to do`);
       process.exit(1);
     }
-    console.log(`crossing-save · crossing ${prev} is not saved complete — the save runs`);
+    else console.log(`crossing-save · crossing ${prev} is not saved complete — the save runs`);
   } catch (e) {
     console.log(`crossing-save · could not tell whether the crossing is saved (${String(e?.message ?? e).split("\n")[0].slice(0, 160)}) — the save runs`);
   }
@@ -293,7 +332,7 @@ const snapshotEntity = (e) => ({
  * half-open window [from, to). Pure: given the same rows and instants it
  * produces the same objects.
  */
-export function buildSave({ crossing, boundaryMs, fromMs, toMs, crossingMs, events, attachments, emissions, walk, asOfWorld, creatureRows = [] }) {
+export function buildSave({ crossing, boundaryMs, fromMs, toMs, crossingMs, events, attachments, emissions, walk, asOfWorld, creatureRows = [], wordsLeftOut = false }) {
   const entities = [...governingAt(events, boundaryMs).entries()]
     .map(([handle, dep]) => snapshotEntity(entityFromDeparture(handle, dep, boundaryMs, walk)))
     .sort(byHandle);
@@ -370,6 +409,7 @@ export function buildSave({ crossing, boundaryMs, fromMs, toMs, crossingMs, even
     as_of_world: asOfWorld,
     event_count: lines.length,
     counts,
+    ...(wordsLeftOut && lines.some(carriesWords) ? { words_left_out: true } : {}), // POS-2087: saved with no list of covered words to go by (§ savesOwedWords)
   };
 
   return { snapshot, lines, meta };
@@ -681,6 +721,8 @@ async function main() {
   catch (e) { return die(4, "holdings", `the holding record could not be read: ${String(e?.message ?? e).slice(0, 200)}`); }
   // From the start of the crossing this run may close, to the save instant:
   // every window `buildSave` is handed below lies inside it.
+  // POS-2087: with no list of covered words to go by, every spoken line is saved covered for now, and the crossing stays owed its words
+  const noList = coveredListUnknown();
   let allEmissions;
   try {
     allEmissions = await emissionsForSave({
@@ -701,6 +743,7 @@ async function main() {
     try { creaturesMod = await worldToolModule("creatures.mjs", { repo: CLONE }); }
     catch (e) { return die(3, "world-tools", `cannot import the world's tools/creatures.mjs (${String(e?.message ?? e).slice(0, 160)})`); }
   }
+  const wordsLeftOut = noList || coveredListUnknown();
   const photoFor = (c, boundary) => (creaturesMod
     ? creaturePhotoAt({ crossing: c, boundaryMs: boundary, base: creatureBase, rows: creatureRows, creaturesMod }) : null);
 
@@ -717,7 +760,7 @@ async function main() {
         crossing: prev, boundaryMs: crossingStartMs(prev),
         fromMs: crossingStartMs(prev), toMs: boundaryMs, crossingMs,
         events: departureEvents, attachments, emissions: allEmissions, walk,
-        asOfWorld: read.as_of_world, creatureRows,
+        asOfWorld: read.as_of_world, creatureRows, wordsLeftOut,
       }), creatures: photoFor(prev, crossingStartMs(prev)) });
     }
   }
@@ -727,7 +770,7 @@ async function main() {
     crossing, boundaryMs,
     fromMs: boundaryMs, toMs: saveMs, crossingMs,
     events: departureEvents, attachments, emissions: allEmissions, walk,
-    asOfWorld: read.as_of_world, creatureRows,
+    asOfWorld: read.as_of_world, creatureRows, wordsLeftOut,
   }), creatures: photoFor(crossing, boundaryMs) });
 
   // The pen stands on main before it writes. The clone is shared with the write
@@ -749,6 +792,14 @@ async function main() {
       const creaturesPath = join(STATE_DIR, "snapshot", String(s.snapshot.crossing), "creatures.json");
       if (writeIfChanged(creaturesPath, stableJson(s.creatures))) written.push(creaturesPath);
     }
+  }
+
+  // POS-2087: a crossing an earlier run saved without its words gets them now, however many boats have sailed since. One that can't be mended
+  // stays owed, and holds nothing up.
+  const wordsPutIn = [];
+  if (!wordsLeftOut) for (const n of savesOwedWords(STATE_DIR).filter((c) => !saves.some((s) => s.meta.crossing === c))) {
+    try { const changed = await putWordsIn(STATE_DIR, n); if (changed) { written.push(...changed); wordsPutIn.push(n); } }
+    catch (e) { console.error(`crossing-save · the words of crossing ${n} could not be put in this time (${String(e?.message ?? e).slice(0, 160)})`); }
   }
 
   // ── THE PASSAGES ARE NOT WRITTEN HERE. THEY ARE NOT WRITTEN ANYWHERE (#2152)
@@ -814,6 +865,14 @@ async function main() {
     }
   }
 
+  // THE BELL (POS-2087): everything above is written, committed and pushed, and the unit still ends as FAILED while a crossing is owed its words,
+  // because a failed unit is what the sentinel rings on. The late fallback runs again for it (--unsaved), and so does every boat.
+  const owed = savesOwedWords(STATE_DIR);
+  if (owed.length) {
+    process.exitCode = 6;
+    console.error(`crossing-save · crossing ${owed.join(", ")} is saved with every spoken line covered for now: the office's list of covered words could not be read. Mend the list, then start this unit again; it puts the lines in by itself`);
+  }
+
   const report = {
     crossing,
     saved_at: new Date(saveMs).toISOString(),
@@ -826,6 +885,7 @@ async function main() {
       ...(s.creatures ? { creatures: s.creatures.creature_count } : {}),
     })),
     files_changed: written,
+    ...(owed.length ? { words_left_out: owed } : {}), ...(wordsPutIn.length ? { words_put_in: wordsPutIn } : {}),
     commit, pushed, push_error,
     dynamic_db: "retired — the save reads the record only; nothing opened, nothing stamped, nothing pruned (POS-269)",
     source: { as_of_world: read.as_of_world, hydrated_at: read.hydrated_at, fresh: read.fresh },

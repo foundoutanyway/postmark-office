@@ -28,6 +28,9 @@
 //   and there is no copy that can be read         which lines are on it cannot be known, so every spoken line reads COVERED_LINE, and the
 //                                                 log says so loudly. The office starts: a town without its spoken words, not no town.
 //                                                 A named list that was never written is this too: write [] before it is named
+//                                                 A PUBLIC FILE IS WRITTEN ALL THE SAME, every spoken line covered for now, because a crossing
+//                                                 or a settlement held up by this one file would cost far more. Its meta says `words_left_out`,
+//                                                 a person is rung, and the writer's next run with a list puts the lines in (§ carriesWords)
 // The file is looked at again at most once a second, so an entry added or taken out needs no restart.
 
 import { createHash } from "node:crypto";
@@ -35,7 +38,7 @@ import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isMainThread } from "node:worker_threads";
 
 export const COVERED_LINE = "[covered]";
-export const PART_NOTE = "part of this line is covered", WHOLE_NOTE = "the words of this line are covered"; // beside a line's words, as `words_note`
+export const PART_NOTE = "part of this line is covered", WHOLE_NOTE = "the words of this line are covered", FOR_NOW_NOTE = "the words of this line are covered for now"; // beside a line's words, as `words_note`
 export const COVERED_WORDS_CHECK_MS = 1000, COPY_SAID_MS = 10 * 60_000;
 export const lastGoodOf = (file) => `${file}.last-good`;
 
@@ -154,7 +157,7 @@ export function coveredWordsRev() { look(); return rev; }
 export function coveredVoice({ id = null, at = null, handle = null, text = null }) {
   look();
   if (held.empty || text == null || text === "") return null;
-  if (held.all) return { text: COVERED_LINE, words_note: WHOLE_NOTE };
+  if (held.all) return { text: COVERED_LINE, words_note: FOR_NOW_NOTE };
   const entries = (id != null ? held.byAct.get(String(id)) : null) ?? held.byMoment.get(momentKey(at, handle));
   if (!entries) return null;
   const shown = coverText(text, entries), act = entries[0].act;
@@ -176,6 +179,12 @@ export function coveredEcho(words) {
       if (sha(chars.slice(i, i + e.length).join("")) === e.sha256) { const put = Array.from(e.instead); chars = [...chars.slice(0, i), ...put, ...chars.slice(i + e.length)]; i += put.length - 1; }
   return chars.join("");
 }
+
+/** Is there no list to go by, so that every spoken line is covered for now? */
+export function coveredListUnknown() { look(); return held.all; }
+
+/** Does a public log line carry somebody's words: a say of either era, or words a creature repeated? */
+export const carriesWords = (l) => l?.type === "say" || l?.type === "emission" || l?.type === "legacy:emission" || typeof l?.payload?.heard === "string";
 
 /**
  * One stored act's payload as a public file may carry it: a say's words, an older era's emission's words and the words a creature repeated,

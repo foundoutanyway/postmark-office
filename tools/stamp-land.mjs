@@ -30,6 +30,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
   argv.forEach((a, i) => { if (a === "--path" && argv[i + 1]) paths.push(resolve(clone, argv[i + 1])); });
   const { landLedger } = await import("../src/stamp-landing.mjs");
   const { UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
+  const { isUnconfirmed, putBackSaid } = await import("../src/unconfirmed.mjs");
   let out;
   try { out = await landLedger(resolve(clone), { message, paths, env, log: err }); }
   catch (e) { err(`[stamp-land] FATAL: ${String(e?.message ?? e).split("\n")[0]}`); return 1; }
@@ -38,6 +39,8 @@ export async function main(argv = process.argv.slice(2), { log = console.log, er
   if (out.unrecorded) { err(`[stamp-land] LANDED, NOT RECORDED: ${out.unrecorded.defect}. ${out.unrecorded.hint}`); return UNRECORDED_EXIT; }
   if (out.landed) { if (!argv.includes("--json")) log(`[stamp-land] landed ${out.lines} ledger line(s) as ${out.commit ?? "(no new commit)"}, through the ${out.through}`); return 0; }
   if (out.nothing) { if (!argv.includes("--json")) log("[stamp-land] the ledger holds nothing new: nothing to land"); return 0; }
+  // POS-2046: a push whose landing is not known is never said as not landed
+  if (isUnconfirmed(out.error)) { err(`[stamp-land] NOT CONFIRMED: ${out.error.defect} ${putBackSaid(out.error)}`); return 1; }
   err(`[stamp-land] NOT LANDED: ${out.refused ?? out.error?.defect ?? "the pen's push could not land"}`);
   return 1;
 }

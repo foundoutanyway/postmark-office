@@ -19,6 +19,7 @@ import { nextCrossingAt, nextCrossingForReceipt } from "./crossings.mjs";
 import { probeOf } from "./index-probe.mjs";
 import { pinnedToolsDir, isPinStop, pinStopHint } from "./town-tool.mjs";
 import { pokeRefresh } from "./refresh-poke.mjs"; // POS-1522: a landed commit says "survey now" to the site refresh
+import { UNCONFIRMED, unconfirmedError } from "./unconfirmed.mjs"; // POS-2046
 
 const slugify = (s) =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "letter";
@@ -101,13 +102,18 @@ export const notLandedError = (detail) => Object.assign(
   },
 );
 
+// A push whose landing could not be learned is its own answer, neither landed
+// nor refused (unconfirmed.mjs, POS-2046).
+export { UNCONFIRMED, isUnconfirmed, unconfirmedError } from "./unconfirmed.mjs";
+
 /** For an exec that answers one JSON line: run the pen, and turn a push that
- *  could not land into the refusal the exec prints (a bounce is an answer),
- *  not a machinery trip. Any other throw is still the machinery's. */
+ *  could not land, or whose landing is not known, into the answer the exec
+ *  prints (a bounce is an answer), not a machinery trip. Any other throw is
+ *  still the machinery's. */
 export function landOrRefuse(land) {
   try { return land(); }
   catch (e) {
-    if (e?.pen !== NOT_LANDED) throw e;
+    if (e?.pen !== NOT_LANDED && e?.pen !== UNCONFIRMED) throw e;
     return { error: { code: e.code, defect: e.defect, hint: e.hint } };
   }
 }
@@ -363,6 +369,9 @@ function upstreamEquivalent(clone, { sha, base }) {
   return git(clone, "rev-list", `${base}..origin/main`).split("\n").filter(Boolean).find((s) => patchIdOf(clone, s) === mine) ?? null;
 }
 
+/** Did the remote itself say no to this push? git prints one `! [rejected]` or `! [remote rejected]` line for a ref it was refused. */
+const refusedByRemote = (e) => /^ ! \[(remote )?rejected\]/m.test(String(e?.stderr ?? ""));
+
 // The landing half of the ceremony, shared with the batch (§ THE PEN BATCH):
 // the commit to land is this write's own (`own.sha`, POS-922), or HEAD for the
 // batch's one commit; it returns that commit's sha once origin/main holds it,
@@ -383,16 +392,19 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     // only then: a push refused, taken for another ref, or whose report never
     // came leaves it where it was. This commit was made here a moment ago, so
     // finding it under origin/main means a push of it was confirmed (or a fetch
-    // brought it): it is landed. Not finding it is the fetch's own failure, as
-    // it always was. (test/pen-confirmed-push.test.mjs holds each case.)
+    // brought it): it is landed. Not finding it is UNCONFIRMED when some push of
+    // it ended without the remote's own yes or no, and the fetch's own failure
+    // when the remote refused every one. (test/pen-confirmed-push.test.mjs holds
+    // each case.)
+    let unanswered = false;
     for (let attempt = 1; ; attempt++) {
-      try { gitRemote(clone, ...push); } catch { /* verified below, not here */ }
+      try { gitRemote(clone, ...push); } catch (e) { if (!refusedByRemote(e)) unanswered = true; /* verified below, not here */ }
       let unread = null;
       try { gitRemote(clone, "fetch", "-q", "origin", "main"); } catch (e) { unread = e; }
       // Landed is THIS commit on origin/main, whatever another writer put on
       // top of it (POS-922): its own sha is the answer.
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns
-      if (unread) throw unread;
+      if (unread) throw unanswered ? unconfirmedError(`the push of ${commit} was not answered, and the fetch after it failed`) : unread;
       if (!rebase) throw lostRaceError(commit);
       if (attempt >= 3) throw notLandedError(`${commit} is not on origin/main after ${attempt} attempts, so the ceremony unmade it rather than call a local-only write success`);
       // Gone from the clone and not on the remote: reset away under this write.

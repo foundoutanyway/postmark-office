@@ -15,7 +15,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { NOT_LANDED, penCommit } from "../src/write.mjs";
+import { loseAnswers } from "./helpers/lost-answer.mjs";
+import { UNCONFIRMED, penCommit } from "../src/write.mjs";
 
 const litter = [];
 const was = process.env.TOWN_PUSH;
@@ -63,6 +64,7 @@ function knownNotLanded(s, r, what) {
   assert.equal(r.noted, false, `${what}: and origin/main does not say it does`);
   assert.equal(r.answered, null, `${what}: so the pen answers no landing`);
   assert.ok(r.thrown, `${what}: it throws`);
+  assert.notEqual(r.thrown.pen, UNCONFIRMED, `${what}: the remote said no, so this is known`);
   assert.equal(sh(s.clone, "status", "--porcelain"), "", `${what}: the clone is clean`);
   assert.ok(!holds(s.clone, "HEAD", r.commit), `${what}: and the commit is unmade`);
 }
@@ -100,30 +102,12 @@ test("THE PUSH LANDS IN PART (another ref is taken, main is refused), then the f
 
 test("THE PUSH LANDS AND ITS ANSWER IS LOST, then the fetch fails: origin/main does not claim it, so neither does the pen", () => {
   const s = stage({});
-  // the real receive-pack takes the push whole; of what it says back, only its opening advertisement arrives
-  const receive = join(s.dir, "receive-pack.mjs");
-  writeFileSync(receive, `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
-const git = spawn("git", ["receive-pack", ...process.argv.slice(2)], { stdio: ["inherit", "pipe", "ignore"] });
-let buf = Buffer.alloc(0), opened = false;
-git.stdout.on("data", (d) => {
-  if (opened) return; // the report: dropped
-  buf = Buffer.concat([buf, d]);
-  for (let at = 0; at + 4 <= buf.length;) { // pkt-lines, up to the flush that ends the advertisement
-    const n = parseInt(buf.toString("latin1", at, at + 4), 16);
-    if (n === 0) { opened = true; process.stdout.write(buf.subarray(0, at + 4)); return; }
-    at += n;
-  }
-});
-git.on("close", () => { writeFileSync(${JSON.stringify(s.gone)}, ""); process.exit(1); });
-`);
-  sh(s.clone, "config", "remote.origin.receivepack", `"${fwd(process.execPath)}" "${fwd(receive)}"`);
+  loseAnswers(s.clone, s.dir, { then: s.gone });
   const r = write(s);
   assert.equal(r.held, true, "control: the remote's main holds the commit");
   assert.equal(r.noted, false, "origin/main moves only on the remote's own report, and none came");
   assert.equal(r.answered, null, "so the pen does not call it landed");
-  assert.ok(r.thrown);
-  assert.notEqual(r.thrown.pen, NOT_LANDED, "nor say it did not: that refusal tells a resident nothing was recorded");
+  assert.equal(r.thrown?.pen, UNCONFIRMED, "and it answers that it does not know, never that nothing was recorded");
 });
 
 test("MAIN WAS FORCED ELSEWHERE BEFORE THE PUSH, then the fetch fails: the push is refused, and it is not landed", () => {

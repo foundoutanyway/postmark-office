@@ -71,6 +71,7 @@ import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door per
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 import { markClassOf, kindFieldOf, lineageOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { heldBy } from "./held.mjs"; // POS-688: a held thing is published but unplaced
+import { isUnconfirmed } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 /** The thing class's own params, read from the record every time (never cached here). */
 export const thingDials = () => classDials("thing");
@@ -757,6 +758,8 @@ export async function stakeTheDrop({ thing, actor, key, n = DROP_STAKE }, deps =
   let r;
   try { r = await stake({ mark: String(thing), stamps: n, handle: actor }, key); }
   catch (e) { (await import("./fault-words.mjs")).faultLogged("a drop's stake did not land", e); r = { error: true, defect: "the stake did not land" }; }
+  // POS-2046: not known is not "did not land", and the call below would stake twice: the answer keeps its own words
+  if (isUnconfirmed(r)) return { stake_bounce: { defect: r.defect, hint: `${thing} is set down. ${r.hint}` } };
   if (r?.error) return { stake_bounce: { defect: r.defect ?? "the stake did not land",
     hint: `${thing} is set down, but no stamp stands behind it yet, so it leaves the world at the next settlement unless one does: world { do: "stake", args: { mark: "${thing}", stamps: ${n} } }` } };
   return { staked: r, ...(r?.stamps ? { stamps: r.stamps } : {}) };
@@ -1655,7 +1658,7 @@ async function setDownMade({ made, args, key, actor }) {
   }
   const staked = dropStake?.stake ? await stakeTheDrop({ thing: id, actor, key, n: dropStake.stake }) : null;
   return { did: "set-down", thing: id, at: stood, draft: id, ...(staked ?? {}),
-    stands_note: nm.setDownWords({ id, maker, stake: !dropStake?.stake ? "free" : staked?.stake_bounce ? "bounced" : "staked", holds }),
+    stands_note: nm.setDownWords({ id, maker, stake: !dropStake?.stake ? "free" : isUnconfirmed(staked?.stake_bounce) ? "unconfirmed" : staked?.stake_bounce ? "bounced" : "staked", holds }),
     leave: draft };
 }
 

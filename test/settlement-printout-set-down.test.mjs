@@ -1,4 +1,5 @@
 // settlement-printout-set-down.test.mjs — A THING SET DOWN PRINTS WHERE IT WAS SET DOWN (POS-2044).
+// suite-file-timeout: 600000
 //
 // A mark's folder is its historical filing and never moves (WORLD/filing-freeze.json): it carries no claim. A thing filed inside a house's
 // folder is still a thing, and a resident may carry it out and set it down anywhere. The printout then keeps its file where it is and

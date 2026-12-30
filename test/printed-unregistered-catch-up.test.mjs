@@ -15,12 +15,13 @@
 // morning's settlement is one whose World checkout doesn't hold the pinned law (a one-commit clone), as every morning's was (POS-1875):
 // it reads no rule, registers nothing, and prints what it locked.
 //
-//   W0   the pinned World, sealed as last printed; sable's cup printed and registered before
-//   K1   a morning: three new benches of sable's lock with a stamp each, and print, unregistered
+//   W0   the pinned World, sealed as last printed; sable's cup printed and registered before; sable's founding stone printed, never registered
+//   K1   a morning: three new benches of sable's lock with a stamp each, and print, unregistered; so do sable's hand-off of the founding
+//        stone to rei (only `owned_by` moves) and the town's bollard
 //   K2   a morning again: the stamp behind the loose bench has come out; unread, it is kept, as ever
 //   K3   readable: the kept bench is registered (at K3, at the end of the order, named with the window that printed it), its file untouched;
 //        the loose one, with nothing behind it, is taken by the commons rule; the one its owner withdrew is gone by that door; a new
-//        bench beside them is admitted as any is; the cup is unchanged
+//        bench beside them is admitted as any is; the cup is unchanged; the stone and the bollard stay unregistered
 //   K4   nothing is caught up twice, and the registry row stays the one row
 //   K5   the stamp behind the kept bench comes out: the commons rule takes it, as any registered mark
 
@@ -69,6 +70,8 @@ const asClearing = (fn) => as("clearing_job", (c) => fn((t, a) => c.query(t, a))
 // ── the World: a full checkout of the pinned clone, the office's pinned engine over it, sable's cup printed before ──
 const WORLD = join(tempDir("catch-up-world-"), "world");
 const CUP = { slug: "sable/the-old-cup", at: { x: -95000, y: -95000 }, path: "WORLD/marks/sable/the-old-cup/mark.md" };
+// founding estate: printed before the registry, so never in it; K1 hands it to rei, which is no publication
+const STONE = { slug: "sable/the-founding-stone", at: { x: -95100, y: -95000 }, path: "WORLD/marks/sable/the-founding-stone/mark.md", data: { by: "sable", date: "2026-08-10" } };
 if (!skip) {
   execFileSync("git", ["clone", "-q", "--no-checkout", "-c", "core.autocrlf=false", PINNED, WORLD]);
   git(WORLD, "checkout", "-q", "-B", "main", LAW_SHA);
@@ -80,11 +83,13 @@ if (!skip) {
   git(WORLD, "commit", "--allow-empty", "-qm", "the World engine the office pinned");
   mkdirSync(dirname(join(WORLD, CUP.path)), { recursive: true });
   writeFileSync(join(WORLD, CUP.path), renderRecord({ slug: CUP.slug, kind: "sited", owner: "sable", body: `${CUP.slug}, invented.`, geometry: { at: CUP.at, extent: EXT }, data: { by: "sable", date: "2026-08-20" } }));
+  mkdirSync(dirname(join(WORLD, STONE.path)), { recursive: true });
+  writeFileSync(join(WORLD, STONE.path), renderRecord({ slug: STONE.slug, kind: "sited", owner: "sable", body: `${STONE.slug}, invented.`, geometry: { at: STONE.at, extent: EXT }, data: STONE.data }));
   const reg = JSON.parse(readFileSync(join(WORLD, "WORLD", "settlement-publications.json"), "utf8"));
   reg.published[CUP.slug] = { household: "rabbit", path: CUP.path, class: "commons" };
   writeFileSync(join(WORLD, "WORLD", "settlement-publications.json"), `${JSON.stringify(reg, null, 2)}\n`);
   git(WORLD, "add", "WORLD");
-  git(WORLD, "commit", "-qm", "sable's cup, printed before");
+  git(WORLD, "commit", "-qm", "sable's cup, printed before; sable's founding stone, printed and never registered");
   pinFixtureWorld(WORLD);
 }
 const BASE_SHA = skip ? null : git(WORLD, "rev-parse", "HEAD");
@@ -143,13 +148,13 @@ async function publish(win) {
   await asClearing((q) => recordPrintout(q, { window: win, commit: printed.commit }));
   return printed;
 }
-const putForward = (win, slug, p) => read(
-  `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, submitted_at)
-   VALUES ($1, 'sited', 'sable', 'hh:rabbit', 'pending', $2, $3, $4::box, 1, $5, $6, $7) RETURNING id::text`,
-  [win, `${slug}, invented.`, JSON.stringify({ slug, at: p, extent: EXT }), box(p, EXT), JSON.stringify({ by: "sable", date: DAY }), slug, at(opens(win) + 3600e3)]);
+const putForward = (win, slug, p, { by = "sable", household = "hh:rabbit", data = { by, date: DAY }, supersedes = null } = {}) => read(
+  `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, submitted_at, supersedes)
+   VALUES ($1, 'sited', $8, $9, 'pending', $2, $3, $4::box, 1, $5, $6, $7, $10) RETURNING id::text`,
+  [win, `${slug}, invented.`, JSON.stringify({ slug, at: p, extent: EXT }), box(p, EXT), JSON.stringify(data), slug, at(opens(win) + 3600e3), by, household, supersedes]);
 
-const KEPT = "sable/the-kept-bench", LOOSE = "sable/the-loose-bench", LEFT = "sable/the-left-bench", FRESH = "sable/the-fresh-bench";
-const placeOf = { [KEPT]: { x: -96000, y: -95000 }, [LOOSE]: { x: -96100, y: -95000 }, [LEFT]: { x: -96200, y: -95000 }, [FRESH]: { x: -96300, y: -95000 } };
+const KEPT = "sable/the-kept-bench", LOOSE = "sable/the-loose-bench", LEFT = "sable/the-left-bench", FRESH = "sable/the-fresh-bench", BOLLARD = "the-town/the-quay-bollard";
+const placeOf = { [KEPT]: { x: -96000, y: -95000 }, [LOOSE]: { x: -96100, y: -95000 }, [LEFT]: { x: -96200, y: -95000 }, [FRESH]: { x: -96300, y: -95000 }, [BOLLARD]: { x: -96400, y: -95000 } };
 const fileOf = (slug) => join(WORLD, "WORLD", "marks", ...slug.split("/"), "mark.md");
 const registryFile = () => JSON.parse(readFileSync(join(WORLD, "WORLD", "settlement-publications.json"), "utf8")).published;
 const rows = async (slug) => (await read("SELECT class, ord, from_window, to_window FROM settlement_publications WHERE slug = $1 ORDER BY from_window", [slug]))
@@ -172,24 +177,38 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
       `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
        VALUES ('f0000000-0000-4000-8000-000000000001', $1, 'sited', 'sable', 'hh:rabbit', $2, $3, $4::box, 'standing', $5, $6)`,
       [CUP.slug, `${CUP.slug}, invented.`, JSON.stringify({ at: CUP.at, extent: EXT }), box(CUP.at, EXT), W0, JSON.stringify({ by: "sable", date: "2026-08-20" })]);
+    // the stone locked long before (a closed window with no settlement receipt), by the claim its mark carries the id of
+    await c.query("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $3, 'closed', $3)", [W0 - 1, at(opens(W0 - 1)), at(opens(W0))]);
+    await c.query(
+      `INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
+       VALUES ('f0000000-0000-4000-8000-000000000002', $1, 'sited', 'sable', 'hh:rabbit', 'locked', $2, $3, $4, $5::box, 1, $6, $7)`,
+      [W0 - 1, at(opens(W0)), `${STONE.slug}, invented.`, JSON.stringify({ slug: STONE.slug, at: STONE.at, extent: EXT }), box(STONE.at, EXT), JSON.stringify(STONE.data), STONE.slug]);
+    await c.query(
+      `INSERT INTO marks (id, slug, kind, owner, household, body, geometry, bbox, status, locked_window, data)
+       VALUES ('f0000000-0000-4000-8000-000000000002', $1, 'sited', 'sable', 'hh:rabbit', $2, $3, $4::box, 'standing', $5, $6)`,
+      [STONE.slug, `${STONE.slug}, invented.`, JSON.stringify({ at: STONE.at, extent: EXT }), box(STONE.at, EXT), W0 - 1, JSON.stringify(STONE.data)]);
   });
-  ledger(mint.rulesLine("2026-06-12"), mint.giftLine({ date: "2026-09-01", handle: "rei", n: 20, slug: "seed", by: "the-town" }), stake(CUP.slug));
+  ledger(mint.rulesLine("2026-06-12"), mint.giftLine({ date: "2026-09-01", handle: "rei", n: 20, slug: "seed", by: "the-town" }), stake(CUP.slug), stake(STONE.slug));
   clear(W0);
   assert.equal(spawnSync(process.execPath, [TOOL("settlement-seal.mjs"), "--through", String(W0), "--world-repo", WORLD], { cwd: ROOT, env: childEnv() }).status, 0);
   await read("UPDATE world_snapshots SET printout_sha = $1, printed_at = now() WHERE window_id = $2", [BASE_SHA, W0]);
   const cupRows = await rows(CUP.slug);
   assert.equal(cupRows.length, 1, "the cup is registered before");
+  assert.deepEqual([await rows(STONE.slug), STONE.slug in registryFile()], [[], false], "the founding stone is printed and was never registered");
 
-  // K1, A MORNING: three new benches lock with a stamp each and print; the morning reads no rule, so registers none
-  ledger(stake(KEPT), stake(LOOSE), stake(LEFT));
+  // K1, A MORNING: three new benches lock with a stamp each and print; sable hands the founding stone to rei (only `owned_by` moves);
+  // the town sets a bollard on the quay. The morning reads no rule, so registers none
+  ledger(stake(KEPT), stake(LOOSE), stake(LEFT), stake(BOLLARD));
   for (const slug of [KEPT, LOOSE, LEFT]) await putForward(K1, slug, placeOf[slug]);
+  await putForward(K1, STONE.slug, STONE.at, { data: { ...STONE.data, owned_by: "rei" }, supersedes: "f0000000-0000-4000-8000-000000000002" });
+  await putForward(K1, BOLLARD, placeOf[BOLLARD], { by: "the-town", household: "solo:the-town" });
   clear(K1, { morning: true });
   const k1 = await settlementOf(K1);
   assert.match(k1.rules, /could not be read/, "the fixture: the morning can't read the pinned law");
   assert.match(k1.registry.unchecked, /could not be read/);
   const p1 = await publish(K1);
-  assert.deepEqual(p1.written.map((w) => w.id).sort(), [KEPT, LEFT, LOOSE].sort(), "the morning prints what it locked");
-  for (const slug of [KEPT, LOOSE, LEFT]) assert.deepEqual([await rows(slug), slug in registryFile(), existsSync(fileOf(slug))], [[], false, true], `${slug}: printed, unregistered`);
+  assert.deepEqual(p1.written.map((w) => w.id).sort(), [KEPT, LEFT, LOOSE, STONE.slug, BOLLARD].sort(), "the morning prints what it locked");
+  for (const slug of [KEPT, LOOSE, LEFT, STONE.slug, BOLLARD]) assert.deepEqual([await rows(slug), slug in registryFile(), existsSync(fileOf(slug))], [[], false, true], `${slug}: printed, unregistered`);
   const keptBytes = readFileSync(fileOf(KEPT), "utf8");
 
   // K2, A MORNING AGAIN: the loose bench's stamp has come out; unread, it is kept, and still nothing is registered
@@ -215,6 +234,8 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   assert.deepEqual(k3.registry.admitted.map((a) => a.slug).sort(), [FRESH, KEPT].sort(), "beside the new bench, admitted as any is");
   assert.match(log3, new RegExp(`settlement: ${KEPT} printed at window ${K1} while the World's rules couldn't be read — registered now \\(commons\\)`));
   assert.deepEqual(await rows(CUP.slug), cupRows, "the cup's row is untouched");
+  for (const slug of [STONE.slug, BOLLARD]) assert.deepEqual([await rows(slug), (await markOf(slug)).status], [[], "standing"],
+    `${slug}: printed unregistered too, but a hand-off is no publication and the town's own are never registered: left as it was`);
   assert.deepEqual([(await markOf(LOOSE)).retired_cause, (await read("SELECT status FROM claims WHERE slug = $1 AND status = 'draft'", [LOOSE])).length], ["settlement-unpublish", 1], "and goes back to its household's drafts");
   assert.deepEqual([k3.withdrawn, (await markOf(LEFT)).retired_cause, await rows(LEFT)], [[LEFT], "settlement-withdraw", []], "the left bench is gone by its owner's word, and never registered");
   const p3 = await publish(K3);
@@ -222,6 +243,7 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   assert.equal(readFileSync(fileOf(KEPT), "utf8"), keptBytes, "and leaves its file as the morning printed it");
   assert.ok(!p3.written.some((w) => w.id === KEPT), "nothing of it is written again");
   assert.deepEqual([existsSync(fileOf(LOOSE)), existsSync(fileOf(LEFT)), FRESH in registryFile()], [false, false, true]);
+  assert.deepEqual([STONE.slug in registryFile(), BOLLARD in registryFile(), existsSync(fileOf(STONE.slug)), existsSync(fileOf(BOLLARD))], [false, false, true, true]);
 
   // K4: NOTHING IS CAUGHT UP TWICE
   clear(K4);

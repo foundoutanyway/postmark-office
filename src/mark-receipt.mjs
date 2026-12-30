@@ -317,6 +317,21 @@ export function refusalCheckOf(causeRow) {
   catch { return null; }
 }
 
+/**
+ * WHAT A MARK THAT WAITS FOR ITS FILE IS TOLD, after "locked at candle N" (POS-2025), by the writer's reason (locked-receipt-facts.mjs
+ * § WAITS_FOR_ITS_FILE). The words are Wright's, and true because every settlement asks again. No sentence names whose mark is in the way.
+ */
+const KEPT = " and still kept, but not yet written into the world: the town couldn't tell where to file it. Every settlement tries again. Nothing of it is lost, and you don't need to send it again";
+export const WAITING_WORDS = Object.freeze({
+  "path-held-by-another-id": KEPT, "parent-held": KEPT, "parent-unresolved": KEPT, "no-maker": KEPT, "household-unresolved": KEPT,
+  "maker-folder-is-a-record": KEPT, "saved-place-unread": KEPT, "saved-place-unframed": KEPT,
+  "no-sealed-household": " and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",
+  // Each of these two gets a second half with POS-2054, the door that takes back a waiting mark. Until that is in, neither may offer it.
+  // (The second is also what a parent moved by hand in the World's repository leads to; POS-2054 answers that one.)
+  "title-is-a-maker-folder": " and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost",
+  "parent-filed-elsewhere": " and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost",
+});
+
 /** A private draft replaces nothing on the docket (POS-241), so an answer about the draft says what is still posted. */
 export const STILL_POSTED = "the version you posted is still on the docket as it was, and the next settlement rules on that one";
 
@@ -516,9 +531,9 @@ export function receiptFrom(records = {}) {
       && row.window_id != null && Number(row.window_id) <= Number(settled_window);
     const held = heldFiling(records, id, row.window_id);
     if (held) {
-      return { ...base, status: "locked", cause: "held-path-collision",
+      return { ...base, status: "locked", cause: held.crossing_output === "path-held-by-another-id" ? "held-path-collision" : held.crossing_output,
         cause_row: held.held_from ?? records.held_from ?? null,
-        says: `locked at candle ${row.window_id} and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}` };
+        says: `locked at candle ${row.window_id}${WAITING_WORDS[held.crossing_output] ?? ""}` };
     }
     if (closed) {
       return {

@@ -568,8 +568,11 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess; and so is a parent filed in another folder since
  * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically"). `{ path, cannot }` is a place the
  * printout found it can't write the mark at; `cannot` is the hold's name.
+ *
+ * `turn` (POS-2025): Map(id → number), whose turn it is when two marks of the batch would be filed at one place (§ TWO MARKS, ONE PLACE);
+ * `noPlace`: those of the batch that can't be filed at all, so they take nobody's.
  */
-export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null } = {}) {
+export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null, turn = null, noPlace = new Set() } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
   //
   // `pathFor` files a mark that is neither sited nor a parcel (a naming mark, a
@@ -698,8 +701,10 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   // meets that filing as it would have met the file: it is the one held, naming the mark that returned. Neither is on main yet, so
   // `pathCollision` can't see it, and written, one file would be over the other. Every return is placed before any mark is judged, so
   // the order of the batch decides nothing.
+  const turnOf = (m) => turn?.get(m.id) ?? Infinity;
+  const inTurn = (list) => [...list].sort((a, b) => (turnOf(a) === turnOf(b) ? (a.id < b.id ? -1 : 1) : turnOf(a) - turnOf(b)));
   const returningTo = new Map();
-  for (const m of marks) {
+  for (const m of inTurn(marks)) {
     const p = savedOf(m) ? planPath(m, new Set()) : null;
     if (p && !returningTo.has(p)) returningTo.set(p, m.id);
   }
@@ -716,6 +721,18 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     if (!parent || seen.has(id)) return null;
     return rootOf(parent, new Set([...seen, id]));
   };
+  // ── TWO MARKS, ONE PLACE (POS-2025) ─────────────────────────────────────────────────────────────────────────────────────────
+  // Two marks of this batch planned at one place that main files nobody at. A place holds one file, and both are kept: one gets the
+  // place, the others are held by name against it, as they'd be held against its file. The one whose turn it is:
+  // the first of them that locked (`turn`), then by id, so a rerun answers the same. The outer folders first: what is planned under a
+  // mark that is held is held with it, and takes nobody's place.
+  const planned = new Map();
+  for (const m of marks) { const p = noPlace.has(m.id) ? null : planPath(m, new Set()); if (p) planned.set(p, [...(planned.get(p) ?? []), m]); }
+  for (const [p, all] of [...planned].filter(([, l]) => l.length > 1).sort(([a], [b]) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1))) {
+    const [first, ...others] = inTurn(all.filter((m) => !rootOf(m.id)));
+    for (const m of others) rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null,
+      locked_window: m.locked_window ?? null, path: p, held_by_filing_of: first.id, crossing_output: "path-held-by-another-id", same_batch: true });
+  }
   for (const m of marks) { const r = rootOf(m.id); if (r) heldBy.set(m.id, r); }
   for (const m of marks) {
     const r = heldBy.get(m.id);
@@ -724,7 +741,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     heldBy.set(m.id, r);
     rootHolds.set(`dependent:${m.id}`, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
       path: plannedPathOf.get(m.id) ?? null, held_by_filing_of: root.held_by_filing_of, depends_on: filedUnder.get(m.id), held_under: r,
-      crossing_output: "parent-held" });
+      crossing_output: "parent-held", ...(root.same_batch ? { same_batch: true } : {}) });
   }
   const holds = new Map();
   for (const m of marks) {
@@ -743,7 +760,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
  * rather than read, so the pure half stays pure. GATE A before GATE B, exactly
  * as `planDrain` does it.
  */
-export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], houseOf = null, marksBeneathOnMain = null, savedPlaces = null, tree = null } = {}) {
+export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], houseOf = null, marksBeneathOnMain = null, savedPlaces = null, tree = null, turn = null } = {}) {
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -751,7 +768,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   };
 
   // Where each mark files, and which are HELD (WLD-230): § filingHolds, the one answer the settlement's pre-seal decision asks too.
-  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt, houseOf, marksBeneathOnMain, savedPlaces });
+  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt, houseOf, marksBeneathOnMain, savedPlaces, turn });
 
   // THE BATCH'S OWN PLACES, handed to the framer before anything is framed
   // (POS-441, the carry): a mark written this crossing at a new world position
@@ -769,7 +786,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
 
   // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
   // rest is planned again without it.
-  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain, tree,
+  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain, tree, turn,
     savedPlaces: new Map([...savedPlaces, [m.id, { ...savedPlaces.get(m.id), cannot: "saved-place-unframed" }]]) });
   const isReturning = (m) => Boolean(savedPlaces?.get(m.id)?.path);
   const unchanged = [];

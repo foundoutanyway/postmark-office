@@ -211,6 +211,10 @@ test("POS-2087 · with neither the list nor its copy to be read, the crossing is
     assert.equal(saveWith(list, NEXT + 30 * MIN, state).code, 6, "and rings again while the list is broken");
 
     writeFileSync(list, JSON.stringify([entry]));
+    const kept = record.say_acts; record.say_acts = kept.slice(1); writeRecord();
+    const other = saveWith(list, LATER, state); // the list reads, and the store holds no act for one of the lines
+    assert.equal(other.code, 6); assert.match(other.err, /Look at the store, not the list/); assert.doesNotMatch(other.err, /Mend the list/);
+    record.say_acts = kept; writeRecord();
     const mended = saveWith(list, LATER, state);
     assert.equal(mended.code, 0, mended.err); assert.deepEqual(mended.report.words_put_in, [N]);
     assert.deepEqual(bytes(state, N), right, "a boat later the crossing is byte for byte what it should have been");

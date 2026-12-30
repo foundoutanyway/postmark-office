@@ -369,13 +369,24 @@ export function journalsOwedWords(stateDir) {
   return owed.sort((a, b) => a - b);
 }
 
+/** Puts the words of `derived` (this crossing's lines as the store gives them now) into its own file. True only when every line that carries words has them. */
+function wordsInto(stateDir, crossing, derived) {
+  const base = join(stateDir, "log", `${crossing}.journal`), was = JSON.parse(readFileSync(`${base}.meta.json`, "utf8"));
+  const now = new Map(derived.map((l) => [l.seq, l.payload]));
+  const lines = readFileSync(`${base}.jsonl`, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  if (lines.some((l) => carriesWords(l) && now.get(l.seq) == null)) return false;
+  writeJournalWindow(stateDir, crossing, lines.map((l) => (carriesWords(l) ? { ...l, payload: now.get(l.seq) } : l)), { asOfWorld: was.as_of_world });
+  return true;
+}
+
 /**
  * WRITE ONE CROSSING'S PHOTOGRAPH INTO A WORLD CHECKOUT, AND COMMIT IT.
  *
  * THE LIST OF COVERED WORDS NEVER HOLDS A SETTLEMENT (POS-2087; the lead's call, 30 December 2026). With neither the list nor its copy to be
  * read, every spoken line is written covered for now, `words_left_out` names the crossings here and in their metas, and the receipt rings.
- * The next run that has a list writes those crossings again FIRST, in the same commit as its own, so nothing is left for a hand to repair. A
- * crossing that cannot be written again is named (`words_still_owed`) and holds nothing up either.
+ * The next run that has a list puts the words into those files FIRST, in the same commit as its own, so nothing is left for a hand to repair.
+ * ONLY THE LINES THAT CARRY WORDS ARE TOUCHED (§ wordsInto): a house renamed since keeps the name its old lines have, and the meta keeps the
+ * world it was written at. A crossing with a line whose act is not found stays owed, is named (`words_still_owed`), and holds nothing up either.
  *
  * `windows` are EXACT crossing values, not integers — the drain grouped by
  * `row.crossing` verbatim, which is why the town holds `177.journal.jsonl`
@@ -419,12 +430,11 @@ export async function writeStateLog(client, {
   const STATE = join(repo, "STATE");
   const written = [], wordsLeftOut = [], putBack = [], stillOwed = [];
   // the crossings an earlier run wrote without a list, before this run's own
-  if (!dryRun && !coveredListUnknown()) for (const w of journalsOwedWords(STATE).filter((c) => !windows.includes(c))) {
+  if (!dryRun && !coveredListUnknown()) for (const w of journalsOwedWords(STATE)) {
     try {
       const again = await stateLogFromStore(client, { window: w, upto, asOfWorld, householdNameFor: namer, lastDrainedWindow });
-      if (coveredListUnknown()) { stillOwed.push(w); break; }
-      writeJournalWindow(STATE, w, again.lines, { asOfWorld });
-      putBack.push(w);
+      if (coveredListUnknown() || !wordsInto(STATE, w, again.lines)) stillOwed.push(w);
+      else putBack.push(w);
     } catch { stillOwed.push(w); }
   }
   for (const w of windows) {
@@ -442,7 +452,7 @@ export async function writeStateLog(client, {
     // `writeJournalWindow` is the drain's, and that reuse is the point: it owns
     // the merge-by-seq and the temp-file rename, so an interrupted write here
     // converges the same way an interrupted drain did.
-    const w2 = writeJournalWindow(STATE, out.crossing, out.lines, { asOfWorld, wordsLeftOut: left });
+    const w2 = writeJournalWindow(STATE, out.crossing, out.lines, { asOfWorld, wordsLeftOut: left || stillOwed.includes(w) });
     written.push({ crossing: out.crossing, lines: out.lines.length, wrote: w2.wrote,
       // READ BACK FROM DISK, after the write. `writeJournalWindow` MERGES, so
       // the file may hold more lines than this run derived — an earlier
@@ -469,7 +479,7 @@ export async function writeStateLog(client, {
   // untracked STATE file is real (`--untracked-files=all`). A writer that left
   // its output uncommitted would refuse the very crossing it is part of.
   const { penCommit } = await import("../../src/write.mjs");
-  const message = `photograph: windows ${written.map((w) => w.crossing).join(", ")} from the register${putBack.length ? `; ${putBack.join(", ")} written again` : ""}`;
+  const message = `photograph: windows ${written.map((w) => w.crossing).join(", ")} from the register${putBack.length ? `; the words of ${putBack.join(", ")} put in` : ""}`;
   const state_commit = penCommit(repo, [STATE], message);
   return {
     windows: written,

@@ -870,7 +870,9 @@ async function main() {
   const owed = savesOwedWords(STATE_DIR);
   if (owed.length) {
     process.exitCode = 6;
-    console.error(`crossing-save · crossing ${owed.join(", ")} is saved with every spoken line covered for now: the office's list of covered words could not be read. Mend the list, then start this unit again; it puts the lines in by itself`);
+    console.error(`crossing-save · crossing ${owed.join(", ")} is saved with every spoken line covered for now: ${coveredListUnknown()
+      ? "the office's list of covered words could not be read. Mend the list, then start this unit again; it puts the lines in by itself"
+      : "the list of covered words reads, but the store did not answer for its words, or holds no act for one of its lines. Look at the store, not the list"}`);
   }
 
   const report = {

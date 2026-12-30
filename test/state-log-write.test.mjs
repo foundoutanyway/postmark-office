@@ -247,3 +247,36 @@ test("POS-2087 · a crossing that can't be written again is named and holds noth
   const out = await writeStateLog(client, { world: repo, windows: [179] });
   assert.deepEqual(out.words_still_owed, [178]); assert.ok(out.state_commit);
 });
+
+test("POS-2087 · the repair touches only the lines that carry words: a house renamed since, the world it was written at and every other line keep their bytes", async (t) => {
+  const list = join(scratch, "renamed-list.json"), never = join(scratch, "renamed-never-good.json"), quiet = console.error; console.error = () => {};
+  t.after(() => { console.error = quiet; delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords(); });
+  const use = (f, v) => { writeFileSync(f, v); process.env.COVERED_WORDS_FILE = f; __forgetCoveredWords(); };
+  const named = (repo, login) => { writeFileSync(join(repo, "WORLD", "households.json"), JSON.stringify({ logins: { [login]: "gh:7" } })); git(repo, "add", "-A"); git(repo, "commit", "-q", "-m", login); };
+  const of7 = (a) => ({ ...a, household: "gh:7" }), at = "2026-09-09T01:0", rows = [of7(act(5001, "neth", at + "0:00.000Z")), of7({ ...act(5002, "neth", at + "1:00.000Z"), action: "walk", class: "move", payload: { to: "a/b" } }), act(5003, "kai", at + "2:00.000Z"),
+    { ...act(5004, "creature:x", at + "3:00.000Z"), action: "react", class: "creature", payload: { to: "neth", heard: "hello", roll: 4 } }];
+  let held = rows; const client = { async query(_sql, params) { return { rows: Number(params[0]) === 178 ? held : [] }; } };
+  const file = (repo) => ["jsonl", "meta.json"].map((x) => readFileSync(join(repo, "STATE", "log", `178.journal.${x}`), "utf8"));
+  const should = world("renamed-should"), repo = world("renamed"); for (const r of [should, repo]) named(r, "oldname");
+  use(list, "[]"); await writeStateLog(client, { world: should, windows: [178], asOfWorld: "world-then" }); const right = file(should);
+  use(never, "{ broken"); await writeStateLog(client, { world: repo, windows: [178], asOfWorld: "world-then" }); const marked = file(repo);
+  assert.notDeepEqual(marked, right); named(repo, "newname"); use(list, "[]");
+
+  held = rows.slice(1); // the store hands back one spoken line fewer
+  const short = await writeStateLog(client, { world: repo, windows: [179], asOfWorld: "world-now" });
+  assert.deepEqual([short.words_still_owed, short.words_put_back], [[178], undefined]); assert.deepEqual(file(repo), marked, "nothing is half done, and it stays owed");
+  held = rows;
+  const out = await writeStateLog(client, { world: repo, windows: [179], asOfWorld: "world-now" });
+  assert.deepEqual([out.words_still_owed, out.words_put_back], [undefined, [178]]);
+  assert.deepEqual(file(repo), right); assert.ok(right[0].includes("oldname") && !file(repo)[0].includes("newname")); assert.match(file(repo)[1], /world-then/);
+});
+
+test("POS-2087 · a crossing owed its words that this very run writes too stays owed while a line's act is missing", async (t) => {
+  const list = join(scratch, "both-list.json"), never = join(scratch, "both-never-good.json"), quiet = console.error; console.error = () => {};
+  t.after(() => { console.error = quiet; delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords(); });
+  const use = (f, v) => { writeFileSync(f, v); process.env.COVERED_WORDS_FILE = f; __forgetCoveredWords(); }, rows = [act(5001, "neth", "2026-09-09T01:00:00.000Z"), act(5002, "kai", "2026-09-09T01:01:00.000Z")];
+  let held = rows; const client = { async query() { return { rows: held }; } }, repo = world("both"), meta = () => JSON.parse(readFileSync(join(repo, "STATE", "log", "178.journal.meta.json"), "utf8"));
+  use(never, "{ broken"); await writeStateLog(client, { world: repo, windows: [178] }); use(list, "[]");
+  held = rows.slice(1); assert.deepEqual((await writeStateLog(client, { world: repo, windows: [178] })).words_still_owed, [178]); assert.equal(meta().words_left_out, true);
+  held = rows; assert.deepEqual((await writeStateLog(client, { world: repo, windows: [178] })).words_put_back, [178]); assert.equal(meta().words_left_out, undefined);
+});

@@ -5822,11 +5822,16 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
   }
 }
 
+/** The recovery a waiting mark's canon-behind 503 gives (POS-2054): no wait is promised, since the clone's catching up is not this door's. */
+const CANON_BEHIND_HINT = "nothing was written; withdraw it again once the office's copy of the World has caught up with that settlement";
+
 /** withdraw, as one later entry. The terminal supersession (edit-law § withdraw) — nothing is deleted, a row says it ended. */
 export async function journalWithdraw({ by, slug, household, cause = null, guard: asked = null, contentsKept = false, refusedHolder = false, heldMade = null }, { crossing = currentCrossing() } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${by}/${slug}`;
   const canon = canonForGuards();
+  // a waiting mark's 503 when this door's canon is not shown to have reached the newest recorded printout (POS-2054, finding A)
+  const canonBehind = (printout) => `the office's copy of the World has not caught up with the last printed settlement${printout ? ` (S${printout.settlement})` : ""}, so whether "${id}" was printed there cannot be told yet`;
   {
     // B1: the read flip, withdraw's half — the existence check and the
     // stranding check both read the live layer (runbook §4 B1).
@@ -5874,9 +5879,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       if (ownStanding && standing.own_settlement_printed) {
         const printout = standing.newest_printout;
         const reached = printout && canon.sha ? (await import("./world-tool.mjs")).worldCommitReaches(WORLD_CLONE, printout.sha, canon.sha) : 128;
-        if (reached !== 0) throw bounce(503,
-          `the office's copy of the World has not caught up with the last printed settlement${printout ? ` (S${printout.settlement})` : ""}, so whether "${id}" was printed there cannot be told yet`,
-          "nothing was written; withdraw it again once the office's copy of the World has caught up with that settlement");
+        if (reached !== 0) throw bounce(503, canonBehind(printout), CANON_BEHIND_HINT);
         waiting = standing;
       }
       // A SET-DOWN UNIT'S MARK FROM A HOUSE ITS DROPPER HAS LEFT lands here too,
@@ -5940,7 +5943,25 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     const chestGuard = isChest || (!contentsKept && waiting) ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
     // `asked` (WLD-27 A): the door's own check that must hold in this same
     // transaction — the public withdrawal's escrow, read under the mark's lock.
-    const guards = [asked, chestGuard].filter(Boolean);
+    // A WAITING MARK IS ASKED AGAIN UNDER THE CANDLE (POS-2054; the lead's FIX on Truey F1's residual R): the pool read above
+    // decided it before this write's transaction opened, and a clearing may have decided a settlement since, which can still print it.
+    // So on this write's own client, first in the lock order (mark-stake-lock.mjs § LOCK ORDER: the candle, shared, before a mark's
+    // lock), the door shares the candle the clearing decides under, and holds it to COMMIT; then it asks again (world2-claims.mjs §
+    // waitingAskedAgain). No settlement is decided between that answer and this act, and one decided before it refuses the act.
+    const waitingGuard = waiting ? async (client) => {
+      const { waitingAskedAgain } = await import("./world2-claims.mjs");
+      await client.query((await import("../world2/tools/candle-lock.mjs")).DOOR_SHARES_THE_CANDLE);
+      const now = await waitingAskedAgain(client, { slug: id });
+      if (!now.found || now.status !== "standing" || now.owner !== by || !now.own_settlement_printed)
+        throw bounce(409, `"${id}" changed while this withdrawal was being made`, "nothing was written; withdraw it again to be answered on what it is now");
+      if (now.pending != null) throw bounce(503,
+        `settlement S${now.pending} has been decided and its printout is not recorded yet, so whether it prints "${id}" cannot be told yet`,
+        "nothing was written; withdraw it again once that settlement's printout is recorded");
+      const printout = now.newest_printout;
+      const reached = printout && canon.sha ? (await import("./world-tool.mjs")).worldCommitReaches(WORLD_CLONE, printout.sha, canon.sha) : 128;
+      if (reached !== 0) throw bounce(503, canonBehind(printout), CANON_BEHIND_HINT);
+    } : null;
+    const guards = [waitingGuard, asked, chestGuard].filter(Boolean);
     const guard = guards.length ? async (client) => { for (const g of guards) await g(client); } : null;
     let row;
     try {

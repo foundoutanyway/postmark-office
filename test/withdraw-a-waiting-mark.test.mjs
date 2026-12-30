@@ -20,7 +20,9 @@
 //        original back; the issue's trial, a note whose parent is taken down and left again; and a mark the candle has just locked,
 //        which is not waiting yet: refused by name until its own settlement has printed it, then withdrawn as any printed mark; and,
 //        for Wright's words, a note held because its title is another maker's folder, taken back and left again under another title
-//        in one window: the next settlement retires the old one and prints the new one, another mark with its own id
+//        in one window: the next settlement retires the old one and prints the new one, another mark with its own id; the door's canon
+//        a settlement behind the store's printout record (503, nothing written); and a settlement decided and not yet recorded, on the
+//        real road, in both orders at one clearing (the withdrawal first is in the decision; the decision first answers 503)
 //
 // What it found, for the words (the issue's "to try once it's built"): left again after its parent was taken down and left again, the
 // note is the same note (one id for life, POS-241) on the same parent id, printed in that parent's folder as before. It costs what any
@@ -28,7 +30,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -431,4 +433,136 @@ test("THE DOOR'S CANON BEHIND THE PRINTOUT: a printed mark and a held one both r
   assert.deepEqual([held.withdrawn, held.was_published], [true, false], "the held one, caught up, is waiting and is withdrawn as waiting");
   assert.match(held.effect, /^it was waiting to be printed and never was/);
   assert.deepEqual([await withdrawals(CANDLE), await withdrawals("sable/mari")], [[true], [...priorMari, false]], "one withdraw act each, and the truth in it");
+});
+
+// ── A SETTLEMENT DECIDED AND NOT YET RECORDED (Truey F1's residual R on 8bfd109d; the lead's FIX) ──────────────────────────────
+// The clearing decides a settlement (its owed withdrawals read, every held mark asked again: settlement-decides.mjs § stillHeld)
+// under the candle's lock, exclusive, and saves it; the seal, the printout and its record come after. A withdrawal filed after that
+// decision is not in it, so the decided settlement can still print the mark the door would call waiting. So the door asks again on
+// its own write's client, after sharing the same candle (world2-claims.mjs § waitingAskedAgain), and one of two orders holds:
+//   · THE WITHDRAWAL FIRST: the door holds the candle, the clearing waits for its COMMIT, and the decision carries the withdrawal;
+//   · THE DECISION FIRST: the door answers 503 and writes nothing, while the settlement is decided, sealed, printed and unrecorded
+//     (a failed tag or record leaves it so until a by-hand crossing records it); recorded and blessed, the mark is a printed one.
+// THE REAL ROAD here, as settlement-auto runs it: the clearing with the World (`--world-repo`, so #1772's asking again runs), the
+// saved decision's seal (`settlement-seal.mjs`), the printout, its record, and its blessing. Two twins wait, each for its title:
+// `sable/rei` on the plot under rei's note, and `sable/mari` on the stall under mari's; both notes are then taken back, and the
+// settlement after asks both again and prints them, unless a withdrawal is in its decision.
+// The orders are made with the locks the door already takes, never a timer: the test holds the waiting mark's own chest lock
+// (chest-lock.mjs, taken by the door after the candle), so the real door stops mid-write holding the candle, and the test watches
+// the clearing wait for it in `pg_locks`.
+const ROAD_ENV = () => ({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD_PINS_DIR: process.env.WORLD_PINS_DIR, WORLD2_CLEARING_URL: store.url("clearing_job") });
+const clearingOf = (w) => new Promise((done) => {
+  const job = spawn(process.execPath, [JOB, "--window", String(w), "--world-repo", WORLD], { cwd: ROOT, env: ROAD_ENV() });
+  let out = "";
+  job.stdout.on("data", (d) => { out += d; });
+  job.stderr.on("data", (d) => { out += d; });
+  job.on("exit", (code) => done({ code, out }));
+});
+const sealOf = (w) => spawnSync(process.execPath, [join(ROOT, "world2", "tools", "settlement-seal.mjs"), "--through", String(w), "--world-repo", WORLD], { cwd: ROOT, encoding: "utf8", env: ROAD_ENV() });
+const ROAD_STAKES = () => [...STAKES(), ...["mari/a-wish", "sable/a-lute", "sable/a-reed", "kit/a-lute", "kit/a-reed"].map((mark) => ({ mark, holder: "mari", n: 1 }))];
+/** The printout of a sealed window, and (unless `record` is false) its record and its blessing, as settlement-auto prints, tags and records. */
+async function printOf(w, { record = true } = {}) {
+  const printed = await as("clearing_job", (q) => printSettlement(q, { world: WORLD, window: w, stakes: ROAD_STAKES() }));
+  if (record) {
+    await as("clearing_job", (q) => recordPrintout(q, { window: w, commit: printed.commit }));
+    git(WORLD, "tag", "-a", `settlement/S${printed.settlement}`, "-m", "blessed", printed.commit);
+  }
+  return printed;
+}
+/** One whole settlement on the real road. */
+async function road() {
+  window += 1;
+  const cleared = await clearingOf(window);
+  assert.equal(cleared.code, 0, cleared.out);
+  const sealed = sealOf(window);
+  assert.equal(sealed.status, 0, `${sealed.stdout}\n${sealed.stderr}`);
+  const printed = await printOf(window);
+  await openWindow();
+  return printed;
+}
+/** Wait, bounded, for a state of the store's locks (never for a length of time). */
+async function until(what, ask) {
+  for (let i = 0; i < 400; i += 1) { if (await ask()) return; await new Promise((r) => setTimeout(r, 25)); }
+  assert.fail(`${what}: not within 10 s`);
+}
+/** How many of a role's connections wait on an advisory lock now. */
+const lockWaits = async (role) => (await read(
+  "SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND l.locktype = 'advisory' AND a.usename = $1", [role]))[0].n;
+
+test("A SETTLEMENT DECIDED AND NOT YET RECORDED: a withdrawal the door commits first is in the decision; one after it answers 503 while the settlement is decided, sealed, printed and unrecorded, then withdraws a printed mark", { skip }, async () => {
+  const X = "kit/a-lute", Y = "kit/a-reed";
+  // kit, sable's housemate: a note of kit's on sable's ground files plain, at `<parent dir>/<title>`, where sable's of that title is
+  await as("world2_owner", async (q) => {
+    await q("UPDATE households SET residents = ARRAY['sable', 'kit'] WHERE slug = 'rabbit'");
+    await q("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('kit', 'kit', 207, '2026-08-01')");
+  });
+  HOUSE.kit = "hh:rabbit";
+  // the law the clearing reads the World at is a commit of this World (as held-marks-asked-again.test.mjs has it), so the decision
+  // plans its filings, and names what waits, before its seal
+  await read("UPDATE projection_heads SET sha = $1 WHERE repo = 'world-law'", [git(WORLD, "rev-parse", "HEAD")]);
+  // what holds them, printed first: sable's lute on the plot and sable's reed on the stall
+  for (const [slug, on] of [["a-lute", PLOT], ["a-reed", STALL]])
+    assert.equal((await leave("sable", slug, { kind: "naming", parent_id: on.slug, value: "X", stamps: 0 })).put_forward, true, slug);
+  const a = await road();
+  assert.deepEqual(a.written.map((x) => x.id).sort(), ["sable/a-lute", "sable/a-reed"]);
+  // the twins: kit's of the same titles, on the same marks; their place is sable's, so they wait, named so by the seal
+  for (const [slug, on] of [["a-lute", PLOT], ["a-reed", STALL]])
+    assert.equal((await leave("kit", slug, { kind: "naming", parent_id: on.slug, value: "X", stamps: 0 })).put_forward, true, slug);
+  const b = await road();
+  const sealHeld = async (w) => ((await read("SELECT held FROM world_snapshots WHERE window_id = $1", [w]))[0].held ?? []).map((h) => [h.slug, h.held ?? h.crossing_output]).sort();
+  assert.deepEqual([b.written, await sealHeld(b.window)], [[], [[X, "filing-collision"], [Y, "filing-collision"]]]);
+  // what held them is taken back, and goes at the settlement after; the twins still wait through it, as the last printed World had it
+  for (const slug of ["sable/a-lute", "sable/a-reed"]) assert.equal((await withdraw("sable", slug)).was_published, true);
+  const c = await road();
+  assert.deepEqual(c.removed.filter((r) => r.path).map((r) => r.slug).sort(), ["sable/a-lute", "sable/a-reed"]);
+  for (const id of [X, Y]) assert.deepEqual([(await rowOf(id)).status, printedIds().has(id)], ["standing", false], `${id} still waits`);
+
+  // ── BOTH ORDERS AT ONE REAL CLEARING ──
+  // THE WITHDRAWAL FIRST: the real door stops mid-write on Y's chest lock, holding the candle; the clearing waits for its COMMIT.
+  // THE DECISION FIRST: a second door, for X, arrives while the clearing waits; Postgres queues its share behind the clearing's
+  // waiting exclusive request, so the clearing decides first, and the door asks only once that decision is committed.
+  const holder = await store.connect("world2_owner");
+  await holder.query("SELECT pg_advisory_lock(hashtext($1))", [`wld27-chest:${Y}`]);
+  const doorY = withdraw("kit", Y).then((r) => ({ r }), (e) => ({ e }));
+  await until("the door stops on Y's chest lock", async () => await lockWaits("office_api") >= 1);
+  window += 1;
+  let cleared = null;
+  const clearing = clearingOf(window).then((r) => { cleared = r; return r; });
+  await until("the clearing waits for the door, or has run", async () => cleared != null || await lockWaits("clearing_job") >= 1);
+  assert.equal(cleared, null, "the clearing waits on the candle the door holds: it cannot decide while this withdrawal is being written");
+  const doorX = withdraw("kit", X).then((r) => ({ r }), (e) => ({ e }));
+  await until("the second door waits behind the clearing", async () => await lockWaits("office_api") >= 2);
+  await holder.query("SELECT pg_advisory_unlock(hashtext($1))", [`wld27-chest:${Y}`]);
+  await holder.end();
+  const tookY = await doorY;
+  assert.ok(tookY.r, `the first door withdraws Y: ${tookY.e?.defect ?? tookY.e}`);
+  assert.deepEqual([tookY.r.withdrawn, tookY.r.was_published], [true, false]);
+  assert.equal((await clearing).code, 0, cleared.out);
+  const D = window;
+  const [{ settlement: n }] = await read("SELECT settlement FROM settlement_decisions WHERE window_id = $1", [D]);
+  const pendingRefusal = [503, `settlement S${n} has been decided and its printout is not recorded yet, so whether it prints "${X}" cannot be told yet`];
+  const tookX = await doorX;
+  assert.ok(tookX.e, `the second door must not withdraw X as waiting once a settlement that can print it is decided: ${JSON.stringify(tookX.r)}`);
+  assert.deepEqual([tookX.e.code, tookX.e.defect], pendingRefusal, "decided, not yet sealed: the door that arrived during the clearing");
+  assert.deepEqual(await state(Y), ["retired", "settlement-withdraw"], "the decision carries the withdrawal that committed before it");
+  assert.equal((await rowOf(X)).status, "standing", "and asks its twin again, to be printed");
+
+  // ── THE DECISION FIRST, after it: decided, sealed, printed and unrecorded, the door answers 503 and writes nothing ──
+  const withdrawals = async (id) => (await actsOf(id)).filter((x) => x.action === "withdraw").map((x) => x.payload.was_published);
+  assert.deepEqual(await refusal(withdraw("kit", X)), pendingRefusal, "decided, not yet sealed");
+  const sealed = sealOf(D);
+  assert.equal(sealed.status, 0, `${sealed.stdout}\n${sealed.stderr}`);
+  assert.deepEqual(await refusal(withdraw("kit", X)), pendingRefusal, "sealed, not yet printed");
+  const d = await printOf(D, { record: false });
+  assert.deepEqual(d.written.map((x) => [x.id, x.path]), [[X, "WORLD/marks/sable/the-plot/a-lute/mark.md"]], "the decided settlement prints X, and not Y");
+  assert.deepEqual(await refusal(withdraw("kit", X)), pendingRefusal, "printed, its record not made (a failed tag or record stays so)");
+  assert.deepEqual(await withdrawals(X), [], "nothing written while it could not be told");
+  // recorded and blessed: X is a printed mark, withdrawn as one
+  await as("clearing_job", (q) => recordPrintout(q, { window: D, commit: d.commit }));
+  git(WORLD, "tag", "-a", `settlement/S${d.settlement}`, "-m", "blessed", d.commit);
+  await openWindow();
+  const w = await withdraw("kit", X);
+  assert.deepEqual([w.withdrawn, w.was_published], [true, true]);
+  assert.deepEqual([await withdrawals(X), await withdrawals(Y)], [[true], [false]], "one act each, and the truth in each");
+  assert.ok(!printedIds().has(Y), "Y was never printed");
 });

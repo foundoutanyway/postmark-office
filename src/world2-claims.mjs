@@ -1149,6 +1149,40 @@ export async function markStandingStatus({ slug }, env = process.env) {
 }
 
 /**
+ * A WAITING MARK, ASKED AGAIN UNDER THE CANDLE (POS-2054; Truey F1's residual R on 8bfd109d, the lead's FIX). The withdraw door's
+ * pool read (§ markStandingStatus) decides a mark is waiting before any transaction opens; a clearing can decide a settlement after
+ * it. A settlement decided after that read, and not yet printed, may still print the mark (settlement-decides.mjs § stillHeld asks
+ * every held mark again), whatever the door files now, since its owed withdrawals were read when it decided. So the door asks again
+ * on its own write's client, after `DOOR_SHARES_THE_CANDLE` (the clearing decides under the same key, exclusive, and the lock is
+ * held to this write's COMMIT): no clearing decides between this answer and the act.
+ *
+ * `pending` is the lowest settlement decided (`settlement_decisions`) or sealed (`world_snapshots`) past the newest recorded
+ * printout with no printout recorded: publication work already decided that this door's canon cannot know. It covers a decision not
+ * yet sealed, a seal not yet printed, and a printout whose tag or record failed and stays unrecorded until a by-hand crossing records
+ * it. A phase-presence question only: no mark bodies are read.
+ */
+export async function waitingAskedAgain(client, { slug }) {
+  const { rows: [r] } = await client.query(
+    `WITH printed AS (SELECT s.printout_sha, s.sealed_settlement FROM world_snapshots s WHERE s.printout_sha IS NOT NULL
+                       ORDER BY s.sealed_settlement DESC LIMIT 1)
+     SELECT m.status, m.owner,
+            EXISTS (SELECT 1 FROM world_snapshots s
+                     WHERE s.printout_sha IS NOT NULL AND s.window_id >= m.locked_window) AS own_settlement_printed,
+            (SELECT printout_sha FROM printed) AS newest_printout_sha,
+            (SELECT sealed_settlement FROM printed) AS newest_printout_settlement,
+            LEAST((SELECT min(d.settlement) FROM settlement_decisions d
+                    WHERE d.settlement > coalesce((SELECT sealed_settlement FROM printed), 0)),
+                  (SELECT min(s.sealed_settlement) FROM world_snapshots s
+                    WHERE s.printout_sha IS NULL AND s.sealed_settlement > coalesce((SELECT sealed_settlement FROM printed), 0))) AS pending
+       FROM marks m WHERE m.slug = $1
+      ORDER BY (m.status = 'standing') DESC LIMIT 1`, [slug]);
+  if (!r) return { found: false };
+  return { found: true, status: r.status, owner: r.owner, own_settlement_printed: r.own_settlement_printed === true,
+           newest_printout: r.newest_printout_sha == null ? null : { sha: r.newest_printout_sha, settlement: Number(r.newest_printout_settlement) },
+           pending: r.pending == null ? null : Number(r.pending) };
+}
+
+/**
  * A WITHDRAW OF A RETIRED MARK IS REFUSED BY NAME (POS-241 phase 1, ruled
  * 2026-09-26: "a withdraw of a retired mark is refused by name — already retired
  * at window N"). Asked only where the door would otherwise say "no mark in your

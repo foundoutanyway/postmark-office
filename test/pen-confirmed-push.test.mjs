@@ -16,7 +16,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { loseAnswers } from "./helpers/lost-answer.mjs";
-import { UNCONFIRMED, penCommit } from "../src/write.mjs";
+import { NOT_LANDED, UNCONFIRMED, penCommit } from "../src/write.mjs";
 
 const litter = [];
 const was = process.env.TOWN_PUSH;
@@ -108,6 +108,31 @@ test("THE PUSH LANDS AND ITS ANSWER IS LOST, then the fetch fails: origin/main d
   assert.equal(r.noted, false, "origin/main moves only on the remote's own report, and none came");
   assert.equal(r.answered, null, "so the pen does not call it landed");
   assert.equal(r.thrown?.pen, UNCONFIRMED, "and it answers that it does not know, never that nothing was recorded");
+});
+
+test("NO PUSH IS ANSWERED, and the fetch says the commit is not there yet: after the last try the pen still does not know, because a slow remote may be taking it", () => {
+  const s = stage({});
+  const pushes = join(s.dir, "pushes");
+  loseAnswers(s.clone, s.dir, { then: pushes, taken: false });
+  const before = sh(s.clone, "rev-parse", "HEAD");
+  appendFileSync(join(s.clone, "ledger.md"), "- row two\n");
+  let thrown = null;
+  try { penCommit(s.clone, ["ledger.md"], "row two"); } catch (e) { thrown = e; }
+  assert.equal(readFileSync(pushes, "utf8").trim().split("\n").length, 3, "control: three pushes, none of them answered");
+  assert.equal(sh(s.clone, "rev-parse", "origin/main"), before, "control: the fetch did answer, and the commit is not there");
+  assert.equal(thrown?.pen, UNCONFIRMED, `"nothing was recorded" is said only when the remote itself refused: ${thrown?.message}`);
+  assert.equal(sh(s.clone, "status", "--porcelain"), ""); assert.equal(sh(s.clone, "rev-parse", "HEAD"), before, "the commit is unmade here");
+});
+
+test("EVERY PUSH IS REFUSED, however the remote words it, and the fetch answers: known not to have landed", () => {
+  for (const [what, refuse] of [
+    ["a hook's refusal", (s) => writeFileSync(join(s.origin, "hooks", "pre-receive"), "#!/bin/sh\ncat >/dev/null\nexit 1\n", { mode: 0o755 })],
+    ["no such repository", (s) => sh(s.clone, "remote", "set-url", "--push", "origin", join(s.dir, "nowhere.git"))],
+  ]) {
+    const s = stage({}); refuse(s);
+    appendFileSync(join(s.clone, "ledger.md"), "- row two\n");
+    assert.throws(() => penCommit(s.clone, ["ledger.md"], "row two"), (e) => e.pen === NOT_LANDED, what);
+  }
 });
 
 test("MAIN WAS FORCED ELSEWHERE BEFORE THE PUSH, then the fetch fails: the push is refused, and it is not landed", () => {

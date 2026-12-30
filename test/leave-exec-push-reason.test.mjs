@@ -9,7 +9,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { execFileSync } from "node:child_process";
@@ -21,9 +21,17 @@ const skip = (!WORLD && NO_WORLD) || false;
 const litter = [];
 after(() => { for (const d of litter) { try { rmSync(d, { recursive: true, force: true, maxRetries: 5 }); } catch { /* litter */ } } });
 
-const HELD_SEC = 25, WAIT_SEC = 8;
+const WAIT_SEC = 8;
 const dir = tempDir("pos2046-leave-"); litter.push(dir);
 const repo = join(dir, "world"), origin = join(dir, "origin.git");
+const HOLDING = join(dir, "holding"), LET_GO = join(dir, "let-go"); // there while the remote waits; made to end the wait
+const fwd = (p) => p.replace(/\\/g, "/");
+/** Ends the remote's wait and sees it over, so that nothing of it outlives the test. */
+async function letGo() {
+  writeFileSync(LET_GO, "");
+  for (let i = 0; existsSync(HOLDING) && i < 100; i++) await new Promise((r) => setTimeout(r, 100));
+  return !existsSync(HOLDING);
+}
 mkdirSync(repo);
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
 const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -51,7 +59,8 @@ if (!skip) {
   git("remote", "add", "origin", origin);
   git("push", "-q", "-u", "origin", "main", BRANCH);
   // from here every push is taken and not answered inside the bound
-  writeFileSync(join(origin, "hooks", "post-receive"), `#!/bin/sh\ncat >/dev/null\nsleep ${HELD_SEC}\n`, { mode: 0o755 });
+  // The wait ends by itself: when the test lets go, when this folder is gone, or after 60 seconds; it looks twice a second.
+  writeFileSync(join(origin, "hooks", "post-receive"), `#!/bin/sh\ncat >/dev/null\n: > "${fwd(HOLDING)}"\ni=0\nwhile [ -d "${fwd(dir)}" ] && [ ! -e "${fwd(LET_GO)}" ] && [ $i -lt 120 ]; do sleep 0.5; i=$((i+1)); done\nrm -f "${fwd(HOLDING)}"\n`, { mode: 0o755 });
   Object.assign(process.env, { WORLD_CLONE: repo, WORLD_SINGLE_LOG: "", WORLD_POOL: "0", WORLD2_PG: "", TOWN_CLONE: join(dir, "no-town"), TOWN_LOCK: join(dir, "town.lock"),
     TOWN_PUSH: "1", OFFICE_GIT_NET_WAIT_SEC: String(WAIT_SEC), BOT_NAME: "fixture", BOT_EMAIL: "fixture@test.invalid" });
   delete process.env.WORLD2_PG_URL;
@@ -59,7 +68,11 @@ if (!skip) {
 
 test("a withdrawal whose push ran out of time answers `pushed: false` WITH its reason", { skip }, async () => {
   const { withdrawMarkViaOffice } = await import("../src/world.mjs");
-  const out = await withdrawMarkViaOffice(repo, { mark: DRAFT.id }, { household: HOUSE, handles: new Set(["cy"]) });
+  let out;
+  try {
+    out = await withdrawMarkViaOffice(repo, { mark: DRAFT.id }, { household: HOUSE, handles: new Set(["cy"]) });
+    assert.ok(existsSync(HOLDING), "control: the remote was still holding its answer");
+  } finally { assert.ok(await letGo(), "nothing of the remote's wait is left"); }
   assert.equal(out.pushed, false, `control: the push did not finish: ${JSON.stringify(out)}`);
   assert.match(String(out.commit), /^[0-9a-f]{40}$/, "control: the withdrawal itself was committed");
   assert.match(String(out.push_error ?? ""), /\S/, `LAW (POS-2046): the push's reason is not lost when the time limit fires: ${JSON.stringify(out)}`);

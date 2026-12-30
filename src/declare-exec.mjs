@@ -38,6 +38,7 @@ import { landSource } from "./arrival-source.mjs";
 import { meepLawAtOffice } from "./fund-holder.mjs";
 import { recordAshore } from "./ashore.mjs";
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -219,8 +220,9 @@ async function main() {
     // is the act's (no retry is invited), and it carries `unrecorded`, never a plain success.
     const landing = await landStampedTold(CLONE, paths, plan.settled
       ? `harbor: ${decl.handle} arrives and settles ashore · household ${decl.slug} declared (via postmark-office, join-as-declaration)`
-      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`);
-    if (landing?.error) return landing;
+      : `harbor: ${decl.handle} arrives · household ${decl.slug} declared (via postmark-office, join-as-declaration)`, { movesStamps: false });
+    // POS-2046: a card that settled ashore shows in the resident's public read, which needs no key; a berth has no read of its own
+    if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(plan.settled ? residentRead(decl.handle) : null)) };
     const unrecorded = landing?.unrecorded ?? null;
     const commit = unrecorded ? unrecorded.commit : landing;
 

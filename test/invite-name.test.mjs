@@ -39,7 +39,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 
 import { judgeLateInvite, lateInvitedBy, lateInviteRefusal, lateInviteReceipt, anyLawfulInviter, LATE_INVITE_ACT, TOWN_HOUSE } from "../src/arrival-invite.mjs";
 import { namingHouse, nameInviterUnderLock, nameInviterViaOffice } from "../src/invite-name.mjs";
-import { notLandedError } from "../src/write.mjs";
+import { notLandedError, unconfirmedError } from "../src/write.mjs";
+import { UNCONFIRMED_DEFECT } from "../src/unconfirmed.mjs";
 import { householdApex, APEX_ONLY_FIELDS, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED, HOUSEHOLD_READ_ENUM, HOUSEHOLD_TOOL, capabilityIndex } from "../src/household-apex.mjs";
 import { HOUSEHOLD_LINES } from "../src/door-read-shape.mjs";
 import { fixtureTown, put } from "./fixture.mjs";
@@ -314,6 +315,15 @@ test("N5 · WHOLE OR NOTHING: a drain that refuses, or a commit that cannot land
   assert.equal(await rowOf("late-house"), null, "a push that could not land takes the row back too");
   await assert.rejects(nameInviterUnderLock({ args: { invited_by: "wick" }, key: { handles: ["lark"] }, clone,
     commit: () => { throw new Error("the pen tripped"); } }), /the pen tripped/);
+  assert.equal(await rowOf("late-house"), null);
+  // NOT KNOWN TO HAVE LANDED is not "could not land" (POS-2046): the name stays, because taking it back would let the next printout remove
+  // a name the town may already show; if the town did not take it, that printout carries it.
+  const unknown = await nameInviterUnderLock({ args: { invited_by: "wick" }, key: { handles: ["lark"] }, clone,
+    commit: () => { throw unconfirmedError("a fixture's lost answer"); } });
+  assert.equal(unknown.error?.defect, UNCONFIRMED_DEFECT, JSON.stringify(unknown));
+  assert.equal((await rowOf("late-house"))?.by, "lantern-row", "the name stays on the record");
+  await seedRegistry(IX.store, REGISTRY(), PINS());
+  execFileSync("git", ["-C", clone, "checkout", "-q", "HEAD", "--", "."]);
   assert.equal(await rowOf("late-house"), null, "and so does a pen that trips");
 
   const landed = nameExec({ invited_by: "wick" }, ["lark"], clone);

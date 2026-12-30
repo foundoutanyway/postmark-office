@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
 import { withMarkHeld, stakeRefusalUnderLock } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
-import { lookIn, markStakeRead } from "./unconfirmed.mjs"; // POS-2046: where a stake taken back shows
+import { hinted, markStakeRead, takenBackHint } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -82,7 +82,7 @@ async function main() {
             verb === "unstake"
               ? `unstake: ${payload.handle} <- world-mark/${payload.mark} · ${result.applied}`
               : `stake: ${payload.handle} -> world-mark/${payload.mark} · ${result.applied} (via ${payload.via ?? "api"})`);
-          if (landing?.error) return { error: verb === "unstake" ? lookIn(landing.error, markStakeRead(payload.mark)) : landing.error };
+          if (landing?.error) return { error: verb === "unstake" ? hinted(landing.error, takenBackHint(markStakeRead(payload.mark))) : landing.error };
           if (landing?.unrecorded) result.unrecorded = landing.unrecorded;
           const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
           // A stake that moved stamps wrote a line; no commit means the line is

@@ -350,7 +350,8 @@ const inStampWords = (e) => (e?.pen === UNCONFIRMED ? Object.assign(e, { hint: s
 export async function landStamped(clone, addPaths, message, opts = {}) {
   try { return await stampedCommit(clone, addPaths, message, opts); }
   catch (e) {
-    if (addPaths.some((p) => isLedger(clone, p))) inStampWords(e);
+    // `movesStamps: false`: the ledger's line is a house's key, not stamps (a declaration, a join), so the pen's plain words stand
+    if (opts.movesStamps !== false && addPaths.some((p) => isLedger(clone, p))) inStampWords(e);
     if (e?.pen !== NOT_LANDED && e?.pen !== UNCONFIRMED) throw e;
     return { error: { code: e.code, defect: e.defect, hint: e.hint } };
   }

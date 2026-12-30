@@ -369,8 +369,12 @@ function upstreamEquivalent(clone, { sha, base }) {
   return git(clone, "rev-list", `${base}..origin/main`).split("\n").filter(Boolean).find((s) => patchIdOf(clone, s) === mine) ?? null;
 }
 
-/** Did the remote itself say no to this push? git prints one `! [rejected]` or `! [remote rejected]` line for a ref it was refused. */
-const refusedByRemote = (e) => /^ ! \[(remote )?rejected\]/m.test(String(e?.stderr ?? ""));
+/**
+ * Did the remote itself say no to this push? git prints one `! [rejected]` or `! [remote rejected]` line for a ref it was refused; a
+ * remote that will not have the push at all says so before a ref is asked: there is no such repository, or not for this pen (401, 403,
+ * 404). Anything else (a timeout, a dropped connection, a server's error) is no answer, and what became of the push is not known.
+ */
+const refusedByRemote = (e) => /^ ! \[(remote )?rejected\]|does not appear to be a git repository|repository '[^']*' not found|returned error: 40[134]\b/im.test(String(e?.stderr ?? ""));
 
 // The landing half of the ceremony, shared with the batch (§ THE PEN BATCH):
 // the commit to land is this write's own (`own.sha`, POS-922), or HEAD for the
@@ -393,9 +397,10 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     // came leaves it where it was. This commit was made here a moment ago, so
     // finding it under origin/main means a push of it was confirmed (or a fetch
     // brought it): it is landed. Not finding it is UNCONFIRMED when some push of
-    // it ended without the remote's own yes or no, and the fetch's own failure
-    // when the remote refused every one. (test/pen-confirmed-push.test.mjs holds
-    // each case.)
+    // it ended without the remote's own yes or no, whether this read failed or
+    // answered "not there": a slow remote may still be taking that push. Only
+    // when the remote refused every one is it known not to have landed.
+    // (test/pen-confirmed-push.test.mjs holds each case.)
     let unanswered = false;
     for (let attempt = 1; ; attempt++) {
       try { gitRemote(clone, ...push); } catch (e) { if (!refusedByRemote(e)) unanswered = true; /* verified below, not here */ }
@@ -406,6 +411,7 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns
       if (unread) throw unanswered ? unconfirmedError(`the push of ${commit} was not answered, and the fetch after it failed`) : unread;
       if (!rebase) throw lostRaceError(commit);
+      if (attempt >= 3 && unanswered) throw unconfirmedError(`a push of ${commit} was not answered, and the town did not hold it when it was last read`);
       if (attempt >= 3) throw notLandedError(`${commit} is not on origin/main after ${attempt} attempts, so the ceremony unmade it rather than call a local-only write success`);
       // Gone from the clone and not on the remote: reset away under this write.
       if (own && !isAncestor(clone, commit, "HEAD")) throw movedCloneError(`this write's commit ${commit.slice(0, 8)} was reset out of the clone before it landed`);

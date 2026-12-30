@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { NO_WORLD, worldModuleUrl } from "./fixture-paths.mjs";
 import { installActsPen, uninstallActsPen, withRecordOn } from "./acts-pen-stub.mjs";
 
@@ -361,6 +362,31 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
       }
     });
   } finally { uninstallActsPen(); world.__setWorldForTest(null); }
+});
+
+test("POS-1839 with POS-2084 · one answer both labels its place and covers a word in its line, from the memory and from the record; neither changes the other", { skip: NO_WORLD || false }, async (t) => {
+  const line = "Olé 🎉 Quillonia, sit down", word = "Quillonia", shown = "Olé 🎉 [a name], sit down", at = Date.now() - 60_000, dir = mkdtempSync(join(tmpdir(), "place-and-cover-")), list = join(dir, "list.json"), log = join(dir, "voices.jsonl");
+  const { __forgetCoveredWords, PART_NOTE } = await import("../src/covered-words.mjs"), { createVoices } = await import("../src/voices.mjs"), talk = await import("../world2/tools/conversations.mjs");
+  const bare = await (async () => { world.__setWorldForTest({ marks: MARKS_INNER }); return world.placeWords(S1839.porchG); })(), whole = "the Porch, Gael (Mama / the Lighthouse), the Square";
+  writeFileSync(list, JSON.stringify([{ act: "900700", start: Array.from(line.slice(0, line.indexOf(word))).length, length: word.length, instead: "[a name]", sha256: createHash("sha256").update(word).digest("hex") }]));
+  writeFileSync(log, JSON.stringify({ at: new Date(at).toISOString(), handle: "gael", text: line, ...S1839.porchG, place: bare, aboard: false, id: 900700 }) + "\n");
+  installActsPen({ households: [{ slug: "gael-mama-the-lighthouse", ord: 1, name: "Gael (Mama / the Lighthouse)", residents: ["gael"] }, { slug: "brick-row", ord: 2, name: "Brick Row", residents: ["brick"] }] });
+  t.after(() => { uninstallActsPen(); world.__setWorldForTest(null); delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords(); });
+  const memory = () => { const latest = new Map(), body = createVoices({ standpoint: async () => ({ placed: false }), logPath: log }).conversations({ latestOut: latest }); return [body, latest]; };
+  const record = () => {
+    const { voices } = talk.voiceRecords([{ id: 900700, action: "say", actor: "gael", at: new Date(at), at_anchor: talk.WORLD_ANCHOR, at_dx: S1839.porchG.x, at_dy: S1839.porchG.y, payload: { text: line, place: bare, aboard: false } }]);
+    const room = talk.roomsOf(voices)[0], thread = talk.threadOf(room, { live: true, voiceCap: 80 });
+    return [{ live: [thread] }, new Map([[thread.id, { x: voices[0].x, y: voices[0].y, aboard: false }]])];
+  };
+  await withRecordOn(async () => {
+    for (const [road, read] of [["memory", memory], ["record", record]]) for (const covered of [true, false]) {
+      if (covered) process.env.COVERED_WORDS_FILE = list; else delete process.env.COVERED_WORDS_FILE; __forgetCoveredWords();
+      const [thread] = (await world.withCurrentPlaces(...read())).live;
+      assert.equal(thread.place, whole, `${road}: whose Porch it is, covered or not`);
+      assert.deepEqual(thread.voices.map((v) => [v.said, v.words_note]), [covered ? [shown, PART_NOTE] : [line, undefined]], `${road}: the line, ${covered ? "covered" : "as spoken"}`);
+      assert.equal(JSON.stringify(thread).includes(word), !covered);
+    }
+  });
 });
 
 // The answer without the chain (world.mjs § plainPlaceFrom) repeats a rule of the World's engine, "innermost (smallest) first" (tools/world-verbs.mjs §

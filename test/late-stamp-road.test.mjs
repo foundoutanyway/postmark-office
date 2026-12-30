@@ -528,7 +528,8 @@ test("NOTHING ELSE WAITS: a returning mark the printout can't file is left out w
   await clear(K2, { world: ["--world-repo", nolaw, "--world-history", WORLD] });
   assert.match((await read("SELECT receipts->'settlement'->>'rules' AS rules FROM windows WHERE id = $1", [K2]))[0].rules, /could not be read/, "the fixture");
   byHand([KITE.path], [], "someone");
-  assert.deepEqual(wrote(await publish(K2)), [DRUM.slug, HORN.slug, b2].sort());
+  assert.deepEqual(wrote(await publish(K2)), [DRUM.slug, HORN.slug, CRATE.slug, b2].sort());
+  assert.deepEqual(folded()(CRATE.slug), CRATE.at, "the crate stands where it stood, its numbers from the mark that is above it now");
   for (const m of [DRUM, HORN]) assert.equal(readFileSync(join(WORLD, m.path), "utf8"), original.get(m.slug));
 
   // the evening after registers what that morning printed, and is printed itself
@@ -536,14 +537,12 @@ test("NOTHING ELSE WAITS: a returning mark the printout can't file is left out w
   ledger(stake(T4));
   await leaveNote(K3, T4, CRATE, "on the crate");
   await clear(K3);
-  byHand([], [], "another");   // and another mark is put above the crate, so the crate waits again, now with the note sealed on it
   const p3 = await publish(K3);
-  assert.deepEqual([wrote(p3), p3.held_path_collision.map((h) => [h.id, h.crossing_output]).sort()], [[b3], [[LUTE.slug, "no-sealed-household"], [T4, "parent-unresolved"], [CRATE.slug, "saved-place-unframed"]].sort()]);
+  assert.deepEqual([wrote(p3), p3.held_path_collision.map((h) => [h.id, h.crossing_output])], [[T4, b3].sort(), [[LUTE.slug, "no-sealed-household"]]]);
   assert.deepEqual([DRUM, HORN].map((m) => registry()[m.slug]), [DRUM, HORN].map((m) => ({ household: "otter", path: m.path, class: "commons" })));
   byHand([], [KITE.path]);
   await clear(K4);
-  assert.deepEqual(wrote(await publish(K4)), [T4, CRATE.slug].sort(), "the crate's folder can be read now: it goes back, and the note on it");
-  assert.deepEqual(folded()(CRATE.slug), CRATE.at, "where it stood");
+  assert.deepEqual(wrote(await publish(K4)), []);
 
   // the kite's place is free, and a note is left on it, and a note on that; then its place is filled by hand again
   ledger(stake(T1), stake(T2), stake(T3));

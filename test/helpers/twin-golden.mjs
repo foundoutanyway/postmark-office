@@ -146,6 +146,30 @@ export function withoutDeliveredState(label, text) {
   try { return { out: JSON.stringify(walk(JSON.parse(text))), found }; } catch { return { out: text, found }; }
 }
 
+// THE STAKES READ SAYS WHICH LIST IS WHICH (POS-1545). The stakes answer (doorstep-stakes.mjs § stakesFor), and so the doorstep's stakes
+// segment, now carries `judged_on`, `list` and (outside the connector skin) `key`; each of its mark rows `why`, and `registered` beside a null
+// class, `escrow_yours` beside stamps and `escrow_now_yours` beside `escrow_now`; `allocation` its `list`; and the connector skin's `abridged`
+// says it drops the rows' `key` too. The record predates all of it. This takes exactly those keys out of a stakes answer on the LIVE side (an
+// object that `serves` household.stakes, or one carrying `later_stakes` and `rows`) and out of its rows (an object with a `mark` and an
+// `at_risk`), and puts the record's sentence back; every other key stays to be compared. `found` counts the answers it touched.
+export const STAKES_ABRIDGED_NOW = "and `later_stakes` and the rows' `key` with them.";
+export const STAKES_ABRIDGED_RECORDED = "and `later_stakes` with them.";
+export function withoutStakesClarity(label, text) {
+  let found = 0;
+  const walk = (v, inStakes = false) => {
+    if (Array.isArray(v)) return v.map((x) => walk(x, inStakes));
+    if (typeof v === "string") return inStakes ? v.split(STAKES_ABRIDGED_NOW).join(STAKES_ABRIDGED_RECORDED) : v;
+    if (!v || typeof v !== "object") return v;
+    const answer = v.serves === "household.stakes" || (Object.hasOwn(v, "later_stakes") && Array.isArray(v.rows));
+    const row = inStakes && typeof v.mark === "string" && Object.hasOwn(v, "at_risk");
+    const allocation = inStakes && Object.hasOwn(v, "key") && Object.hasOwn(v, "ledger_staked");
+    if (answer) found++;
+    const drop = answer ? ["judged_on", "list", "key"] : row ? ["registered", "why", "escrow_yours", "escrow_now_yours"] : allocation ? ["list"] : [];
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !drop.includes(k)).map(([k, x]) => [k, walk(x, inStakes || answer)]));
+  };
+  try { return { out: JSON.stringify(walk(JSON.parse(text))), found }; } catch { return { out: text, found }; }
+}
+
 // THE BULLETIN TEASER'S TWO NEW KEYS (POS-732, 2026-12-10). The teaser (queries.mjs § bulletinTeaserOf), and so the doorstep's
 // bulletin segment, which IS that read at limit 3, now carries `limit` always and `offset` always; the record carried no `limit`, and
 // `offset` only past the first page. This takes exactly those out of every teaser on the LIVE side (an object with `entries` and

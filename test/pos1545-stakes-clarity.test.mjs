@@ -76,7 +76,7 @@ test("THE FALSIFIER · an unread registry judges no row: registered and at_risk 
   const read = await stakesFor([ME, HOUSEMATE], readers());
   const gone = at(read, ID.gone);
   assert.equal(gone.at_risk, true);
-  assert.deepEqual([gone.registered, gone.why], [true, V.unpublishVerdict(REGISTRY[ID.gone], { escrow: 0, pathOnMain: true, standing: null, held: false }).why]);
+  assert.deepEqual([gone.class, gone.why], ["commons", V.unpublishVerdict(REGISTRY[ID.gone], { escrow: 0, pathOnMain: true, standing: null, held: false }).why]);
 });
 
 test("every judged row carries the sweep's own reason beside its verdict, and registered tells a row from no row", async () => {
@@ -94,7 +94,8 @@ test("every judged row carries the sweep's own reason beside its verdict, and re
   assert.deepEqual(new Set(seg.rows.map((r) => r.why)), new Set(["commons-unbacked", "backed", "walks-not-commons"]), "the reasons are the engine's own, not one word for every row");
   assert.equal(at(seg, ID.stool).registered, false);
   assert.equal(at(seg, ID.stool).class, null, "no row: no class, and the row still judged by where the mark stands");
-  assert.equal(at(seg, ID.kettle).registered, true);
+  assert.equal(at(seg, ID.kettle).class, "commons");
+  assert.ok(!("registered" in at(seg, ID.kettle)), "a class is a row's: registered rides only beside a null class");
   assert.equal(at(seg, ID.kettle).act !== undefined, true, "an at-risk row keeps its act");
 });
 
@@ -102,7 +103,7 @@ test("a verdict that could not be reached says why, in a word of its own, and st
   const noRule = await stakesFor([ME], readers({ rule: async () => null }));
   assert.ok(noRule.rows.every((r) => r.at_risk === null && r.why === WHY_RULE_UNREAD));
   const noEscrow = await stakesFor([ME], readers({ escrow: async () => ({ townSha: null, byMark: null, reason: "no town head" }) }));
-  assert.ok(noEscrow.rows.every((r) => r.at_risk === null && r.why === WHY_ESCROW_UNREAD && r.escrow === null && r.escrow_yours === null));
+  assert.ok(noEscrow.rows.every((r) => r.at_risk === null && r.why === WHY_ESCROW_UNREAD && r.escrow === null && !("escrow_yours" in r)), "no total read: no share either");
   const oldEngine = await stakesFor([ME], readers({ unregistered: async () => null }));
   assert.deepEqual([at(oldEngine, ID.stool).at_risk, at(oldEngine, ID.stool).why], [false, WHY_UNREGISTERED_SKIPPED]);
 });
@@ -111,11 +112,14 @@ test("escrow is everybody's and escrow_yours the residents' share, from the same
   const seg = await stakesFor([ME, HOUSEMATE], readers());
   assert.deepEqual([at(seg, ID.lamp).escrow, at(seg, ID.lamp).escrow_yours], [3, 2]);
   assert.deepEqual([at(seg, ID.stool).escrow, at(seg, ID.stool).escrow_yours], [4, 0], "staked by a stranger only: everybody's 4, yours 0");
-  assert.deepEqual([at(seg, ID.kettle).escrow, at(seg, ID.kettle).escrow_yours], [0, 0]);
+  assert.equal(at(seg, ID.kettle).escrow, 0);
+  assert.ok(!("escrow_yours" in at(seg, ID.kettle)), "no stamps: no share to say");
   const one = await stakesFor([ME], readers());
   assert.equal(at(one, ID.lamp).escrow_yours, 1, "one resident named: that resident's share");
   const noHolders = await stakesFor([ME, HOUSEMATE], readers({ escrow: async () => ({ townSha: "fixture", byMark: BY_MARK, reason: null }) }));
-  assert.ok(noHolders.rows.every((r) => r.escrow_yours === null), "a total with no holders read leaves the share unknown");
+  const staked = noHolders.rows.filter((r) => r.escrow > 0);
+  assert.equal(staked.length, 2);
+  assert.ok(staked.every((r) => r.escrow_yours === null), "a total with no holders read leaves the share unknown, never 0");
   // the pure rows: a share is only ever of the map it is handed
   const rows = stakesRowsFrom({ handles: [ME], marks: [mark(ID.lamp)], registry: REGISTRY, byMark: BY_MARK, holders: null, rule: V.unpublishVerdict, pathOnMain: () => true });
   assert.equal(rows[0].escrow_yours, null);
@@ -156,8 +160,9 @@ test("the two lists are named apart, and each keeps its keys and its paging", as
   assert.equal(seg.count, MARKS.length, "the count is the whole report's");
   assert.equal(seg.next_offset, 2);
   for (const k of ["class", "registered", "escrow", "escrow_yours", "at_risk", "why", "allocation.rows"]) assert.ok(MARKS_KEY.includes(k), `the key says what ${k} is`);
-  assert.match(MARKS_KEY, /everybody's open stamps/);
-  assert.match(STAKES_KEY, /the top-level rows are the other list, your marks/);
+  assert.match(MARKS_KEY, /escrow: everybody's stamps/);
+  assert.match(MARKS_KEY, /allocation\.rows: your house's stakes/);
+  assert.match(STAKES_KEY, /top-level rows: your marks/);
 });
 
 test("escrowHoldersAt: the same copy as the candle's reader, by holder, in one statement, over a real store", async (t) => {

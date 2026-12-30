@@ -191,10 +191,10 @@ export const stakeEnvelope = (mark) => `world { do: "stake", args: { mark: "${ma
 // STAKES_KEY). The keys and their paging are unchanged.
 
 /** The two lists' names: this one, and `allocation`'s (household-stakes.mjs § STAKES_LIST). */
-export const MARKS_LIST = "your marks: the ones your residents published, and the unheld ones they were given";
+export const MARKS_LIST = "your marks";
 
-/** What each part of a marks row means, said once beside the list. */
-export const MARKS_KEY = "rows: your marks, at-risk first, then by id; allocation.rows is the other list, what your house has stamps behind · class: the class the sweep's registry wrote for the mark when it was admitted; it is not the ground the mark stands on · registered: the registry has a row for it (true), has none (false, and the sweep still judges it by where it stands), or was not read (null) · escrow: everybody's open stamps on the mark, in the copy taken at escrow_ingested_at · escrow_yours: how many of those the residents this read is for staked, in the same copy (null: not read) · escrow_now, escrow_now_yours: the same two on the stamp ledger now, only when the stamps moved since the copy · at_risk: the next settlement would take the mark (null: not judged) · why: the sweep's own reason for that answer, or what kept it from judging";
+/** What each part of a marks row means, said once beside the list. Held short: it rides every page, inside the page cap. */
+export const MARKS_KEY = "rows: your marks, made or given; allocation.rows: your house's stakes · class: the registry's filing, not the ground; registered: false = no row, null = unread · escrow: everybody's stamps; escrow_yours: your residents' share, same copy · at_risk: the next settlement takes it (null: unjudged) · why: the sweep's reason";
 
 // Why a row carries no verdict of the sweep's own (POS-1545). Every other `why` is the engine's (unpublish-verdict.mjs § unpublishVerdict).
 export const WHY_REGISTRY_UNREAD = "registry-unread";        // the registry was not read, so a row and no row cannot be told apart
@@ -203,8 +203,8 @@ export const WHY_ESCROW_UNREAD = "escrow-unread";            // the engine's own
 export const WHY_UNREGISTERED_SKIPPED = "unregistered-skipped"; // the engine predates WLD-252: its sweep never takes a mark with no row
 
 /** The balance the verdicts were judged on, in a few words that ride every skin. */
-export const JUDGED_ON_LEDGER = "the stamp ledger now";
-export const JUDGED_ON_COPY = "the copy taken at escrow_ingested_at";
+export const JUDGED_ON_LEDGER = "the ledger now";
+export const JUDGED_ON_COPY = "the copy";
 
 // ── A TAKE IS NOT A STAKES ROW: IT IS AN ALERT (WLD-51, Darko 2026-10-15 19:29) ──
 //
@@ -242,15 +242,15 @@ export const JUDGED_ON_COPY = "the copy taken at escrow_ingested_at";
  * before it decides. A row whose two numbers differ says the live one in
  * `escrow_now`. With no `live` the copy is judged, as it always was.
  *
- * WHAT THE ROW SAYS ABOUT ITSELF (POS-1545). `registered` is whether the
- * registry has a row for the mark, and null when `registry` is null (not read):
- * then no row is judged, because a mark with no row and a mark whose row was not
- * read are judged differently. `why` is the engine's own reason beside its
- * verdict, or one of the WHY_* words when there was no verdict to have.
- * `escrow_yours` is the residents' share of `escrow`, from `holders` (the same
- * copy, `Map(mark → Map(handle → n))`), and null when that was not read:
- * a share is never taken from another read. `escrow_now_yours` is the same from
- * `liveHolders`, beside `escrow_now`.
+ * WHAT THE ROW SAYS ABOUT ITSELF (POS-1545). `registered`, beside a null class,
+ * is whether the registry has a row for the mark, and null when `registry` is
+ * null (not read): then no row is judged, because a mark with no row and a mark
+ * whose row was not read are judged differently. `why` is the engine's own
+ * reason beside its verdict, or one of the WHY_* words when there was no verdict
+ * to have. `escrow_yours`, beside stamps, is the residents' share of `escrow`,
+ * from `holders` (the same copy, `Map(mark → Map(handle → n))`), and null when
+ * that was not read: a share is never taken from another read.
+ * `escrow_now_yours` is the same from `liveHolders`, beside `escrow_now`.
  */
 export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark = null, holders = null, live = null, liveHolders = null, rule = null, pathOnMain = () => null, unregisteredEntry = null, currentPathOf = () => null } = {}) {
   const mine = new Set(handles.filter(Boolean));
@@ -289,10 +289,13 @@ export function stakesRowsFrom({ handles = [], marks = [], registry = {}, byMark
       : !entry ? rule(unregisteredEntry(null), { escrow: now, standing: m.tier ?? null, held: heldBy(m) != null, currentPath: () => currentPathOf(m.id) })
       : rule(entry, { escrow: now, pathOnMain: () => pathOnMain(entry.path), standing: m.tier ?? null, held: heldBy(m) != null });
     const atRisk = verdict?.unpublish ?? null;
+    // POS-1545, held under the page cap: `registered` rides only beside a null class (a class is a row's), and a share only beside stamps
     rows.push({
-      mark: m.id, kind: m.kind ?? null, body: m.body ?? null, class: cls, registered: registryRead ? entry != null : null,
-      escrow, escrow_yours: escrow === null ? null : shareOf(holders, m.id), at_risk: atRisk, why: verdict?.why ?? null,
-      ...(now !== escrow ? { escrow_now: now, escrow_now_yours: shareOf(liveHolders, m.id) } : {}),
+      mark: m.id, kind: m.kind ?? null, body: m.body ?? null, class: cls,
+      ...(cls === null ? { registered: registryRead ? entry != null : null } : {}),
+      escrow, ...(escrow > 0 ? { escrow_yours: shareOf(holders, m.id) } : {}),
+      at_risk: atRisk, why: verdict?.why ?? null,
+      ...(now !== escrow ? { escrow_now: now, ...(now > 0 ? { escrow_now_yours: shareOf(liveHolders, m.id) } : {}) } : {}),
       ...(owner != null && owner !== m.by ? { owned_by: owner } : {}),
       ...(atRisk ? { act: stakeEnvelope(m.id) } : {}),
     });

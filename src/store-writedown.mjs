@@ -782,7 +782,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   // it was (POS-2044).
   if (typeof toFileFrame?.batch === "function")
     toFileFrame.batch(marks.filter((m) => !holds.has(m.id)).map((m) => ({ m, path: planPath(m) })).map(({ m, path }) => ({ id: m.id, at: placeWritten(m, path),
-      extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null, path })).filter((r) => r.at !== undefined), { tree });
+      extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null, path, household: m.household ?? null })).filter((r) => r.at !== undefined), { tree });
 
   // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
   // rest is planned again without it.
@@ -932,7 +932,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       // Nobody declared it inside, so there is nothing to disagree with: it is filed where it is, at the place it was set down.
       const outside = declared && !m.set_down && declaredParentRefusal({
         id: m.id, prior: standing, next: rec,
-        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
+        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null, household: m.household ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
       });
       if (outside && isReturning(m)) return without(m);

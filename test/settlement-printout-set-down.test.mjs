@@ -70,7 +70,12 @@ const HUT = mark("sable/the-hut", "sited", { x: 2800, y: 300 }, { w: 8, h: 8 }),
 const LOFT = mark("moth/the-loft", "sited", { x: 3300.3, y: -1200.7 }, { w: 30, h: 30 }), CRATE = mark("rei/the-crate", "sited", { x: 3303.6, y: -1198.9 }, { w: 2, h: 2 }, LOFT);
 const ORCHARD = mark("sable/the-orchard", "sited", { x: -900.4, y: 2100.6 }, { w: 40, h: 40 });
 const BUCKET = { ...mark("the-town/the-bucket", "thing", { x: -897.2, y: 2103.9 }, { w: 0.5, h: 0.5 }, ORCHARD), onRoot: true };
-const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT, BARN, FORK, YARD, SHED, PAIL, HUT, CUP, LOFT, CRATE, ORCHARD, BUCKET];
+// TWO DEEP UNDER A MARK THAT LEAVES (POS-2044, the reviews of #1780): rei's kiln is filed in sable's quarry, and rei's anvil and tongs in
+// the kiln. When the quarry leaves the World, the kiln is framed from the World's centre and its numbers are written again; the anvil and
+// the tongs are measured from the kiln, so they are placed only against where the kiln finally stands.
+const QUARRY = mark("sable/the-quarry", "sited", { x: -2400.35, y: -3100.65 }, { w: 80, h: 80 }), KILN = mark("rei/the-kiln", "sited", { x: -2391.15, y: -3093.45 }, { w: 6, h: 6 }, QUARRY);
+const ANVIL = mark("rei/the-anvil", "thing", { x: -2392.85, y: -3092.05 }, { w: 0.6, h: 0.4 }, KILN), TONGS = mark("rei/the-tongs", "thing", { x: -2389.6, y: -3094.7 }, { w: 0.5, h: 0.1 }, KILN);
+const ALL = [HOUSE, LANTERN, BELL, CHEST, LETTER, SHOP, BEETLE, PORCH, TABLE, BOAT, BARN, FORK, YARD, SHED, PAIL, HUT, CUP, LOFT, CRATE, ORCHARD, BUCKET, QUARRY, KILN, ANVIL, TONGS];
 const HOUSES = { rei: "otter", sable: "rabbit", moth: "heron" };
 /** A maker's household as the store spells it: the town's is its own. */
 const hhOf = (by) => (by === "the-town" ? "solo:the-town" : `hh:${HOUSES[by]}`);
@@ -407,6 +412,22 @@ test("THE TOWN'S BUCKET IN SABLE'S ORCHARD IS SET DOWN ELSEWHERE IN IT: it print
   await amend(ORCHARD, { at: { x: -873.15, y: 2096.85 } });
   clean(await settle(), [ORCHARD]);
   await standsAt(BUCKET, there);
+});
+
+test("THE QUARRY LEAVES THE WORLD WHILE THE TONGS IN THE KILN IN IT ARE SAID AGAIN: the kiln, the anvil and the tongs all stay where they stood, filed where they were", { skip }, async () => {
+  const words = (m) => readFileSync(fileAt(m.path), "utf8").replace(/^at: .*$/m, "");
+  const anvilWas = words(ANVIL);
+  await withdraw(QUARRY);
+  await amend(TONGS, { body: "Hung back up.", at: TONGS.at });
+  const p = await settle();
+  // each of the three, by the World's own fold: the kiln re-framed, the anvil nobody touched, the tongs this printout wrote
+  const off = [KILN, ANVIL, TONGS].filter((m) => Math.hypot(folded(m).at.x - m.at.x, folded(m).at.y - m.at.y) >= 1e-6).map((m) => `${m.slug} at ${JSON.stringify(folded(m).at)}`);
+  assert.deepEqual(off, [], "none of them is moved by the quarry's leaving");
+  clean(p, [TONGS]);   // and the World's own checker and harm gate find nothing moved
+  assert.equal(folded(QUARRY), null);
+  for (const m of [KILN, ANVIL, TONGS]) await standsAt(m, m.at);
+  assert.equal(folded(TONGS).body, "Hung back up.");
+  assert.equal(words(ANVIL), anvilWas, "the anvil, which nobody touched, changes only its numbers, if those");
 });
 
 test("AN AMENDMENT IS ASKED AS BEFORE: its author's own word can't put a mark outside the mark its folder names, whether or not hands ever moved it", { skip }, async () => {

@@ -1,7 +1,7 @@
 // printed-unregistered-catch-up.test.mjs — A MARK A SETTLEMENT PRINTED WHILE IT COULDN'T READ THE WORLD'S RULES IS REGISTERED AT THE
 // NEXT ONE THAT CAN (POS-2003).
 // suite-file-timeout: 900000
-// (one road of six settlements, the real clearing, seal and printout over a full checkout of the World: about 6 minutes on a pool tree)
+// (one road of eight settlements, the real clearing, seal and printout over a full checkout of the World: about 8 minutes on a pool tree)
 //
 //   WHY: the independent review of Office #1743 (28 December 2026): "World rules unreadable at B: the mark comes back and prints, but never
 //   enters the publication registry. It then stays even with no stamp. New claims already have this gap today, so it needs its own issue."
@@ -16,14 +16,17 @@
 // it reads no rule, registers nothing, and prints what it locked.
 //
 //   W0   the pinned World, sealed as last printed; sable's cup printed and registered before; sable's founding stone printed, never registered
-//   K1   a morning: three new benches of sable's lock with a stamp each, and print, unregistered; so do sable's hand-off of the founding
+//   K1   a morning: four new benches of sable's lock with a stamp each, and print, unregistered; so do sable's hand-off of the founding
 //        stone to rei (only `owned_by` moves) and the town's bollard
 //   K2   a morning again: the stamp behind the loose bench has come out; unread, it is kept, as ever
 //   K3   readable: the kept bench is registered (at K3, at the end of the order, named with the window that printed it), its file untouched;
 //        the loose one, with nothing behind it, is taken by the commons rule; the one its owner withdrew is gone by that door; a new
 //        bench beside them is admitted as any is; the cup is unchanged; the stone and the bollard stay unregistered
+//        (between K2's printout and K3, the World's keeper takes the gone bench's file off main: it is not caught up, and stays off main)
 //   K4   nothing is caught up twice, and the registry row stays the one row
 //   K5   the stamp behind the kept bench comes out: the commons rule takes it, as any registered mark
+//   K6   a morning: the last bench prints, unregistered
+//   K7   readable: it is caught up; its file is then taken off main before the printout, which files it again and lists it, as the seal decided
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -53,7 +56,7 @@ const skip = store.skip ?? (TOWN_FROM ? false : "no town clone here");
 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
 const LAW_SHA = git(PINNED, "rev-parse", "HEAD");
-const W0 = 620, [K1, K2, K3, K4, K5] = [621, 622, 623, 624, 625];
+const W0 = 620, [K1, K2, K3, K4, K5, K6, K7] = [621, 622, 623, 624, 625, 626, 627];
 const OPENED = Date.UTC(2026, 11, 2, 5, 45, 40);
 const opens = (w) => OPENED + (w - W0) * 12 * 3600e3;
 const at = (ms) => new Date(ms).toISOString();
@@ -154,7 +157,14 @@ const putForward = (win, slug, p, { by = "sable", household = "hh:rabbit", data 
   [win, `${slug}, invented.`, JSON.stringify({ slug, at: p, extent: EXT }), box(p, EXT), JSON.stringify(data), slug, at(opens(win) + 3600e3), by, household, supersedes]);
 
 const KEPT = "sable/the-kept-bench", LOOSE = "sable/the-loose-bench", LEFT = "sable/the-left-bench", FRESH = "sable/the-fresh-bench", BOLLARD = "the-town/the-quay-bollard";
-const placeOf = { [KEPT]: { x: -96000, y: -95000 }, [LOOSE]: { x: -96100, y: -95000 }, [LEFT]: { x: -96200, y: -95000 }, [FRESH]: { x: -96300, y: -95000 }, [BOLLARD]: { x: -96400, y: -95000 } };
+const GONE = "sable/the-gone-bench", LAST = "sable/the-last-bench";
+const placeOf = { [KEPT]: { x: -96000, y: -95000 }, [LOOSE]: { x: -96100, y: -95000 }, [LEFT]: { x: -96200, y: -95000 }, [FRESH]: { x: -96300, y: -95000 }, [BOLLARD]: { x: -96400, y: -95000 },
+  [GONE]: { x: -96500, y: -95000 }, [LAST]: { x: -96600, y: -95000 } };
+/** The World's keeper takes a mark's file off main by hand: a commit on main that is no printout. */
+function takeOff(slug) {
+  git(WORLD, "rm", "-q", `WORLD/marks/${slug}/mark.md`);
+  git(WORLD, "commit", "-qm", `the keeper takes ${slug} off main`);
+}
 const fileOf = (slug) => join(WORLD, "WORLD", "marks", ...slug.split("/"), "mark.md");
 const registryFile = () => JSON.parse(readFileSync(join(WORLD, "WORLD", "settlement-publications.json"), "utf8")).published;
 const rows = async (slug) => (await read("SELECT class, ord, from_window, to_window FROM settlement_publications WHERE slug = $1 ORDER BY from_window", [slug]))
@@ -196,10 +206,10 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   assert.equal(cupRows.length, 1, "the cup is registered before");
   assert.deepEqual([await rows(STONE.slug), STONE.slug in registryFile()], [[], false], "the founding stone is printed and was never registered");
 
-  // K1, A MORNING: three new benches lock with a stamp each and print; sable hands the founding stone to rei (only `owned_by` moves);
+  // K1, A MORNING: four new benches lock with a stamp each and print; sable hands the founding stone to rei (only `owned_by` moves);
   // the town sets a bollard on the quay. The morning reads no rule, so registers none
-  ledger(stake(KEPT), stake(LOOSE), stake(LEFT), stake(BOLLARD));
-  for (const slug of [KEPT, LOOSE, LEFT]) await putForward(K1, slug, placeOf[slug]);
+  ledger(stake(KEPT), stake(LOOSE), stake(LEFT), stake(GONE), stake(BOLLARD));
+  for (const slug of [KEPT, LOOSE, LEFT, GONE]) await putForward(K1, slug, placeOf[slug]);
   await putForward(K1, STONE.slug, STONE.at, { data: { ...STONE.data, owned_by: "rei" }, supersedes: "f0000000-0000-4000-8000-000000000002" });
   await putForward(K1, BOLLARD, placeOf[BOLLARD], { by: "the-town", household: "solo:the-town" });
   clear(K1, { morning: true });
@@ -207,8 +217,8 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   assert.match(k1.rules, /could not be read/, "the fixture: the morning can't read the pinned law");
   assert.match(k1.registry.unchecked, /could not be read/);
   const p1 = await publish(K1);
-  assert.deepEqual(p1.written.map((w) => w.id).sort(), [KEPT, LEFT, LOOSE, STONE.slug, BOLLARD].sort(), "the morning prints what it locked");
-  for (const slug of [KEPT, LOOSE, LEFT, STONE.slug, BOLLARD]) assert.deepEqual([await rows(slug), slug in registryFile(), existsSync(fileOf(slug))], [[], false, true], `${slug}: printed, unregistered`);
+  assert.deepEqual(p1.written.map((w) => w.id).sort(), [KEPT, LEFT, LOOSE, GONE, STONE.slug, BOLLARD].sort(), "the morning prints what it locked");
+  for (const slug of [KEPT, LOOSE, LEFT, GONE, STONE.slug, BOLLARD]) assert.deepEqual([await rows(slug), slug in registryFile(), existsSync(fileOf(slug))], [[], false, true], `${slug}: printed, unregistered`);
   const keptBytes = readFileSync(fileOf(KEPT), "utf8");
 
   // K2, A MORNING AGAIN: the loose bench's stamp has come out; unread, it is kept, and still nothing is registered
@@ -216,7 +226,10 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   clear(K2, { morning: true });
   await publish(K2);
   assert.equal((await markOf(LOOSE)).status, "standing", "two unread settlements take nothing on a rule not read");
-  for (const slug of [KEPT, LOOSE, LEFT]) assert.deepEqual(await rows(slug), [], `${slug}: still unregistered after two mornings`);
+  for (const slug of [KEPT, LOOSE, LEFT, GONE]) assert.deepEqual(await rows(slug), [], `${slug}: still unregistered after two mornings`);
+
+  // AFTER K2'S PRINTOUT IS RECORDED, the keeper takes the gone bench's file off main: the last printout still files it, main no longer does
+  takeOff(GONE);
 
   // K3, READABLE: its owner has withdrawn the left bench; a new bench is put forward beside them
   await read("INSERT INTO acts (at, actor, action, object, class) VALUES ($1, 'sable', 'withdraw', $2, 'mark')", [at(opens(K3) + 1800e3), LEFT]);
@@ -226,6 +239,8 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   const log3 = clear(K3);
   const k3 = await settlementOf(K3);
   assert.equal(k3.rules, "read");
+  assert.deepEqual([await rows(GONE), (await markOf(GONE)).status], [[], "standing"],
+    "the gone bench's file was taken off main after the last printout: it is not caught up, so no row is left that the printout has no file to list for");
   const kept = await rows(KEPT);
   assert.deepEqual(kept.map((r) => [r.class, r.from, r.to]), [["commons", K3, null]], "the kept bench is registered AT K3, never backdated to the morning that printed it");
   assert.ok(kept[0].ord > topBefore, "at the end of the order");
@@ -244,6 +259,7 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   assert.ok(!p3.written.some((w) => w.id === KEPT), "nothing of it is written again");
   assert.deepEqual([existsSync(fileOf(LOOSE)), existsSync(fileOf(LEFT)), FRESH in registryFile()], [false, false, true]);
   assert.deepEqual([STONE.slug in registryFile(), BOLLARD in registryFile(), existsSync(fileOf(STONE.slug)), existsSync(fileOf(BOLLARD))], [false, false, true, true]);
+  assert.deepEqual([GONE in registryFile(), existsSync(fileOf(GONE))], [false, false], "and the gone bench stays off main, as its keeper left it");
 
   // K4: NOTHING IS CAUGHT UP TWICE
   clear(K4);
@@ -260,4 +276,19 @@ test("THE MORNING'S MARKS: printed while the World's rules couldn't be read, eac
   const k5 = await settlementOf(K5);
   assert.deepEqual(k5.unpublished, [KEPT], "registered, it is no longer beyond the rule");
   assert.deepEqual([(await markOf(KEPT)).retired_cause, (await rows(KEPT)).map((r) => r.to)], ["settlement-unpublish", [K5]]);
+  await publish(K5);
+
+  // K6, A MORNING: the last bench locks and prints, unregistered. K7, READABLE: it is caught up; then, after the clearing decided and before the seal
+  // and printout, the keeper takes its file off main. The printout prints what was decided, as for any mark admitted there: never a silent skip
+  ledger(stake(LAST));
+  await putForward(K6, LAST, placeOf[LAST]);
+  clear(K6, { morning: true });
+  await publish(K6);
+  clear(K7);
+  assert.deepEqual((await settlementOf(K7)).registry.caught_up, [{ slug: LAST, class: "commons", locked_window: K6 }]);
+  takeOff(LAST);
+  const p7 = await publish(K7);
+  assert.deepEqual([p7.written.some((w) => w.id === LAST), existsSync(fileOf(LAST)), registryFile()[LAST]],
+    [true, true, { household: "rabbit", path: `WORLD/marks/${LAST}/mark.md`, class: "commons" }],
+    "the seal admitted it, so the printout files it again and lists it (POS-2025's road for an admitted mark main has no file for): never dropped unlisted");
 });

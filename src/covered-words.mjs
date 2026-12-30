@@ -117,10 +117,10 @@ function look() {
     everRead = true;
     seen = stamp;
     if (trouble) { trouble = null; log("the list reads again"); }
-    try { keepCopy(path); } catch (e) { log(`the copy of the last good list could not be written (${e?.code ?? "unreadable"}): a broken list at the next start would cover every spoken line`); }
+    try { keepCopy(path); } catch (e) { log(`the copy of the last good list could not be written: a broken list at the next start would cover every spoken line`); }
   } catch (e) {
     seen = null;
-    const why = missing(e) ? "it is not there" : e?.code ?? e?.message ?? "unreadable";
+    const why = missing(e) ? "it is not there" : e?.code ? "it cannot be read" : "it is broken"; // never the error's own text: that can quote what it was reading
     if (everRead) { if (!(missing(e) && held.empty)) troubled(why, "the last good list stands"); return; }
     try { hold(readList(lastGoodOf(path))); everRead = true; if (!(missing(e) && held.empty)) troubled(why, "the copy of the last good list stands"); }
     catch {

@@ -56,7 +56,6 @@ const ALLOWED = {
   "declare-exec.mjs": [1, `${OWN}: mintRefusal relays a refusal (an HTTP status) by its own defect; any other error, codeless or foreign, is FAULT_LOGGED above it`],
   "drop-recovery.mjs": [2, `${OPERATOR} (the drop-recovery pass's report)`],
   "dynamic-store.mjs": [1, `${OWN}: a status field`],
-  "covered-words.mjs": [1, "a line for the journal: this module's own words on what is wrong with the list (it is not JSON, an entry is not whole), never the list's"],
   "earpiece.mjs": [1, `${OWN_URL} (what the household's own webhook answered)`],
   "edit.mjs": [1, "a 422 quoting the image decoder on the resident's own upload: KEPT (POS-617), since the decoder's words are about the resident's own bytes and help them fix the file (left with media.mjs's, Wright's G4)"],
   "events-store.mjs": [3, `${OWN}: LateCrossingError's ruled message; a refusal's \`cause\` field, never sent; PenUnreachableError's ruled sentence, as the 503's defect`],

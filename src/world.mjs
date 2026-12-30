@@ -125,6 +125,7 @@ import { footprintCaps, footprintRefusal } from "./mark-footprint.mjs"; // POS-1
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { trailingFlight } from "./store-pool.mjs"; // POS-1048: one enter-record scan for a whole burst of acts
 import { actSpan } from "./read-timing.mjs"; // POS-1110: that scan's wait, timed under the act's request (measurement only)
+import { isUnconfirmed, STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 // ── engine + world cache ─────────────────────────────────────────────────────
 let _mods = null;         // { verbs, build }
@@ -6762,7 +6763,8 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // included (postmark#3593). The stake did not land, so it leaves only
       // what was found.
       const unstaked = result.amended && result.publishing?.note ? amendmentStakeBounceNote(verdictSeen) : null;
-      if (unstaked) result.publishing = { note: unstaked };
+      if (isUnconfirmed(staked)) result.publishing = { note: `The mark itself went through. ${STAKE_UNCONFIRMED}` }; // POS-2046: never "did not land"
+      else if (unstaked) result.publishing = { note: unstaked };
     } else {
       result.staked = staked;
       // ONE GRAMMAR ON EVERY DOOR (POS-83). The stake's own receipt already
@@ -8906,6 +8908,7 @@ export function townPostVisible(result, stamps = 1) {
   if (putForward && result.staked?.applied > 0 && result.publishing?.note)
     return "the claim is on the public docket and locks or is refused by name at the next settlement";
   const bounced = result?.stake_bounce != null;
+  if (isUnconfirmed(result?.stake_bounce)) return `The post itself went through: your household's sketchbook holds it, put forward. ${STAKE_UNCONFIRMED}`; // POS-2046
   if (putForward === true && !(bounced && result?.publishing?.heads_up != null)) return TOWN_POST_VISIBLE;
   if (!bounced)
     return "your household's sketchbook holds it as your draft, and the town does NOT see it at the next settlement: this act did not put it forward (to_publish says what would)";

@@ -29,6 +29,7 @@ import { publicActSql } from "./hearth-public.mjs";
 import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS-994: the town's modules are the office's pinned copies
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
 import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
+import { cancellingHint, hinted, hostingHint, wentRead } from "./unconfirmed.mjs"; // POS-2046
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -581,6 +582,9 @@ const asAnswer = (e) => {
   throw e;
 };
 
+/** An act's answer with its own words for a landing that is not known (unconfirmed.mjs); any other answer as it is. */
+const answerHinted = (a, hint) => (a?.error ? { ...a, error: hinted(a.error, hint) } : a);
+
 /** The town's engine and the ledger as it stands, for one act under the lock. */
 async function ledgerOf(clone) {
   const { readFileSync } = await import("node:fs");
@@ -595,6 +599,7 @@ async function ledgerOf(clone) {
 
 /** Post an event with its hosting stake: the posting resident's own liquid EVENT_STAKE, firm, or nothing at all. */
 export async function stakedPost({ handle, input, door, now = Date.now(), date, via = "api" }, { clone, keyPem, env = process.env }) {
+  let id = null; // the event's id once it is minted: an unconfirmed landing names it (POS-2046)
   try {
     const store = await import("./events-store.mjs");
     const { planStampedCommit, landPlannedVia } = await import("./stamp-lines.mjs");
@@ -605,12 +610,12 @@ export async function stakedPost({ handle, input, door, now = Date.now(), date, 
     if (liquid < EVENT_STAKE)
       return refusal(422, `hosting an event stakes ${EVENT_STAKE} of your own stamps, and ${handle} holds ${liquid}`,
         `a household without ${EVENT_STAKE} stamps can't host yet — the stake is ${handle}'s own (no housemate's, never part of it); nothing was written. At the event's end ${EVENT_STAKE - EVENT_SPARK_BACKING} come home and ${EVENT_SPARK_BACKING} backs its spark; cancelled, all ${EVENT_STAKE} come home`);
-    const id = await store.nextEventId(handle, input?.title, { now, env });
+    id = await store.nextEventId(handle, input?.title, { now, env });
     mint.appendSigned(clone, [mint.postStakeLine({ date, handle, post: id, n: EVENT_STAKE, side: "for", via })], keyPem);
     const plan = await planStampedCommit(clone, { env });
     return await store.postStakedEvent(handle, input, { now, env, door, stake: { id, n: EVENT_STAKE, by: handle,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake: ${handle} -> ${id} · ${EVENT_STAKE} (via ${via})`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), hostingHint(id, wentRead())); }
 }
 
 /** Cancel a staked event: the whole position comes home to the one who paid it, in the cancellation's own act — once. */
@@ -632,7 +637,7 @@ export async function stakedCancel({ handle, id, door, now = Date.now(), date },
     const plan = await planStampedCommit(clone, { env });
     return await store.closeStakedEvent(handle, id, { now, env, door, stakeReturn: { n: Number(staked.n), to: staked.by,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake home: ${id} -> ${staked.by} · ${staked.n} (cancelled)`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), cancellingHint(id)); }
 }
 
 // ── THE COMPLETION (call 22; Darko 11:00 EST "a spark anyway, 1 kept"; Rivet's seam responses) ──────────────────────────────

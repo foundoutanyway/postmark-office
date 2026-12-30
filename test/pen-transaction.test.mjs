@@ -592,6 +592,21 @@ for (const [exec, payloadFor] of RECORD_EXECS) {
   });
 }
 
+// P15b · WHEN THE LANDING IS NOT KNOWN (POS-2046). A declaration puts a house's key line in the ledger and moves no stamps, so its answer is
+// the plain one: never the words for stamps, whose read ("went") lists no key line and asks for a key the household does not have yet.
+test("P15b · declare-exec.mjs: a push whose answer was lost is answered as not confirmed, in the plain words, and the clone is exactly as it was", async () => {
+  const { loseAnswers } = await import("./helpers/lost-answer.mjs");
+  const { UNCONFIRMED_DEFECT, UNCONFIRMED_HINT } = await import("../src/unconfirmed.mjs");
+  const t = stubbedTown();
+  for (const [rel, text] of Object.entries(REGISTRY_SEED)) writeFileSync(join(t.clone, rel), text);
+  sh(t.clone, "add", "-A"); sh(t.clone, ...BOT, "commit", "-qm", "registry seed"); sh(t.clone, "push", "-q");
+  const before = snapshot(t.clone);
+  loseAnswers(t.clone, t.dir, { then: join(t.dir, "pushes"), taken: false });
+  const out = runStubbed(t, "declare-exec.mjs", RECORD_EXECS[0][1](t, "newcomer"));
+  assert.deepEqual([out.error?.code, out.error?.defect, out.error?.hint], [503, UNCONFIRMED_DEFECT, UNCONFIRMED_HINT]);
+  assert.deepEqual(snapshot(t.clone), before);
+});
+
 // P16 · THE DECLARATION ROAD KEYS ITS HOUSE (#3429). The same stubbed exec, with
 // the REAL house-key writer and the town's own engine: the founder's pin and
 // their signed `registry: <handle> = hh:<slug>` line land in the declaration's

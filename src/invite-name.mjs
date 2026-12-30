@@ -33,6 +33,7 @@ import { collectingDrain, REFUSALS } from "./ceremony.mjs";
 import { penCommit, landOrRefuse } from "./write.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isUnconfirmed } from "./unconfirmed.mjs"; // POS-2046
 
 const refusal = (code, defect, hint, field = null) => ({ error: { code, field, defect, hint } });
 
@@ -111,6 +112,9 @@ export async function nameInviterUnderLock({ args = {}, key = {}, clone, env = p
   try {
     sha = landOrRefuse(() => commit(clone, paths, `household: ${own.slug} names who invited it · ${judged.by} (via postmark-office, ${LATE_INVITE_ACT})`));
   } catch (e) { await unset({ slug: own.slug, invitedBy }, env); throw e; }
+  // NOT KNOWN TO HAVE LANDED (POS-2046): the name stays on the record. If the town took this printout they agree; if it did not, the next
+  // printout carries the name. Taking it back would let that printout remove a name the town already shows.
+  if (isUnconfirmed(sha?.error)) return { error: { field: null, ...sha.error } };
   if (sha?.error) return takeBack({ error: { field: null, ...sha.error } });
 
   return { household: own.slug, invited_by: invitedBy, commit: sha, invite: lateInviteReceipt(judged) };

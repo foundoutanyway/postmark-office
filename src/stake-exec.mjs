@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { stakeInStore } from "./ballots-store.mjs";
 import { withRoute, noteRequester } from "./act-provenance.mjs";
+import { hinted, votingHint, wentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -58,7 +59,7 @@ async function main() {
     try {
       return await stakeInStore({ clone: CLONE, keyPem, payload, commit });
     } catch (e) {
-      if (e.code) return { error: { code: e.code, defect: e.defect, hint: e.hint } };
+      if (e.code) return { error: hinted({ code: e.code, defect: e.defect, hint: e.hint }, votingHint(payload.topic, wentRead())) };
       throw e;
     }
   }); });

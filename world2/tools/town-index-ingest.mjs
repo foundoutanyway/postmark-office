@@ -187,6 +187,10 @@ async function diffTable(client, name, candidates, tally, { scope = null, stored
   return new Set([...gone, ...put.map(key)]);
 }
 
+/**
+ * The head row, written LAST in every transaction that writes a town_* row, at the same sha too: the office keeps a doorstep's town-wide rows
+ * until this row moves (src/town-index-store.mjs § THE TOWN-WIDE ROWS OF A DOORSTEP), so a write that leaves it alone goes on being shown stale.
+ */
 async function setHead(client, sha) {
   await client.query(
     `INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ($1, $2, now())

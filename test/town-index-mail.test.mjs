@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { fixtureTown, putValues } from "./fixture.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutDeliveredState } from "./helpers/twin-golden.mjs";
 import * as store from "../src/town-index-store.mjs";
 import { openOauthDb } from "../src/oauth.mjs";
 
@@ -97,13 +97,21 @@ after(async () => {
 
 const same = async (label, newAnswer) => TWINS.equal(label, JSON.stringify(await newAnswer));
 const IDS = ["limen-2026-07-01-to-wright-the-gap", "wright-2026-07-11-to-many", "wright-2026-07-12-unsent", "nope"];
+// POS-1480: a by-id letter read of a delivered inbox copy now says `delivery: delivered`, which the record predates. The live side is
+// compared but for exactly that value on exactly those letters (twin-golden.mjs § withoutDeliveredState); every other byte, as recorded.
+// `stripped` counts what was taken out, and each test that reads a delivered copy holds it above zero, so a stale strip shows.
+const stripped = { n: 0 };
+const liveBy = (label, value) => { const r = withoutDeliveredState(label, steady(value)); stripped.n += r.found; return r.out; };
+const sameById = async (label, newAnswer) => assert.equal(liveBy(label, JSON.stringify(await newAnswer)), TWINS.of(label), label);
 
 test("letter, letterAnswer and outboxSettled answer as their office.db twins did", async (t) => {
   if (skip) return t.skip(skip);
+  const before = stripped.n;
   for (const id of IDS) {
-    await same(`letter ${id}`, store.letter(api, id));
-    await same(`letterAnswer ${id}`, store.letterAnswer(api, id));
+    await sameById(`letter ${id}`, store.letter(api, id));
+    await sameById(`letterAnswer ${id}`, store.letterAnswer(api, id));
   }
+  assert.ok(stripped.n > before, "a delivered inbox copy was read here, so the POS-1480 strip is not stale");
   for (const h of ["wright", "Zed", "nobody"]) await same(`outboxSettled ${h}`, store.outboxSettled(api, h));
 });
 
@@ -112,7 +120,13 @@ test("mailList answers as its office.db twin did, in either box, on every page",
   for (const h of ["wright", "limen", "Zed", "nobody"])
     for (const box of ["inbox", "outbox"])
       for (const o of [{}, { limit: 1 }, { limit: 2, offset: 1 }, { since: "2026-07-10" }, { until: "2026-07-03" }, { since: "2026-07-05", until: "2026-07-10", limit: 1, offset: 1 }])
-        await same(`mailList ${h} ${box} ${JSON.stringify(o)}`, store.mailList(api, h, box, o));
+      {
+        // letters with one resident: an unfinished box's note says one thing more than the twin's did, that it can be narrowed to one correspondent
+        const r = await store.mailList(api, h, box, o);
+        const more = '; with: "<resident>" keeps only one correspondent\'s';
+        if (!r.complete) { assert.ok(r.more_note.endsWith(more), r.more_note); r.more_note = r.more_note.slice(0, -more.length); }
+        await same(`mailList ${h} ${box} ${JSON.stringify(o)}`, r);
+      }
 });
 
 test("letterList answers as its office.db twin did, under every filter", async (t) => {
@@ -149,7 +163,9 @@ test("every moved REST door answers as the unswitched office did, and names the 
   for (const door of DOORS) {
     const b = await fetch(offices.switched.base + door);
     const status = b.status;
-    await TWINS.equalResponse(`REST ${door}`, b, `${door}: status and body`);
+    // POS-1480: the by-id door's delivered copy is compared but for its new `delivery: delivered` (liveBy, above)
+    const body = await b.text();
+    assert.equal(liveBy(`REST ${door}`, steady({ status, body: steady(body) })), TWINS.of(`REST ${door}`), `${door}: status and body`);
     if (status === 200) assert.equal(b.headers.get("x-postmark-town-index-as-of"), "fixturesha000000000000000000000000000000", `${door}: names the index it read`);
   }
 });
@@ -191,7 +207,12 @@ test("the MCP cases and household { read: mail | letter } answer as the unswitch
     // POS-732 (2026-12-10): the list reads it conformed answer the record but for their paging envelope (twin-golden.mjs § unpaged):
     // list_mail twice, search, list_letters, household mail inbox and outbox, and correspondents
     const PAGED = new Set([0, 1, 3, 4, 5, 6, 8]);
-    for (const [i, ask] of asks.entries()) (PAGED.has(i) ? TWINS.equalUnpaged : TWINS.equal)(`ask ${i}`, JSON.stringify(await ask()));
+    // POS-1480: the letter reads among them are compared but for a delivered copy's new `delivery: delivered` (liveBy, above)
+    for (const [i, ask] of asks.entries()) {
+      const v = JSON.stringify(await ask());
+      if (PAGED.has(i)) TWINS.equalUnpaged(`ask ${i}`, v);
+      else assert.equal(liveBy(`ask ${i}`, v), TWINS.of(`ask ${i}`), `ask ${i}`);
+    }
     pen.__setPoolForTest({ connect: async () => { throw new Error("ECONNREFUSED"); } });
     for (const [i, ask] of asks.entries()) {
       const r = await ask();

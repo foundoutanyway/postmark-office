@@ -93,7 +93,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 import { CROSSING_MS } from "../src/crossings.mjs";
-import { fundGuards, penRecorder } from "../src/fund.mjs";
+import { fundGuards, penRecorder, retiredOn } from "../src/fund.mjs";
 import { townLoginHands } from "../src/household-logins.mjs";
 import { resolveHand, potGateOf, townEngine, ledgerEntries, readJournal, appendJournal, readState, writeState, MIN_USD } from "./stripe-watch.mjs";
 import { parseFundRef, resolveAccount, payerRegistry, meepLawOf } from "../src/fund-holder.mjs";
@@ -303,6 +303,7 @@ export function resolveTransaction(s, { engine, entries, clone, households, logi
     handle_typed: s.handle_typed,
     ...(cents > 0 ? { cents_note: `$${usdTotal.toFixed(2)} arrived; the ledger records whole dollars, so $${whole} is witnessed against the pot and the remaining $${cents.toFixed(2)} is money the town holds that priced nothing.` } : {}),
     ...(attributed ? {} : { gift_note: hand.gift_note }),
+    ...retiredOn(g), // CORE-307: witnessed as ever, and it earns no holo
   };
   const witnessAt = s.created + graceMs;
   if (now < witnessAt) return { ...s, disposition: "hold", usd_total: usdTotal, plan, witnesses_after: new Date(witnessAt).toISOString() };

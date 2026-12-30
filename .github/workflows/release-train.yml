@@ -114,11 +114,12 @@ jobs:
           fi
           [ "$GATE" = 0 ] || exit "$GATE"
           # THE TAG IS NAMED FOR THE WEEK IT SHIPS IN, NOT FOR THE TRAIN IT CAME FROM.
-          # The open train is always named for NEXT week (train/2026-w(NN+1) opens the
-          # day w(NN) ships), so a mid-week ship merged from it is a patch of the
-          # CURRENT week. This step used to name the tag from the train and the law
-          # below refused it on every mid-week ship (2026-09-08: release/2026-w38 named
-          # on a Tuesday of week 37; the run failed; w37.5 and w37.6 were cut by hand).
+          # The open train is always named for a LATER week (it opens on a Saturday at
+          # 06:00 UTC, 15 days before its own launch Sunday), so a mid-week ship of the
+          # next train to launch is a patch of the CURRENT week. This step used to name
+          # the tag from the train and the law below refused it on every mid-week ship
+          # (2026-09-08: release/2026-w38 named on a Tuesday of week 37; the run failed;
+          # w37.5 and w37.6 were cut by hand).
           # The law's own clock answers now; the judge call below stays as the confirmation.
           BASE=$(TZ=America/New_York node tools/train-week-check.mjs --tag-for "train/$WEEK")
           TAG="$BASE"

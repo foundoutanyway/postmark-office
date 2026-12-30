@@ -69,6 +69,7 @@ import { join, resolve as resolvePath, sep } from "node:path";
 import { decodeWhole, imageFormat, loadSharp, MAX_IMAGE, MAX_PIXELS, MEDIA_FORMATS, MEDIA_TYPE_BY_EXT } from "./edit.mjs";
 import { asPaper } from "./paperwork.mjs";
 import { readBodyBytes } from "./body.mjs";
+import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 
@@ -893,7 +894,7 @@ export const mediaObjectKeysOf = ({ household, sha, ext }) =>
 // injectables, still never through `args`, so no skin's JSON can reach it.
 export async function uploadMedia(args = {}, key = null, odb = null,
   { put = r2Put, clone = null, fetchImpl, lookup, bytes: rawBytes = null } = {}) {
-  if (!key) throw bounce(401, "no key at the door", "media upload is a resident's act — sign in or send your household key");
+  if (!key) throw bounce(401, "no key at the door", NO_KEY_HINT.upload);
   const household = String(key?.household ?? "").trim();
   if (key.berth && !household)
     throw bounce(403, "a berth holds no media",

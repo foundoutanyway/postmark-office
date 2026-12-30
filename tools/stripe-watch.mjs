@@ -216,7 +216,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { importTownTool } from "../src/town-tool.mjs"; // POS-994: the town's mint is the office's pinned copy
 
 import { CROSSING_MS } from "../src/crossings.mjs";
-import { fundGuards, penRecorder } from "../src/fund.mjs";
+import { fundGuards, penRecorder, retiredOn } from "../src/fund.mjs";
 import { townLoginHands } from "../src/household-logins.mjs";
 import { parseFundRef, resolveAccount, payerRegistry, meepLawOf } from "../src/fund-holder.mjs";
 
@@ -552,6 +552,7 @@ export function resolveSession(s, { engine, entries, clone, households, loginHan
       cents_note: `$${usdTotal.toFixed(2)} arrived; the ledger records whole dollars, so $${whole} is witnessed against the pot and the remaining $${cents.toFixed(2)} is money the town holds that priced nothing.`,
     } : {}),
     ...(attributed ? {} : { gift_note: hand.gift_note }),
+    ...retiredOn(g), // CORE-307: witnessed as ever, and it earns no holo
   };
 
   const witnessAt = s.created * 1000 + graceMs;

@@ -33,16 +33,17 @@
 // and that key must not be the base key.
 
 import { createPublicKey } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 
 /** The one environment name. Unset is production. */
 export const UAT_TRUST_ENV = "STAMP_UAT_TRUST";
 
 /**
- * Where the UAT drop-in binds the trust file, read-only, for the town-tool
- * sandbox (deploy/postmark-town-tool@.service-dropin-uat-stamp-trust.conf). The
- * sandbox passes its verifier this path and no other (tools/town-tool-sandbox.mjs).
+ * Where the UAT drop-ins bind the trust file, read-only, for the town-tool
+ * sandbox (deploy/postmark-town-tool@.service-dropin-uat-stamp-trust.conf, and
+ * deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf for its snapshot
+ * profile). The sandbox passes its verifier this path and no other (tools/town-tool-sandbox.mjs).
  */
 export const UAT_TRUST_PATH = "/etc/postmark-uat/stamp-trust.json";
 
@@ -79,11 +80,13 @@ export function uatHandoff({ env = process.env, clone = null, base = null } = {}
   if (!uatTrustRequested(env)) return null;
   const where = env[UAT_TRUST_ENV];
   if (typeof where !== "string" || !where || !isAbsolute(where)) throw new StampTrustUnusable(where, "it is not an absolute path");
-  let real, st;
+  let real, st, link;
   try {
+    link = lstatSync(where).isSymbolicLink();
     real = realpathSync(where);
     st = statSync(real);
   } catch (e) { throw new StampTrustUnusable(where, `it can't be read (${e?.code ?? "no error code"})`); }
+  if (link) throw new StampTrustUnusable(where, "it is a symlink, and the trust is one plain file");
   if (!st.isFile()) throw new StampTrustUnusable(where, "it is not a regular file");
   if (st.size > MAX_BYTES) throw new StampTrustUnusable(where, `it holds ${st.size} bytes, more than a trust file's ${MAX_BYTES}`);
   // Who owns the file and that it is read-only are the binding's and its install's to hold (the UAT

@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir, networkInterfaces } from "node:os";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
-import { bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
 const STORES = [];
 const storeFor = async (town) => { const x = await indexStore(town); STORES.push(x); return x.env; };
@@ -43,8 +43,8 @@ let PORT, BOX, child, tmp, bootLine = "";
 let plain, plainBoot = "";
 let same, SAME, sameErr = "";
 
-// `env` is an object, or a function of the port the office is given.
-const boot = async (town, IX_ENV, env, onOut, onErr = () => {}) => bootOnFreePort((port) => {
+// `env` is an object, or a function of the port the office is given; `opts` goes to bootOnFreePort.
+const boot = async (town, IX_ENV, env, onOut, onErr = () => {}, opts = {}) => bootOnFreePort((port) => {
   const c = spawn(process.execPath, [
     join(ROOT, "src", "server.mjs"), "--port", String(port),
     "--bouncer-now-ms", String(Date.parse("2026-10-13T14:00:00Z")),
@@ -61,14 +61,17 @@ const boot = async (town, IX_ENV, env, onOut, onErr = () => {}) => bootOnFreePor
   c.stdout.on("data", (d) => onOut(String(d)));
   c.stderr.on("data", (d) => onErr(String(d)));
   return c;
-});
+}, opts);
 
 before(async () => {
   tmp = mkdtempSync(join(tmpdir(), "postmark-office-box-local-"));
   const town = fixtureTown();
   const IX_ENV = await storeFor(town);
   BOX = await freePort();
-  ({ child, port: PORT } = await boot(town, IX_ENV, { OFFICE_BOX_PORT: String(BOX) }, (s) => { bootLine += s; }));
+  // THE TWO DOORS NEVER SHARE A PORT (POS-1872): the OS may hand BOX back as the office's own port, and
+  // then the office rightly opens no box door and the tests below knock on the wrong door.
+  ({ child, port: PORT } = await boot(town, IX_ENV, { OFFICE_BOX_PORT: String(BOX) }, (s) => { bootLine += s; }, undefined,
+    { probe: portOtherThan(BOX) }));
   // An office with no OFFICE_BOX_PORT on a port that is not 4380: no box door.
   ({ child: plain } = await boot(town, IX_ENV, { OFFICE_BOX_PORT: "" }, (s) => { plainBoot += s; }));
   // The operator's slip (the second review of #516): OFFICE_BOX_PORT names the

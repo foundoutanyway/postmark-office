@@ -246,13 +246,14 @@ for (const [label, n] of [["Starforge's scale", 50], ["10×", 500]]) {
 // pageRows always carries one pot at least, so a pot whose stakers grew was a page the pager could not cut. Darko ruled it
 // (2026-12-10, POS-1524/a: "a nested list is capped at 20 with a count"): the board lists a pot's biggest 20 stakers, as it does its
 // patrons and receipts, with `stakers_total` counting every one and `staked` still the sum of all (queries.mjs § potBoardOf).
+// POS-1946: a pot's stakers are its own read now (`pot: "<id>"`), so the one-pot answer this holds is that read's.
 test("a pot's stakers are capped at 20 with a count: one pot with 400 stakers is one fund page within the budget, and staked is every stake", async (t) => {
   for (const n of [40, 400]) {
     const [pot] = await boardOf(1, n);
-    const page = fundReadOf([pot], { page: {} });
+    const page = fundReadOf([pot], { pot: pot.id });
     t.diagnostic(`one pot, ${n} stakers: ${textBytes(page)} bytes`);
     assert.ok(textBytes(page) <= PAGE_BYTES, `${n} stakers: ${textBytes(page)} bytes, over the page budget of ${PAGE_BYTES}`);
-    const p = page.pots[0];
+    const p = page.pot;
     assert.equal(p.stakers.length, 20, "the biggest 20 listed");
     assert.equal(p.stakers_total, n, "and every one counted");
     assert.match(p.stakers_note, new RegExp(`^${n - 20} smaller stakers are not listed here`));
@@ -288,6 +289,7 @@ const COVERAGE = {
   // older suites that now hold the read at Starforge's scale and at 10×, each beside the read's own tests
   "household stances": "household-read-page.test.mjs", "household stakes": "pos1100-house-stakes-doors.test.mjs",
   "town posts": STORE, "town quest": STORE, "town marks": "wld-12-global-marks-read.test.mjs", "town discover": "town-discovery.test.mjs",
+  "town pair": "letters-with-one-resident.test.mjs",
   "world say": "voices.test.mjs", "world declare-stance-on": "household-read-page.test.mjs",
 };
 const PENDING = new Set([]);   // empty: every paged read names its size test (POS-732, 2026-12-11)

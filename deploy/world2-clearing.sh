@@ -243,6 +243,23 @@ else
   cat /tmp/w2-clearing-world.log >&2
 fi
 
+# ── THE WORLD'S PAST, for one question (POS-1776) ───────────────────────────
+#
+# A mark a late stamp brings back goes where it was last saved, and that is a commit of the World's past. The checkout above holds it
+# (POS-1875), but only in a run where it refreshed. The law pen's holds it whether or not that one did: it keeps whole history up to the
+# newest settlement (world2-refresh-clone.sh § THE BLESSED CHECKOUT KEEPS ITS HISTORY).
+#
+# IT STAYS THE LAW PEN'S. This script never refreshes it, and the clearing only reads objects in it by commit: no lock, no write, no
+# network, and at most twenty seconds each of the two times it asks (settlement-printout.mjs § filedAt). So nothing here can stop a
+# crossing. Missing, behind, damaged or slow, a returning mark waits for the next settlement and the clearing's log says why; every
+# other mark is settled as ever.
+WORLD_HISTORY_DIR="$WORLD2_LAB/ingest-clones/world-blessed"
+if [ -d "$WORLD_HISTORY_DIR/.git" ]; then
+  WORLD_REPO_ARG+=(--world-history "$WORLD_HISTORY_DIR")
+else
+  echo "[world2-clearing] no World checkout with its history at $WORLD_HISTORY_DIR: a mark a late stamp should bring back waits for the next settlement (POS-1776)" >&2
+fi
+
 closed=0
 last_out=""
 rc=0

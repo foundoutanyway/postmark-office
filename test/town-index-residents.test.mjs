@@ -26,8 +26,9 @@ import { fixtureTown, putValues } from "./fixture.mjs";
 import { seedRegistry } from "./helpers/office-under-test.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { seedTownIndex } from "./helpers/index-to-store.mjs";
-import { twinGolden, steady, withoutTeaserPager } from "./helpers/twin-golden.mjs";
+import { twinGolden, steady, withoutTeaserPager, withoutStakesClarity } from "./helpers/twin-golden.mjs";
 import { overlayStakes, firstDiffPath } from "./helpers/pos896-fixtures.mjs";
+import { withPinnedStops } from "./helpers/pinned-timetable.mjs";
 import { INVENTED_WORLD, INVENTED_STAKE_ROWS } from "./fixtures/pos896-invented-world.mjs";   // POS-896: a made-up world for two asks, below
 import { PSA_SLUG } from "../src/queries.mjs";
 import * as store from "../src/town-index-store.mjs";
@@ -143,6 +144,7 @@ const inRecordForm = async (text) => {
 // and the expectation excludes it); it is not a falsifier of the live ask (the detector that pushes such a row works on a synthetic
 // answer only).
 const INVENTED_WORLD_ASKS = new Set(["ask 3", "ask 7"]);
+const PINNED_STOPS_ASKS = new Set(["ask 8"]);
 const expectedFor = (label) => (INVENTED_WORLD_ASKS.has(label) ? overlayStakes(TWINS.of(label), { rows: INVENTED_STAKE_ROWS }) : TWINS.of(label));
 /** One doorstep ask, answered in a child over the invented world, with the suite's store and the same injected pool (see the fixture). */
 function inventedWorldAsk(which) {
@@ -170,7 +172,11 @@ const TEASER_LABEL = (label) => /^(doorstep |residentSegments |houseBundle|ask [
 const same = async (label, newAnswer) => {
   let n = await inRecordForm(steady(bytes(await newAnswer) ?? "undefined"));
   if (TEASER_LABEL(label) && n.includes('"entries"')) n = withoutTeaserPager(label, n);
-  const o = expectedFor(label);
+  n = withoutStakesClarity(label, n).out; // POS-1545: the stakes answer's new keys, set aside (twin-golden.mjs § withoutStakesClarity)
+  let o = expectedFor(label);
+  // CORE-311: `ask 8` (wright's home) carries the Post Office's transport line, whose stop count is the pinned World's timetable
+  // (helpers/pinned-timetable.mjs); every other byte is the record's
+  if (PINNED_STOPS_ASKS.has(label)) o = await withPinnedStops(label, o, (await import("./fixture-paths.mjs")).worldClone());
   if (n !== o) assert.fail(`${label}: ${firstDiff(JSON.parse(n), JSON.parse(o))}`);
 };
 
@@ -236,6 +242,7 @@ test("every moved REST door answers as the unswitched office did", async (t) => 
     }
     let got = steady({ status: b.status, body: steady(text) });
     if (door.startsWith("/doorstep/") && b.status === 200) got = withoutTeaserPager(`REST ${door}`, got); // POS-732: the bulletin segment's two new keys
+    got = withoutStakesClarity(`REST ${door}`, got).out; // POS-1545: the stakes segment's new keys
     const was = TWINS.of(`REST ${door}`, { dark: DARK.has(`REST ${door}`) });
     if (got !== was) assert.fail(`${door}: ${firstDiff(JSON.parse(got), JSON.parse(was))}`);
   }

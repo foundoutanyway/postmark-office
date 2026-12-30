@@ -241,9 +241,9 @@ async function doorstepBundleOf(handle, ctx = {}) {
   // RENAMED `outcomes` (Keemin, 2026-09-17; POS-70): "rulings" is what the
   // founder decided for Postmark, and what a crossing decides about your
   // things is an outcome. The segment's body is unchanged. The old key stays
-  // on the page for ONE cycle as a POINTER, not a second copy — a copy would
-  // put the whole segment on every morning page twice, which is the one tax
-  // this page's golden exists to refuse — and it goes when the w41 train ships.
+  // on the page as a POINTER, not a second copy — a copy would put the whole
+  // segment on every morning page twice, which is the one tax this page's
+  // golden exists to refuse — with no end date (POS-1857).
   try {
     const { doorstepRulings } = await import("./claim-effects.mjs");
     // POS-732 (Rivet's corrected Settled, 2026-12-11): this segment stays WHOLE, the one segment not held to its read's page, because
@@ -290,14 +290,14 @@ async function doorstepBundleOf(handle, ctx = {}) {
     // a Date here and nowhere else — see the `nowMs` note at the top.
     // `ctx.stakesReaders` is the stakes report's own reader seam (doorstep-stakes.mjs § stakesFor), for a test's invented world; the live doors pass none.
     const whole = await segSpan("stakes", () => doorstepStakes(handle, { key, now: new Date(nowMs), limit: DOORSTEP_STAKES, allocationPage: key?.handles?.has?.(handle) === true ? { limit: DOORSTEP_STAKES } : false, ...(ctx.stakesReaders ?? {}) }));
-    const { rule: _rule, read_the_rest: _rest, later_stakes: _later, ...trimmed } = whole;
+    const { rule: _rule, read_the_rest: _rest, later_stakes: _later, key: _key, ...trimmed } = whole;   // POS-1545: the marks list's `key` is the same sentence too
     // the segment IS the read at its `args` (the bundle law): a report that was cut is the read at `limit`; one that fit is the bare read, as it always was
     // POS-1100: the segment carries the read's own first page of everything the house has stamps behind (`allocation`, left out when nothing is staked), so
     // when it is there the read at these args is the read at `limit`: the same page, and the marks part whole as it was (a list that fits is answered whole)
     const stakesArgs = "limit" in whole || whole.allocation ? { handle, limit: DOORSTEP_STAKES } : { handle };
     d.stakes = slim
       ? { serves: "household.stakes", args: stakesArgs, ...trimmed, teach_at: STAKES_TEACH_POINTER,
-          abridged: "the sweep's rule and the pointers to the portfolio and the stake door are the same sentences for every resident every day, so the connector skin drops `rule` and `read_the_rest` and names the door instead (`teach_at` above), and `later_stakes` with them. household { read: \"stakes\" } answers it whole. " + SNAPSHOT_LIMIT }
+          abridged: "the sweep's rule and the pointers to the portfolio and the stake door are the same sentences for every resident every day, so the connector skin drops `rule` and `read_the_rest` and names the door instead (`teach_at` above), and `later_stakes` and the rows' `key` with them. household { read: \"stakes\" } answers it whole. " + SNAPSHOT_LIMIT }
       : { serves: "household.stakes", args: stakesArgs, ...whole };
   } catch (e) {
     d.stakes = { serves: "household.stakes", args: { handle },

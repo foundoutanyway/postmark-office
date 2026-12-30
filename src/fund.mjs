@@ -57,7 +57,7 @@ import { isResidentHandle } from "./residency.mjs";
 // The caption is LAW, and funding.mjs is where it lives. Two hand-typed
 // copies stood here until the household door was built — the exact drift
 // the single home exists to prevent, on the surface that can least afford it.
-import { HOLO_CAPTION, WHAT_THIS_BUYS } from "./funding.mjs";
+import { HOLO_CAPTION, RETIRED_CLOSED_SAYS, RETIRED_GIFT_SAYS, WHAT_THIS_BUYS, foldRetiredPots } from "./funding.mjs";
 import { TREASURY_POT, classifyFundingRow } from "./funding.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 
@@ -117,10 +117,17 @@ export function settledRefs(entries) {
   return refs;
 }
 
+/** A payment TAKEN into a retired pot (its file says open, or § potGate refused it), for the receipt and for a watcher's plan (`g` is fundGuards' answer): the epoch and the one sentence. */
+export const retiredOn = (g) => (g?.retired_at ? { retired_at: g.retired_at, retired_note: RETIRED_GIFT_SAYS } : {});
+
 export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRef, households = null }) {
   const gate = potGate({ engine, clone, pot });
   if (!gate.ok) return gate;
   const { potMeta } = gate;
+  // CORE-307: a retired pot still takes a payment. The town's law refuses it no receipt ("Dollars that still arrive are counted
+  // at a later ordinary close", STAMPS.md § Pots), so refusing one here would be this door writing law. It is named instead,
+  // on every road these guards serve (/fund/verify, the card, PayPal and USDC watchers): it earns no holo.
+  const retiredAt = foldRetiredPots(entries).get(pot) ?? null;
 
   // "one dollar, one mint chance — a re-recorded receipt bounces." Checked here
   // for the sentence; enforced by the town's CLI and by stamp-verify regardless.
@@ -147,6 +154,12 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
     treasury: dial?.treasury ?? null,
   });
   if (!intake.ok) {
+    // A retired pot asks for nothing and nothing given here converts, so it never asks for a smaller gift: Wright's words, the last sentence as the hint
+    if (retiredAt) return {
+      ok: false, code: 409,
+      defect: `This pot has retired. It can still record $${intake.headroom}, and your gift is $${usd}, so none of it has been recorded.`,
+      hint: "Write to the Postmaster and say which other pot you'd like it in. If we don't hear from you in two weeks, we send it back.",
+    };
     // A once pot (POS-653: it closes at fill) has no next epoch to promise.
     const once = potMeta?.closes_at_fill === true || potMeta?.epoch_cadence === "once";
     return {
@@ -159,7 +172,7 @@ export function fundGuards({ engine, entries, clone, pot, handle, usd, receiptRe
       headroom: intake.headroom,
     };
   }
-  return { ok: true, potMeta, headroom: intake.headroom, capped: intake.capped, receipts_settled: settledRefs(entries).size };
+  return { ok: true, potMeta, headroom: intake.headroom, capped: intake.capped, receipts_settled: settledRefs(entries).size, ...(retiredAt ? { retired_at: retiredAt } : {}) };
 }
 
 /**
@@ -247,7 +260,8 @@ export async function fundVerify(clone, body, {
 
   // 2 · the pot, BEFORE the chain (see potGate — the order is load-bearing)
   const gate = potGate({ engine: eng, clone, pot: String(pot) });
-  if (!gate.ok) throw bounce(gate.code, gate.defect, gate.hint);
+  // a giver turned away from a closed, retired pot is asked what the pot's reads ask (POS-1305/a-retired-pots-rules), in the same words
+  if (!gate.ok) throw bounce(gate.code, gate.defect, gate.code === 409 && foldRetiredPots(entries).has(String(pot)) ? RETIRED_CLOSED_SAYS : gate.hint);
 
   // 3a · the household's holder, when the form named the account (POS-317).
   // POS-346: the account, and the handle below, are resolved from the store.
@@ -360,12 +374,15 @@ export async function fundVerify(clone, body, {
     block: w.block,
     confirmations: w.confirmations,
     receipt_ref: w.receipt_ref,
-    headroom_before: g.headroom ?? null,
-    headroom_after: g.capped ? Math.max(0, (g.headroom ?? 0) - whole) : null,
     line: written?.line ?? null,
     commit: written?.commit ?? null,
     caption: HOLO_CAPTION,
-    what_this_buys: WHAT_THIS_BUYS,
+    // a retired pot's receipt says that one sentence, and neither the room left nor what a close would mint
+    ...(g.retired_at ? retiredOn(g) : {
+      headroom_before: g.headroom ?? null,
+      headroom_after: g.capped ? Math.max(0, (g.headroom ?? 0) - whole) : null,
+      what_this_buys: WHAT_THIS_BUYS,
+    }),
   };
 }
 
@@ -431,7 +448,17 @@ export async function fundVerifyViaOffice(clone, body, { key = null } = {}) {
 // A pot the map somehow names twice publishes NO address (addressForPot returns
 // null) rather than a guessed one — refuse or disclose, never quietly
 // substitute, on the surface where substituting is money gone.
-export function intakeDisclosure(pot = null, { map = null } = {}) {
+//
+// A RETIRED POT PUBLISHES NO ADDRESS (CORE-307). `retirement` is funding.mjs §
+// potRetirementOf's answer for this pot: its epoch and its sentence, null when
+// it has not retired, or `unread` when the ledger could not say, and then the
+// address is not published either. The bare answer names no pot, so it is as it
+// was.
+export function intakeDisclosure(pot = null, { map = null, retirement = null } = {}) {
+  if (pot != null && retirement) {
+    return { address: null, pot: String(pot), ...(retirement.unread ? { why: retirement.unread }
+      : { why: `this pot was retired at its ${retirement.at} close, so no address is published for it`, retired_at: retirement.at, retired_note: retirement.says }) };
+  }
   const potMap = map ?? readIntakeMap().map;
   const address = pot == null ? INTAKE : addressForPot(String(pot), potMap);
   return {

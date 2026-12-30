@@ -292,6 +292,16 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 }
 
 /**
+ * One thing's live claims as `[{ id, claim_status }]` (guard-reads.mjs § pgLiveClaimStatuses), under the same household
+ * scope and refusal as `guardedLiveMarks`: the drop's terms ask only whether the thing is its house's draft.
+ */
+export async function guardedLiveClaimStatuses(id, { household = undefined, actor = undefined } = {}) {
+  return refusing("live-claim-status", async () =>
+    scoped(actor ? { actor, household } : household ?? null, async (client, key) =>
+      port.pgLiveClaimStatuses(client, id, { household: key })));
+}
+
+/**
  * The authored before-record an amendment would replace (POS-1284), as `{ settled, live }`, each a plain
  * record or null (guard-reads.mjs § pgAmendmentBefore), under the same household scope as the live read.
  *
@@ -302,6 +312,12 @@ export async function guardedLiveMarks(db, { household = undefined, actor = unde
 export async function amendmentBeforeRecord(id, { household = undefined, actor = undefined } = {}) {
   return scoped(actor ? { actor, household } : household ?? null, async (client, key, keys) =>
     port.pgAmendmentBefore(client, id, { keys: key == null ? [] : keys }));
+}
+
+/** The same record read inside a write's own transaction, which has already declared the house it writes for (POS-1798; world.mjs § journalLeaveMark). */
+export async function amendmentBeforeVia(client, id) {
+  const { declaredKeys } = await import("./world2-claims.mjs");
+  return port.pgAmendmentBefore(client, id, { keys: await declaredKeys(client, null) });
 }
 
 /**
@@ -363,6 +379,12 @@ export async function guardedDraftsForKey(repo, key) {
     const publishedPathOf = journal.filedPathOfAt(repo, sha);
     const canonById = new Map((state.marks ?? []).map((m) => [m.id, m]));
     const publishedMarkOf = (id) => canonById.get(id) ?? null;
+    // POS-1874: the door's note-folder rule (world-journal.mjs § doorNoteRule), so a draft's path is the one its write and the settlement
+    // plan. A parent no copy carries is named by its id's maker (`<by>/<slug>`); one with no filing at all has no path before the rule asks.
+    const notePlace = journal.doorNoteRule(repo, sha, {
+      houseOf: await (await import("./households.mjs")).noteHouseLookup(),
+      parentMakerOf: (pid) => canonById.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null),
+    });
 
     replayed = await refusing("draft-overlay", async () =>
       scoped(key ? { key } : name, (client, key2) => port.pgDraftsForKey(client, {
@@ -373,7 +395,7 @@ export async function guardedDraftsForKey(repo, key) {
         // every added and modified mark and no deleted ones, silently.
         journalHousehold: name,
         publishedIds, publishedPathOf, publishedMarkOf,
-        pathFor: journal.pathFor,
+        pathFor: journal.pathFor, notePlace,
       })));
   } catch (e) {
     // 1.0's own answer to an unreadable live layer, kept verbatim in shape: the

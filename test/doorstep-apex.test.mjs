@@ -140,6 +140,35 @@ test("D3: the doorstep's cursor answers only the changed lines, or nothing_new",
   assert.equal((await doorstepApex({ since: "c1.1.2.3" }, KEY, doors().ctx)).code, 422, "the world's cursor is not the doorstep's");
 });
 
+// POS-1808 (Rivet's settled notice seam): one item per event with sparks to choose from, by the event's id alone, so the existing d1
+// changed-line filter tells each once. Editing, keeping or letting go of a draft, and a completion's retry, leave its line unchanged;
+// a new completion brings only its own line; no other event's line is said again. A cursorless call is the full snapshot, as ever.
+test("POS-1808 · D3: each event's sparks-to-choose line is told once — edits, a retry and a withdrawal reannounce nothing; a new completion says only its own line; bare is the whole snapshot", async () => {
+  const base = { stances_awaiting: { total: 55, rows: [] }, set_downs_awaiting: { rows: [] }, stakes_at_risk: { rows: [] }, key_asks: { rows: [] } };
+  const offer = (id, drafts, extra = {}) => ({ event: id, title: "Tea", host: "wright", drafts, cause: `your event "Tea" … ${drafts.join(", ")} wait`, ...extra });
+  const with_ = (...rows) => doors({ "household:needs-you": { ...base, sparks_to_choose: { total: rows.length, shown: rows.length, rows } } }).ctx;
+  const line = (id) => `your event ${id} has ended, and its sparks are yours to choose from whenever you like (household { read: "needs-you" } → sparks_to_choose)`;
+  // an answer with nothing new carries no parts (D3's `nothing_new`), which is nothing of ours either
+  const ours = (d) => (d.you ?? []).map((i) => i.what).filter((w) => /sparks are yours to choose from/.test(w));
+
+  const first = await doorstepApex({}, KEY, with_(offer("wright/tea", ["wright/tea", "wright/tea-2"]), offer("wright/fair", ["wright/fair"])));
+  assert.deepEqual(ours(first), [line("wright/tea"), line("wright/fair")], "two events, two lines");
+  // a draft edited (its as_it_stands and the cause's words), one kept, one let go, the completion retried: the same two lines
+  const later = with_(offer("wright/tea", ["wright/tea"], { as_it_stands: [{ slug: "tea", body: "edited" }] }), offer("wright/fair", ["wright/fair"]));
+  const same = await doorstepApex({ since: first.cursor }, KEY, later);
+  assert.deepEqual(ours(same), [], "nothing reannounced");
+  // a new completion: only its own line is news
+  const third = await doorstepApex({ since: same.cursor ?? first.cursor }, KEY, with_(offer("wright/tea", ["wright/tea"]), offer("wright/fair", ["wright/fair"]), offer("wright/lamps", ["wright/lamps"])));
+  assert.deepEqual(ours(third), [line("wright/lamps")], "the new event's line alone");
+  // an event whose drafts are all kept or let go leaves; its going is not news, and the others are not said again
+  const gone = await doorstepApex({ since: third.cursor }, KEY, with_(offer("wright/tea", ["wright/tea"]), offer("wright/lamps", ["wright/lamps"])));
+  assert.deepEqual(ours(gone), []);
+  // bare (no cursor): the whole snapshot, every event's line
+  assert.deepEqual(ours(await doorstepApex({}, KEY, later)), [line("wright/tea"), line("wright/fair")]);
+  // none to choose from: no line at all
+  assert.deepEqual(ours(await doorstepApex({}, KEY, doors().ctx)), []);
+});
+
 test("D1: read: \"bundle\" is the morning bundle untouched; nothing else is read here, and nothing is done", async () => {
   const b = await doorstepApex({ read: "bundle" }, KEY, doors().ctx);
   assert.equal(b.read, "bundle");
@@ -336,4 +365,49 @@ test("bugpost #4171 — a cancelled event stays on the calendar but never on the
   ({ line, read } = await calendarLine({ now: [cancelled], coming: [live] }));
   assert.equal(line.what, `next: Halloween in Postmark, ${starts}`);
   assert.deepEqual(read, ["the-town/the-quay-reach"]);
+});
+
+test("POS-1893 — the event on now says how many more are on: over every page, a cancelled one not counted, its place by the mark's own name", async () => {
+  const { calendarPage } = await import("../src/events.mjs");
+  const ev = (n, over = {}) => ({ id: `wright/e${n}`, title: `Event ${n}`, starts: "2026-10-15T00:00:00Z", place: { mark: "the-town/the-quay-reach", name: "the-quay-reach" }, ...over });
+  const calendar = (now) => ({ now, coming: [ev(9)], ended: [], total: now.length + 1 });
+  const at = async (now, steps) => {
+    const { ctx } = doors();
+    const call = ctx.call;
+    // one event a page, as the live read answers when its events are long
+    ctx.call = async (tool, a) => (a.read === "calendar" ? calendarPage(calendar(now), { limit: 1, ...a.args }) : call(tool, a));
+    if (steps) { const base = ctx.steps; ctx.steps = async () => [...(await base()), ...steps]; }
+    const d = await doorstepApex({}, KEY, ctx);
+    assert.ok(JSON.stringify(d, null, 1).length <= DOORSTEP_BUDGET, `served ${JSON.stringify(d, null, 1).length}`);
+    return d.town.filter((i) => i.from === "town.calendar").map((i) => i.what);
+  };
+  const off = ev(5, { cancelled: true });
+  assert.deepEqual(await at([]), ["next: Event 9, 2026-10-15T00:00:00Z"]);
+  assert.deepEqual(await at([ev(1)]), ["on now: Event 1, at the Quay Reach"]);
+  assert.deepEqual(await at([ev(1), off]), ["on now: Event 1, at the Quay Reach"], "a cancelled one is not on");
+  assert.deepEqual(await at([ev(1), ev(2)]), ["on now: Event 1, at the Quay Reach (1 more on now)"]);
+  assert.deepEqual(await at([ev(1), ev(2), ev(3), ev(4), off], arrivingSteps(7)), ["on now: Event 1, at the Quay Reach (3 more on now)"], "and a newcomer's doorstep still fits");
+  const long = (await at([ev(1, { title: "A title as long as the town lets one be ".repeat(3) }), ev(2), ev(3)], arrivingSteps(7)))[0];
+  assert.match(long, /^on now: A title as long .{1,45}…, at the Quay Reach \(2 more on now\)$/, "and so it does under the longest title");
+  // given the calendar whole, as the office gives it, the paged read is never asked
+  const { ctx, asked } = doors();
+  const d = await doorstepApex({}, KEY, { ...ctx, calendar: async () => calendar([ev(1), ev(2)]) });
+  assert.equal(d.town.find((i) => i.from === "town.calendar").what, "on now: Event 1, at the Quay Reach (1 more on now)");
+  assert.ok(!asked.some(([, a]) => a.read === "calendar"));
+});
+
+test("POS-1997 — a calendar that could not be read is one plain line, however the read failed, and a quiet day has none", async () => {
+  const town = async (calendar, steps) => {
+    const { ctx } = doors();
+    if (steps) { const base = ctx.steps; ctx.steps = async () => [...(await base()), ...steps]; }
+    const d = await doorstepApex({}, KEY, { ...ctx, calendar });
+    assert.ok(JSON.stringify(d, null, 1).length <= DOORSTEP_BUDGET, `served ${JSON.stringify(d, null, 1).length}`);
+    return d.town.filter((i) => i.from === "town.calendar").map((i) => i.what);
+  };
+  const LINE = ["the calendar could not be read just now"];
+  assert.deepEqual(await town(async () => { throw Object.assign(new Error("x"), { code: 503, defect: "the record cannot be read" }); }), LINE, "it threw");
+  assert.deepEqual(await town(async () => ({ error: "bounce", defect: "x" })), LINE, "it answered a refusal");
+  assert.deepEqual(await town(async () => undefined), LINE, "it answered nothing");
+  assert.deepEqual(await town(async () => null, arrivingSteps(7)), LINE, "and a newcomer's doorstep still fits");
+  assert.deepEqual(await town(async () => ({ now: [], coming: [], ended: [] })), [], "nothing on and nothing coming is a quiet day");
 });

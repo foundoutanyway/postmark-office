@@ -423,3 +423,46 @@ test("a post stake needs a resident, whole stamps, and offers a preview that mov
   assert.equal(prev.preview, true); assert.ok(prev.nothing_written);
   assert.equal(calls.length, 0, "a preview reaches no ledger");
 });
+
+// ── POS-1947/5 · THE BARE READ IS THE CARD ──────────────────────────────────
+//
+// The agent run of 27 December: `town { read: "unstake" }` with no mark gave the card, then `stakes: { error: "bounce", code: 422,
+// defect: "which mark?" }` beside it, an error on a read that had nothing wrong with it. TRUE INSTEAD: the card, and one line saying
+// how to name a mark and where the marks are. Asked through the connector's own dispatcher (mcp.mjs § callTool("town")), over a
+// published fixture world. A mark that is named still reaches the shadow, and its refusal is still a refusal.
+// FLIP: town-apex.mjs § the shadow's `shadow.needs` check removed → the bare reads red with the shadow's 422 under `stakes`.
+test("POS-1947/5 · bare read: \"unstake\" (and \"stake\") answers the card and how to name a mark; a named mark's refusal stays one", async () => {
+  const { callTool } = await import("../src/mcp.mjs");
+  const key = { household: "testers", handles: new Set(["tester"]), ghId: "1" };
+  const { path, cleanup } = storeWith([classMark("idea"), classMark("bounty"), { id: HOME, class: "home", by: "rei" }]);
+  try {
+    for (const [what, where] of [["unstake", /household \{ read: "stakes" \}/], ["stake", /town \{ read: "bounties" \}.*town \{ read: "ideas" \}/]]) {
+      for (const args of [{ read: what }, { read: what, args: {} }, { read: what, args: { mark: "" } }]) {
+        const r = await callTool("town", args, { key });
+        const said = `${JSON.stringify(args)}: ${JSON.stringify(r).slice(0, 300)}`;
+        assert.equal(r.error, undefined, said);
+        assert.equal(r.card?.act, what, said);
+        assert.equal(r.stakes?.error, undefined, `no bounce rides beside the card: ${said}`);
+        assert.equal(r.stakes?.code, undefined, said);
+        assert.match(r.stakes?.unavailable ?? "", new RegExp(`name one: town \\{ read: "${what}", args: \\{ mark: "<by>/<slug>" \\} \\}`), said);
+        assert.match(r.stakes.unavailable, where, said);
+      }
+    }
+    // PRESERVED: a named mark the door cannot stake is still refused by name, under the domain's key
+    const home = await callTool("town", { read: "unstake", args: { mark: HOME } }, { key });
+    assert.equal(home.card?.act, "unstake");
+    assert.equal(home.stakes?.code, 422, JSON.stringify(home.stakes).slice(0, 300));
+    assert.match(home.stakes.hint, /world \{ do: "stake"/);
+    // PRESERVED: a mark of the wrong type, and stamps on a read, are refused before anything is read
+    const typed = await callTool("town", { read: "unstake", args: { mark: 5 } }, { key });
+    assert.equal(typed.code, 422);
+    assert.match(typed.defect, /"mark" should be a string/);
+    const performs = await callTool("town", { read: "unstake", args: { stamps: 2 } }, { key });
+    assert.equal(performs.code, 422);
+    assert.match(performs.defect, /a read never performs/);
+    // PRESERVED: the flat read, asked directly with no mark, is still the shadow's own 422
+    const flat = await callTool("town_stake_read", {}, { key });
+    assert.equal(flat.code, 422);
+    assert.match(flat.defect, /which mark\?/);
+  } finally { cleanup(); clearWorld(); }
+});

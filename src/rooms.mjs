@@ -134,15 +134,32 @@ export function roomsHeardFrom(v, rooms, { earshotM, boundaries = [], at = v.at 
 }
 
 /**
+ * WHERE A ROOM MAY BE JOINED FROM (POS-1836; Darko 2026-12-23, POS-1836/a: talk on ground a household holds is its own
+ * conversation, and all of one household's ground counts as one; Wright: the ground is the PARCEL the speaker stands on, keyed by
+ * that parcel's household, and off every parcel is outdoors). A say keyed to a household joins only a room that BEGAN on that
+ * household's ground; a say outdoors joins only a room that began outdoors. `ground` is the say's own `{ household }` (a key, or
+ * null outdoors); a room's beginning is the same shape, or `{ unread: true }` for a room founded while the parcel under it could
+ * not be read, or null when nothing recorded it. Hearing is untouched: this narrows which room a say JOINS, never what it hears.
+ *
+ * Unread is never outdoors, and an unknown beginning matches nothing: a room whose beginning is not known takes no unaddressed say
+ * (Jetto 2026-12-24, settled). Intentional replies are not chosen here and are unchanged.
+ */
+export const knownGround = (g) => g != null && typeof g === "object" && g.unread !== true && Object.hasOwn(g, "household")
+  && (g.household === null || (typeof g.household === "string" && g.household !== ""));
+export const sameGround = (began, ground) => knownGround(began) && knownGround(ground) && began.household === ground.household;
+
+/**
  * THE ROOM A SAY THAT ANSWERS NO ONE JOINS, or null when it founds its own: among the open rooms it can hear, the room of the
  * NEAREST voice (two voices aboard the vessel are beside each other), and on a tie the room of the most recent of them. One
- * rule for the speaker and for the listener asking "which conversation am I in here".
+ * rule for the speaker and for the listener asking "which conversation am I in here". With `eligible(room)` (POS-1836), only the
+ * rooms it admits are candidates (voices.mjs § THE GROUND builds it, from § sameGround above).
  */
-export function roomFor(v, rooms, { earshotM, boundaries = [], at = v.at } = {}) {
+export function roomFor(v, rooms, { earshotM, boundaries = [], at = v.at, eligible = null } = {}) {
   const marks = sortedEdges(boundaries);
   let best = null;
   for (const r of rooms) {
     if (!roomOpen(r.latest, at, marks)) continue;
+    if (eligible && !eligible(r)) continue;
     for (const o of r.voices) {
       if (!chains(o, v, earshotM)) continue;
       const d = o.aboard && v.aboard ? 0 : distM(o, v);

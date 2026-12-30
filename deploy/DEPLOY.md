@@ -1556,6 +1556,15 @@ nginx answers for an office that is down or slow never reaches the office's
 access log, and nginx's log is adm's too. The doors probes catch an office that
 is down, and a slow one is not counted.
 
+**A full disk never stops the alarm** (POS-1924). A write that fails is said in the
+alarm itself, and the last good board and state stay as they were. While the disk
+refuses the state, it is kept in `/run/postmark-sentinel/state.json`, in memory, so
+an outage is still announced once. That folder is the unit's `RuntimeDirectory`,
+and a deploy does not install units: until the new unit is copied in and
+`daemon-reload` is run, a watch that can't save its state says every DOWN and STALE
+again on every board, one it had already announced included, for as long as the disk
+is full. Only an acknowledged one stays quiet.
+
 **The change log.** Every tick appends one line to
 `/srv/postmark-sentinel/history.jsonl` for each probe whose verdict changed or
 that spoke: `at`, `key`, `from`, `to`, `reason`, `alert`, and `delivered` when a
@@ -2336,10 +2345,16 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   `sudo systemctl daemon-reload`. It sets the one path the sandbox accepts and
   binds the file and `src/stamp-trust.mjs` read-only. A missing file stops the
   instance; an unusable one refuses the verify.
+- **The crossing's snapshot verify** (POS-1516): the same three lines for
+  `postmark-town-verify-snapshot@.service`, from
+  `deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf`. This one isn't
+  installed by hand: `deploy/uat/units.sh` does it, and it refuses prod's box.
+  Switching the Testing site's ferry over, and the way back:
+  `deploy/uat/README.md` § Switching the ferry over.
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass and the crossing's snapshot verify), `postmark-office-keep.service` (the keep tick's verify),
+  pass and the ballots), `postmark-office-keep.service` (the keep tick's verify),
   `postmark-office-keep-by-hand.service` (the same tick by hand: the same
   `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
@@ -2349,8 +2364,6 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   their contents read on 11 December 2026),
   made by hand on the box: no drop-in for them ships in this tree.** The fifth
   drop-in there is the town-tool sandbox's, the tree's own file above.
-- **A known defect (POS-1546):** with the variable set, the keep tick's
-  two-step mint (prepare, then land) does not pass the key rule and refuses.
 - **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
   every path is production's again.
 
@@ -3303,7 +3316,7 @@ sets it:
 
 The default was `world-2` until this change, and `world-2` is the retired tree:
 on 2026-09-05 `main` stood at `a23a8d1` and `world-2` at `cba817d`. Because the
-refresh does `fetch --depth 1 origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
+refresh does `fetch origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
 the old default did not merely name the wrong branch — the next automatic run
 would have pulled the persisted checkout back off the law and gone on reporting a
 sha for it. `test/world2-refresh-clone-branch.test.mjs` holds the default and
@@ -3311,6 +3324,19 @@ executes the shipped dispatch to prove it.
 
 `W2_WORLD_BRANCH` still wins, and should: reading the retired tree by hand (a
 bisect, a comparison) is a legitimate call.
+
+**The world checkout keeps whole history (POS-1875, 2026-12-29); town stays
+`--depth 1`.** The clearing folds at the previous settlement's commit, read from
+`ingest-clones/world`. At depth one that checkout held only main's tip at its
+last refresh, and an evening settlement's commit was never the tip when anything
+refreshed. So every morning clearing from 20 to 25 December fell back: "the
+settlement could not be folded before its seal: Command failed: git -C
+/srv/world2-lab/ingest-clones/world rev-parse 6ec6f64231ca…^{commit}". The world
+arm now takes `world-blessed`'s policy (POS-635): a shallow checkout is
+unshallowed once on its next refresh, and every fetch after that brings only the
+new commits. `test/world2-refresh-clone-history.test.mjs` replays the morning,
+the evening and the crossing on an invented origin, for a fresh and for an
+already-shallow checkout, with town as the control.
 
 **The box's copy of the script is stale until it is carried.** The ops directory
 is a plain file copy of this repo's `deploy/`, exactly like `/srv/postmark-office`,
@@ -4242,3 +4268,37 @@ Box steps (Jetto's hand, never a lane's):
 3. **Rollback** needs no store step, and 105 is not undone: the column is nullable, and older code neither reads nor writes it. A redeploy of the previous release leaves the column in place, unread.
 
 **Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), on the condition that a new-house co-sign is walked on the Testing site first; that walk had not happened when this was written.
+
+## 108: the draft a settlement wrote back is set aside once its mark stands again (POS-1776)
+
+A stamp that lands just after a settlement has read the ledger counts at the next settlement that can read it, and the mark goes back where it stood (Darko, 2026-12-22, POS-1776/a). The settlement that took the mark had also written it back to its household as a private draft (076). **108** lets the clearing that brings the mark back set that copy aside: a new status, `set_aside`, as private as a draft, with a cause and a date. The row stays where it is. The trigger lets the clearing do it only to the copy a settlement wrote itself, named on that window's receipt and exactly as it was written; a draft its author has edited stays. It also keeps every other pen from writing the marker (`data._returned`) such a copy carries. No grant changes, no row changes when it is applied, and it is idempotent.
+
+Box steps (Jetto's hand, never a lane's):
+
+1. **Apply and prove 108 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship, the Testing site's (`world2_uat`) before a carry to it, and the dev office's store before the open train carries the code to dev. Not in the minutes around a clearing (05:45:40 / 17:45:40Z) or its settlement (06:00 / 18:00Z).
+   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts. Only a clearing that brings a mark back looks at its draft, so that copy stays until the same mark leaves and comes back again.
+   - **It waits at most 5 s for its locks,** in its own transaction. A blocked apply fails whole and is run again.
+   - The pipe is 105's above, with `108_returned_draft_set_aside.sql` and the reviewed commit as `REF`.
+
+   Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 108 asks these and the insert trigger's older arms):
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT pg_get_constraintdef(oid) LIKE '%set_aside%' FROM pg_constraint WHERE conname = 'claims_status_check'"   # t
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_policies WHERE tablename = 'claims' AND concat(qual, with_check) LIKE '%set_aside%'"   # 4
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_proc WHERE proname IN ('claims_update_guard', 'claims_insert_carry_only') AND prosrc LIKE '%set_aside%'"   # 2
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('clearing_job', 'claims', 'DELETE')"   # f
+   ```
+2. **Deploy the code only once step 1's proof reads as above, and carry the clearing's script with it.** The clearing runs from the hand copy in `/srv/world2-lab/ops/`, which a tag deploy doesn't touch:
+   ```sh
+   scp deploy/world2-clearing.sh meepo-ec2:/srv/world2-lab/ops/
+   ssh meepo-ec2 'chmod +x /srv/world2-lab/ops/world2-clearing.sh; grep -c -- --world-history /srv/world2-lab/ops/world2-clearing.sh; test -d /srv/world2-lab/ingest-clones/world-blessed/.git && echo history'   # 1, then history
+   ```
+   - **What it adds:** the clearing is handed `/srv/world2-lab/ingest-clones/world-blessed`, the only World checkout there with its history, to read where a returning mark was last saved. The law pen (`world2-ingest.sh law`) owns and writes that checkout. The clearing only reads objects in it.
+   - **Either half without the other is safe.** The new script with the old code: the old code ignores the argument. The new code with the old script: a returning mark waits, settlement after settlement, and the clearing's log says `UNCHECKED` with why. Carry the script and the next settlement brings it back.
+3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, and the stamps counted. `unchecked` names a mark still waiting, because that settlement couldn't read the stamps, read the ledger at the same commit as the one that took it, or couldn't read where the mark was last saved. The clearing's own log says what became of the draft and where the file goes back to.
+4. **Rolling the code back** once a copy has been set aside takes one statement first. The rows stay private, but older code doesn't know the status: it would tell the owner's own house that the copy "went forward onto the docket". So, before the older code serves, hide those rows from every reader. Nothing else on the store changes:
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -c "ALTER POLICY claims_read ON claims USING (status <> 'set_aside' AND (status <> 'draft' OR household = ANY(string_to_array(NULLIF(current_setting('app.household_keys', true), ''), ','))));"
+   ```
+   Before the newer code serves again, run 108 again: it puts the rule back. If no copy has been set aside yet, a rollback needs no store step.

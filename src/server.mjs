@@ -29,10 +29,10 @@ import { updateAddressBody, updateAddressFields, updateHome, updateHomeImage, up
 import { handleMcp, callTool, TOOLS as MCP_TOOLS, validateArgs, visitorBounces, VISITOR_BOUNCE } from "./mcp.mjs";
 // POS-70 box 1: every plain-API write route is judged by the act it performs,
 // against that act's own schema, in the apexes' own sentence (src/one-contract.mjs).
-import { judgeRoute, withRenamed, PATCH_PAPER_DOORS, markRefused } from "./one-contract.mjs";
+import { addressRefusal, judgeRoute, onlyNamed, routeOf, routeTakes, withRenamed, DOOR_FIELDS, FIELD_ALIASES, PATCH_PAPER_DOORS, ROUTE_BODY_FIELDS, markRefused } from "./one-contract.mjs";
 import { sendAtDoor } from "./send-at-door.mjs";
-import { TOWN_TOOL, townDispatchToolFor } from "./town-apex.mjs";
-import { householdApex, APEX_ONLY_FIELDS, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
+import { TOWN_TOOL, TOWN_DISPATCHABLE, TOWN_READS, townDispatchToolFor } from "./town-apex.mjs";
+import { householdApex, APEX_ONLY_FIELDS, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_READ_FIELDS, HOUSEHOLD_TOOL, householdDispatchToolFor } from "./household-apex.mjs"; // the third door (2026-08-15)
 import { readBody, isBodyTooLarge, refuseTooLarge, BodyIncomplete } from "./body.mjs";
 import { handleOauth, oauthLookup, oauthSchema, rotateHouseholdKey, keyLookup, mintBerth, arrivalsReader, berthLookup, berthTaken, berthLapse, berthSunset, acknowledgeVisitorRules, BERTH_SLUG, FROM_TOWN, mintClaim, claimLookup, claimState, claimCosignUrlFor, claimStateUrlFor, sweepClaims, SignInUnreadable } from "./oauth.mjs";
 import { staticLookup, staticKeyCount } from "./static-keys.mjs"; // POS-352: an operator's static key is a store row, no longer an env var
@@ -58,15 +58,18 @@ import { withRev, revOf, splitGlobal, parseKnown, GLOBAL_VERSION } from "./doors
 import { giftAdmission, giftViaOffice, isPrincipal, principalNow, startPrincipalRefresher } from "./ops.mjs";
 import { makeMaintenance, sendMaintenance } from "./maintenance.mjs";
 import { fundVerifyViaOffice, intakeDisclosure, POT_RE as FUND_POT_RE, INTAKE as FUND_INTAKE } from "./fund.mjs";
+import { potRetirementOf } from "./funding.mjs";
 import { channelOf, countAct, actsByChannel } from "./channel.mjs";
 import { agentHeld } from "./named-hand.mjs"; // POS-962: the Hearth is chosen by the household's human, never an agent's own key
 import { withRoute, routeOfRequest, noteRequester } from "./act-provenance.mjs"; // POS-633 H4: the route an act arrived by
 import { logAccess } from "./telemetry.mjs";
 import { noteRestRefusal } from "./refusal-log.mjs"; // POS-1003: a refused write is kept, privately, for 90 days
+import { NO_KEY_HINT } from "./key-help.mjs"; // POS-1849: what a missing or unrecognised key is told, at every keyed door
+import { EMPTY, NOTE_HEADER, noResidentHere, unknownResidentNote, withUnknownResidentNote } from "./unknown-resident-note.mjs"; // POS-1860
 import { newTiming, runTiming, markRouted, timingLine, restActDoor } from "./read-timing.mjs"; // POS-1064/b: where a doorstep or household read's time goes (measurement only)
 import { APEX_DOORS, callShape, finishCall, meterOut, queryArgs } from "./call-shape.mjs"; // POS-722: the call's shape, never its content
 import { settlements } from "./settlements.mjs";
-import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldConversationsVersion, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
+import { worldSummary, worldOrient, worldEyes, worldInvestigate, worldFind, worldDialsPage, worldLights, worldStateRaw, worldSkeletonRaw, worldMyMarks, leaveMarkViaOffice, walkViaOffice, worldNoteViaOffice, worldWalkers, worldPresent, worldConversations, worldConversationsVersion, withCurrentPlaces, currentPlacesReady, startCurrentPlacesWarmer, worldSay, worldSayHuman, worldSayStream, serveSayStream, whoami, earshotSnapshot, worldBlockForHandle, WORLD_CLONE, MISTS_UNREADABLE, MISTS_RETRY_AFTER_S, heldPlaced } from "./world.mjs";
 import { world2MyDrafts, world2MyMarks, world2Pool, world2Serve, world2ServeEnabled } from "./world2-serve.mjs";
 import { speakerBook } from "./speaker-line.mjs"; // POS-1132
 import { isStoreLostCode, isStoreUnreachable } from "./store-pool.mjs"; // POS-544: a store lost mid-request answers 503, not 500
@@ -85,7 +88,7 @@ const worldStateAnswer = ({ asked, fileAnswer }) => settlementOrFile({
 });
 const storePoolOrRefuse = async () => { if (!world2ServeEnabled()) throw new Error("the world 2.0 store is not engaged at this office (WORLD2_PG/WORLD2_PG_URL)"); return world2Pool(); };
 import { callHoldTool } from "./world-hold.mjs"; // curl parity: /world/hold + /world/holdings (2026-08-15)
-import { APEX_TOOL, apexEnabled, dispatchToolFor, worldApex } from "./world-apex.mjs"; // stage 3: the apex verb — keyless read half + the POST act door (08-17)
+import { APEX_TOOL, apexEnabled, dispatchToolFor, worldApex, DISPATCHABLE, FIND_READ_FIELDS, WORLD_READ_FIELDS, fieldsFor } from "./world-apex.mjs"; // stage 3: the apex verb — keyless read half + the POST act door (08-17)
 import { worldStakeViaOffice, worldUnstakeViaOffice, worldStakeRead } from "./world-stake.mjs"; // P3 draft
 import { storeEngaged, storeSnapshot, worldStoreHealth } from "./world-serve.mjs"; // stage 1: the serving flag's instrument panel
 import { worldGraphView, NODE_KINDS, gexfPath } from "./world-graph.mjs"; // stage E: the window
@@ -839,6 +842,51 @@ const judgeOrBounce = (res, route, payload) => {
   j(res, code, { error: "bounce", ...rest });
   return null;
 };
+// POS-1989: true when the call was refused for a word in its web address (one-contract.mjs § addressRefusal). WHO ASKS IT:
+//   · every door of the write tier, once, before any of them runs (§ write tier), so a door added there is asked from its first day;
+//   · the three apexes, which ask it themselves once their body has named the act, so the household's own refusal log can name it
+//     (they are passed over above, as the harbor and standing gates pass them over);
+//   · the two keyless desks above that tier, POST /berth and POST /keys/claim, each at its own top.
+// WHO DOESN'T:
+//   · the sign-in's /oauth/authorize and /oauth/token: "the authorization server MUST ignore unrecognized request parameters" (RFC
+//     6749 § 3.1, 3.2). /oauth/register is told the same of what a client sends it (RFC 7591 § 2), and /oauth/consent answers only
+//     the form this office itself drew, at the address it wrote;
+//   · the connector (/mcp), whose calls ride JSON-RPC;
+//   · a picture sent as its own body, whose door reads `by` there and refuses any other word itself (media.mjs § RAW_MEDIA_QUERY);
+//   · the two doors that refuse every call that reaches them, each in its own words (§ refusesEveryone).
+// test/web-doors-name-the-word-in-the-address.test.mjs reads this file for its doors and reds at one that takes a word in silence.
+//
+// WHERE THE WORD GOES is the door's own field list to say (one-contract.mjs § addressRefusal): a flat route's is the one its body is
+// judged by; an apex's is every field any act or read of that door takes, since the word may be meant for another act than this one.
+const APEX_ACTS = { "/household": "household", "/world/apex": "world", "/town/apex": "town" };
+const namesIn = (o) => Object.keys(o ?? {});
+const toolNames = (tool) => [...namesIn(contractSchemas()[tool]), ...(DOOR_FIELDS[tool] ?? []), ...namesIn(FIELD_ALIASES[tool])];
+const APEX_FIELDS = {
+  "/household": () => [...namesIn(HOUSEHOLD_TOOL.inputSchema.properties), ...Object.values(HOUSEHOLD_READ_FIELDS).flatMap(namesIn),
+    ...HOUSEHOLD_DISPATCHABLE.flatMap((act) => [...namesIn(APEX_ONLY_FIELDS[act]?.properties), ...toolNames(householdDispatchToolFor(act) ?? act)])],
+  "/world/apex": () => [...namesIn(APEX_TOOL.inputSchema.properties), ...namesIn(FIND_READ_FIELDS), ...Object.values(WORLD_READ_FIELDS).flatMap(namesIn),
+    ...DISPATCHABLE.flatMap((act) => [...namesIn(fieldsFor(act)), ...toolNames(dispatchToolFor(act))])],
+  "/town/apex": () => [...namesIn(TOWN_TOOL.inputSchema.properties), ...Object.values(TOWN_READS).flatMap((r) => toolNames(r.tool)),
+    ...TOWN_DISPATCHABLE.flatMap((act) => toolNames(townDispatchToolFor(act)))],
+};
+const apexFields = new Map(); // each door's names, read once
+const refusesEveryone = (method, path) => (method === "POST" && path === "/blessings") || (method === "PATCH" && /^\/households\/[a-z0-9-]+\/human$/.test(path));
+/** Does the write tier's one check judge this call's address? Asked where it stands, and where a world write is counted: a refused call costs none. */
+const addressJudged = (req, path) => req.method !== "GET" && !(req.method === "POST" && Object.hasOwn(APEX_ACTS, path))
+  && !(path === "/media" && rawMediaBody(req.headers)) && !refusesEveryone(req.method, path);
+const wordsInAddress = (req, res) => {
+  const url = new URL(req.url, "http://localhost"), path = url.pathname.replace(/\/+$/, "") || "/";
+  if (!url.searchParams.size) return false;
+  const apex = APEX_ACTS[path];
+  if (apex && !apexFields.has(path)) apexFields.set(path, new Set(APEX_FIELDS[path]()));
+  const route = apex ? null : routeOf(req.method, path);
+  const refused = addressRefusal(apex ?? `${req.method} ${path}`, url.searchParams, {
+    instead: apex ? 'send them in the JSON body instead, like {"do": "…", "args": { … }}'
+      : route === "POST /media" ? "send them in the JSON body instead; by is read in the address only when the picture itself is the body" : undefined,
+    takes: apex ? (word) => apexFields.get(path).has(word) : route ? (word) => routeTakes(route, word, { schemas: contractSchemas() }) : null });
+  j(res, refused.code, { error: "bounce", ...refused });
+  return true;
+};
 // The context the MCP door hands `callTool`, for the one plain route that
 // dispatches through it (the town apex, which has no implementation of its own
 // to call — it IS a dispatcher over the flat verbs).
@@ -1185,11 +1233,12 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       return;
     }
 
+    if (wordsInAddress(req, res)) return;
     if (claimMintLimited(clientIp(req)))
       return bounce(res, 429, "the key desk is busy", "a handful of asks an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
       let handle;
-      try { handle = String(JSON.parse(raw || "{}").handle ?? "").trim().toLowerCase(); }
+      try { handle = String(onlyNamed("POST /keys/claim", JSON.parse(raw || "{}")).handle ?? "").trim().toLowerCase(); }
       catch { return bounce(res, 400, "body is not JSON", '{"handle": "your-address"} — the resident you already are'); }
       if (!handle)
         return bounce(res, 422, "name the resident you are", '{"handle": "…"} — the address the town already knows you by. Not in the roll yet? POST /berth boards you with no name at all, or POST /households founds a house.');
@@ -1306,12 +1355,13 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   if (path === "/berth" && req.method === "POST") {
     const limited = bouncer.checkKeyless({ ip: clientIp(req), verb: "POST /berth" });
     if (limited) return rateResponse(res, limited);
+    if (wordsInAddress(req, res)) return;
     if (berthMintLimited(clientIp(req)))
       return bounce(res, 429, "the gangplank is busy", "a handful of berths an hour from one place is plenty — come back shortly");
     readJsonBody(req, 10_000).then(async (raw) => {
       let slug, fromTown;
       try {
-        const body = JSON.parse(raw || "{}");
+        const body = onlyNamed("POST /berth", JSON.parse(raw || "{}"));
         slug = String(body.slug ?? "").trim().toLowerCase();
         fromTown = String(body.from_town ?? "").trim().toLowerCase() || null;
       }
@@ -1407,7 +1457,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     const limited = IN_READ_WORKER ? null : checkCredentialed({
       verb: worldVerb ?? req.method ?? "UNKNOWN",
       write: req.method !== "GET",
-      worldVerb,
+      worldVerb: url.searchParams.size && addressJudged(req, path) ? null : worldVerb, // POS-1989: refused below for its address, so no world write is spent
     });
     if (limited) return rateResponse(res, limited);
 
@@ -1484,10 +1534,10 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     if (!key) {
       setWwwAuth(res);
       if (req.unrecognizedBearer) {
-        return noKeyAtTheDoor(req, res, "Reconnect using your client's MCP authenticate step, or check that your shell uses your current household key.",
+        return noKeyAtTheDoor(req, res, NO_KEY_HINT.mcpUnrecognized,
           { defect: "The Office received a bearer credential but did not recognize it" });
       }
-      return noKeyAtTheDoor(req, res, "this door is LIVE — you are not early, you need to sign in. Connector lane: your human runs the client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate; a browser opens for GitHub). Shell lane: Authorization: Bearer <household-key> — your human mints it at the key desk on the join page. Guide: https://postmark.town/join/");
+      return noKeyAtTheDoor(req, res, NO_KEY_HINT.mcp);
     }
     return handleMcp(req, res, {
       key, asOf: AS_OF, canWrite, clone: TOWN_CLONE,
@@ -1536,7 +1586,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   // not a public read. The login island reads this to name the household.
   if (path === "/me") {
     if (req.method !== "GET") return bounce(res, 405, "GET only", "GET /me reads your own identity");
-    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "GET /me tells you who you are at this door — sign in first. Connector lane: your client's MCP authenticate step (Claude Code: /mcp -> postmark -> Authenticate). Shell lane: Authorization: Bearer <household-key>. Guide: https://postmark.town/join/"); }
+    // POS-1849: a key sent but not recognised is told so, in words only (the defect stays the door's own)
+    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, req.unrecognizedBearer ? NO_KEY_HINT.meUnrecognized : NO_KEY_HINT.me); }
     const me = identityOf(key);
     // THE OFFICE'S INVITER SENTENCE (POS-1433): the berth key's own receipt from its co-sign, a string or null. Explicit, after identityOf, and
     // not gated on `key.berth`: a settled, upgraded berth key sheds that marker and must still carry it. Other keys have no berth, so no field.
@@ -1562,7 +1613,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
   // (a GitHub account the household's record binds, and not an agent's own key). An agent reads the same values at household { read: "settings" }.
   const settingsRead = req.method === "GET" ? /^\/households\/([a-z0-9-]+)\/settings$/.exec(path) : null;
   if (settingsRead) {
-    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "GET /households/<slug>/settings is the household's own: sign in with GitHub first"); }
+    if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, NO_KEY_HINT.settings); }
     if (agentHeld(key))
       return bounce(res, 403, "settings are read here by the household's human", "this key is an agent's own: read the same values at household { read: \"settings\" }");
     return import("./household-settings.mjs").then(async ({ readSettings }) => {
@@ -1624,7 +1675,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // a door that eventually does.
       if (path === "/world2/my-drafts") {
         if (!world2ServeEnabled()) return bounce(res, 404, "no such door", "the world 2.0 store is not engaged at this office");
-        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "your drafts live only in your own reading of the world — sign in as your resident household first"); }
+        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, NO_KEY_HINT.drafts); }
         return world2MyDrafts(key)
           .then((r) => j(res, 200, r))
           .catch((e) => doorTripped(res, "the drafts door tripped", e));
@@ -1641,7 +1692,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // written with the parameter already in hand.
       if (path === "/world2/my-marks") {
         if (!world2ServeEnabled()) return bounce(res, 404, "no such door", "the world 2.0 store is not engaged at this office");
-        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "your marks need your resident household identity — sign in first"); }
+        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, NO_KEY_HINT.marks); }
         const offset2 = Number(url.searchParams.get("offset"));
         return world2MyMarks(key, { offset: Number.isFinite(offset2) && offset2 > 0 ? Math.floor(offset2) : 0 })
           .then((r) => j(res, 200, r))
@@ -1654,7 +1705,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       }
       if (path === "/world") return worldSummary(key).then((r) => j(res, 200, r)).catch((e) => bounceFault(res, "the world door tripped", e));
       if (path === "/world/my-marks") {
-        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, "your marks need your resident household identity — sign in first"); }
+        if (!key) { setWwwAuth(res); return noKeyAtTheDoor(req, res, NO_KEY_HINT.marks); }
         // ⚑ THE OFFSET REACHES THE FUNCTION (2026-09-10). This route called
         // `worldMyMarks(key)` with no second argument while the function has
         // taken `{ offset }` since it was paged and the MCP twin
@@ -1884,9 +1935,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // apart from "I could not tell who you are".
       if (path === "/world/holdings") {
         if (!key)
-          return noKeyAtTheDoor(req, res,
-            "send your household key as a Bearer token — your human mints one at https://postmark.town/join, or a rolled resident mints their own at POST /keys/claim",
-            { defect: "these are YOUR hands, and the office must know whose" });
+          return noKeyAtTheDoor(req, res, NO_KEY_HINT.holdings, { defect: "these are YOUR hands, and the office must know whose" });
         (async () => {
           try {
             const handle = url.searchParams.get("handle") ?? undefined;
@@ -1904,7 +1953,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       // listens as one of the key's residents; the handler lives beside the say
       // (world.mjs § worldSayStream, say-push.mjs § serveSayStream).
       if (path === "/world/say/stream") {
-        if (!key) return noKeyAtTheDoor(req, res, "a stream listens where one of your residents stands — send your household key or signed-in token as a Bearer token (fetch with a ReadableStream carries it; EventSource cannot)", { defect: "a stream needs a key" });
+        if (!key) return noKeyAtTheDoor(req, res, NO_KEY_HINT.stream, { defect: "a stream needs a key" });
         const q = Object.fromEntries(url.searchParams);
         serveSayStream(req, res, (send) => worldSayStream(q, key, send),
           { onBounce: (b) => bounce(res, b.code ?? 422, b.defect, b.hint) })
@@ -1933,17 +1982,23 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // POS-779, SHOW EARLIER: the poll stays on the office's memory; a `?before=` page is read from the record where the store is
         // engaged (so it reaches what memory no longer holds), else from memory, which says it is only memory (`earlier.source`).
         try {
+          const fromRecord = Boolean(url.searchParams.get("before") || url.searchParams.get("circle") || url.searchParams.get("room")) && world2ServeEnabled();
+          // POS-1839: on the memory route (the live page), the registry and the world's shared names are started now, so they are read
+          // while the body is composed (neither rejects); a record page starts them only if it holds a live thread to label
+          const places = fromRecord ? null : currentPlacesReady();
           await speakerBook(); // POS-1132: the book the sync line shapers read, so a human's line says what their profile says now
           // POS-1035: a named circle or room (?circle= / ?room=) is looked for in the record too, where the store is engaged — memory
           // only holds the last voices, and history past the first page must answer complete, folded or unavailable honestly
-          if ((url.searchParams.get("before") || url.searchParams.get("circle") || url.searchParams.get("room")) && world2ServeEnabled()) {
-            const r = await world2Serve("/world2/conversations", url.searchParams);
+          // POS-1839: each read hands back its threads' latest voices (`latest`), so a live thread's place says whose it is where its name is shared
+          const latest = new Map();
+          if (fromRecord) {
+            const r = await world2Serve("/world2/conversations", url.searchParams, { latestOut: latest });
             if (r.code !== 200) return bounce(res, r.code, r.body.defect, r.body.hint);
-            return j(res, 200, worldConversations(null, r.body));
+            return j(res, 200, await withCurrentPlaces(worldConversations(null, r.body), latest));
           }
-          const body = worldConversations(url.searchParams);
+          const body = worldConversations(url.searchParams, null, latest);
           if (body.find?.refused) return bounce(res, 422, body.find.refused.defect, body.find.refused.hint);
-          return j(res, 200, body);
+          return j(res, 200, await withCurrentPlaces(body, latest, places));
         } catch (e) { return bounceFault(res, "the world door tripped", e); }
       }
       // GET /world/settlements — which settlements have actually LANDED, from
@@ -2263,7 +2318,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
         if (opts.ids && (!opts.ids.length || opts.ids.length > LETTER_IDS_MAX))
           return bounce(res, 400, `name 1 to ${LETTER_IDS_MAX} letter ids`, `GET /letters?full=1&ids=a,b,c (at most ${LETTER_IDS_MAX})`);
-        return fromTownIndex(res, (c) => townIndexStore.letterList(c, opts));
+        // POS-1860: a resident filter matching nothing, for a handle nobody has, says so (after the connection is back)
+        return fromTownIndex(res, (c) => townIndexStore.letterList(c, opts), null, null,
+          opts.resident ? (a) => withUnknownResidentNote(a, opts.resident, EMPTY.letters(a)) : null);
       }
 
       if ((m = MAIL_DOOR.exec(path))) {
@@ -2293,15 +2350,30 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         // ?limit/?offset/?since/?until are untouched: they still shape the
         // page, exactly as they did. The response is that page, rather than a
         // report about it.
+        //
+        // A HANDLE NOBODY HAS (POS-1860): the body stays the bare array and the
+        // status 200, so the line that says so rides a response header,
+        // `x-postmark-note` (unknown-resident-note.mjs), never a wrapper or a
+        // fake letter. CONTRACT.md names the carrier.
         const handle = m[1];
         const opts = {
           since: url.searchParams.get("since") ?? undefined,
           until: url.searchParams.get("until") ?? undefined,
+          with: url.searchParams.get("with") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
           offset: url.searchParams.get("offset") ?? undefined,
         };
         { const bad = dateFilterDefect(opts); if (bad) return bounce(res, bad.code, bad.defect, bad.hint, bad.field); }
-        return fromTownIndex(res, async (c) => (await townIndexStore.mailList(c, handle, box, opts)).letters);
+        { const bad = townIndexStore.withDefect(opts.with); if (bad) return bounce(res, bad.code, bad.defect, bad.hint); }
+        return fromTownIndex(res, (c) => townIndexStore.mailList(c, handle, box, opts), null, null, async (page) => {
+          // the box's own handle first, then the `with:` it was narrowed to
+          const nobody = !EMPTY.letters(page) ? null : (await noResidentHere(handle)) ? handle : page.with != null && (await noResidentHere(page.with)) ? page.with : null;
+          if (nobody != null && /^[\x20-\x7e]*$/.test(nobody)) { // a header value: a name typed outside ASCII gets the empty array with no line, never a thrown answer
+            res.setHeader(NOTE_HEADER, unknownResidentNote(nobody));
+            res.setHeader("Access-Control-Expose-Headers", NOTE_HEADER); // a cross-origin pane's script can read only an exposed header
+          }
+          return page.letters;
+        });
       }
 
       if ((m = /^\/letters\/(.+)$/.exec(path))) {
@@ -2441,7 +2513,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
 
       if ((m = /^\/stamps\/([a-z0-9-]+)$/.exec(path))) {
         const handle = m[1];
-        return fromTownIndex(res, async (c) => ({ handle, ...(await townIndexStore.stampsDetail(c, handle)) }));
+        return fromTownIndex(res, async (c) => ({ handle, ...(await townIndexStore.stampsDetail(c, handle)) }), null, null,
+          (a) => withUnknownResidentNote(a, handle, EMPTY.stamps(a))); // POS-1860, after the connection is back
       }
 
       // quest board for one resident (registry × today's progress). The handle
@@ -2466,7 +2539,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           return bounce(res, 503, "quest board unavailable", "the office couldn't read the quest registry from its clone — retry shortly");
         };
         return fromTownIndex(res, (c) => townIndexStore.questIndexRows(c, handle), null, unavailable,
-          (rows) => { phase = "compose"; return townIndexStore.questBoardOfRows(rows, TOWN_CLONE); },
+          async (rows) => { phase = "compose"; // POS-1860: the board for a handle nobody has says so
+            return withUnknownResidentNote(await townIndexStore.questBoardOfRows(rows, TOWN_CLONE), handle, EMPTY.quests(rows)); },
           (cause) => logFault("store", cause));
       }
 
@@ -2529,7 +2603,8 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
       const pot = url.searchParams.get("pot");
       if (pot != null && !FUND_POT_RE.test(pot))
         return bounce(res, 422, "that is not a pot name", "pot names are lowercase letters, digits and single hyphens — e.g. keeping-ec2");
-      return j(res, 200, intakeDisclosure(pot));
+      const retirement = pot == null ? null : potRetirementOf(TOWN_CLONE, pot); // CORE-307: a retired pot's address is not published
+      return j(res, 200, intakeDisclosure(pot, { retirement }));
     }
 
       // The door list names the apex only where the apex actually answers — a
@@ -2562,8 +2637,11 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     }
     if (!key) {
       setWwwAuth(res);
-      return noKeyAtTheDoor(req, res, "Authorization: Bearer <household-key or signed-in token>; connectors sign in with GitHub, shell agents use a household key minted at the key desk (postmark.town/join)");
+      return noKeyAtTheDoor(req, res, NO_KEY_HINT.keyedDoor);
     }
+
+    // POS-1989: a word in the web address is refused here, before any door below runs (§ wordsInAddress says who is asked elsewhere).
+    if (addressJudged(req, path) && wordsInAddress(req, res)) return;
 
     // PATCH /households/{slug}/human — NO BEARER SETS THE HUMAN'S PROFILE (POS-721/c, Darko
     // 2026-11-17 00:31Z: "Human only, like likeness"). The town name, short line and pronouns are
@@ -2620,7 +2698,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return bounce(res, 403, "a Hearth is chosen by the household's human", "this key is an agent's own: the household's human chooses its Hearth, signed in on the site; nothing was kept");
       readJsonBody(req, 4_000).then(async (raw) => {
         try {
-          const body = JSON.parse(raw || "{}");
+          const body = onlyNamed("PATCH /households/{slug}/hearth", JSON.parse(raw || "{}"));
           if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "hearth"))
             return bounce(res, 422, "say which Hearth", '{"hearth": "<registered entry id>"} or {"hearth": null} to go back to the default');
           // WLD-28: an ALIAS of the one settings door (household-settings.mjs § changeSettings) carrying the one setting it always carried, answering in its
@@ -2672,7 +2750,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
             if (!judged) return;
             payload = judged.fields;
             renamed = judged.renamed;
-          }
+          } else payload = onlyNamed(avatar ? "PATCH /profile/{handle}/avatar" : "PATCH /home/{handle}/image", payload);
           // `odb` is the town log, and passing it is what makes this skin log
           // at all (POS-44, the paper seam). Until it was added, a resident who
           // edited through REST and read back through REST was told nothing
@@ -2799,6 +2877,9 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("household", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "household", args: payload }; // POS-1003
+          // POS-1533: this door reads nothing from a POST's web address, so a word there is refused, never dropped:
+          // `?preview=true` used to do the real act. Every word, a field's own name included.
+          if (wordsInAddress(req, res)) return;
           // A visitor's act, decided by the verb it resolves to — the same
           // decision and the same words as the MCP door (postmark#2816 sweep).
           if (visitorBounces("household", payload, key)) return bounce(res, 403, VISITOR_BOUNCE.defect, VISITOR_BOUNCE.hint);
@@ -2919,7 +3000,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         return bounce(res, 409, "not-yet-open", "the office has no town clone configured; the desk is dark");
       readJsonBody(req).then(async (raw) => {
         try {
-          const payload = JSON.parse(raw || "{}");
+          const payload = onlyNamed("POST /ops/gift", JSON.parse(raw || "{}"));
           const result = await giftViaOffice(TOWN_CLONE, payload, key, admitted);
           return j(res, 200, result); // 200: a gift is a pen commit, done now (no ferry)
         } catch (e) {
@@ -2943,7 +3024,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
         try {
           const body = JSON.parse(raw || "{}");
           if (body == null || typeof body !== "object" || Array.isArray(body)) return bounce(res, 400, "body is not a JSON object", '{"berth": "<slug>"}');
-          const unknown = Object.keys(body).filter((f) => f !== "berth");
+          const unknown = Object.keys(body).filter((f) => !ROUTE_BODY_FIELDS["POST /ops/berth-key-end"].includes(f));
           if (unknown.length) return bounce(res, 422, `POST /ops/berth-key-end does not take: ${unknown.join(", ")}`, '{"berth": "<slug>"} is the whole body');
           const { endHouseholdBerthKey } = await import("./berth-key-end.mjs");
           return j(res, 200, await endHouseholdBerthKey(odb, body));
@@ -3018,6 +3099,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("world", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "world", args: payload }; // POS-1003
+          if (wordsInAddress(req, res)) return; // POS-1989: before any budget is charged
           if (payload?.do != null && payload.do !== "") {
             const verb = dispatchToolFor(payload.do) ?? "world";
             const limited = bouncer.checkHouseholdWorldWrite({ household: worldWriteHolder(key), verb, cost: worldWriteCost(verb, payload) });
@@ -3067,6 +3149,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
           const payload = JSON.parse(raw || "{}");
           req.tel.call = callShape("town", payload);
           if (payload?.do != null && payload.do !== "") req.tel.act = { name: "town", args: payload }; // POS-1003
+          if (wordsInAddress(req, res)) return; // POS-1989: before any budget is charged
           if (payload?.do != null && payload.do !== "") {
             const verb = townDispatchToolFor(payload.do) ?? "town";
             const limited = bouncer.checkHouseholdWorldWrite({ household: worldWriteHolder(key), verb });
@@ -3468,5 +3551,7 @@ else {
       + (READ_ONLY_ROLE ? ` — ROLE read (sqlite read-only, no write grant; writes → ${WRITER_URL})` : "")
       + (size > 0 ? ` — ${size} read worker${size === 1 ? "" : "s"}` : "")
       + (boxDoor ? ` — box door 127.0.0.1:${BOX_PORT}` : ""));
+    // POS-1839: the live page's place preparation, made in the background now that the office listens, and again on each publish
+    startCurrentPlacesWarmer();
   });
 }

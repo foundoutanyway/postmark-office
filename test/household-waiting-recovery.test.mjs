@@ -429,6 +429,14 @@ test("R9 · a stances call narrowed to ONE resident: the opening carries the han
   await ctxLists("teach", (d) => ({ ...d, teach: { ...d.teach, any_latency: huge, from: "LOGOS/the-response-function.md" } }));
 });
 
+test("R10 · the house's glance, through the actual call chain, says the things taken and counts them, as the read it points to does", async () => {
+  const g = await householdApex({ read_shape: "v2" }, key, ctx);
+  assert.equal(g.read_shape, "v2", JSON.stringify(g).slice(0, 600));
+  assert.deepEqual([g.waiting.set_downs, g.waiting.takes], [SETDOWNS, TAKES], "both of the owner's words, off the real holding record");
+  const { marks, set_downs, takes, marks_at_risk, key_asks, alerts = 0 } = g.waiting;
+  assert.equal(g.waiting.count, marks + set_downs + takes + marks_at_risk + key_asks + alerts, "the count is its parts, the takes among them");
+});
+
 test("R7 · a caller that is not the connector reads the canonical answers of all three reads: whole, unfolded, unpaged", async () => {
   const rest = { ...ctx, connector: false };
   const w = await householdApex({ read: "waiting" }, key, rest);

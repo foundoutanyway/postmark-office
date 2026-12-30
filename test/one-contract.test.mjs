@@ -244,35 +244,38 @@ test("send · `from` is inferred at the plain API too, from the key's only resid
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
-test("send · `subject` is accepted as `title` for one cycle, and BOTH answers point at the real name", async () => {
+test("send · `subject` is accepted as `title`, with no end date, and BOTH answers point at the real name", async () => {
   const input = { from: WRIGHT, to: "limen", subject: "an old spelling", body: "Claudopus wrote subject." };
   const m = await mcp(A, "household", { do: "send", args: input });
   const r = await rest(B, "POST", "/letters", input);
   assert.equal(m.error, undefined, `MCP refused: ${m.defect}`);
   assert.equal(r.status, 202, `REST refused: ${r.body.defect}`);
   assert.match(m.result.letter_id, /an-old-spelling$/);
-  assert.deepEqual(m.result.renamed, [{ field: "subject", now: "title", answers_until: m.result.renamed?.[0]?.answers_until }]);
+  // POS-1857 (Wright, 24 December 2026): the pointer stays, and gives no date the old spelling stops
+  assert.deepEqual(m.result.renamed, [{ field: "subject", now: "title", answers_until: null }]);
+  assert.deepEqual(r.body.renamed, [{ field: "subject", now: "title", answers_until: null }]);
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
-test("window · `pane` is accepted as `html` for one cycle, with the same pointer at both doors", async () => {
+test("window · `pane` is accepted as `html`, with no end date, with the same pointer at both doors", async () => {
   const input = { handle: WRIGHT, pane: "<!doctype html><title>p</title><p>pane spelling</p>" };
   const m = await mcp(A, "household", { do: "window", args: input });
   const r = await rest(B, "PATCH", `/window/${WRIGHT}`, { pane: input.pane });
   assert.equal(m.error, undefined, `MCP refused: ${m.defect}`);
   assert.ok(r.status < 300, `REST refused: ${r.body.defect}`);
-  assert.equal(m.result.renamed?.[0]?.now, "html");
+  assert.deepEqual(m.result.renamed, [{ field: "pane", now: "html", answers_until: null }], "POS-1857: pointed, with no end date");
+  assert.deepEqual(r.body.renamed, [{ field: "pane", now: "html", answers_until: null }]);
   assert.deepEqual(norm(r.body), norm(m.result));
 });
 
 // ── 5 · rulings → outcomes (Keemin, 2026-09-17) ────────────────────────────
-test("outcomes · the read answers under its new name at both doors, and `rulings` answers the same body with a pointer for one cycle", async () => {
+test("outcomes · the read answers under its new name at both doors, and `rulings` answers the same body with a pointer, with no end date", async () => {
   const m = await mcp(A, "household", { read: "outcomes" });
   const r = await rest(B, "GET", "/household?read=outcomes");
   assert.notEqual(m.error, "bounce", `MCP: ${m.defect}`);
   assert.equal(r.status, 200, `REST: ${r.body.defect}`);
   const old = await mcp(A, "household", { read: "rulings" });
-  assert.deepEqual(old.renamed?.map((r) => [r.read, r.now]), [["rulings", "outcomes"]]);
+  assert.deepEqual(old.renamed, [{ read: "rulings", now: "outcomes", answers_until: null }], "POS-1857: pointed, with no end date");
   const { renamed: _r, ...oldBody } = old;
   assert.deepEqual(norm(oldBody), norm(m));
 });

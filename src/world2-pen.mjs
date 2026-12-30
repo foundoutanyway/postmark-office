@@ -559,3 +559,18 @@ export function penStatus() {
  *  onto it since `shadowWrite` was deleted, so it is the already-resolved promise
  *  it started as; callers keep awaiting it as the pen's settle point. */
 export function penSettled() { return state.queue; }
+
+/**
+ * END THIS PROCESS'S PEN POOL, once a STANDALONE command's work is done (POS-1784). A command that opened the pool and returned
+ * from its work still kept the event loop alive until pg's idle connections timed out (ten seconds, pg-pool's default), so every
+ * store-touching run of world2/tools/stamp-mint-run.mjs lingered that long after its answer. This waits for the pen's queue and for a
+ * pool still being built, then ends the pool (pg-pool's `end` lets every checked-out client finish first). A later ask builds a
+ * fresh pool. An office never calls it: a server keeps its pool for its life.
+ */
+export async function endPen() {
+  await state.queue;
+  const p = state.pool ?? (state.starting ? await state.starting.catch(() => null) : null);
+  if (!p) return;
+  if (state.pool === p) state.pool = null;
+  await p.end();
+}

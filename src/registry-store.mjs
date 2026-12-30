@@ -31,6 +31,7 @@
 // tools/households.json and tools/github-ids.json are printed from it by
 // tools/registry-drain.mjs.
 
+import { createHash } from "node:crypto";
 import { actsQuery } from "./world2-acts.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 
@@ -71,6 +72,28 @@ const PINS_SQL = `
   SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to
     FROM household_pins
    ORDER BY handle`;
+
+// WHICH HOUSE EACH HANDLE IS OF, AS ONE SHORT PRINT (POS-1977): the columns `resolveHouse` walks for a handle and no other, so it moves
+// when somebody joins, leaves or moves, and stays when a house changes its picture. One statement, so one moment of both tables. A
+// reader that keeps the map asks this first and reads the map again only when the print has moved. The map it keeps is printed from its own
+// rows (`housesPrint(rows)`), in the same spelling as this statement's, so a map never carries the print of another moment.
+const HOUSES_PRINT_SQL = `
+  SELECT md5((SELECT coalesce(string_agg(jsonb_build_array(ord, slug, accounts, residents, formerly)::text, E'\\n' ORDER BY ord), '') FROM households)
+             || E'\\n\\n' ||
+             (SELECT coalesce(string_agg(jsonb_build_array(handle, gh_id, login)::text, E'\\n' ORDER BY handle), '') FROM household_pins)) AS print`;
+
+/** That print now, or null when this office reads no store; with `rows` (§ loadRegistryRows), theirs. Rejects when the store does not answer. */
+export async function housesPrint(rows = null, env = process.env) {
+  if (rows) {
+    // as Postgres spells jsonb: a space after each comma and colon
+    const text = (v) => Array.isArray(v) ? `[${v.map(text).join(", ")}]`
+      : v && typeof v === "object" ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${text(x)}`).join(", ")}}` : JSON.stringify(v ?? null);
+    return createHash("md5").update(rows.households.map((r) => text([r.ord, r.slug, r.accounts, r.residents, r.formerly])).join("\n")
+      + "\n\n" + rows.pins.map((r) => text([r.handle, Number(r.gh_id), r.login])).join("\n")).digest("hex");
+  }
+  const read = await actsQuery(HOUSES_PRINT_SQL, [], env);
+  return read === null ? null : String(read[0].print);
+}
 
 // ── THE FILE'S TOP-LEVEL KEY ORDER, WRITTEN ONCE ────────────────────────────
 //
@@ -446,6 +469,28 @@ export async function amendHouseholdName({ slug, name }, env = process.env) {
     [name, slug], env);
   if (r === null) return null;
   return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : null;
+}
+
+/**
+ * Put a household's name back, ONLY if the row still holds the name this act
+ * wrote (CORE-299). The address door names the record before its commit, and
+ * puts the old name back when the commit fails; between the two, another act
+ * may have named the house again and landed. One statement, compare and set,
+ * so a failed act never undoes a later act's success: when the row no longer
+ * holds `wrote`, nothing is written and the answer is `{ kept }`, null-free.
+ *
+ * Returns `{ slug, ord }` when put back, `{ kept: true }` when another name
+ * stands, or `null` when the office is not pointed at the record.
+ */
+export async function restoreHouseholdName({ slug, name, wrote }, env = process.env) {
+  const r = await actsQuery(
+    `UPDATE households
+        SET name = $1
+      WHERE slug = $2 AND name IS NOT DISTINCT FROM $3
+  RETURNING slug, ord`,
+    [name, slug, wrote], env);
+  if (r === null) return null;
+  return r.length ? { slug: r[0].slug, ord: Number(r[0].ord) } : { kept: true };
 }
 
 /**
@@ -854,6 +899,118 @@ export async function moveHousemateInStore(client, { handle, from, to }) {
     if (out.rowCount !== 1 || inn.rowCount !== 1) throw refuse(MOVE_ROW_REFUSALS.MOVED, `updated ${out.rowCount} and ${inn.rowCount} of the two rows`);
     await client.query("COMMIT");
     return { from, to, source: after.source, target: after.target };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+// ── ONE RESIDENT'S HANDLE MOVES (POS-1908) ──────────────────────────────────
+//
+// The store's half of tools/rename-resident.mjs, in ONE owner transaction, so
+// the authoritative identity is renamed whole or not at all:
+//
+//   · household_pins: the NEW handle is inserted as a copy of the old pin (the
+//     same login and GitHub id, the same `pinned` day, `renamed` and `note`): the
+//     same account, nothing re-bound. The OLD pin stays, its `retired` set to the
+//     plan's town day and its `renamed_to` to the new handle, the relationship
+//     the town's rename tool has always written and the office already prints
+//     (registry-public.mjs keeps both). Nothing deletes a pin, so nobody can take
+//     the old name.
+//   · households: the one household that lists the old handle lists the new one
+//     IN ITS PLACE, the same position in `residents`; no other column is written,
+//     and no other household is touched.
+//
+// Every row is re-read and locked `FOR UPDATE` and the plan's preconditions are
+// judged again against them: the old pin as the plan read it and not yet
+// renamed, the new handle in no pin and no household, the household's residents
+// exactly as the plan read them. `recheck(client)` is the caller's own recount of
+// everything else the plan read (the footprint), asked inside the same
+// transaction; a non-null answer refuses. Each write matches its exact prior
+// state, and any failure rolls the whole transaction back.
+//
+// THE RECOUNT HOLDS THE TABLES IT COUNTS. Row locks on the pin and the household
+// do not stop a say, a mark or a key claim being written under the old handle
+// while the recount runs: no writer of those kinds locks a pin or household row
+// or shares an advisory key with this one. So `lock` names every relation the
+// recount reads, and before anything is read the transaction takes them all, and
+// the pins and households, IN SHARE ROW EXCLUSIVE MODE: a writer still in flight
+// has committed (and is counted) or rolled back, and a new one waits until this
+// COMMIT. Plain reads go on. The precedent is static-keys-retire.mjs (POS-604),
+// which waits on its one table; this takes many, and rows after them, so it never
+// waits while holding any: the LOCK statement and both row reads are NOWAIT,
+// tried again until `lockWithinMs` and then refused as busy, so the rename can
+// never be half of a deadlock whose victim is a resident's write. A relation the
+// store has not taken is skipped.
+
+export const RENAME_ROW_REFUSALS = Object.freeze({
+  NOT_OWNER: { code: 403, defect: "the rename writes as the store's owner (world2_owner), and this connection is another role" },
+  CHANGED: { code: 409, defect: "the record changed since the plan was read — nothing was written; run the dry run again" },
+  BUSY: { code: 503, defect: "writers held the resident's record past the wait — nothing was written; run --apply again" },
+});
+
+const PIN_FIELDS = ["login", "gh_id", "pinned", "renamed", "note", "retired", "renamed_to"];
+const samePin = (row, pin) => PIN_FIELDS.every((k) => String(row?.[k] ?? "") === String(pin?.[k] ?? ""));
+export const RENAME_LOCK_WITHIN_MS = 2000;
+const RELATION_RE = /^[a-z_][a-z0-9_]*$/;
+
+export async function renameResidentInStore(client, { from, to, date, pin, household, recheck = null, lock = [], lockWithinMs = RENAME_LOCK_WITHIN_MS }) {
+  const refuse = (r, detail = null) => Object.assign(new Error(r.defect), { code: r.code, defect: r.defect, detail });
+  const { rows: [who] } = await client.query("SELECT current_user::text AS u");
+  if (who?.u !== "world2_owner") throw refuse(RENAME_ROW_REFUSALS.NOT_OWNER, `connected as ${who?.u ?? "nobody"}`);
+  const named = [...new Set([...lock, "households", "household_pins"])];
+  const odd = named.filter((n) => !RELATION_RE.test(n));
+  if (odd.length) throw new Error(`renameResidentInStore: not a relation name: ${odd.join(", ")}`);
+  const { rows: held } = await client.query("SELECT n FROM unnest($1::text[]) AS n WHERE to_regclass(n) IS NOT NULL ORDER BY n", [named]);
+  const tables = held.map((r) => `"${r.n}"`).join(", ");
+  // The tables AND the rows, every lock this transaction takes, are taken NOWAIT inside the one bounded try: a writer that
+  // already holds a row (a household mover's FOR UPDATE takes ROW SHARE, which the table mode admits) is never waited on
+  // while this holds its tables and so blocks that writer's own UPDATE. A busy row rolls everything back and tries again.
+  let pins, houses;
+  for (const until = Date.now() + Math.max(0, lockWithinMs); ;) {
+    await client.query("BEGIN");
+    try {
+      await client.query(`LOCK TABLE ${tables} IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
+      ({ rows: pins } = await client.query(
+        "SELECT handle, login, gh_id, pinned, renamed, note, retired, renamed_to FROM household_pins WHERE handle = ANY($1::text[]) ORDER BY handle FOR UPDATE NOWAIT",
+        [[from, to]]));
+      ({ rows: houses } = await client.query(
+        "SELECT slug, residents FROM households WHERE $1 = ANY(residents) OR $2 = ANY(residents) ORDER BY slug FOR UPDATE NOWAIT", [from, to]));
+      break;
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (e?.code !== "55P03") throw e;
+      if (Date.now() >= until) throw refuse(RENAME_ROW_REFUSALS.BUSY, `waited ${Math.max(0, lockWithinMs)} ms for ${held.length} tables and the resident's rows`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  try {
+    const src = pins.find((r) => r.handle === from);
+    if (!src) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `no pin stands at ${from}`);
+    if (pins.some((r) => r.handle === to)) throw refuse(RENAME_ROW_REFUSALS.CHANGED, `a pin now stands at ${to}`);
+    if (!samePin(src, pin) || src.retired != null || src.renamed_to != null)
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the pin at ${from} is not the one the plan read`);
+    const house = houses.find((r) => r.slug === household.slug);
+    if (houses.length !== 1 || !house || (house.residents ?? []).join("\n") !== (household.residents ?? []).join("\n") || (house.residents ?? []).includes(to))
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `the households holding ${from} or ${to}: ${houses.map((r) => `${r.slug} [${(r.residents ?? []).join(", ")}]`).join("; ") || "none"}`);
+    if (recheck) {
+      const why = await recheck(client);
+      if (why) throw refuse(RENAME_ROW_REFUSALS.CHANGED, why);
+    }
+    const residents = house.residents.map((h) => (h === from ? to : h));
+    const added = await client.query(
+      "INSERT INTO household_pins (handle, login, gh_id, pinned, renamed, note) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (handle) DO NOTHING RETURNING handle",
+      [to, src.login, src.gh_id, src.pinned, src.renamed, src.note]);
+    const retired = await client.query(
+      "UPDATE household_pins SET retired = $2, renamed_to = $3 WHERE handle = $1 AND retired IS NULL AND renamed_to IS NULL RETURNING handle",
+      [from, date, to]);
+    const moved = await client.query(
+      "UPDATE households SET residents = $2::text[] WHERE slug = $1 AND residents = $3::text[] RETURNING slug",
+      [household.slug, residents, house.residents]);
+    if (added.rowCount !== 1 || retired.rowCount !== 1 || moved.rowCount !== 1)
+      throw refuse(RENAME_ROW_REFUSALS.CHANGED, `pinned ${added.rowCount}, retired ${retired.rowCount}, moved ${moved.rowCount}`);
+    await client.query("COMMIT");
+    return { from, to, date, household: household.slug, residents };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;

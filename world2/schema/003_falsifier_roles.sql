@@ -316,6 +316,11 @@ lawful AS (
     ('law_ingester', 'town_discovery_chunks',      'DELETE'),
     ('law_ingester', 'town_letter_edges',          'INSERT'),
     ('law_ingester', 'town_letter_edges',          'DELETE'),
+    -- 107_pot_choices.sql (POS-1305): each open pot stake's lot and choice,
+    -- derived by the same ingest from the signed stamp ledger; replaced, never
+    -- edited.
+    ('law_ingester', 'town_pot_lots',              'INSERT'),
+    ('law_ingester', 'town_pot_lots',              'DELETE'),
     ('law_ingester', 'projection_heads', 'INSERT'),
     ('law_ingester', 'projection_heads', 'UPDATE'),
     ('law_ingester', 'projection_heads', 'DELETE'),

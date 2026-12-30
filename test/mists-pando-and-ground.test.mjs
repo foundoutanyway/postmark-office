@@ -57,10 +57,20 @@ test("THE PANDO ROADS: ride in, walk inside, ride out, and a walk out of Pando r
     const out = await mistsOnTheRoad(CLONE, SKELETON, landing, { x: 0, y: 0 }, c);
     assert.ok(out?.refused, `a walk out of Pando is refused at the wall at ${c}`);
   }
-  // every stop she calls at is clear ground at every keyframe
+  // every stop she calls at is clear ground at every keyframe she called there. A stop the timetable gained after the Mists were
+  // withdrawn (skeleton mists.withdrawn_from) was never a stop while the wall stood, so it is judged from the withdrawal on:
+  // glyph/the-jetty joined on 2026-12-14 (POS-1600/a, Darko: "Yes, add it"; the wheelhouse line in World 130c8fcc), long after
+  // crossing 289 (WLD-147). Until 2026-12-23 this judged every stop at every keyframe, and every stop then had stood since before
+  // the Mists; the jetty's ground lay behind the wall's 390 m creep from the west border at crossing 272, when nothing called there.
+  const AFTER_THE_MISTS = new Set(["glyph/the-jetty"]);
+  assert.ok(Number.isInteger(SKELETON.mists.withdrawn_from), "the record says when the Mists were withdrawn");
   for (const c of SKELETON.mists.schedule.map((e) => e.crossing))
-    for (const stop of stopsOfService(service))
+    for (const stop of stopsOfService(service)) {
+      if (AFTER_THE_MISTS.has(stop.markId) && c < SKELETON.mists.withdrawn_from) continue;
       assert.equal(await mistsWallOn(CLONE, SKELETON, [at(stop.markId) ?? stop.at], c), null, `${stop.markId} is clear at ${c}`);
+    }
+  // and the late stop is judged at all: it is on the timetable, and clear at the withdrawal's keyframe
+  for (const id of AFTER_THE_MISTS) assert.ok(stopsOfService(service).some((s) => s.markId === id), `${id} is one of her stops, so the exemption is not stale`);
 });
 
 test("the wall helper: a point in town is clear, a point past the border is behind the wall, and before the Mists nothing is", { skip: !READY && WHY_NOT }, async () => {

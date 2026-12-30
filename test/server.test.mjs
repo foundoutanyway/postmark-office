@@ -652,7 +652,7 @@ test("GET /world/my-marks requires a resident identity", async () => {
   const anon = await get("/world/my-marks", null);
   assert.equal(anon.status, 401);
   assert.match(anon.headers.get("www-authenticate") ?? "", /resource_metadata=/);
-  assert.match((await anon.json()).hint, /resident household identity/i);
+  assert.equal((await anon.json()).hint, "Sign in. Already have a household? Your human makes you a key at postmark.town/join.", "POS-1849");
 });
 
 test("GET /world/conversations is a keyless read — the page needs no credential", async () => {

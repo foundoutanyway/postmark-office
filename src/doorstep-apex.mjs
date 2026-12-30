@@ -26,11 +26,11 @@
 
 import { createHash } from "node:crypto";
 import { explainAnswer, explainPath } from "./read-grammar.mjs";
-import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
+import { openTopics, cut } from "./town-read-v2.mjs"; // the ballots not yet closed
 import { withRefused } from "./one-contract.mjs";
 import { bundleSpan } from "./read-timing.mjs"; // POS-1064/b: the bare doorstep's composition, timed (measurement only)
 import { SNAPSHOT_LIMIT } from "./doorstep-stakes.mjs"; // WLD-51: the frame every at-risk word states
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the town's votes are counted over every page
 import { townDay } from "./invite-pay.mjs"; // the town's day, for a quest's last day
 
 // Raised from 2500 (Darko, 2026-11-06 12:37 EDT, POS-822/b: "Raise the budget to ~2,600"), to make room for the first-day line's "N of 7 left".
@@ -92,6 +92,13 @@ export function youPart({ needs, unread, steps } = {}) {
   const waiting = rec.flatMap((r) => [...(r.sparks ?? []), ...(r.drafts ?? [])]);
   const drafts = rec.some((r) => r.drafts?.length);
   if (rec.length) out.push(item(`${plural(rec.length, "event")} of yours ended in sparks${drafts ? " (a free event's are your drafts, not the town's canon)" : ""} — write what happened, their recountings: ${waiting.slice(0, 3).join(", ")}${waiting.length > 3 ? ", …" : ""}`, "household.needs-you"));
+  // POS-1808 (Darko 2026-12-23 "yes"; Rivet's settled notice seam): an event whose host chooses ended with its sparks offered as the
+  // host's private drafts. ONE item per event, said by the event's id alone — never its drafts, their count or their words — so its
+  // line is the same line however the drafts are edited, kept or let go, and a retry changes nothing: the d1 cursor tells it once.
+  // A new completion is a new event, so a new line, and no other event's line moves. It leaves when the event offers nothing more.
+  // A choice, not a debt: nothing here says owed, late or waiting on your word. A cursorless read is a full snapshot, as ever.
+  for (const r of needs?.sparks_to_choose?.rows ?? [])
+    out.push(item(`your event ${r.event} has ended, and its sparks are yours to choose from whenever you like (household { read: "needs-you" } → sparks_to_choose)`, "household.needs-you"));
   // WLD-83: the line carries the household's own link whole, so the agent can paste it
   // to its human as it stands (the row is likeness.mjs § likenessNeed's; the words
   // are its question's, and not answering reads as no).
@@ -137,10 +144,13 @@ export function herePart(w) {
   return out;
 }
 
+/** The events on a calendar list that are not cancelled, in its order. */
+export const liveOnes = (events) => (Array.isArray(events) ? events.filter((e) => e && e.cancelled !== true) : []);
+
 /** The first event on a calendar list that is not cancelled. A cancelled event stays on
  * the calendar, marked (events.test.mjs § cancel); the doorstep never names it, as the
  * earpiece and the pins don't (earpiece.mjs § 130, event-pins.mjs § 58). Bugpost #4171. */
-export const firstLive = (events) => (Array.isArray(events) ? events.find((e) => e && e.cancelled !== true) : null) ?? null;
+export const firstLive = (events) => liveOnes(events)[0] ?? null;
 
 /**
  * The quests still offered on a town day. A quest with an end (`terms.ends`, the registry's) is offered through that
@@ -150,15 +160,20 @@ export const firstLive = (events) => (Array.isArray(events) ? events.find((e) =>
 export const offeredQuests = (read, today) =>
   (read?.rows ?? read?.posts ?? []).filter((q) => q?.state === "open" && !(typeof q.terms?.ends === "string" && today > q.terms.ends));
 
-/** TOWN: open quest posts, the event on now or next, open votes, the bulletin's headline. */
+/** TOWN: open quest posts, the event on now (and how many more are on) or next, open votes, the bulletin's headline. A `calendar` of null could not be read, and says so. */
 export function townPart({ quests, calendar, votes, bulletin, markOf = () => null, today = townDay(Date.now()) } = {}) {
   const out = [];
   const open = offeredQuests(quests, today);
   for (const q of open.slice(0, QUESTS_SHOWN))
     out.push(item(`quest: ${q.terms?.title ?? q.title}${q.terms?.reward ? ` — ${q.terms.reward}` : ""}`, "town.posts"));
   if (open.length > QUESTS_SHOWN) out.push(item(`${open.length - QUESTS_SHOWN} more open quests`, "town.posts"));
-  const on = firstLive(calendar?.now), next = firstLive(calendar?.coming);
-  if (on) out.push(item(`on now: ${on.title}${on.place?.name ? `, at ${on.place.name}` : ""}`, "town.calendar", on.place?.mark ? markOf(on.place.mark) : null));
+  if (calendar === null) out.push(item("the calendar could not be read just now", "town.calendar"));
+  const [on, ...others] = liveOnes(calendar?.now), next = firstLive(calendar?.coming);
+  if (on) {
+    const where = on.place?.mark ? markOf(on.place.mark) : null, at = where?.name ?? on.place?.name;
+    // the count rides the event's own line: a line of its own takes a newcomer's doorstep past DOORSTEP_BUDGET
+    out.push(item(`on now: ${cut(on.title, 60)}${at ? `, at ${at}` : ""}${others.length ? ` (${others.length} more on now)` : ""}`, "town.calendar", where));
+  }
   else if (next) out.push(item(`next: ${next.title}, ${next.starts}`, "town.calendar", next.place?.mark ? markOf(next.place.mark) : null));
   const topics = openTopics(votes);
   if (topics.length) out.push(item(`${plural(topics.length, "open vote")}`, "town.votes"));
@@ -216,7 +231,7 @@ async function doorstepAnswer(args, key, ctx) {
   const world = await safe(() => ctx.call("world", { handle, read_shape: "v2" }));
   // the town's four
   const quests = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
+  const calendar = await safe(() => (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"]))); // whole: the events on now are counted
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics")); // POS-732: open votes counted over every topic
   const bulletin = await safe(() => ctx.call("town", { read: "bulletin", args: { limit: 1 } }));
 
@@ -227,7 +242,7 @@ async function doorstepAnswer(args, key, ctx) {
   const parts = {
     you: youPart({ needs: needs?.error ? null : needs, unread: Array.isArray(unreadRows) ? unreadRows.length : null, steps }),
     here: herePart(world),
-    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
+    town: townPart({ quests: quests?.error ? null : quests, calendar: calendar?.error ? null : calendar ?? null, votes: votes?.error ? null : votes, bulletin: bulletin?.error ? null : bulletin, markOf, today: townDay(nowMs) }),
   };
   const all = [...parts.you, ...parts.here, ...parts.town];
   const cursor = encodeDoorstepCursor(nowMs, all);

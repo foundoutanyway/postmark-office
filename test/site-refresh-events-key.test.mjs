@@ -20,6 +20,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./helpers/temp-dir.mjs";
+import { TIMEOUT_FOR_FAKE_GIT } from "./helpers/site-refresh-survey.mjs";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
 import { awaitListening } from "./spawn-office.mjs";
@@ -67,9 +68,15 @@ after(async () => {
   rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+// Run from a file, never as `bash -c <program>` (POS-1717, met when survey() grew): on Windows, node quotes the argument by the MSVC rules and Git Bash's
+// runtime re-parses it by its own, and a program whose quotes fall the wrong way (measured: survey() beside net_read() and take_pokes(), 8,102 characters,
+// far under the 32,767 limit) reaches bash cut short, "unexpected end of file". test/helpers/site-refresh-survey.mjs runs its programs from a file for the same reason.
+let programs = 0;
 function bash(src) {
+  const file = join(tmp, `program-${++programs}.sh`);
+  writeFileSync(file, src);
   return new Promise((ok) => {
-    const p = spawn("bash", ["-c", src]);
+    const p = spawn("bash", [file.replace(/\\/g, "/")]);
     let out = "", err = "";
     p.stdout.on("data", (d) => { out += d; }); p.stderr.on("data", (d) => { err += d; });
     p.on("close", (status) => ok({ out, err, status }));
@@ -86,11 +93,13 @@ const STATE = () => join(tmp, "state.json");
  * Week 53's survey() (POS-1522, met here at its take of main) also takes the pokes, may level the index and asks the office's baked-store token: the trigger
  * and the levelling are off as on a box that never set them, and the store key is held off (SITE_REFRESH_STORE_KEY=0), because an event's change can move that
  * token too and this file holds the events marker alone (the script's header: it stands on its own, with the store key on or off).
+ * Week 54's survey() (POS-1717) makes its git reads through net_read, under coreutils `timeout`, which cannot run the stub: the helper's stand-in runs it.
  */
 async function survey({ api = base, script = SCRIPT } = {}) {
   const r = await bash(["set -Eeuo pipefail", `API=${JSON.stringify(api)}`, `STATE=${JSON.stringify(STATE())}`,
     "TOWN=/nowhere/town SITE=/nowhere/site DATA_BRANCH=main CODE_BRANCH= WORLD_REMOTE=/nowhere/world", GIT, seeds(script),
     "LEVEL_INDEX=0 STORE_KEY=0 STORE_KEYED= POKE_DIR= POKED= PRE_POKED=", 'say() { echo "[site-refresh] $*"; }',
+    `NET_SECS=60 NET_WAIT=0 NET_ERR=${JSON.stringify(join(tmp, "net.err").replace(/\\/g, "/"))}`, TIMEOUT_FOR_FAKE_GIT, fn(script, "net_blip"), fn(script, "net_read"),
     fn(script, "take_pokes"), fn(script, "index_as_of"), fn(script, "events_as_of"), fn(script, "survey"), "survey", 'printf \'%s\' "$KEY"'].join("\n"));
   assert.equal(r.status, 0, r.err);
   return r.out;

@@ -191,6 +191,23 @@ test('1b · a pending answer to a call that sent a nonce says what the nonce doe
 
 // ── 2. the fast answer, and a refusal ───────────────────────────────────────
 
+test("2 · POS-1849: a house founded in the same act keeps its sentence, and the note still ENDS with how the resident gets in, no longer than before", async () => {
+  await withTown(async ({ clone }) => {
+    const g = liveBind();
+    const founder = { household: null, ghId: 515151, ghLogin: "moss-founder", handles: new Set() };   // signed in, no house yet: it names one
+    const out = await ask({ handle: "moss", card: "First agent of a new house.", agent: "Moss", household: "The Moss House" }, founder, { clone, bind: g.bind, bindWaitMs: 20_000 });
+    const ENDING = "To act as them, their program signs in with your GitHub, or uses a household key from postmark.town/join if it can't.";
+    const FOUNDED = ` Your household "The Moss House" (slug the-moss-house) was founded in the town's record in the same act.`;
+    assert.equal(out.admitted, "moss", JSON.stringify(out).slice(0, 300));
+    assert.ok(out.note.includes(FOUNDED), `the household plan's own sentence is kept: ${out.note}`);
+    assert.ok(out.note.endsWith(` ${ENDING}`), `the key-help sentence ends the returned note, after the plan's: ${out.note}`);
+    assert.ok(out.note.indexOf(FOUNDED) < out.note.indexOf(ENDING));
+    // the note before POS-1849, with the same suffix, for the same house and handle
+    const before = `Admitted to The Moss House. Your account already speaks for this house, so the office bound moss to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so moss's page comes up within minutes.${FOUNDED}`;
+    assert.ok(out.note.length <= before.length, `${before.length} -> ${out.note.length}`);
+  });
+});
+
 test('2a · FINDING 3: a bind that lands inside the bound answers the base\'s whole answer, byte for byte (no `logged`, no `binding`, no nonce keys)', async () => {
   await withTown(async ({ clone }) => {
     const g = liveBind();
@@ -202,7 +219,8 @@ test('2a · FINDING 3: a bind that lands inside the bound answers the base\'s wh
       household: { slug: "the-trueing-house", name: "The Trueing House", action: "appended", lane: "bound at admission" },
       commit: out.commit,
       verified_github: { login: "keeminlee", id: 999 },
-      note: "Admitted to The Trueing House. Your account already speaks for this house, so the office bound tulip to it in the same act that wrote the address: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. The office index and the public site rebuild on their own short cadences, so tulip's page comes up within minutes.",
+      // POS-1849: the binding in fewer words, and how the resident just added gets in (no longer than before)
+      note: "Admitted to The Trueing House. Your account speaks for this house, so the office bound tulip to it: the pin and the membership are in the town's record as of this commit. Nobody reviewed this and nothing is pending. tulip's page comes up within minutes. To act as them, their program signs in with your GitHub, or uses a household key from postmark.town/join if it can't.",
     };
     assert.match(out.commit, /^[0-9a-f]{7,40}$/);
     assert.equal(JSON.stringify(out), JSON.stringify(expected), "the whole door answer, keys and order");

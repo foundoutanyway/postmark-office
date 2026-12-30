@@ -17,7 +17,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startStore } from "./helpers/embedded-store.mjs";
@@ -44,12 +44,21 @@ const iso = (ms) => new Date(ms).toISOString();
 const T = Date.parse("2026-11-20T20:00:00Z");
 const DIR = mkdtempSync(join(tmpdir(), "pos1185-"));
 let logN = 0;
-function door(where, { penMs = 0 } = {}) {
+// POS-1836: `parcels` are [x0, x1, household] strips (y is ignored): a point in one stands on that household's parcel, and a point in
+// none is outdoors, as world.mjs § parcelGroundAt answers it. `ground.unread = true` makes the parcel read fail (null), as an
+// unreadable world does. `preLog` lines are written before the store reads its log (rooms spoken before this shipped), and
+// `memoryMax` is the memory cap, so a founder can be made to leave memory.
+// `pen.fail` ("error" | "throw" | null) makes the pen refuse the next writes, as the world pen's `{ error }` return or a throw does.
+function door(where, { penMs = 0, parcels = null, ground = { unread: false }, preLog = null, memoryMax = undefined, pen = { fail: null } } = {}) {
   const clock = { t: T, settled: [T - H] };            // the published settlements; a test pushes one to publish it
   let next = 80001;
   const penned = [];
   const path = join(DIR, `voices-${++logN}.jsonl`);
+  if (preLog) writeFileSync(path, preLog.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  const parcelAt = (p) => (parcels ?? []).find(([x0, x1]) => p.x >= x0 && p.x < x1)?.[2] ?? null;
   const store = createVoices({
+    ...(parcels ? { parcelGround: async (p) => (ground.unread ? null : { household: parcelAt(p) }), markGround: async () => null } : {}),
+    ...(memoryMax ? { memoryMax } : {}),
     standpoint: async (handle) => ({ handle, placed: true, ...where[handle], aboard: false, moving: false }),
     place: async () => "the green",
     logPath: path,
@@ -57,6 +66,8 @@ function door(where, { penMs = 0 } = {}) {
     hearingWindow: () => ({ since: clock.settled.at(-1), source: "the bench", disclosure: null }),
     settlements: () => clock.settled,
     beforeSpoke: async (voice) => {
+      if (pen.fail === "error") return { error: { code: 503, defect: "the pen could not write the say", hint: "try again" } };
+      if (pen.fail === "throw") throw new Error("the pen tripped");
       penned.push({ ...voice });                       // the say exactly as the pen is handed it: BEFORE its act is written
       if (penMs) await new Promise((r) => setTimeout(r, penMs));
       return { id: next++ };
@@ -160,6 +171,148 @@ test("FALSIFIER 6 · a listener between two rooms is shown ONE conversation, the
   assert.deepEqual(heard.conversation.participants, ["eli"], "the room here is the east room: its voice is the nearer, though the west room began first");
   const west = await d.store.hear("mid");                       // 45 m from wes, 55 m from eli
   assert.deepEqual(west.conversation.participants, ["wes"], "and from nearer the west room, the west room");
+});
+
+// ═══ POS-1836: a household's parcels keep their own conversation ═══════════════════════════════════════════════════════════════
+// Darko, 2026-12-23 (POS-1836/a): talk on ground a household holds is its own conversation, all of one household's ground is one,
+// hearing unchanged, a reply on purpose still joins, outdoors by distance, past conversations unchanged. Wright: the ground is the
+// PARCEL under the speaker, keyed by its household. Settled on the issue (Jetto, 2026-12-24): a room with no recorded beginning takes
+// no unaddressed say; an outdoor beginning is recorded as such and carried; a failed parcel read lands the say by distance, counted,
+// and a room founded then has no known beginning. The parcels here are invented strips (`door`'s `parcels`).
+//
+// THE FLIPS (each run by hand on a committed tree, the source put back after each; the World-level ones are in
+// conversation-place-mark-derivation.test.mjs, against the real clone verbs):
+//   A voices.mjs § filingAt answers null always (no household rule)     → the quiet table, outdoors, reply, old-room, outdoor-carry and
+//                                                                          failed-read tests red (the porch-to-fire-pit control holds by distance)
+//   B world.mjs § parcelGroundAt keys the innermost ground's owner      → the guest-chair tests red, at the read and at the say door (it splits)
+//   C an unknown beginning is joinable                                   → the old-room test reds
+//   D a recorded outdoor beginning is read as unknown                    → the outdoors and outdoor-carry tests red
+//   E a failed parcel read refuses the say                               → the failed-read test reds
+//   F the reader is shown the nearest voice's room, unfiltered           → the quiet table's reader at the fence reds
+//   G world.mjs § parcelGroundAt keys the parcel, not its household      → the guest-chair, one-household-many-parcels and outdoors reads red
+const HARTFIELD = [0, 25, "hh:hartfield"], SOLANGE = [25, 50, "hh:castle-solange"];
+const PARTY = { pa1: { x: 5, y: 0 }, pa2: { x: 10, y: 0 }, pa3: { x: 22, y: 0 }, tb1: { x: 35, y: 0 }, tb2: { x: 40, y: 0 }, tb3: { x: 38, y: 0 }, rd: { x: 27, y: 0 } };
+
+test("POS-1836 · the reported quiet table beside the neighbour's party is its OWN room: its count and people describe the table, and the party is still heard", async () => {
+  const d = door(PARTY, { parcels: [HARTFIELD, SOLANGE] });
+  const say = async (h, t, o) => { const r = await d.store.say(h, t, o); d.tick(); return r; };
+  await say("pa1", "the party starts"); await say("pa2", "music up");
+  const r = await say("tb1", "a quiet table of four");          // 30 m from the party: in earshot, on another household's parcel
+  for (const line of ["the party starts", "music up"]) assert.ok(r.voices.some((v) => v.said === line), `the table still HEARS the party: "${line}"`);
+  await say("tb2", "tea?"); await say("tb3", "please");
+  assert.deepEqual(roomsNow(d.store), { [`t${T}-pa1`]: ["the party starts", "music up"], [`t${T + 40_000}-tb1`]: ["a quiet table of four", "tea?", "please"] },
+    "two rooms: the table began on its own household's parcel and the party on the neighbour's");
+  const atTable = await d.store.hear("tb2");
+  assert.deepEqual(atTable.conversation.participants, ["tb1", "tb2", "tb3"], "the local read names the table's own people");
+  assert.equal(atTable.conversation.voice_count, 3, "and counts the table's own lines");
+  await say("pa3", "dancing by the fence");                     // the party's nearest voice now stands 5 m from the table's edge
+  const atEdge = await d.store.hear("rd");                      // on the table's parcel, nearer the party's voice (5 m) than the table's (8 m)
+  assert.deepEqual(atEdge.conversation.participants, ["tb1", "tb2", "tb3"], "the reader is shown the room a say from there would join: the table's, not the nearer voice's");
+  assert.deepEqual(d.log().filter((l) => l.ground).map((l) => [l.handle, l.ground.household]), [["pa1", "hh:hartfield"], ["tb1", "hh:castle-solange"]], "each founder records the parcel household it began on");
+});
+
+test("POS-1836 · a party moving from the porch to the fire pit, a housemate on the household's other parcel, stays ONE room", async () => {
+  const H1 = [100, 125, "hh:the-reed-house"], H2 = [125, 150, "hh:the-reed-house"];   // two parcels of one household, side by side
+  const where = { ree: { x: 105, y: 0 }, mate: { x: 140, y: 0 } };
+  const d = door(where, { parcels: [H1, H2] });
+  const say = async (h, t) => { const r = await d.store.say(h, t); d.tick(); return r; };
+  await say("ree", "on the porch");
+  await say("mate", "by the fire pit, the other parcel");     // 35 m away, a housemate, on the household's second parcel
+  where.ree = { x: 145, y: 0 };                                 // the party moves to the fire pit
+  d.tick(4 * MIN);
+  await say("ree", "moved to the fire");
+  assert.deepEqual(roomsNow(d.store), { [`t${T}-ree`]: ["on the porch", "by the fire pit, the other parcel", "moved to the fire"] }, "all of one household's parcels share one key");
+});
+
+test("POS-1836 · outdoors picks by distance as before, and outdoor talk does not join a room that began on a household's parcel", async () => {
+  const d = door({ pa1: { x: 5, y: 0 }, out1: { x: 60, y: 0 }, out2: { x: 70, y: 0 } }, { parcels: [HARTFIELD] });
+  const say = async (h, t) => { const r = await d.store.say(h, t); d.tick(); return r; };
+  await say("pa1", "inside the parcel");
+  await say("out1", "on the lane");                            // 55 m from the parcel room: in earshot, but outdoors
+  await say("out2", "on the lane too");
+  assert.deepEqual(roomsNow(d.store), { [`t${T}-pa1`]: ["inside the parcel"], [`t${T + 20_000}-out1`]: ["on the lane", "on the lane too"] });
+  assert.deepEqual(d.log().find((l) => l.handle === "out1").ground, { household: null }, "an outdoor beginning is recorded as outdoors, explicitly");
+});
+
+test("POS-1836 · a reply on purpose joins its target across the boundary, and the next unaddressed say keys off the target room's BEGINNING, not the reply's place", async () => {
+  const d = door(PARTY, { parcels: [HARTFIELD, SOLANGE] });
+  const say = async (h, t, o) => { const r = await d.store.say(h, t, o); d.tick(); return r; };
+  await say("pa1", "the party starts");                        // 80001
+  const reply = await say("tb1", "congratulations!", { replyTo: 80001 });
+  assert.equal(reply.spoke, true);
+  const line = d.log().find((l) => l.text === "congratulations!");
+  assert.equal(line.root, `t${T}-pa1`, "the reply joined the party's room, across the parcel boundary");
+  assert.deepEqual(line.root_ground, { household: "hh:hartfield" }, "and carries the party room's beginning, never its own place");
+  assert.equal(line.ground, undefined, "a reply records no beginning of its own");
+  await say("tb1", "back at our table");                       // unaddressed, from the same place as the reply
+  assert.deepEqual(roomsNow(d.store), { [`t${T}-pa1`]: ["the party starts", "congratulations!"], [`t${T + 40_000}-tb1`]: ["back at our table"] },
+    "the party began on Hartfield's parcel, so an unaddressed say on Solange's starts its own room");
+});
+
+test("POS-1836 · an old room with no recorded beginning takes no unaddressed say, and a reply on purpose still joins it", async () => {
+  const L = `t${T - 30 * MIN}-old`;
+  const pre = (n, h, x, id) => ({ at: iso(T - (30 - n) * MIN), handle: h, text: `old ${n}`, x, y: 0, place: "the green", aboard: false, root: L, id });
+  // spoken before this shipped: no ground and no start-place on any line, and the founder will be out of memory (cap 4)
+  const preLog = [pre(0, "old", 300, 70001), pre(1, "o1", 305, 70002), pre(2, "o2", 310, 70003), pre(3, "o3", 312, 70004), pre(4, "o4", 314, 70005)];
+  const d = door({ nw: { x: 320, y: 0 }, rp: { x: 318, y: 0 } }, { parcels: [], preLog, memoryMax: 4 });
+  const say = async (h, t, o) => { const r = await d.store.say(h, t, o); d.tick(); return r; };
+  await say("nw", "anyone here?");                             // 6 m from the old room's last voice, outdoors
+  assert.equal(d.log().find((l) => l.text === "anyone here?").root, `t${T}-nw`, "the old room is in earshot but has no known beginning: a fresh room, with a recorded one");
+  const r = await say("rp", "answering o4", { replyTo: 70005 });
+  assert.equal(r.spoke, true);
+  assert.equal(d.log().find((l) => l.text === "answering o4").root, L, "CONTROL: a reply on purpose still joins the old room");
+});
+
+test("POS-1836 · an outdoor room keeps taking unaddressed says after its founder has left memory: the beginning is recorded, and carried", async () => {
+  const d = door({ a: { x: 300, y: 0 }, b: { x: 305, y: 0 }, c: { x: 310, y: 0 }, e: { x: 315, y: 0 }, f: { x: 320, y: 0 } }, { parcels: [HARTFIELD], memoryMax: 3 });
+  const say = async (h, t) => { const r = await d.store.say(h, t); d.tick(); return r; };
+  for (const h of ["a", "b", "c", "e"]) await say(h, `${h} speaks`);
+  const room = `t${T}-a`;
+  assert.ok(!d.store.conversations().live.some((c) => c.voices.some((v) => v.handle === "a")), "the founder has left memory");
+  await say("f", "and me");
+  assert.deepEqual(d.log().map((l) => l.root), [room, room, room, room, room], "the room it began outdoors takes the next say in earshot, as before");
+  assert.deepEqual(d.log().slice(1).map((l) => l.root_ground), [{ household: null }, { household: null }, { household: null }, { household: null }], "each joiner carries the recorded outdoor beginning");
+});
+
+test("POS-1836 · a failed parcel read: the say still lands and is heard with an ordinary answer, is counted, and a room it founds takes no later unaddressed say", async () => {
+  const ground = { unread: false };
+  const d = door({ pa1: { x: 5, y: 0 }, f1: { x: 15, y: 0 }, lone: { x: 500, y: 0 }, near: { x: 505, y: 0 }, ear: { x: 20, y: 0 } }, { parcels: [HARTFIELD], ground });
+  const say = async (h, t) => { const r = await d.store.say(h, t); d.tick(); return r; };
+  await say("pa1", "a known beginning");                       // read fine: Hartfield's
+  ground.unread = true;
+  const r = await say("f1", "said while the world was unreadable");
+  assert.equal(r.spoke, true, "the say lands");
+  assert.equal(r.code, undefined, "an ordinary answer, not a refusal");
+  assert.ok((await d.store.hear("ear")).voices.some((v) => v.said === "said while the world was unreadable"), "and it is heard");
+  assert.equal(d.log().find((l) => l.handle === "f1").root, `t${T}-pa1`, "filed by distance among the rooms whose beginning is known");
+  await say("lone", "alone, still unreadable");               // out of earshot of everyone: founds a room during the failure
+  assert.deepEqual(d.log().find((l) => l.handle === "lone").ground, { unread: true }, "a room founded during the failure records an unknown beginning, never outdoors");
+  assert.equal(d.store.room.filing.groundUnread, 2, "each filing by distance alone is counted");
+  const page = d.store.conversations();
+  assert.equal(page.ground_unread, 2, "and the count is visible on the conversations read");
+  assert.match(page.ground_unread_disclosed, /2 says were filed by distance alone/);
+  ground.unread = false;
+  await say("near", "the world reads again");                 // 5 m from the lone room
+  assert.equal(d.log().find((l) => l.handle === "near").root, `t${T + 60_000}-near`, "the room founded during the failure takes no later unaddressed say");
+  assert.equal(d.store.room.filing.groundUnread, 2, "a say whose parcel reads is not counted");
+});
+
+test("POS-1836 · the count witnesses only says that LANDED: a pen that refuses or throws during a failed parcel read writes nothing and counts nothing, and the retry that lands is counted once", async () => {
+  const ground = { unread: true }, pen = { fail: "error" };
+  const d = door({ f1: { x: 15, y: 0 } }, { parcels: [HARTFIELD], ground, pen });
+  const refused = await d.store.say("f1", "first try");
+  assert.equal(refused?.error?.code, 503, "the pen's refusal is the answer, unchanged");
+  pen.fail = "throw";
+  await assert.rejects(d.store.say("f1", "second try"), /the pen tripped/, "a pen that throws still throws");
+  assert.equal(d.store.room.filing.groundUnread, 0, "neither refused write is counted: no voice landed");
+  assert.equal(d.store.conversations().ground_unread, undefined, "and the feed says nothing landed by fallback");
+  assert.ok(!existsSync(d.path) || !readFileSync(d.path, "utf8").trim(), "and no line was written");
+  pen.fail = null;
+  const landed = await d.store.say("f1", "third try lands");
+  assert.equal(landed.spoke, true, "the retry lands, filed by distance");
+  assert.equal(d.store.room.filing.groundUnread, 1, "and is counted exactly once");
+  assert.equal(d.store.conversations().ground_unread, 1);
+  assert.deepEqual(d.log().map((l) => [l.text, l.ground]), [["third try lands", { unread: true }]], "one line, its room's beginning unknown");
 });
 
 // WLD-242 (LOGOS, postmark-world #429 at da369078): "A reply to a say whose room has closed is refused." The door refused it before this

@@ -1,4 +1,5 @@
 // settlement-printout.test.mjs — POS-1025: THE SETTLEMENT PRINTS ITS SEALED SNAPSHOT, TAGS IT, AND RECORDS IT.
+// suite-file-timeout: 600000
 //
 // Darko 2026-11-13: POS-365/a "Printout only"; POS-1025/a "Every settlement" (the tag only after the printout,
 // never rewritten); POS-1025/c "Report only" (nothing decided after the seal). On a real store and a real
@@ -17,6 +18,11 @@
 //      a different sha is refused; an older settlement printed late is refused before it is rendered
 //
 //   node --test test/settlement-printout.test.mjs
+//
+// Minutes by design, and too near the suite's 180 s to run without a cap of its own. On CI on 28 December 2026 it took
+// 108, 116 and 171 s over CORE-311's World pin (9c7be1ce), and once passed 180 s; over the pin before it, 86 s that day.
+// The runner's own speed is part of that spread, so how much of it is the pin's is not measured.
+// suite-file-timeout: 600000
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -65,7 +71,10 @@ if (!skip) {
   const PIN_TOOLS = join(ROOT, "src", "world-pins", "tools");
   for (const f of readdirSync(PIN_TOOLS)) copyFileSync(join(PIN_TOOLS, f), join(WORLD, "tools", f));
   git(WORLD, "add", "tools");
-  git(WORLD, "commit", "-qm", "the World engine the office pinned");
+  // --allow-empty (CORE-311): when the suite's World clone stands where the office's pins were read (World 9c7be1ce holds every
+  // pinned file byte for byte, src/world-pins/PINS.json), the overlay changes nothing; the commit is still made, so ENGINE_SHA
+  // stays a commit of its own after LAW_SHA, as the printouts below measure from. Until 2026-12-23 the overlay always differed.
+  git(WORLD, "commit", "--allow-empty", "-qm", "the World engine the office pinned");
   ENGINE_SHA = git(WORLD, "rev-parse", "HEAD").trim();
   pinFixtureWorld(WORLD);
 }
@@ -358,7 +367,11 @@ test("5 · THE GAP CARRIED: a change sealed in a window never printed reaches ma
 // before the seal and names it, with the filing it met, in the seal's held list; the registry never admits it; its store row stands;
 // and the printout prints the rest of the window around it, the other author's bytes untouched.
 const BELL = "sable/the-third-bell";
-test("6 · WLD-230 BEFORE THE SEAL: a colliding predicate is held in the seal's held list, never admitted, its store row kept, and the printout prints the rest", { skip, timeout: 240000 }, async () => {
+// POS-1874 (Darko, 2026-12-26: "yeah always"): this case was WLD-230's collision, a second maker's note of one title under another household's
+// mark meeting the first maker's file and held. Under the ruling it never meets it: every new note on another household's mark files under its
+// maker's name, then its title. So it is the ruling's printout falsifier now: admitted, printed at `<parent dir>/sable/<leaf>/`, the first maker's
+// file and row untouched. (WLD-230's hold stays for a filing that is another id's, store-writedown.test.mjs § filingHolds.)
+test("6 · POS-1874 BEFORE THE SEAL: a second maker's note of the same title on another household's mark is not held; it prints under its maker's name, beside the first, which is untouched", { skip, timeout: 240000 }, async () => {
   // S5 (test 5) is recorded, so its commit is the main this window's filings are checked against
   const s5 = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 4 }));
   assert.equal(s5.status, "already-on-main");
@@ -376,37 +389,118 @@ test("6 · WLD-230 BEFORE THE SEAL: a colliding predicate is held in the seal's 
   const CLASH = `sable/${leaf}`;
   const occBytes = readFileSync(join(WORLD, occRow.path), "utf8");
 
+  // A SECOND MAKER UNDER THE SAME MARK (POS-1874, finding 3's falsifier below): pebble, of a house of its own, leaves `zz-pebble-note`.
+  // Filed, `<parent dir>/pebble/…` walks before `<parent dir>/sable/…`; forecast by title, `<parent dir>/<leaf>` walks before
+  // `<parent dir>/zz-pebble-note`: the pair the snapshot's forecast must order as the printed tree does.
+  const PEBBLE = "pebble/zz-pebble-note";
+  const upper = (x) => x.toUpperCase();
+  assert.ok(upper(leaf) < "PEBBLE" && "PEBBLE" < "SABLE" && upper(leaf) < "ZZ-PEBBLE-NOTE", `the pinned leaf ${leaf} sorts before pebble, and pebble before sable`);
   await owner(async (c) => {
+    await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('pebble', 2, 'Pebble', ARRAY['pebble'], '2026-11-04', 'pebble', '[]')`);
     await c.query(
       `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
        VALUES ($1, 'predicated', 'sable', 'hh:otter', 'pending', 'Sable signs it too.', NULL, NULL, 1, $2, $3)`,
       [WIN + 5, JSON.stringify({ by: "sable", date: "2026-11-05", slot: "sign", value: "Sable", parent_id: parent }), CLASH]);
     await c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'sable', 'hh:otter', 'hh:otter', 1, 1)`, [TOWN_SHA2, CLASH]);
+    await c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+       VALUES ($1, 'predicated', 'pebble', 'hh:pebble', 'pending', 'Pebble was here.', NULL, NULL, 1, $2, $3)`,
+      [WIN + 5, JSON.stringify({ by: "pebble", date: "2026-11-05", slot: "visited", value: "Pebble", parent_id: parent }), PEBBLE]);
+    await c.query(`INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, $2, 'pebble', 'hh:pebble', 'hh:pebble', 1, 1)`, [TOWN_SHA2, PEBBLE]);
   });
   await putForward(WIN + 5, BELL, { x: -94000, y: -94000 }, "A bell, printed around the hold.");
   // the clearing's world checkout holds the printouts (as the box's does once it fetches main), so it reads S5's main
   const r = clear(WIN + 5, { worldRepo: WORLD });
   assert.equal(r.code, 0, r.out);
-  assert.match(r.out, new RegExp(`⚑ held: ${CLASH} — its filing ${occRow.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} is ${occupant}'s on main`), r.out);
+  assert.doesNotMatch(r.out, new RegExp(`⚑ held: ${CLASH}\\b`), "not held: under its maker's name it meets no one's file");
 
   const [S6] = await read("SELECT sealed_settlement, held FROM world_snapshots WHERE window_id = $1", [WIN + 5]);
-  assert.deepEqual(S6.held, [{ slug: CLASH, held: "filing-collision", path: occRow.path, held_by_filing_of: occupant }],
-    "the seal names the held mark and whose filing it met");
-  assert.deepEqual(await read("SELECT slug FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [CLASH]), [], "never admitted as sealed-published");
-  assert.equal((await read("SELECT status FROM marks WHERE slug = $1", [CLASH]))[0]?.status, "standing", "its undelivered store row is kept");
+  assert.deepEqual((S6.held ?? []).filter((h) => h.slug === CLASH), [], "the seal holds nothing of it");
+  assert.equal((await read("SELECT slug FROM settlement_publications WHERE slug = $1 AND to_window IS NULL", [CLASH])).length, 1, "admitted as sealed-published");
+
+  // THE SEAL TO THE PRINT, ACROSS A HOUSEHOLD CHANGE (POS-1874, the review's finding 2): after the seal, before the print, the parent's
+  // maker moves into sable's house (Otter) in the live register. Read live, the note would now be a housemate's and plan the title
+  // path, which is the occupant's file: a print-time collision the seal never recorded. The printout decides over S's sealed register,
+  // so it files the note exactly where the seal decided, under sable's name, and holds nothing.
+  const parentMaker = parent.split("/")[0];
+  const wasHoused = await read("SELECT slug, residents FROM households WHERE $1 = ANY(residents)", [parentMaker]);
+  await owner(async (c) => {
+    await c.query("UPDATE households SET residents = array_remove(residents, $1) WHERE $1 = ANY(residents)", [parentMaker]);
+    await c.query("UPDATE households SET residents = array_append(residents, $1) WHERE slug = 'otter'", [parentMaker]);
+  });
+  const { registerRowsNow, registerOfVersions, snapshotRegisterRows } = await import("../src/world-snapshot.mjs");
+  const { noteHouseIn } = await import("../src/households.mjs");
+  const houseFrom = async (rows) => { const { registry, pins } = await registerOfVersions(rows); return noteHouseIn(registry, pins); };
+  const liveHouse = await asClearing((q) => registerRowsNow({ query: q }).then(houseFrom));
+  const [{ register_digest: S6Register }] = await read("SELECT register_digest FROM world_snapshots WHERE window_id = $1", [WIN + 5]);
+  const sealedHouse = await asClearing((q) => snapshotRegisterRows({ query: q }, S6Register).then(houseFrom));
+  assert.equal(liveHouse(parentMaker), liveHouse("sable"), "the live register now holds the parent's maker in sable's house");
+  assert.notEqual(sealedHouse(parentMaker), sealedHouse("sable"), "and S's sealed register does not");
+
+  // THE REAL COMMAND EXITS (POS-1874; Jetto's review, 2026-12-27: "check that a test runs the real command and fails if it doesn't exit.
+  // The settlement runs that same command."). Step 2 had the printout import the seal's module while running, and the seal's module imports
+  // the printout: a printout run as a command is still evaluating its top-level `await main()`, so it waited on itself and never exited,
+  // which only a command shows (every test here calls printSettlement as a library). So the command itself runs here, on this sealed,
+  // unprinted window, through the write-down plan that asks the note-house facts, and is killed and fails BY NAME if it has not exited
+  // within its deadline. It runs on its own clone of this World: a dry printout writes the files it would print and commits nothing.
+  const cliWorld = join(scratch, "cli-world");
+  git(scratch, "clone", "-q", WORLD, cliWorld);
+  const cmd = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "settlement-printout.mjs"), "print", "--world", cliWorld, "--window", String(WIN + 5), "--dry-run"], {
+    cwd: ROOT, encoding: "utf8", timeout: 180000, killSignal: "SIGKILL",
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"),
+      ...(process.env.TOWN_CLONE ? { TOWN_CLONE: process.env.TOWN_CLONE } : {}) },
+  });
+  assert.equal(cmd.signal, null, `the printout command did not exit within 180 s and was killed (${cmd.signal}): ${String(cmd.stderr).slice(-600)}`);
+  assert.equal(cmd.status, 0, `${cmd.stdout}\n${cmd.stderr}`);
+  const dry = JSON.parse(cmd.stdout);
+  assert.equal(dry.status, "dry", cmd.stdout.slice(0, 600));
+  assert.deepEqual(dry.written.find((w) => w.id === CLASH)?.path, `${occRow.path.replace(/\/[^/]+\/mark\.md$/, "")}/sable/${leaf}/mark.md`,
+    "the command plans the note where the library prints it");
 
   const before = git(WORLD, "rev-parse", "HEAD").trim();
   const out = await asClearing((q) => printSettlement(q, { world: WORLD, window: WIN + 5 }));
   assert.equal(out.status, "printed", JSON.stringify(out).slice(0, 600));
   assert.equal(out.settlement, S6.sealed_settlement);
-  assert.deepEqual(out.written.map((w) => w.id), [BELL], "the rest of the window is printed");
-  assert.deepEqual(out.sealed_held.map((h) => h.slug), [CLASH], "and the receipt carries the seal's held list");
+  assert.deepEqual(out.written.map((w) => w.id).sort(), [BELL, CLASH, PEBBLE].sort(), "the bell and the two notes are printed");
+  assert.deepEqual(out.sealed_held ?? [], [], "and nothing is held");
+  assert.deepEqual(out.held_path_collision ?? [], [], "no print-time collision: the household change after the seal moved no folder");
+  const parentDir = occRow.path.replace(/\/[^/]+\/mark\.md$/, "");
+  const nested = `${parentDir}/sable/${leaf}/mark.md`;
+  assert.ok(existsSync(join(WORLD, nested)), `filed under its maker's name, then its title: ${nested}`);
+  assert.match(readFileSync(join(WORLD, nested), "utf8"), /^by: sable$/m, "sable's own file");
   const touched = git(WORLD, "diff", "--name-only", `${before}..HEAD`).split("\n").filter(Boolean);
   assert.ok(!touched.includes(occRow.path), `the other author's filing is not touched: ${touched.join(", ")}`);
   assert.equal(readFileSync(join(WORLD, occRow.path), "utf8"), occBytes, `${occupant}'s bytes, as they were`);
   const registry = JSON.parse(readFileSync(join(WORLD, "WORLD/settlement-publications.json"), "utf8")).published;
-  assert.ok(BELL in registry && !(CLASH in registry), "the bell joins the registry; the held predicate does not");
-  assert.equal(registry[occupant].path, occRow.path, "and the occupant keeps its row");
+  assert.ok(BELL in registry && CLASH in registry && PEBBLE in registry, "all three join the registry");
+  assert.equal(registry[PEBBLE].path, `${parentDir}/pebble/zz-pebble-note/mark.md`, "pebble's note under pebble's name");
+  assert.equal(registry[CLASH].path, nested, "the note at its nested path");
+  assert.equal(registry[occupant].path, occRow.path, "and the first maker keeps its row and its title-only file");
+  // THE SNAPSHOT'S FILING FORECAST, THROUGH ITS REAL STEP (POS-1874, the review's finding 3): S6's own records, ordered by the one step
+  // every fold of a snapshot orders its marks by (world-snapshot.mjs § orderedSnapshotMarks: § snapshotFoldArgs for the seal's settlement
+  // World and --verify's derived fold, the one --published compares with git's printout, and --verify's store-row fold), with S6's own
+  // sealed register, stand where the World's loader reads them on the printed tree, around the note, though it was absent from S6's
+  // law_sha. Forecast by its title, it would stand beside the occupant's file instead. (The class marks the full fold adds are filed at
+  // law_sha, so they take no forecast; this suite's store holds no law projection to add them.)
+  const { snapshotRows, markRowsOfVersions, orderedSnapshotMarks } = await import("../src/world-snapshot.mjs");
+  const { marksFromRows } = await import("../src/world2-fold.mjs");
+  const { filingAt } = await import("../src/world-filing-order.mjs");
+  const [S6header] = await read("SELECT * FROM world_snapshots WHERE window_id = $1", [WIN + 5]);
+  const ordered = await asClearing(async (q) => orderedSnapshotMarks({ query: q }, S6header,
+    marksFromRows(markRowsOfVersions(await snapshotRows({ query: q }, S6header.marks_digest)), []), filingAt(WORLD, S6header.law_sha)));
+  // the two orders over the marks both hold (the snapshot's records are the store's; the tree also holds the fossils around them)
+  const inFold = new Set(ordered.map((m) => m.id));
+  const treeOrder = (await pinnedWorld("marks-fold.mjs")).loadMarks(join(WORLD, "WORLD", "marks")).filter((m) => m?.id && !m._error && inFold.has(m.id)).map((m) => m.id);
+  const inTree = new Set(treeOrder);
+  const foldOrder = ordered.map((m) => m.id).filter((id) => inTree.has(id));
+  assert.ok(foldOrder.length > 2 && inTree.has(CLASH), `enough shared marks to have neighbours (${foldOrder.length})`);
+  const around = (order) => { const i = order.indexOf(CLASH); return i < 0 ? null : order.slice(Math.max(0, i - 1), i + 2); };
+  assert.deepEqual(around(foldOrder), around(treeOrder), "the sealed World's order is the printed tree's, around the note");
+  // the live register as it was, for the tests after this one
+  await owner(async (c) => {
+    await c.query("UPDATE households SET residents = array_remove(residents, $1) WHERE slug = 'otter'", [parentMaker]);
+    for (const h of wasHoused) await c.query("UPDATE households SET residents = $2 WHERE slug = $1", [h.slug, h.residents]);
+  });
 });
 
 test("7 · EVERY PRINTOUT WRITES ITS OWN RELATION (POS-1629): over a stale relation on main, a settlement that moves no mark carries only the tree's own relation, and is still quiet, numbered, committed and tagged", { skip, timeout: 240000 }, async () => {

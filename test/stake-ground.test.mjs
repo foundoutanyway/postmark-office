@@ -90,7 +90,9 @@ test("HOME · a forecast, said as one: by the crossing's walk its ground reads a
   assert.equal(a.ground, "home");
   assert.equal(a.warning, undefined);
   assert.match(a.effect, /by the crossing's own walk, its ground reads as home to it \(your household's ground, or ground that has welcomed it\) as things stand now/);
-  assert.match(a.effect, /locks, or is refused by name, at the next settlement/, "the door cannot see steps 1–5.4, the carry, or later claims");
+  // POS-1947 (FIX 2): the candle's three rulings and the carriage, not the two-way "locks, or is refused by name, at the next settlement"
+  assert.match(a.effect, /It is on the public docket now: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\./, "the door cannot see steps 1–5.4, the carry, or later claims");
+  assert.doesNotMatch(a.effect, /locks,? or is refused by name/);
   assert.doesNotMatch(a.effect, /the crossing's own walk reads its ground/, "#756 review: the old sentence asserted the crossing's verdict");
 });
 
@@ -99,6 +101,10 @@ test("COULD NOT TELL · the answer says the office could not read the ground and
   assert.equal(a.ground, null);
   assert.match(a.effect, /could not read its ground just now, so the crossing judges it/);
   assert.doesNotMatch(a.effect, OWN_GROUND);
+  // POS-1947 (FIX 3): no home-ground lock is promised; the true commons-at-zero forecast stays, and the docket says the candle's three
+  // rulings and the carriage. FLIP: the old "on home ground it locks, and on the commons it is refused by name" reds here.
+  assert.doesNotMatch(a.effect, /on home ground it locks|it locks,? and/);
+  assert.match(a.effect, /so the crossing judges it: on the commons it is refused by name\. It is on the public docket now: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\.$/);
 });
 
 test("THE PREVIEW'S REASON · names the ground the walk found; the two-case sentence only when it could not tell", () => {
@@ -231,6 +237,26 @@ test("EMPTY PURSE AT HOME (the walk says home, e.g. welcomed ground) · nothing 
   const out = await worldStakeViaOffice({ mark: MARK, stamps: 1 }, KEY, d.deps);
   assert.notEqual(out.error, "bounce");
   assert.equal(s.claims[0].status, "pending", "the leave-mark door's flat scan would have read welcomed ground as commons");
+});
+
+// ── POS-1947 (FIX 2) · A STAKE THAT PUTS A DRAFT FORWARD says the candle's three rulings ────────────────────────────────────────
+// The door's own promoted answers, ordinary and late (a draft composed in an earlier crossing), with their own facts kept: what
+// stands behind it, the candle a late one files into, and the clip. FLIP: world-stake.mjs's promoted effect back to "… and locks
+// or is refused by name at the next settlement" → these red.
+test("POS-1947 · a stake that put a draft forward: the docket, then lock, refuse by name or hold, and only a lock is carried", async () => {
+  const RULING = "when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle";
+  const { DOCKET_RULING } = await import("../src/world-stake.mjs");
+  assert.equal(DOCKET_RULING, RULING);
+  const plain = door({ ground: COMMONS, applied: 2 });
+  const out = await worldStakeViaOffice({ mark: MARK, stamps: 3 }, KEY, plain.deps);
+  assert.equal(out.put_forward, true, JSON.stringify(out).slice(0, 300));
+  assert.equal(out.effect, `✦2 stands behind it and that is what put it forward — it is on the public docket now: ${RULING}. You asked for ✦3; your balance carried ✦2, and ✦2 is what the ledger moved.`);
+  const late = door({ ground: COMMONS });
+  late.deps.promote = async () => ({ promoted: true, claim: "c-2", window: W, late_from: W - 2 });
+  const lateOut = await worldStakeViaOffice({ mark: MARK, stamps: 1 }, KEY, late.deps);
+  assert.equal(lateOut.late_from_crossing, W - 2);
+  assert.equal(lateOut.effect, `your draft from crossing ${W - 2} is put forward in candle ${W} with ✦1 behind it — it is on the public docket now: ${RULING}.`);
+  for (const s of [out.effect, lateOut.effect]) assert.doesNotMatch(s, /locks,? or is refused by name/);
 });
 
 test("THE DOOR NO LONGER ASKS THE LEAVE-MARK DOOR'S FLAT SCAN", () => {

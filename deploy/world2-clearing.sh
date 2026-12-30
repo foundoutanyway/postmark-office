@@ -262,6 +262,7 @@ fi
 
 closed=0
 last_out=""
+window_outs=()
 rc=0
 for _ in $(seq 1 "$MAX_CATCHUP"); do
   due_window; win="$DUE"
@@ -285,6 +286,9 @@ for _ in $(seq 1 "$MAX_CATCHUP"); do
     exit "$rc"
   fi
   closed=$((closed + 1))
+  # WHAT IT COULD NOT CHECK (POS-2061): every window this run closed is kept, so clearing.json says what any of them could not
+  # check (world2-lib.sh § w2_not_checked_field), and not only the last one's log.
+  window_outs+=("$last_out")
 done
 
 if [ "$closed" -eq 0 ]; then
@@ -293,7 +297,8 @@ if [ "$closed" -eq 0 ]; then
   exit 0
 fi
 
+NOT_CHECKED_FIELD="$(w2_not_checked_field "${window_outs[@]}")"
 w2_state clearing.json \
-  "\"status\":\"cleared\",\"closed_this_run\":$closed,\"detail\":$(printf '%s' "$last_out" | w2_json_escape)"
+  "\"status\":\"cleared\",\"closed_this_run\":$closed${NOT_CHECKED_FIELD},\"detail\":$(printf '%s' "$last_out" | w2_json_escape)"
 echo "[world2-clearing] closed $closed window(s)"
 exit 0

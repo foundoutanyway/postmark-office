@@ -147,6 +147,36 @@ w2_state() {
   mv -f "$tmp" "$WORLD2_STATE_DIR/$name"
 }
 
+# WHAT A CLEARING RUN COULD NOT CHECK (POS-2061), for its state file: each closed window's clearing-job output in turn, read
+# for the job's own `⚑ not checked: N mark(s)` line, and the field the state carries.
+#
+# A CLEAN ZERO ONLY WHEN EVERY WINDOW SAYS IT IS COMPLETE (Rivet's lead finding on #1786). A fold or ruling B that went unread
+# counts no mark, so the job marks such a line `NOT KNOWN COMPLETE`; a window with no line at all is unknown too. Then the field
+# is never `not_checked`: it is `not_checked_unknown` with why and which window, and `not_checked_at_least` with the marks every
+# window did count, when there are any. One unread window anywhere in the run is enough; a later healthy one does not hide it.
+# Usage: w2_not_checked_field <window output>...
+#   prints `,"not_checked":N`, or `,"not_checked_unknown":"<why>"` and maybe `,"not_checked_at_least":N`
+w2_not_checked_field() {
+  local out line nc sum=0 i=0 why="" w
+  for out in "$@"; do
+    i=$((i + 1))
+    line="$(printf '%s\n' "$out" | grep '^  ⚑ not checked: [0-9][0-9]* mark(s) ' | tail -n1)"
+    if [ -z "$line" ]; then why="${why:+$why; }window $i of this run: no not-checked line"; continue; fi
+    nc="$(printf '%s\n' "$line" | sed -n 's/^  ⚑ not checked: \([0-9][0-9]*\) mark(s) .*/\1/p')"
+    sum=$((sum + nc))
+    case "$line" in
+      *"— NOT KNOWN COMPLETE")
+        w=""
+        case "$line" in *"; the fold before the seal: "*) w="the fold before the seal unread" ;; esac
+        case "$line" in *"; ruling B unread"*) w="${w:+$w, }ruling B unread" ;; esac
+        why="${why:+$why; }window $i of this run: ${w:-not known complete}" ;;
+    esac
+  done
+  if [ -z "$why" ]; then printf ',"not_checked":%s' "$sum"; return; fi
+  printf ',"not_checked_unknown":"%s"' "$why"
+  if [ "$sum" -gt 0 ]; then printf ',"not_checked_at_least":%s' "$sum"; fi
+}
+
 # JSON string escaping for detail text that came from a tool's stderr.
 w2_json_escape() {
   python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.stdin.read().strip()[-600:]))'

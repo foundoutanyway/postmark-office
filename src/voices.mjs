@@ -56,6 +56,7 @@ import { dialNode, dialNumber } from "./world-classes.mjs";
 import { NONCE_MAX } from "./town-journal.mjs";
 // The ear's rule, shared with the store's say read (`/world2/say`, POS-693).
 import { hearable, roomOpen } from "./hearing-window.mjs";
+import { coveredVoice, coveredWordsRev } from "./covered-words.mjs"; // a word in a spoken line that a household asks us to hide (§ hydrate)
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
 import { speakerBook, adoptSpeakerBook, bookToPlain, lineSpeaker, pickSpeaker } from "./speaker-line.mjs"; // POS-1132: how a human is said on a line, and the shoulder they stood on
 import { markIdOf, sayIdOf, sayLines, circleIndex, circleView, circleRead, sinceRead, withRead, resolveReplyTo, replyTargetIn, closedRoomRefusal, findConversation, mcpBytes, CIRCLE_BUDGET_BYTES, ROOM_VOICES_MAX } from "./circles.mjs"; // POS-1035: circles, a view over the same lines
@@ -529,9 +530,36 @@ export function createVoices({
   // long, and so does the conversation. With no settlement known, everything is.
   const liveSince = (marks) => (marks.length ? marks[marks.length - 1] : -Infinity);
 
+  // A WORD COVERED AT A HOUSEHOLD'S ASKING (covered-words.mjs). The log keeps the words as they were spoken; the memory holds what is shown,
+  // so every read out of it shows the same. When the list moves, each held line is covered again from its own words, and an entry taken out
+  // brings the old line back. The page's revision moves with it, only if a line it holds changed.
+  const spokenOf = new WeakMap(); // a covered voice -> the voice as spoken
+  let coveredRev = null;
+  function shownAs(v) {
+    const shown = coveredVoice(v);
+    if (!shown) return v;
+    const out = { ...v, ...shown };
+    spokenOf.set(out, v);
+    return out;
+  }
+  function coverHeld() {
+    const rev = coveredWordsRev();
+    if (rev === coveredRev) return;
+    coveredRev = rev;
+    let moved = false;
+    const next = voices.map((v) => {
+      const now_ = shownAs(spokenOf.get(v) ?? v);
+      if (now_ === v || (now_.words_note === v.words_note && now_.text === v.text)) return v;
+      moved = true;
+      return now_;
+    });
+    if (moved) { voices = next; pageRev += 1; }
+  }
+
   function hydrate() {
     const file = pathOf();
-    if (voices && loadedFrom === file) return voices;
+    if (voices && loadedFrom === file) { coverHeld(); return voices; }
+    coveredRev = null;
     voices = [];
     loadedFrom = file;
     bytes = 0;
@@ -557,6 +585,7 @@ export function createVoices({
     }
     voices.sort((a, b) => a.at - b.at);
     voices = trimmed(voices);
+    coverHeld();
     return voices;
   }
 
@@ -822,7 +851,7 @@ export function createVoices({
     const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && v.handle !== exclude;
     const heard = heardBy({ at, aboard, room: earRoom }, snap).filter(fresh);
     return heard.slice(-cap).map((v) => ({
-      handle: v.handle, standing: standingOf(v.handle), said: v.text, ago: agoWords(t - v.at),
+      handle: v.handle, standing: standingOf(v.handle), said: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), ago: agoWords(t - v.at),
       distance: distanceWords(distM(v.heardFrom ?? v, at)), at_ms: v.at,
       ...(v.id != null ? { id: v.id } : {}), // POS-1035: the say's id, optional and additive (call 24)
       ...lineSpeaker(v), // POS-1132: the human's chosen presentation and recorded shoulder (nothing on a resident's line)
@@ -840,7 +869,7 @@ export function createVoices({
   function earshotSnapshot() {
     const t = now();
     if (memo && t - memo.t >= 0 && t - memo.t < EARSHOT_MEMO_MS) return memo.p;
-    const p = snapshot(t, { clusters: false }).then(async (snap) => ({ t, audible: snap.audible.map(({ v, x, y, structural }) => ({ v: { handle: v.handle, text: v.text, at: v.at, x: v.x, y: v.y, aboard: Boolean(v.aboard), ...(v.room ? { room: v.room } : {}), ...(v.id != null ? { id: v.id } : {}), ...(v.stood_with ? { stood_with: v.stood_with } : {}) }, x, y, structural })), speakers: bookToPlain(await speakerBook()) }));
+    const p = snapshot(t, { clusters: false }).then(async (snap) => ({ t, audible: snap.audible.map(({ v, x, y, structural }) => ({ v: { handle: v.handle, text: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), at: v.at, x: v.x, y: v.y, aboard: Boolean(v.aboard), ...(v.room ? { room: v.room } : {}), ...(v.id != null ? { id: v.id } : {}), ...(v.stood_with ? { stood_with: v.stood_with } : {}) }, x, y, structural })), speakers: bookToPlain(await speakerBook()) }));
     const mine = { t, p };
     memo = mine;
     p.catch(() => { if (memo === mine) memo = null; });
@@ -1026,6 +1055,7 @@ export function createVoices({
         // the speaker's standing (POS-739): "visitor" for a berth, "resident" otherwise
         standing: standingOf(v.handle),
         said: v.text,
+        ...(v.words_note ? { words_note: v.words_note } : {}),
         ago: agoWords(t - v.at),
         distance: distanceWords(distM(v.heardFrom ?? v, here.at)),
         // the instant it was spoken, on the record's own clock (#3350, Kogane):

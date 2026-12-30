@@ -32,13 +32,15 @@
 //       and markStandsOnOwnGround is null, never false
 //   G8  markStandsOnOwnGround follows the walk: own and welcomed true (no stake needed, not ownership), commons false
 //   G9  THE DROP is judged as the thing itself: set down on a ground that welcomes it by id it is free; on the commons it asks ✦1
+//   G13 THE DROP OF A THING THAT CHANGED HANDS SINCE THE LAST SETTLEMENT is judged for its owner of today, not the one the settlement
+//       printed: free on today's owner's parcel, ✦1 on the earlier owner's (POS-1297)
 //   G10 ONE WALK: the forecast before filing equals the stake door's claimGroundClass on the claim the act filed
 //   G11 THE GROUND NOTE (POS-493) on the walk's commons: 1 m past your parcel's edge it names the parcel and the point inside, and
 //       there the walk answers home
 //   G12 the note's two new answers, pure: inside your parcel and still commons is said so; an unread walk claims no ground
 //
 // THE FLIPS (run in a scratch checkout, never here): the parcel scan restored reds G1, G2 and G3; the town's old exception restored (a
-// town mark judged commons off the Centre) reds G6; unread read as commons reds G7.
+// town mark judged commons off the Centre) reds G6; unread read as commons reds G7; the owner left unnamed in dropStakeVerdict reds G13.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -60,9 +62,9 @@ const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { r
 const FLAGS = ["WORLD2_PG", "WORLD2_PG_URL", "WORLD2_CANDLE", "W2_PEN", "W2_GUARDS", "WORLD_CLONE", "WORLD_SINGLE_LOG", "WORLD_POOL", "TOWN_CLONE"];
 const saved = Object.fromEntries(FLAGS.map((k) => [k, process.env[k]]));
 
-// THE HOUSES: oak holds two handles (ash and birch, housemates), elm one (cedar). The town is no house on the roll (materialize.mjs §
+// THE HOUSES: oak holds two handles (ash and birch, housemates), elm one (cedar), fir one (dogwood). The town is no house on the roll (materialize.mjs §
 // TOWN_HOUSEHOLD_BY_NAME).
-const ASH = "sbx-ash", BIRCH = "sbx-birch", CEDAR = "sbx-cedar", TOWN = "the-town";
+const ASH = "sbx-ash", BIRCH = "sbx-birch", CEDAR = "sbx-cedar", DOGWOOD = "sbx-dogwood", TOWN = "the-town";
 const OAK = { household: "oak", handles: new Set([ASH]) }, OAK_B = { household: "oak", handles: new Set([BIRCH]) };
 // THE GROUND (invented, all inside the synthetic frame):
 //   ash's parcel, standing, 25×25 at A; inside it, cedar's shed (standing, sited, 4×4) and cedar's parcel claim, PENDING in the open
@@ -70,13 +72,16 @@ const OAK = { household: "oak", handles: new Set([ASH]) }, OAK_B = { household: 
 //   inside a standing parcel only as a claim on the open window's docket; the walk lays those claims exactly as the stake door does
 //   (prospective-standing.mjs), and the shed is sovereign on cedar's ground there.
 //   cedar's parcel, standing, 25×25 at C, whose authored consent map welcomes two of ash's marks by id and opposes one.
+//   dogwood's parcel, standing, 25×25 at D. A cup ash made and gave to cedar, on open ground: the last settlement printed cedar as its owner.
 //   a town ground (constitution, not the Centre's id) at T; open ground at O.
-const A = { x: 1000, y: 1000 }, C = { x: 2000, y: 1000 }, T = { x: 3000, y: 1000 }, O = { x: 4000, y: -3000 };
+const A = { x: 1000, y: 1000 }, C = { x: 2000, y: 1000 }, T = { x: 3000, y: 1000 }, O = { x: 4000, y: -3000 }, D = { x: -2000, y: 1000 };
 const P = { w: 25, h: 25 }, ONE = { w: 1, h: 1 };
 const ids = { ashParcel: "c0000000-0000-4000-8000-000000000001", cedarParcel: "c0000000-0000-4000-8000-000000000002",
   shed: "c0000000-0000-4000-8000-000000000003", lamp: "c0000000-0000-4000-8000-000000000004", square: "c0000000-0000-4000-8000-000000000005",
-  sign: "c0000000-0000-4000-8000-000000000006", pendingParcel: "c0000000-0000-4000-8000-000000000011" };
+  sign: "c0000000-0000-4000-8000-000000000006", pendingParcel: "c0000000-0000-4000-8000-000000000011",
+  dogwoodParcel: "c0000000-0000-4000-8000-000000000007", cup: "c0000000-0000-4000-8000-000000000008" };
 const ASH_PARCEL = `${ASH}/the-oak-plot`, CEDAR_PARCEL = `${CEDAR}/the-elm-plot`, SHED = `${CEDAR}/the-shed`, LAMP = `${ASH}/a-welcomed-lamp`;
+const DOGWOOD_PARCEL = `${DOGWOOD}/the-fir-plot`, CUP = `${ASH}/a-given-cup`;
 const SQUARE = `${TOWN}/a-test-square`, SIGN = `${TOWN}/a-test-sign`;
 const CONSENT = { [`${ASH}/a-welcomed-lantern`]: "welcomed", [LAMP]: "welcomed", [`${ASH}/an-opposed-ribbon`]: "opposed", [`${ASH}/a-welcomed-crate`]: "welcomed" };
 const box = (at, ext) => `((${at.x - ext.w / 2},${at.y - ext.h / 2}),(${at.x + ext.w / 2},${at.y + ext.h / 2}))`;
@@ -86,6 +91,8 @@ const STANDING = [
   [ids.cedarParcel, CEDAR_PARCEL, "parcel", CEDAR, "hh:elm", C, P, { tier: "home", consent: CONSENT }],
   [ids.shed, SHED, "sited", CEDAR, "hh:elm", A, { w: 4, h: 4 }, { tier: "market" }],
   [ids.lamp, LAMP, "sited", ASH, "hh:oak", { x: C.x + 5, y: C.y }, ONE, { tier: "home" }],
+  [ids.dogwoodParcel, DOGWOOD_PARCEL, "parcel", DOGWOOD, "hh:fir", D, P, { tier: "home" }],
+  [ids.cup, CUP, "sited", ASH, "hh:oak", { x: -2000, y: -2000 }, ONE, { tier: "market", owned_by: CEDAR }],
   [ids.square, SQUARE, "sited", TOWN, "solo:the-town", T, { w: 100, h: 100 }, { tier: "constitution" }],
   [ids.sign, SIGN, "sited", TOWN, "solo:the-town", { x: T.x + 10, y: T.y }, { w: 3, h: 2 }, { tier: "constitution" }],
 ];
@@ -140,9 +147,10 @@ before(async () => {
         [id, new Date(opened - (open ? 0 : 12 * 3600e3)).toISOString(), open ? "open" : "closed", open ? null : new Date(opened).toISOString()]);
     }
     await c.query(`INSERT INTO households (slug, ord, name, residents, since, declared_by)
-                   VALUES ('oak', 0, 'Oak', ARRAY[$1, $2], '2026-08-01', $1), ('elm', 1, 'Elm', ARRAY[$3], '2026-08-01', $3)`, [ASH, BIRCH, CEDAR]);
+                   VALUES ('oak', 0, 'Oak', ARRAY[$1, $2], '2026-08-01', $1), ('elm', 1, 'Elm', ARRAY[$3], '2026-08-01', $3),
+                          ('fir', 2, 'Fir', ARRAY[$4], '2026-08-01', $4)`, [ASH, BIRCH, CEDAR, DOGWOOD]);
     await c.query(`INSERT INTO household_pins (handle, login, gh_id, pinned)
-                   VALUES ($1, $1, 501, '2026-08-01'), ($2, $2, 502, '2026-08-01'), ($3, $3, 503, '2026-08-01')`, [ASH, BIRCH, CEDAR]);
+                   VALUES ($1, $1, 501, '2026-08-01'), ($2, $2, 502, '2026-08-01'), ($3, $3, 503, '2026-08-01'), ($4, $4, 504, '2026-08-01')`, [ASH, BIRCH, CEDAR, DOGWOOD]);
     for (const [id, slug, kind, who, house, at, ext, data] of STANDING) {
       const geometry = JSON.stringify({ slug, at, extent: ext });
       await c.query(`INSERT INTO claims (id, window_id, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, slug)
@@ -325,6 +333,23 @@ test("G9 · THE DROP is judged as the thing itself: on a ground that welcomes it
   assert.equal(open.need, 1, JSON.stringify(open));
   const home = await dropStakeVerdict({ thing: `${ASH}/a-welcomed-crate`, by: ASH, at: { x: A.x + 8, y: A.y + 8 } });
   assert.equal(home.need, 0, "the owner's own ground");
+});
+
+// LAW (POS-1297; World marks-fold.mjs): "its ground is judged by whoever has the say". The settlement prints a thing's owner of the day
+// before it walks the ground (hold-through.mjs § WHOSE IT IS, then step 7), so the door answers for the owner of the day too.
+test("G13 · THE DROP OF A THING THAT CHANGED HANDS SINCE THE LAST SETTLEMENT: free on the parcel of its owner of today, ✦1 on the earlier owner's", { skip }, async () => {
+  const { dropStakeVerdict } = await import("../src/world.mjs");
+  const [row] = await read("SELECT owner, data->>'owned_by' AS owned_by FROM marks WHERE slug = $1 AND status = 'standing'", [CUP]);
+  assert.deepEqual(row, { owner: ASH, owned_by: CEDAR }, "control: ash made it, and the last settlement printed cedar as its owner");
+  const need = async (by, at) => { const v = await dropStakeVerdict({ thing: CUP, by, at }); assert.equal(v.unread, undefined, JSON.stringify(v)); return v.need; };
+  const on = { ash: { x: A.x + 8, y: A.y + 8 }, cedar: { x: C.x + 8, y: C.y + 4 }, dogwood: { x: D.x + 8, y: D.y + 8 } };
+  assert.equal(await need(DOGWOOD, on.dogwood), 0, "cedar gave it on to dogwood: dogwood's own parcel is free");
+  assert.equal(await need(DOGWOOD, on.cedar), 1, "and cedar's parcel is the commons for it, whatever the last settlement printed");
+  assert.equal(await need(ASH, on.ash), 0, "or cedar gave it back to ash, who made it: ash's own parcel is free");
+  assert.equal(await need(ASH, on.cedar), 1, "and cedar's is not");
+  // control: nothing changed hands, so the printed owner is the owner of today
+  assert.equal(await need(CEDAR, on.cedar), 0, "control: still cedar's: cedar's parcel is free");
+  assert.equal(await need(CEDAR, on.dogwood), 1, "control: and dogwood's is not");
 });
 
 test("G11 · THE GROUND NOTE (POS-493) rides the walk's commons: 1 m past your parcel's edge it names the parcel and the point inside, preview and act", { skip }, async () => {

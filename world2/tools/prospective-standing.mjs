@@ -25,7 +25,7 @@
 // clearing's refusals over one set of rows.
 
 import { computeStanding, gistContainment } from "./standing.mjs";
-import { ownerHouseholdFor, liveHouseOfVia, slugOf } from "./materialize.mjs";
+import { ownerHouseholdFor, liveHouseOfVia, ownerKeysVia, slugOf } from "./materialize.mjs";
 
 /** The standing rows the walk resolves against: 5.5's own SELECT. */
 export const STANDING_ROWS_SQL =
@@ -69,6 +69,22 @@ export async function candidateRowOf(q, c, { continues = null } = {}) {
 }
 
 /**
+ * THE CLAIM'S OWNER, AS THE WALK READS IT (POS-1297). A thing is judged on its owner's ground (World
+ * marks-fold.mjs: `mk._cred = credHh(ownedBy(mk) ?? mk.household)`; POS-1293 at step 7). A claim names
+ * its owner when its data carries `owned_by`; one that names none and continues a standing row that
+ * records one (an amend of a given thing: `AMEND_CARRIES` carries no owner, and ownership passes only
+ * by the owner's own act, never by an amend) stands under that recorded owner. Only the walk's input
+ * carries it: the claim, and what materializes from it, are untouched. PURE.
+ */
+export function withRecordedOwner(candidate, continued) {
+  const named = candidate?.data?.owned_by;
+  if (typeof named === "string" && named.trim()) return candidate;
+  const recorded = continued?.data?.owned_by;
+  if (typeof recorded !== "string" || !recorded.trim()) return candidate;
+  return { ...candidate, data: { ...(candidate.data ?? {}), owned_by: recorded } };
+}
+
+/**
  * computeStanding over the world as these claims would leave it → Map slug → tier.
  *
  * `candidates` are `candidateRowOf` rows. `only` is the answer set (default:
@@ -87,6 +103,13 @@ export async function prospectiveTiers(q, { candidates, carried = new Map(), onl
     .filter((row) => carried.has(row.slug) || (claimOf.has(row.slug) && !sameGround(row.geometry, claimOf.get(row.slug).geometry)))
     .map((row) => row.slug));
   const containment = withoutSlugs(await gistContainment(q), movedSlugs);
-  return computeStanding([...standingRows, ...candidates],
-    { only: only ?? new Set(candidates.map((c) => c.slug)), containment, houseOf: await liveHouseOfVia(q), classes });
+  // THE OWNER'S GROUND, AS STEP 7 JUDGES IT (POS-1297): the same owner rule `recomputeStanding` writes
+  // the tiers with (materialize.mjs § ownerKeysVia), so one clearing never judges a thing on its maker's
+  // ground at this gate and on its owner's at step 7.
+  const standingBySlug = new Map(standing.map((row) => [row.slug, row]));
+  const walked = candidates.map((c) => withRecordedOwner(c, standingBySlug.get(c.slug)));
+  const ownerHouseOf = await ownerKeysVia(q, [...standingRows, ...walked]);
+  return computeStanding([...standingRows, ...walked],
+    { only: only ?? new Set(candidates.map((c) => c.slug)), containment, houseOf: await liveHouseOfVia(q), classes,
+      ...(ownerHouseOf ? { ownerHouseOf } : {}) });
 }

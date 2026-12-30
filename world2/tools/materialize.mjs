@@ -249,6 +249,30 @@ export async function liveHouseOfVia(q) {
 }
 
 /**
+ * THE RECORDED OWNER'S HOUSE, for every owner the rows name (POS-1297): handle → live house key, the
+ * standing walk's `ownerHouseOf` (standing.mjs § computeStanding). Null when no row names an owner, and
+ * then the walk is the maker's, as it always was.
+ *
+ * The same rule `recomputeStanding` writes step 7's tiers with (POS-1293): the town's handle is
+ * `solo:the-town` (the named exception above), any other handle goes through the resolver that wrote
+ * every claimant's household, and a handle no house holds is `solo:<handle>`, the World fold's own
+ * `credHh` fallback. That is an in-memory standing credential only: nothing is written with it.
+ * `recomputeStanding` still builds the same map inline; it calls this once Office #1296, which rewrites
+ * the line beside that loop, has landed.
+ */
+export async function ownerKeysVia(q, rows) {
+  const ownerKeys = new Map();
+  for (const m of rows ?? []) {
+    const owned = m?.data?.owned_by;
+    const handle = typeof owned === "string" ? owned.trim() : "";
+    if (!handle || ownerKeys.has(handle)) continue;
+    ownerKeys.set(handle, handle === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME
+      : ((await houseKeyOfVia(queryableFor(q), handle)) ?? `solo:${handle}`));
+  }
+  return ownerKeys.size ? (h) => ownerKeys.get(h) : null;
+}
+
+/**
  * ── ONE BAD CLAIM REFUSES ONLY ITSELF (POS-356, ruling R5) ──────────────────
  *
  * THE INSTANCE. At 06:00Z on 2026-10-04 one claimant in window 228 (gabo) stood

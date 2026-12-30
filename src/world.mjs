@@ -5104,11 +5104,14 @@ export const __groundMinimumStakeForTest = (clean, canon, opts) => groundMinimum
  * `by` is whose ground it is judged for (the hold door passes the owner, its
  * maker until ownership moves: POS-688 D-O2). The thing is walked as ITSELF
  * (POS-625): its own id, amended to where it is set down, so a ground whose
- * consent map welcomes it by name answers as the walk answers.
+ * consent map welcomes it by name answers as the walk answers. Its owner of
+ * today is NAMED on it (POS-1297): the standing row still says whose it was at
+ * the last settlement, and the walk takes that owner where the claim names none,
+ * while the settlement prints today's owner before it judges the ground.
  */
 export async function dropStakeVerdict({ thing, by, at, extent = null, householdOf = null }) {
   const [maker, ...leaf] = String(thing).split("/");
-  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by, householdOf });
+  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 }, owned_by: by }, canonForGuards(), { amending: true, actor: by, householdOf });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });

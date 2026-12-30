@@ -39,15 +39,23 @@ export const HELD_FROM = {
 };
 
 /**
- * What a settlement's SEAL held because its file is another mark's (WLD-230, 095's `held`), in the shape of the printout's list. A mark
+ * WHY A MARK WAITS FOR ITS FILE (POS-2025): the writer's own words for it (src/store-writedown.mjs § filingHolds, world2/tools/settlement-decides.mjs
+ * § sealedFilingHeld). A mark held for any of them stands in the store, is in no printed World, and is asked again at every settlement.
+ */
+export const WAITS_FOR_ITS_FILE = new Set(["path-held-by-another-id", "parent-held", "parent-unresolved", "no-maker", "no-sealed-household", "household-unresolved",
+  "maker-folder-is-a-record", "title-is-a-maker-folder", "parent-filed-elsewhere", "saved-place-unread", "saved-place-unframed"]);
+
+/**
+ * What a settlement's SEAL held for want of a filing (WLD-230, POS-1212, 095's `held`), in the shape of the printout's list. A mark
  * held at the seal never reaches the printout's planner, so without this its maker read, until the next settlement, that it had left.
- * `sealed`: the settlement named the mark itself, whichever window it locked at. One held under another held mark is not a collision of
- * its own, here as in the printout's list.
+ * `sealed`: the settlement named the mark itself, whichever window it locked at. The seal calls a taken place `filing-collision`, and a mark
+ * that hangs on a held one the same with `held_under`. A hold of another kind (a limit, a town return) is not in it.
  */
 export function sealHeldOf(held) {
   const list = typeof held === "string" ? JSON.parse(held) : held;
-  return (Array.isArray(list) ? list : []).filter((h) => h?.held === "filing-collision" && !h.held_under)
-    .map((h) => ({ id: h.slug, path: h.path ?? null, held_by_filing_of: h.held_by_filing_of ?? null, crossing_output: "path-held-by-another-id", sealed: true, held_from: HELD_FROM.seal }));
+  return (Array.isArray(list) ? list : []).map((h) => ({ h, why: h?.held === "filing-collision" ? (h.held_under ? "parent-held" : "path-held-by-another-id") : h?.held }))
+    .filter(({ why }) => WAITS_FOR_ITS_FILE.has(why))
+    .map(({ h, why }) => ({ id: h.slug, path: h.path ?? null, held_by_filing_of: h.held_by_filing_of ?? null, crossing_output: why, sealed: true, held_from: HELD_FROM.seal }));
 }
 
 // What one receipt says about its settlement's holds, and where it says it; null
@@ -98,9 +106,10 @@ export async function lockedReceiptFacts(p = null, settled = undefined, publishe
   return { settled_window, held_path_collision, held_from };
 }
 
+/** The hold the newest settlement put on this mark for want of a filing, or null: the one answer every door asks for (POS-2025). */
 export function heldFiling(facts, id, window) {
   if (window == null || facts.settled_window == null || !(Number(window) <= facts.settled_window)) return null;
   return facts.held_path_collision?.find((h) => h?.id === id && (h.sealed || (h.locked_window != null
-    && String(h.locked_window) === String(window))) && h.crossing_output === "path-held-by-another-id"
-    && typeof h.held_by_filing_of === "string" && h.held_by_filing_of.trim() && h.held_by_filing_of !== id) ?? null;
+    && String(h.locked_window) === String(window))) && WAITS_FOR_ITS_FILE.has(h.crossing_output) && (h.crossing_output !== "path-held-by-another-id"
+    || (typeof h.held_by_filing_of === "string" && h.held_by_filing_of.trim() && h.held_by_filing_of !== id))) ?? null;
 }

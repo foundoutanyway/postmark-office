@@ -163,9 +163,9 @@ export function savedHeader(d) {
 /** The registry AS SEALED at window W (095): every row holding at W, by slug. */
 export async function registryAt(q, window) {
   const { rows } = await q(
-    `SELECT slug, class, stale, ord FROM settlement_publications
+    `SELECT slug, class, stale, ord, from_window FROM settlement_publications
       WHERE from_window <= $1 AND (to_window IS NULL OR to_window > $1) ORDER BY ord`, [window]);
-  return new Map(rows.map((r) => [r.slug, { class: r.class, stale: r.stale, ord: Number(r.ord) }]));
+  return new Map(rows.map((r) => [r.slug, { class: r.class, stale: r.stale, ord: Number(r.ord), from_window: Number(r.from_window) }]));
 }
 
 /** The seal's held list (095 `held`) as a set of slugs: the standing marks that settlement decided not to publish. PURE. */
@@ -719,9 +719,16 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   // POS-1776: the returning marks still to be printed, beside the delta
   const { waiting, back, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
     listed: new Set(Object.keys(prev.published ?? {})), registered: sealedRegistry.keys() });
-  const changed = [...new Set([...delta.changed, ...owed])].sort();
+  // POS-2025: a mark that waited for its file and is admitted is printed now, whether or not its words changed since. It stood in the last
+  // printout too, which had no file for it; so it isn't new, and if it can't be filed after all it waits on, and the rest is printed. One admitted
+  // before that printout is looked for only if no settlement ever carried it (049): else its file was taken away by hand, and nothing brings it back.
+  const stoodAtP = new Set(pRows.map((r) => r.slug)), listedThen = prev.published ?? {};
+  const unfiled = [...sealedRegistry].filter(([slug]) => stoodAtP.has(slug) && !Object.hasOwn(listedThen, slug) && !sHeld.has(slug) && !publishedPathOf(slug));
+  const carried = new Set(unfiled.length ? (await q("SELECT mark FROM mark_carried WHERE mark = ANY($1::text[])", [unfiled.map(([slug]) => slug)])).rows.map((r) => r.mark) : []);
+  const waited = new Set(unfiled.filter(([slug, r]) => r.from_window > P.window_id || !carried.has(slug)).map(([slug]) => slug));
+  const changed = [...new Set([...delta.changed, ...owed, ...waited])].sort();
   const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
-  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) });
+  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) || waited.has(slug) });
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
   const marks = entries.map((m) => {
     if (!isTheTown(m.household, m.by)) return m;
@@ -822,7 +829,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
-    if (!path && hangsOn(slug, stillOut)) continue;
+    if (!path && (hangsOn(slug, stillOut) || waited.has(slug))) continue;
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };

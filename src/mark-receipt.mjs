@@ -317,6 +317,20 @@ export function refusalCheckOf(causeRow) {
   catch { return null; }
 }
 
+/**
+ * WHAT A MARK THAT WAITS FOR ITS FILE IS TOLD, after "locked at candle N" (POS-2025). The words are Wright's, and true because every settlement asks
+ * again. By the writer's reason (locked-receipt-facts.mjs § WAITS_FOR_ITS_FILE); a taken place has its own sentence.
+ * OPEN: four reasons that may never clear by themselves need words of their own. Until Wright gives them they say the candle and nothing else.
+ */
+const KEPT = " and still kept, but not yet written into the world: the town couldn't tell where to file it. Nothing of it is lost, and you don't need to send it again";
+export const WAITING_WORDS = Object.freeze({
+  "parent-held": KEPT, "parent-unresolved": KEPT, "no-maker": KEPT, "no-sealed-household": KEPT, "maker-folder-is-a-record": KEPT, "saved-place-unread": KEPT,
+  "title-is-a-maker-folder": null,   // OPEN (Wright)
+  "parent-filed-elsewhere": null,    // OPEN (Wright)
+  "saved-place-unframed": null,      // OPEN (Wright)
+  "household-unresolved": null,      // OPEN (Wright)
+});
+
 /** A private draft replaces nothing on the docket (POS-241), so an answer about the draft says what is still posted. */
 export const STILL_POSTED = "the version you posted is still on the docket as it was, and the next settlement rules on that one";
 
@@ -515,6 +529,10 @@ export function receiptFrom(records = {}) {
     const closed = settled_window != null && Number.isFinite(Number(settled_window))
       && row.window_id != null && Number(row.window_id) <= Number(settled_window);
     const held = heldFiling(records, id, row.window_id);
+    if (held && held.crossing_output !== "path-held-by-another-id") {
+      return { ...base, status: "locked", cause: held.crossing_output, cause_row: held.held_from ?? records.held_from ?? null,
+        says: `locked at candle ${row.window_id}${WAITING_WORDS[held.crossing_output] ?? ""}` };
+    }
     if (held) {
       return { ...base, status: "locked", cause: "held-path-collision",
         cause_row: held.held_from ?? records.held_from ?? null,

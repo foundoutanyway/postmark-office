@@ -207,6 +207,12 @@ export function ancestorOfWorldPin(gitRepo, sha, { root = pinRoot() } = {}) {
   return status === 0 || status === 1 ? keep(kept.ancestry, key, status) : status;
 }
 
+/** The `git merge-base --is-ancestor` exit for <sha> → <descendant> in `gitRepo`, replacements off: 0 it has reached it, 1 it has not, 128 git could not tell (a commit this clone has not fetched). Never kept: asked rarely (world.mjs § journalWithdraw, a waiting mark's proof, POS-2054). */
+export function worldCommitReaches(gitRepo, sha, descendant) {
+  const r = spawnSync("git", ["-C", String(gitRepo), "merge-base", "--is-ancestor", String(sha), String(descendant)], { stdio: "ignore", env: GIT_ENV() });
+  return r.status ?? 128;
+}
+
 /** Every blob under tools/ at <sha> (path → blob), from one `git ls-tree`, kept per (repository, sha); null when git could not answer (asked again next time). */
 function toolsBlobsAt(gitRepo, sha) {
   const key = `${repoKey(gitRepo)}\0${sha}`;

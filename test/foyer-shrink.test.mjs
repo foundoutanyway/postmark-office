@@ -1483,6 +1483,18 @@ test("F7c5 · THE MORNING PAGE DID NOT FATTEN — the doorstep bundle is byte-id
   // drops both and is byte-identical. Applied by replacing those words in the file, and read back leaf by leaf: 1390 leaves before
   // and after, 2 moved. The full page grows by 54 bytes.
   //
+  // ⚠ AND PATCHED, NOT RE-CAPTURED, 2026-12-30 (POS-1545: the benchmark's agents could not tell what a null class meant, why a mark was or
+  // wasn't at risk, which of the stakes read's two lists they were reading, or whose stamps its escrow was). The lane's tree serves a newer
+  // settlement than the pinned World, so F7c5 is red there on base too, and a capture would have carried that tree's world. So the new
+  // leaves were inserted into the committed golden by a script, in the key order the producer writes, and the script was first checked
+  // to turn the tree's own base page into its own head page byte for byte. The leaf diff: 1392 -> 1419, NONE removed; added on both skins
+  // `stakes.judged_on`, `stakes.list`, and on every row `why` (each "escrow-unread": the fixture office has no store) and `registered`
+  // beside a null class (false: the registry was read), and on full `stakes.key`; changed `slim.stakes.abridged`, which now names the rows'
+  // `key` as cut with `later_stakes` (the same sentence on every page).
+  //
+  //   full  31513 -> 32121 (+608, +1.93%)
+  //   slim  28388 -> 28684 (+296, +1.04%)
+  //
   // So the assertion below is the one that actually carries the promise, and it
   // is stated separately so a future regeneration cannot quietly absorb a card:
   assert.equal(JSON.stringify(now).includes('"card"'), false,

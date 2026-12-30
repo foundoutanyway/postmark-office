@@ -4717,9 +4717,11 @@ async function draftWrite(worldClone, exec, payload, household, subject) {
 /** Published canon as the guards want it, plus the ids the replay needs to tell an addition from a modification. */
 // Exported for tools/town-signpost-amend.mjs (POS-606): its exact-record check reads the canon the guards read.
 export function canonForGuards() {
-  const state = publishedState(WORLD_CLONE).state ?? {};
+  const published = publishedState(WORLD_CLONE);
+  const state = published.state ?? {};
   const marks = state.marks ?? [];
-  return { marks, byId: new Map(marks.map((m) => [m.id, m])), ids: new Set(marks.map((m) => m.id)) };
+  // `sha`: the commit these ids were read at, captured with them (POS-2054: what journalWithdraw proves a printout against)
+  return { marks, byId: new Map(marks.map((m) => [m.id, m])), ids: new Set(marks.map((m) => m.id)), sha: published.sha ?? null };
 }
 
 /**
@@ -5820,16 +5822,23 @@ export async function journalLeaveMark(clean, { crossing = currentCrossing(), gu
   }
 }
 
+/** The recovery a waiting mark's canon-behind 503 gives (POS-2054): no wait is promised, since the clone's catching up is not this door's. */
+const CANON_BEHIND_HINT = "nothing was written; withdraw it again once the office's copy of the World has caught up with that settlement";
+
 /** withdraw, as one later entry. The terminal supersession (edit-law § withdraw) — nothing is deleted, a row says it ended. */
 export async function journalWithdraw({ by, slug, household, cause = null, guard: asked = null, contentsKept = false, refusedHolder = false, heldMade = null }, { crossing = currentCrossing() } = {}) {
   const bounce = (code, defect, hint) => { const e = new Error(defect); Object.assign(e, { code, defect, hint }); return e; };
   const id = `${by}/${slug}`;
   const canon = canonForGuards();
+  // a waiting mark's 503 when this door's canon is not shown to have reached the newest recorded printout (POS-2054, finding A)
+  const canonBehind = (printout) => `the office's copy of the World has not caught up with the last printed settlement${printout ? ` (S${printout.settlement})` : ""}, so whether "${id}" was printed there cannot be told yet`;
   {
     // B1: the read flip, withdraw's half — the existence check and the
     // stranding check both read the live layer (runbook §4 B1).
     const live = await guardedLiveMarks(null, { household, actor: by });
     const wasPublished = canon.ids.has(id);
+    // A MARK THE SETTLEMENT KEEPS WAITING (POS-2054), set below: the store's standing row for it, in its owner's name
+    let waiting = null;
     // A FULL HOLDER WHOSE CLAIM THE CLEARING REFUSED (WLD-138 B, Wright 21:57:51) is in no live layer and not in
     // canon, and its withdrawal is its way home: `refusedHolder` is passed only with the put-back guard that proves
     // it in this write (set-down-return.mjs § putBackGuard, `expect`), which refuses unless it writes the return.
@@ -5843,8 +5852,36 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       if (heldMade && (await madeMarksOrRefuse([id], bounce)).has(id)) return await heldMade();
       // A retired mark is named as one (POS-241 phase 1), not as a mark that never was.
       const { markStandingStatus, withdrawRetiredRefusal } = await import("./world2-claims.mjs");
-      const retired = withdrawRetiredRefusal(id, await markStandingStatus({ slug: id }).catch(() => null));
+      const standing = await markStandingStatus({ slug: id }).catch(() => null);
+      const retired = withdrawRetiredRefusal(id, standing);
       if (retired) throw bounce(retired.code, retired.defect, retired.hint);
+      // A MARK THE SETTLEMENT KEEPS WAITING (POS-2054; Wright, 2026-12-29: "Withdraw" ends your own mark, and the law
+      // names no exception for one that is waiting, LOGOS/classes.md § The revision verbs). It stands in the store, so the
+      // settlement took it, but no printout has filed it (its place is another's, or what it hangs on waits too), so it is
+      // in no live layer and not in canon. The door asked who may withdraw it already (the key holds `by`); this asks the
+      // store whether the standing row is that maker's own, never whether some row merely carries the id. It is then
+      // withdrawn as every standing mark is: the escrow guard the caller passed, the stranding check below, and one
+      // withdraw act, which the next settlement carries (fold-delta.mjs § THE THIRD TERM: a standing mark whose owner's
+      // latest mark act is a withdraw retires, and a retired row of the owner's own is revived by the same name left again).
+      // ONLY ONCE ITS OWN SETTLEMENT HAS PASSED (the lead's FIX on Truey F1's finding 1): a mark the candle has just locked
+      // stands in the store too, but its own settlement's docket still holds it and prints it whatever is filed now, so it is
+      // not waiting yet and is refused by name, with no promise. Asked of the store's printout record, never of canon's silence.
+      const ownStanding = standing?.found && standing.status === "standing" && standing.owner === by;
+      if (ownStanding && standing.locked_window != null && !standing.own_settlement_printed) throw bounce(409,
+        `"${id}" is locked for the settlement of candle ${standing.locked_window}, which has not been printed yet`,
+        "its own settlement still takes it as it was locked, whatever is filed now; once that settlement has run, withdraw it here");
+      // AND ONLY ONCE THIS DOOR'S CANON HAS REACHED THE NEWEST RECORDED PRINTOUT (the lead's FIX on Truey F1's finding A): canon is
+      // the office clone's newest blessing, which can be a settlement behind the store's printout record (the clone fetches on its own
+      // tick; a printout can be recorded by hand before it is blessed). A mark that printout printed is then absent here too, and
+      // calling it waiting would file `was_published: false` for a printed mark, for good. So the very commit these ids were read at
+      // (`canon.sha`, captured with them) must descend from that printout; when git cannot say so, nothing is written and the door
+      // says why (503).
+      if (ownStanding && standing.own_settlement_printed) {
+        const printout = standing.newest_printout;
+        const reached = printout && canon.sha ? (await import("./world-tool.mjs")).worldCommitReaches(WORLD_CLONE, printout.sha, canon.sha) : 128;
+        if (reached !== 0) throw bounce(503, canonBehind(printout), CANON_BEHIND_HINT);
+        waiting = standing;
+      }
       // A SET-DOWN UNIT'S MARK FROM A HOUSE ITS DROPPER HAS LEFT lands here too,
       // and stays here by ruling (Wright, AUTHORITY 2026-10-13T07:52:24.868Z,
       // WLD-27): the draft or pending claim belongs to the household that filed
@@ -5852,7 +5889,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       // returned or retracted through it. Once published, the unit comes back by
       // take-back like any published unit (test/withdraw-dropped-unit.test.mjs §
       // ORIGINAL HOUSEHOLD). No visibility is widened to make it reachable.
-      throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world { read: \"leave-mark\" }");
+      else throw bounce(404, `no mark "${id}" in your world`, "ids are <by>/<slug> — you can withdraw your drafts, your published marks and a thing you made in hand and still hold; check world { read: \"leave-mark\" }");
     }
 
     // The store's answer to `holdsChildren`: a withdrawal may not strand what
@@ -5862,7 +5899,8 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       ...(await guardedLiveChildrenOf(null, id, { household, actor: by })).map((m) => m.id),
       ...canon.marks.filter((m) => m.parent_id === id).map((m) => m.id),
     ];
-    if (kids.length) throw bounce(409, `"${id}" still holds marks inside it`,
+    // a waiting mark's own notes wait with it (parent-held): they stand in the store, in no live layer and not in canon
+    if (kids.length || waiting?.standing_children > 0) throw bounce(409, `"${id}" still holds marks inside it`,
       "withdraw or move the children first — a withdrawal may not strand what stands on it");
 
     const { at, witnesses } = await witnessStamp(by);
@@ -5875,6 +5913,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       payload: { by, slug, was_published: wasPublished, ...(cause ? { cause } : {}) },
       effect: wasPublished
         ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
+        : waiting ? "it was waiting to be printed and never was; the next settlement takes it out of the World without printing it, and its whole life stays in the log. To use the name again, leave it after that settlement: left again before it, the new one is refused and this one keeps waiting"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
     };
     // Lane six, withdraw's half (runbook C6). The docket half of a withdrawal
@@ -5899,10 +5938,30 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
     // whole (set-down-return.mjs § putBackGuard), or a set-down that never landed leaves it in hand
     // (§ stillInHandGuard). Only those two callers pass it.
     const isChest = !contentsKept && (await import("./kind-holding.mjs")).isHolderMark(live.find((m) => m.id === id) ?? canon.marks.find((m) => m.id === id), classProperty);
-    const chestGuard = isChest ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
+    // A waiting mark's record is in neither layer the holder property is read from, so it is held to the empty rule
+    // whatever it is (POS-2054): a mark that holds nothing passes it, and nothing it holds is stranded.
+    const chestGuard = isChest || (!contentsKept && waiting) ? (await import("./chest-lock.mjs")).chestEmptyGuard({ chest: id }) : null;
     // `asked` (WLD-27 A): the door's own check that must hold in this same
     // transaction — the public withdrawal's escrow, read under the mark's lock.
-    const guards = [asked, chestGuard].filter(Boolean);
+    // A WAITING MARK IS ASKED AGAIN UNDER THE CANDLE (POS-2054; the lead's FIX on Truey F1's residual R): the pool read above
+    // decided it before this write's transaction opened, and a clearing may have decided a settlement since, which can still print it.
+    // So on this write's own client, first in the lock order (mark-stake-lock.mjs § LOCK ORDER: the candle, shared, before a mark's
+    // lock), the door shares the candle the clearing decides under, and holds it to COMMIT; then it asks again (world2-claims.mjs §
+    // waitingAskedAgain). No settlement is decided between that answer and this act, and one decided before it refuses the act.
+    const waitingGuard = waiting ? async (client) => {
+      const { waitingAskedAgain } = await import("./world2-claims.mjs");
+      await client.query((await import("../world2/tools/candle-lock.mjs")).DOOR_SHARES_THE_CANDLE);
+      const now = await waitingAskedAgain(client, { slug: id });
+      if (!now.found || now.status !== "standing" || now.owner !== by || !now.own_settlement_printed)
+        throw bounce(409, `"${id}" changed while this withdrawal was being made`, "nothing was written; withdraw it again to be answered on what it is now");
+      if (now.pending != null) throw bounce(503,
+        `settlement S${now.pending} has been decided and its printout is not recorded yet, so whether it prints "${id}" cannot be told yet`,
+        "nothing was written; withdraw it again once that settlement's printout is recorded");
+      const printout = now.newest_printout;
+      const reached = printout && canon.sha ? (await import("./world-tool.mjs")).worldCommitReaches(WORLD_CLONE, printout.sha, canon.sha) : 128;
+      if (reached !== 0) throw bounce(503, canonBehind(printout), CANON_BEHIND_HINT);
+    } : null;
+    const guards = [waitingGuard, asked, chestGuard].filter(Boolean);
     const guard = guards.length ? async (client) => { for (const g of guards) await g(client); } : null;
     let row;
     try {

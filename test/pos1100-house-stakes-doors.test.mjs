@@ -283,6 +283,12 @@ test("POS-1102 · a house with 200 staked marks: a bare stakes read pages both p
   assert.deepEqual([lean.shown, lean.offset, lean.complete, lean.next_offset], [lean.limit, 0, false, lean.limit]);
   assert.equal(lean.allocation.next_offset, lean.next_offset, "ONE offset pages both parts: the same next_offset on each");
   assert.match(lean.more_note, new RegExp(`^${MANY - lean.limit} further marks and ${MANY - lean.limit} further stakes — call again with offset: ${lean.limit}$`));
+  // AND THE DEFAULT ASKED FOR IS STILL 20, proven apart from the cap: with no key the read is the marks part alone (no allocation), which
+  // fits twenty lean rows well inside the cap, so a bare read answers exactly twenty and walks on from twenty. A default of 15 reds here.
+  const asked = await householdApex({ read: "stakes", handle: R0 }, null, { ...ctx, stakesReaders: manyReaders(20) });
+  assert.equal("allocation" in asked, false, "no key: the marks part only");
+  assert.ok(textBytes(asked) < PAGE_BYTES, `well inside the cap: ${textBytes(asked)}`);
+  assert.deepEqual([asked.limit, asked.rows.length, asked.next_offset], [20, 20, 20], "the default page is 20");
   assert.equal(lean.allocation.count, MANY, "the whole house's count rides, the page is not the house");
   assert.ok(textBytes(lean) <= 10000, `${textBytes(lean)}`);
   // (b) the POS-1100 lane's measured house: ~210 characters of body on each of 200 staked marks was 69,796 bytes with every row. Twenty of each part would be

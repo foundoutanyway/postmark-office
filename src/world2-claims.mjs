@@ -1256,6 +1256,14 @@ export async function claimRowsForSlug(slug, { key = null, env = process.env, p:
   return (await withKeyHousehold(p, key, (c) => c.query(sql, [slug]))).rows;
 }
 
+/** The marks standing on the public docket now, by id, with their words. A draft is private and never here. */
+export async function postedMarks(ids, env = process.env) {
+  if (!ids.length) return new Map();
+  const { rows } = await (await pool(env)).query(
+    "SELECT DISTINCT ON (slug) slug AS id, body FROM claims WHERE slug = ANY($1::text[]) AND status = 'pending' ORDER BY slug, submitted_at DESC", [ids]);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
 /**
  * THE SETTLEMENT THAT CARRIED A MARK'S MOST RECENT DOOR AMEND (POS-612), from
  * `amend_carried` (075) joined to `settlements` and to the amend's own claim:

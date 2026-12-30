@@ -535,37 +535,19 @@ test("THE PEN'S REFUSAL SURVIVES THE FOLD — an unreachable pen bounces 503 thr
   //   "Unreachable Postgres = the ruled refusal, and nothing was written."
   //
   // A resident told "nothing was written" must be told it wherever they
-  // knocked. This uses no Postgres at all: the lane is flipped and pointed at a
-  // port nothing listens on, so `penWrite` throws PenUnreachableError exactly
-  // as it would against a dead server.
+  // knocked. A word is written only after the record has said whose the thing
+  // is (POS-1977), so there are two refusals, and both must reach the caller:
   //
-  // ⚠ WHICH failure gets there depends on the box, and the test is written not
-  // to care. `pool()` does `await import("pg")` before it dials: where the
-  // driver is installed this is ECONNREFUSED on 127.0.0.1:1, and where it is
-  // not (package.json declares `pg`; a dev box may not have installed it) it is
-  // the import throwing. `penWrite` wraps EITHER in PenUnreachableError, which
-  // is the seam under test — the door's refusal reaching the caller with
-  // nothing written. What is NOT covered here is a pen that accepts the
-  // connection and then fails mid-transaction; that wants a live server and is
-  // named as the gap in the handback.
+  //   1. the record answers, and goes at the write: `penWrite` wraps the failure
+  //      in PenUnreachableError, and the door says the pen's own sentence;
+  //   2. nothing answers at all: the lane is pointed at a port nothing listens
+  //      on, and the word waits before it reaches the pen. Which failure gets
+  //      there depends on the box (ECONNREFUSED, or the import of a `pg` that is
+  //      not installed) and the test is written not to care.
   freshLog();
-  // AND THE RECORD IS TAKEN AWAY, which is the whole point of this one. The
-  // suite installs an in-memory pen so every other test can write; here the
-  // office must be pointed at a Postgres that is not there.
   uninstallActsPen();
-  process.env.WORLD2_PG = "1";
-  process.env.WORLD2_PG_URL = "postgres://nobody:nothing@127.0.0.1:1/absent";
+  pen = installActsPen({ failOn: (q) => /^INSERT INTO acts/i.test(q) });
   process.env.W2_PEN = "stance";
-  // THE STANDING GATE STILL ANSWERS (POS-347). It reads the record before the
-  // act, and a record it cannot read refuses with its own 503 — which would
-  // answer this test before the pen is ever reached. This test is about the
-  // PEN's refusal, so the gate's one read is answered (nobody suspended) and
-  // every other read on that pool fails as a dead server does.
-  const { __setPoolForTest: setActsPool } = await import("../src/world2-acts.mjs");
-  setActsPool({ query: async (q) => {
-    if (/FROM standing_acts/i.test(q)) return { rows: [] };
-    throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED" });
-  } });
   try {
     const refused = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } });
     assert.equal(refused.code, 503, `expected the ruled refusal, got ${JSON.stringify(refused).slice(0, 300)}`);
@@ -584,6 +566,21 @@ test("THE PEN'S REFUSAL SURVIVES THE FOLD — an unreachable pen bounces 503 thr
     assert.match(refused.hint, /your stance is safe to speak again/);
     assert.equal(stanceRows().length, 0,
       "REFUSED MEANS REFUSED: nothing landed anywhere, and since G1 there is no sqlite copy for it to land in");
+
+    // 2 · AND THE RECORD IS TAKEN AWAY. The standing gate still answers (POS-347: it reads the record before the act, and would
+    // refuse with its own 503 first); every other read on that pool fails as a dead server does.
+    uninstallActsPen();
+    process.env.WORLD2_PG_URL = "postgres://nobody:nothing@127.0.0.1:1/absent";
+    const { __setPoolForTest: setActsPool } = await import("../src/world2-acts.mjs");
+    setActsPool({ query: async (q) => {
+      if (/FROM standing_acts/i.test(q)) return { rows: [] };
+      throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:1"), { code: "ECONNREFUSED" });
+    } });
+    const waits = await door({ do: ACTION_STANCE, args: { on: "beta/on-wrights-edge", stance: "welcomed" } });
+    assert.equal(waits.code, 503, JSON.stringify(waits).slice(0, 300));
+    assert.match(waits.defect, /^whose beta\/on-wrights-edge is could not be read$/);
+    assert.match(waits.hint, /Nothing was changed; try again shortly/);
+    assert.equal(stanceRows().length, 0);
   } finally {
     delete process.env.W2_PEN;
     pen = installActsPen();                       // hand the record back to the suite

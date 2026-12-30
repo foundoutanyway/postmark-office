@@ -318,6 +318,14 @@ test("the overlay: a held made mark is laid in with held_by and no place; an eat
   assert.equal(unplaceHeld({ marks: [] }, viewOf({ record: { attachments: [] } })).marks.length, 0, "no made record: nothing laid in");
 });
 
+test("a thing made in hand names its maker's handle for its household, never the account the key is signed in with", () => {
+  const made = madeRecordOf({ by: LB, slug: "a", kind: "thing", body: "a", household: "an-account-name" });
+  const attachments = [{ entity: LB, target: made.id, policy: "cascade", born_at: "2026-10-23T05:00:00Z" }];
+  const [held] = unplaceHeld({ marks: [] }, viewOf({ record: { attachments, made: new Map([[made.id, made]]) } })).marks;
+  assert.equal(held.household, LB);
+  assert.equal(made.household, "an-account-name", "the record is as it was written");
+});
+
 test("the fold keeps every make, eaten or not, and only a make whose record names its own id", () => {
   const rows = [
     { seq: 1, action: "make", object: `${LB}/a`, payload: { thing: `${LB}/a`, made: { id: `${LB}/a`, kind: "thing" } } },

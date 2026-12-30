@@ -44,10 +44,11 @@ const isHolderId = (h) => typeof h === "string" && h.includes("/");
 const makerOf = (mark, id) => String(mark?.by ?? String(id).split("/")[0]);
 /**
  * Whose a holder is NOW. "Its OWNER is the one with the say, and starts as the maker" (LOGOS/classes.md § Maker and
- * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold;
- * without that reader (a hand-built record) the printed `owned_by` answers, then the maker.
+ * owner, ruled 2026-10-19), so a given one is its receiver's. `deps.ownerOf` is the hold record's ownership fold,
+ * with the household map it was folded by, so the two are of one moment; without that reader (a hand-built record) the printed
+ * `owned_by` answers, then the maker.
  */
-const ownerNow = async (deps, mark, id) => String(deps.ownerOf ? await deps.ownerOf(String(id)) : ownedBy(mark) ?? makerOf(mark, id));
+const ownerNow = async (deps, mark, id) => deps.ownerOf ? deps.ownerOf(String(id)) : { owner: String(ownedBy(mark) ?? makerOf(mark, id)), householdOf: deps.householdOf };
 
 /**
  * Which kind act this hold call is, or null when it is another door's: a
@@ -158,12 +159,11 @@ async function holderOrThrow(deps, id, view) {
  */
 async function refuseIfClosed({ mark, id, law, actor, deps, verb }) {
   if (law.open !== false) return;
-  let owner;
-  try { owner = await ownerNow(deps, mark, id); } catch {
+  let owner, householdOf;
+  try { ({ owner, householdOf } = await ownerNow(deps, mark, id)); } catch {
     throw bounce(503, `whose ${id} is could not be read`, "its open is false, so only its owner's household uses it, and the record of who owns it did not answer. Nothing was changed; try again shortly.");
   }
-  const same = sameHousehold(owner, actor, deps.householdOf);
-  if (!same.same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
+  if (!sameHousehold(owner, actor, householdOf).same) throw bounce(403, `${id} is not open to other households`, `its open is false: only its owner's household (${owner}'s) may ${verb} it. Nothing was changed.`);
 }
 
 /** A holder that names what it takes in (`accepts`, WLD-5 B): anything else is refused at the
@@ -231,8 +231,8 @@ async function reachHolder(id, mark, actor, deps, { verb = "take" } = {}) {
 
 /**
  * Every holder in reach that holds the kind (or anything, with no kind): the
- * candidates for a take that names no `from` — each with its owner and its
- * distance from where the actor stands.
+ * candidates for a take that names no `from` — each with its printed owner and
+ * its distance from where the actor stands. No owner is read here: the caller holds the turn.
  */
 async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = () => null, { view = null } = {}) {
   const here = await deps.standpoint(actor);
@@ -263,7 +263,7 @@ async function holdersInReach(fold, attachments, actor, kind, deps, extendsOf = 
     const place = deps.holderPlace ? await deps.holderPlace(holder, mark) : null;
     if (!near && !(place?.holder === String(actor)) && !place?.moved) continue;
     try { await reachHolder(holder, mark, actor, deps, { verb: "take" }); } catch { continue; }
-    out.push({ id: holder, owner: await ownerNow(deps, mark, holder).catch(() => makerOf(mark, holder)), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
+    out.push({ id: holder, owner: ownedBy(mark) ?? makerOf(mark, holder), distance_m: place?.holder === String(actor) ? 0 : d ?? 0 });
   }
   return out;
 }
@@ -456,21 +456,25 @@ async function thingIntoHolder({ args, key, actor, deps, view }) {
   });
 }
 
+/** What a take's title rests on: the record as it stands, and the household map it was folded by; null when either is unread. */
+export const titleNow = async () => { const rec = await holdRecordNow({ decides: true }).catch(() => null); return rec?.owners ? { owners: rec.owners, look: rec.houses.look } : null; };
+
 /**
  * Does this take out of `from` pass ownership (POS-688)? The holder open, and the
  * thing put in it by its owner's house: the kept record's fold says who put it in.
- * False when the record or the household map cannot say: a take is a borrow
- * unless the record proves the bowl.
+ * False when the record holds nothing on it: a take is a borrow unless the
+ * record proves the bowl. When whose it is can't be read, the take waits
+ * (POS-1977): a 503, nothing written, try again.
  */
-async function takeOwnsNow(thing, from, actor, law) {
-  try {
-    const [{ ownershipOf, takeOwns }, { householdLookup }] = await Promise.all([import("./ownership.mjs"), import("./households.mjs")]);
-    const rec = await holdRecordNow();
-    const st = rec?.owners?.get(String(thing));
-    if (!st) return false;
-    const look = await householdLookup().catch(() => null);
-    return takeOwns({ ...ownershipOf(rec.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => look?.(h)?.key ?? `solo:${h}` });
-  } catch { return false; }
+async function takeOwnsNow(thing, from, actor, law, read = titleNow) {
+  if (law?.open === false) return false; // shut: nothing taken out of it changes hands, whoever owns it
+  const [{ ownershipOf, takeOwns }, { world2Enabled }] = await Promise.all([import("./ownership.mjs"), import("./world2-acts.mjs")]);
+  if (!world2Enabled()) return false; // this office keeps no hold record
+  const now = await read();
+  if (!now) throw ownerUnread(thing);
+  const st = now.owners.get(String(thing));
+  if (!st) return false;
+  return takeOwns({ ...ownershipOf(now.owners, thing), putIn: st.putIn }, { from, actor, open: law?.open, houseOf: (h) => now.look(h)?.key ?? `solo:${h}` });
 }
 
 /** A WHOLE MARK OUT OF A HOLDER: `take { thing, from: <holder> }`, or naming a thing a holder holds: reach, open, the carry. */
@@ -535,12 +539,15 @@ export async function callKinds(route, args, key, actor, deps) {
         refuseIfKept({ id: from, law });
         await reachHolder(from, mark, actor, deps, { verb: "take" });
       }
-      return holdTurn(async () => {
+      let several = null;
+      const took = await holdTurn(async () => {
         const inFlight = await inFlightFor(actor, deps); // BEFORE the rows
         const { units, attachments } = await deps.readRows();
         const fold = foldUnits(units);
         if (from == null) {
-          from = oneHolderOf(await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view }), { kind, verb: "take" });
+          const found = await holdersInReach(fold, attachments, actor, kind, deps, view.extendsOf, { view });
+          if (found.length > 1) { several = found; return null; }
+          from = oneHolderOf(found, { kind, verb: "take" });
           const { mark, law } = await holderOrThrow(deps, from, view);
           await refuseIfClosed({ mark, id: from, law, actor, deps, verb: "take from" });
           refuseIfKept({ id: from, law });
@@ -584,10 +591,10 @@ export async function callKinds(route, args, key, actor, deps) {
         // ONE EDGE, ONE TRANSACTION (review-610 S4): the draw's record (its seed, its kinds, the whole
         // marks it took) and each whole mark's own holding act commit together, or nothing moves
         const also = [];
-        let rows = attachments;
+        let rows = attachments, title = null; // the title's reads, once for the whole draw
         for (const t of plan.things) {
           const m = await deps.markById(t).catch(() => null);
-          const owns = await takeOwnsNow(t, from, actor, (await holderOrThrow(deps, from, view).catch(() => null))?.law ?? null);
+          const owns = await takeOwnsNow(t, from, actor, (await holderOrThrow(deps, from, view).catch(() => null))?.law ?? null, () => (title ??= titleNow()));
           const { entry, at } = await thingHoldingEntry(deps, key, actor, rows, { did: "take", thing: t, holder: String(actor), previous: from, madeBy: makerOf(m, t), owns }, stamp);
           also.push(entry);
           rows = [...rows, { entity: String(actor), target: t, policy: "cascade", born_at: at }];
@@ -599,6 +606,14 @@ export async function callKinds(route, args, key, actor, deps) {
           took: blurOf({ edges: plan.moves.map((m) => ({ kind: m.kind, count: m.n })), things: inside.filter((x) => plan.things.includes(x.thing)).map((x) => x.class), extendsOf: view.extendsOf }),
           holds: await shownIn(after, actor, rows, view, deps), holder: await shownIn(after, from, rows, view, deps) };
       });
+      if (!several) return took;
+      // TAKE FROM WHICH? Nothing is taken, so the turn is over before the owners are read, once for the whole answer (POS-1977)
+      if (deps.ownerOf) {
+        const [now, { ownershipOf }] = await Promise.all([titleNow(), import("./ownership.mjs")]);
+        if (!now) throw ownerUnread(several[0].id);
+        several = several.map((c) => ({ ...c, owner: ownershipOf(now.owners, c.id).owner }));
+      }
+      return oneHolderOf(several, { kind, verb: "take" }); // refuses, naming each
     }
     case "give": {
       const n = unitCount(args.count);
@@ -789,7 +804,7 @@ async function keeper() {
   const [guards, { actsQuery }, journal, world, { holdRecordKeeper, HOLD_TOP_SQL }] = await Promise.all([
     import("./world2-guards.mjs"), import("./world2-acts.mjs"), import("./world-journal.mjs"), import("./world.mjs"), import("./hold-record.mjs"),
   ]);
-  const { OWNER_WORDS_SQL, KEEPER_TOP_SQL } = await import("./hold-record.mjs");
+  const [{ OWNER_WORDS_SQL, KEEPER_TOP_SQL }, { housesPrint }] = await Promise.all([import("./hold-record.mjs"), import("./registry-store.mjs")]);
   _keeper = holdRecordKeeper({
     readTop: async () => (await actsQuery(KEEPER_TOP_SQL, []).catch(() => null))?.[0]?.top ?? null,
     // the settlement window the office counts by: one full read per settlement (hold-record § ONE FULL READ PER SETTLEMENT)
@@ -797,11 +812,11 @@ async function keeper() {
     readHolding: ({ afterId = null } = {}) => guards.storeHoldingRows(afterId != null ? { afterId } : {}),
     readAttachments: ({ afterId = null } = {}) => guards.storeAttachmentRows(afterId != null ? { afterId } : {}),
     // the owner's words (POS-688), and the household map they are folded by
-    readWords: async ({ afterId = null } = {}) => (await actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]).catch(() => null)) ?? [],
-    houses: async () => {
-      const look = await (await import("./households.mjs")).householdLookup().catch(() => null);
-      return (h) => look?.(h)?.key ?? `solo:${h}`;
-    },
+    // (unread is said as unread: hold-record § WHO OWNS WHAT, OR UNREAD)
+    readWords: ({ afterId = null } = {}) => actsQuery(OWNER_WORDS_SQL, [afterId == null ? null : Number(afterId)]),
+    // the map and its print, from the same rows
+    houses: async () => { const look = await housesNow(); return look && Object.assign((h) => look(h)?.key ?? `solo:${h}`, { look, print: look.print }); },
+    housesPrint: () => housesPrint(),
     // where each set-down thing stands now: its latest drop act's witnessed line, by the anchor it names
     placesOf: async (drops) => {
       const places = new Map();
@@ -817,7 +832,22 @@ async function keeper() {
   });
   return _keeper;
 }
-export async function holdRecordNow() { return (await keeper()).now(); }
+/**
+ * The kept record. `owners`: the caller needs whose a thing is, and waits while unread owners are asked again; null is still "could
+ * not be read". `decides`: a door that acts on the answer, so only a read begun after it asked will do (hold-record.mjs).
+ */
+export async function holdRecordNow({ owners = false, decides = false } = {}) { return (await keeper()).now({ owners, decides }); }
+
+/** The household map whose-it-is rests on, with its rows' print, or null when it is unread: no answer, or not one house in it though the town's roll has names. */
+export async function housesNow() {
+  const [{ loadRegistryRows, housesPrint }, { registryFromRows, pinsFromRows }, { householdLookupOf }] = await Promise.all([import("./registry-store.mjs"), import("./registry-rows.mjs"), import("./households.mjs")]);
+  const rows = await loadRegistryRows();
+  if (!rows || (!rows.households.length && (rows.pins.length || Object.keys(rows.meta).length))) return null;
+  return Object.assign(householdLookupOf(registryFromRows(rows), pinsFromRows(rows)), { print: await housesPrint(rows) });
+}
+
+/** What a door says when it needs whose a thing is and can't read it (POS-1977). */
+export const ownerUnread = (thing) => bounce(503, `whose ${thing} is could not be read`, "the record of who owns it did not answer. Nothing was changed; try again shortly.");
 /** The production keeper's own counters (rebuilds, full reads, the epoch it stands in), for the falsifier that pins its wiring. */
 export async function holdRecordStats() { return (await keeper()).stats(); }
 

@@ -775,7 +775,8 @@ export async function fileFramer(repo) {
   // first. The fold's own composition is the rule this keeps: a nested file's
   // numbers are an offset from where its frame stands NOW.
   const moved = new Map();
-  const centreOf = (id) => moved.get(id)?.at ?? centre.get(id) ?? null;
+  // A record the batch writes with no place (a thing taken up) has none now, wherever the last fold had it (POS-2044).
+  const centreOf = (id) => (moved.has(id) ? moved.get(id).at : centre.get(id)) ?? null;
 
   // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
   // id → directory and never regenerated, so it is exact for every mark alive on
@@ -828,6 +829,14 @@ export async function fileFramer(repo) {
     };
   };
 
+  // NOTHING ABOVE IT HAS A PLACE (POS-2044): the loader steps past every mark that has none and, when none is left, reads the numbers from the
+  // root's own centre (marks-fold.mjs § frameOriginOf). The caller asks for this by name, having looked: `{}` above still means "not known".
+  const rootCentre = fold.worldRootOf?.(state?.marks ?? [])?.at ?? { x: 0, y: 0 };
+  toFileFrame.fromRoot = ({ at, points }) => ({
+    ...(at ? { at: fold.worldToFile(at, rootCentre) } : {}),
+    ...(points && fold.ringToFile ? { points: fold.ringToFile(points, rootCentre) } : {}),
+  });
+
   // ── THE DECLARED PARENT, RIDING THE SAME FRAMER (postmark#3020) ────────────
   //
   // The framer converts faithfully, which is the whole of the 2026-09-18 fix and
@@ -858,7 +867,8 @@ export async function fileFramer(repo) {
   toFileFrame.batch = (records = []) => {
     moved.clear();
     for (const r of records) {
-      if (!r?.id || !r.at) continue;
+      if (!r?.id) continue;
+      if (!r.at) { moved.set(String(r.id), { at: null, points: null }); continue; }   // written with no place
       moved.set(String(r.id), { at: r.at, ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
     }
     return moved.size;

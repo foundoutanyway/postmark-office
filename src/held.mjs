@@ -175,7 +175,8 @@ export function heldMadeMarks(view, marks = []) {
     // POS-1155: a made thing's declared size stays in the MADE record (what a set-down reads); a held read carries no footprint at
     // all, exactly as a published thing in hands drops its extent (placedMark above), so no reader sees a size with no place
     const { extent: _declared, ...held } = m;
-    if (row?.policy === "cascade" && row.entity != null) out.push({ ...held, [HELD_BY]: String(row.entity) });
+    // household is the maker's handle, as on every mark on the ground: the record's is the key's, and can be an account's name
+    if (row?.policy === "cascade" && row.entity != null) out.push({ ...held, household: m.by, [HELD_BY]: String(row.entity) });
   }
   return out;
 }

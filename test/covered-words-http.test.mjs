@@ -56,16 +56,16 @@ test("every keyless read of the line, from the memory and from the record, shows
   assert.deepEqual(had, reads, "each of these reads shows the word when nothing is covered, so each can fail below");
 
   for (const act of [old, fresh]) {
-    const out = tool("--act", act, "--word", "2", "--instead", "[a name]", "--write");
+    const out = tool("--act", act, "--word", "2", "--instead", "a name", "--write");
     assert.equal(out.status, 0, out.stderr); assert.ok(!`${out.stdout}${out.stderr}`.includes(WORD));
   }
   assert.ok(!readFileSync(LIST, "utf8").includes(WORD));
   await until(() => get("/world/conversations"), (r) => !r.text.includes(WORD));
-  for (const path of reads) { const r = await until(() => get(path), (x) => !x.text.includes(WORD)); assert.ok(!r.text.includes(WORD), path); assert.ok(r.text.includes(SHOWN), path); assert.match(r.text, /"covered": ?true/, path); }
+  for (const path of reads) { const r = await until(() => get(path), (x) => !x.text.includes(WORD)); assert.ok(!r.text.includes(WORD), path); assert.ok(r.text.includes(SHOWN), path); assert.match(r.text, /"words_note": ?"part of this line is covered"/, path); }
   assert.notEqual((await until(() => get("/world/conversations/version"), (r) => r.body.v !== v0)).body.v, v0, "the page's version moved");
 
   for (const act of [old, fresh]) assert.equal(tool("--act", act, "--remove", "--write").status, 0);
-  for (const path of reads) { const r = await until(() => get(path), (x) => x.text.includes(LINE)); assert.ok(r.text.includes(LINE), path); assert.doesNotMatch(r.text, /"covered": ?true/, path); }
+  for (const path of reads) { const r = await until(() => get(path), (x) => x.text.includes(LINE)); assert.ok(r.text.includes(LINE), path); assert.doesNotMatch(r.text, /"words_note": ?"part of this line is covered"/, path); }
   const { rows } = await api.query("SELECT payload->>'text' AS text FROM acts WHERE id = $1", [old]);
   assert.equal(rows[0].text, LINE, "the store was never touched");
   assert.ok(readFileSync(LOG, "utf8").includes(LINE), "nor the log");

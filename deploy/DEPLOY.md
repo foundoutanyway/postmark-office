@@ -4247,29 +4247,7 @@ Box steps (Jetto's hand, never a lane's):
 
 The privacy page says we can hide something from the site and the town's current reads when somebody asks. The Office shows a listed part of a spoken line covered, wherever it shows the line's words (`src/covered-words.mjs`). The record, the voices log and the World's files are not changed by it.
 
-**Once, for an office that is to have a list.** The list lies only on the server, in a folder of its own inside the office's: the service may write only there (it keeps a copy of the last good list beside the list), and a deploy leaves a folder it does not know alone:
-
-```sh
-sudo install -d -o meepo -g meepo -m 0700 /srv/postmark-office/covered-words
-sudo sh -c 'grep -q ^COVERED_WORDS_FILE= /etc/postmark-office.env || echo COVERED_WORDS_FILE=/srv/postmark-office/covered-words/list.json >> /etc/postmark-office.env'
-sudo -u meepo sh -c '[ -e /srv/postmark-office/covered-words/list.json ] || (umask 077; echo "[]" > /srv/postmark-office/covered-words/list.json)'
-sudo systemctl restart postmark-office      # only this once: the setting is read at a start, the list itself is read again when it changes
-```
-
-An office on another store or another voices log (dev, Testing) shows its own copy of the same lines, and needs its own list.
-
-**An entry, by the tool, never by hand.** It prints no word of the line. The env file is root's alone, so root reads it inside the process and the tool runs as the office's user:
-
-```sh
-cover() { sudo -n bash -c 'set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo node tools/cover-word.mjs "$@"' cover "$@"; }
-cover --act <n>                                        # the line, every word as its place and its length
-cover --act <n> --word <k> --instead "[a name]"        # what readers would see; writes nothing
-cover --act <n> --word <k> --instead "[a name]" --write
-cover --act <n> --remove --write                       # the old line shows again
-```
-
-**It worked if** the conversation shows the replacement and `"covered": true` on that line. The Office looks at the list once a second; nginx may hold the old page for up to about a minute.
-
-**To clear the list, write `[]` into it.** Deleting the file does not clear it: the last good list stands, as it does while the file is broken. With the file unreadable at a start and no copy of a good one beside it, every spoken line reads `[covered]`, and the journal says `[covered-words] ... EVERY spoken line`. `journalctl -u postmark-office | grep covered-words` has every trouble with the list; it names act numbers, never words.
-
-**What it does not reach:** the World's public log (`STATE/log`), what the crossing save writes there, and anything built from those files.
+- **The list lies only on the server.** `COVERED_WORDS_FILE` in the office's settings names it, and is read at a start; the list itself is read again whenever it changes. Its folder must be one the office's service may write (it keeps a copy of the last good list beside it), that nobody but the office's user reads, and that no backup and no public place carries.
+- **An entry is made with `tools/cover-word.mjs`,** run as the office's own user, never by hand: `--act <n>` shows the line, every word as its place and its length; `--word <k> --instead "<words>"` shows what readers would see; `--write` writes it; `--remove --write` takes it out, and the old line shows again. It prints no word of the line.
+- **To clear the list, write `[]` into it.** Deleting the file does not clear it: the last good list stands, as it does while the file is broken. Unreadable at a start with no copy beside it, every spoken line reads `[covered]`, and the journal says so. `journalctl` lines marked `[covered-words]` name act numbers, never words.
+- **What it does not reach:** the World's public log (`STATE/log`), what the crossing save writes there, and anything built from those files. An office on another store or voices log needs its own list.

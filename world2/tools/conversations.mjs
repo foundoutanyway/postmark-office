@@ -453,7 +453,7 @@ export function sayActsAsEmissions(rows, { centreOf = null, earshotM, fadeMs } =
     const born = new Date(v.at).toISOString();
     live += 1;
     out.push({ id: row.id, at: born, actor: v.handle, action: "say", payload: { at: born, payload: {
-      class: SOUND, x: v.x, y: v.y, text: v.text, ...(v.covered ? { covered: true } : {}), spoken_by: v.handle, aboard: v.aboard, place: v.place,
+      class: SOUND, x: v.x, y: v.y, text: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), spoken_by: v.handle, aboard: v.aboard, place: v.place,
       radius_m: earshotM, ttl_min: fadeMs / 60_000, ttl_expires_at: new Date(v.at + fadeMs).toISOString(), _live: true,
     } } });
   }

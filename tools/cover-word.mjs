@@ -6,7 +6,7 @@
 //   node tools/cover-word.mjs --act <n> --word <k> [--to <m>] --write        adds the entry to the list
 //   node tools/cover-word.mjs --act <n> --remove [--write]                   takes the act's entries out, so the old line shows again
 //
-//   --instead "<words>"   what stands there (default "[covered]")
+//   --instead "<words>"   what stands there; the square brackets are put round it here (default: covered)
 //
 //   env: WORLD2_PG_URL, the office's own store: the say is read from it, and nothing is written to it.
 //        COVERED_WORDS_FILE, the list (src/covered-words.mjs says what it holds). It is made if it isn't there.
@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { COVERED_LINE, coverText, parseCoveredWords } from "../src/covered-words.mjs";
+import { coverText, parseCoveredWords } from "../src/covered-words.mjs";
 
 const USAGE = 'usage: node tools/cover-word.mjs --act <n> [--word <k> [--to <m>] [--instead "<words>"] | --remove] [--write]';
 export const SPOKEN_SQL = "SELECT id::text AS id, actor, action, at, payload FROM acts WHERE id = $1::bigint";
@@ -74,7 +74,7 @@ function writeList(file, list) {
 }
 
 /** `read(sql, params)` answers rows. Answers what to print. */
-export async function coverWord({ act, word = null, to = null, instead = COVERED_LINE, remove = false, write = false, file, read }) {
+export async function coverWord({ act, word = null, to = null, instead = "covered", remove = false, write = false, file, read }) {
   if (!/^[1-9]\d*$/.test(String(act ?? ""))) no(USAGE);
   if (!file) no("COVERED_WORDS_FILE names no list");
   const list = listAt(file), mine = list.filter((e) => String(e.act) === String(act)), others = list.filter((e) => String(e.act) !== String(act));
@@ -90,8 +90,9 @@ export async function coverWord({ act, word = null, to = null, instead = COVERED
   if (word == null) return [`act ${act}, ${wordsOf(line.text).length} word(s), each as its place and its length:`, maskOf(line.text), ...now];
   const first = Number(word), last = to == null ? first : Number(to);
   if (!Number.isInteger(first) || !Number.isInteger(last)) no("--word and --to are whole numbers");
-  if (typeof instead !== "string" || !instead.trim()) no("--instead is empty");
-  const entry = entryFor(line, first, last, instead);
+  const stands = String(instead).replace(/[[\]]/g, "").trim();
+  if (!stands) no("--instead is empty");
+  const entry = entryFor(line, first, last, `[${stands}]`);
   if (!coverText(line.text, [...mine, entry]).fits) no(`that part and one already covered in act ${act} lie over each other, or the list does not fit this line`);
   if (write) writeList(file, [...list, entry]);
   return [`act ${act}, as readers will see it, the other words as their place and length:`, maskOf(line.text, entry), ...now, done];

@@ -1,8 +1,8 @@
 // covered-words.mjs — a word in a spoken line that a household asks us to hide.
 //
 // The privacy page says we can hide something from the site and the town's current reads when somebody asks. The record itself is never
-// touched: this is the one place that decides what a read SHOWS of a spoken line. A line on the list is shown with that part replaced and
-// carries `covered: true`, and nothing says why, who asked, or what stood there.
+// touched: this is the one place that decides what a read SHOWS of a spoken line. A line on the list is shown with that part replaced, and
+// beside it stands, in plain words, that part of it is covered. Nothing says why, who asked, or what stood there.
 //
 // WHERE IT IS ASKED, once on each road a say takes to a reader: world2/tools/conversations.mjs § voiceOf (every say read from the store,
 // both eras) and § sayActsAsEmissions (the say read's older rows), src/voices.mjs § hydrate (the office's memory: the conversations page,
@@ -16,7 +16,7 @@
 //   act             the say's act number
 //   at, by          its instant and its speaker, for a line kept without its act number (the memory's oldest lines)
 //   start, length   the covered part, counted in CHARACTERS (Unicode code points, as Postgres counts them; never UTF-16 units) of the stored text
-//   instead         what stands there
+//   instead         what stands there, in square brackets (the tool puts them)
 //   sha256          of the covered part. If the words at that place don't hash to it, none of the line's words are shown: COVERED_LINE
 //
 // WHEN THE LIST CANNOT BE READ, NO COVERED WORD SHOWS:
@@ -32,6 +32,7 @@ import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isMainThread } from "node:worker_threads";
 
 export const COVERED_LINE = "[covered]";
+export const PART_NOTE = "part of this line is covered", WHOLE_NOTE = "the words of this line are covered"; // beside a line's words, as `words_note`
 export const COVERED_WORDS_CHECK_MS = 1000;
 export const lastGoodOf = (file) => `${file}.last-good`;
 
@@ -133,18 +134,18 @@ function look() {
 export function coveredWordsRev() { look(); return rev; }
 
 /**
- * What a read shows of one spoken line: `{ text, covered: true }`, or null where the line is shown as it is. `id` is the say's act number
+ * What a read shows of one spoken line: `{ text, words_note }`, or null where the line is shown as it is. `id` is the say's act number
  * (null for a line kept without one), `at` its instant in ms, `handle` its speaker, `text` the STORED words, null where a read took none.
  */
 export function coveredVoice({ id = null, at = null, handle = null, text = null }) {
   look();
   if (held.empty || text == null || text === "") return null;
-  if (held.all) return { text: COVERED_LINE, covered: true };
+  if (held.all) return { text: COVERED_LINE, words_note: WHOLE_NOTE };
   const entries = (id != null ? held.byAct.get(String(id)) : null) ?? held.byMoment.get(momentKey(at, handle));
   if (!entries) return null;
   const shown = coverText(text, entries), act = entries[0].act;
   if (!shown.fits && !misfits.has(act)) { misfits.add(act); log(`act ${act}: the list does not fit the words there, so none of the line's words are shown`); }
-  return { text: shown.text, covered: true };
+  return { text: shown.text, words_note: shown.fits ? PART_NOTE : WHOLE_NOTE };
 }
 
 /**

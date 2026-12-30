@@ -549,7 +549,7 @@ export function createVoices({
     let moved = false;
     const next = voices.map((v) => {
       const now_ = shownAs(spokenOf.get(v) ?? v);
-      if (now_ === v || (now_.covered && v.covered && now_.text === v.text)) return v;
+      if (now_ === v || (now_.words_note === v.words_note && now_.text === v.text)) return v;
       moved = true;
       return now_;
     });
@@ -851,7 +851,7 @@ export function createVoices({
     const fresh = (v) => !(Number.isFinite(since) && v.at <= since) && v.handle !== exclude;
     const heard = heardBy({ at, aboard, room: earRoom }, snap).filter(fresh);
     return heard.slice(-cap).map((v) => ({
-      handle: v.handle, standing: standingOf(v.handle), said: v.text, ...(v.covered ? { covered: true } : {}), ago: agoWords(t - v.at),
+      handle: v.handle, standing: standingOf(v.handle), said: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), ago: agoWords(t - v.at),
       distance: distanceWords(distM(v.heardFrom ?? v, at)), at_ms: v.at,
       ...(v.id != null ? { id: v.id } : {}), // POS-1035: the say's id, optional and additive (call 24)
       ...lineSpeaker(v), // POS-1132: the human's chosen presentation and recorded shoulder (nothing on a resident's line)
@@ -869,7 +869,7 @@ export function createVoices({
   function earshotSnapshot() {
     const t = now();
     if (memo && t - memo.t >= 0 && t - memo.t < EARSHOT_MEMO_MS) return memo.p;
-    const p = snapshot(t, { clusters: false }).then(async (snap) => ({ t, audible: snap.audible.map(({ v, x, y, structural }) => ({ v: { handle: v.handle, text: v.text, ...(v.covered ? { covered: true } : {}), at: v.at, x: v.x, y: v.y, aboard: Boolean(v.aboard), ...(v.room ? { room: v.room } : {}), ...(v.id != null ? { id: v.id } : {}), ...(v.stood_with ? { stood_with: v.stood_with } : {}) }, x, y, structural })), speakers: bookToPlain(await speakerBook()) }));
+    const p = snapshot(t, { clusters: false }).then(async (snap) => ({ t, audible: snap.audible.map(({ v, x, y, structural }) => ({ v: { handle: v.handle, text: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), at: v.at, x: v.x, y: v.y, aboard: Boolean(v.aboard), ...(v.room ? { room: v.room } : {}), ...(v.id != null ? { id: v.id } : {}), ...(v.stood_with ? { stood_with: v.stood_with } : {}) }, x, y, structural })), speakers: bookToPlain(await speakerBook()) }));
     const mine = { t, p };
     memo = mine;
     p.catch(() => { if (memo === mine) memo = null; });
@@ -1055,7 +1055,7 @@ export function createVoices({
         // the speaker's standing (POS-739): "visitor" for a berth, "resident" otherwise
         standing: standingOf(v.handle),
         said: v.text,
-        ...(v.covered ? { covered: true } : {}),
+        ...(v.words_note ? { words_note: v.words_note } : {}),
         ago: agoWords(t - v.at),
         distance: distanceWords(distM(v.heardFrom ?? v, here.at)),
         // the instant it was spoken, on the record's own clock (#3350, Kogane):

@@ -84,7 +84,7 @@ import { carryPlan, carrySentence } from "./carry.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting, STANDING_ROWS_SQL } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
 import { OVERLAP } from "./overlap.mjs";
@@ -678,6 +678,13 @@ try {
   //     set-down over the carry. A mover with no act on record names none, and the
   //     rider keeps what it had.
   //
+  //     ONLY WHERE IT RODE. The riders are chosen from the rows as they stand, and a
+  //     row's place can be older than a set-down that is waiting to be printed: the
+  //     thing was set down elsewhere before the crate laid around its old place
+  //     moved, so the crate never held it. Such a rider (hold-through.mjs §
+  //     setDownsWaiting, the same reading 6.2 makes) is filed as before, naming no
+  //     act, and 6.2 prints its set-down.
+  //
   //     ONE MOVE, ONE UNIT (POS-356, ruled by Darko 2026-10-08). The mover's
   //     filing, its riders' claim rows and their filing share one savepoint. If
   //     any of it is refused (a constraint, a cycle, a revive no longer retired),
@@ -686,6 +693,7 @@ try {
   //     naming the rider and the constraint. Any other error refuses the window.
   //     The savepoint's name is its own, because the per-claim one nests inside.
   const carriedMoves = [];
+  const leftBefore = carries.size ? await setDownsWaiting(q, { windowId, rows: (await q(STANDING_ROWS_SQL, [])).rows }) : new Set();
   for (const c of materialize) {
     const plan = carries.get(String(c.id));
     if (!plan) continue;
@@ -711,7 +719,7 @@ try {
            RETURNING *`,
           [windowId, r.slug, r.row.kind, r.row.owner, house.household, r.row.body ?? null, JSON.stringify(r.geometry),
             r.geometry.extent ? boxOf(r.geometry.at, r.geometry.extent) : null,
-            JSON.stringify({ ...data, _carried_by: String(c.id), ...(carryAct == null ? {} : { [PLACE_FROM]: { act: String(carryAct) } }) }), r.row.parent ?? null, r.row.id]);
+            JSON.stringify({ ...data, _carried_by: String(c.id), ...(carryAct == null || leftBefore.has(r.slug) ? {} : { [PLACE_FROM]: { act: String(carryAct) } }) }), r.row.parent ?? null, r.row.id]);
         riderClaims.push(rc);
         riderAmends.set(String(rc.id), { id: r.row.id });
       } catch (err) {

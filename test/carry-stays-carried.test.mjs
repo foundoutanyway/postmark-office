@@ -16,6 +16,10 @@
 // THE FLIP: take `_place_from` out of the rider's claim in clearing-job.mjs § 6.1, and the first test reds at the first
 // settlement after the move: the cup is printed back at its old set-down, outside the crate. The contrast (a set-down
 // made after the move) passes either way: a newer set-down still prints.
+//
+// ONLY WHERE IT RODE. A set-down still waiting when the crate moves took the cup out of the place its row shows, so a crate
+// laid around that place never held it, and its set-down prints (hold-through.mjs § setDownsWaiting). THE FLIP: drop the
+// `leftBefore` check from § 6.1, and the third test reds: the cup is dragged into the moved crate from a place it had left.
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -65,8 +69,8 @@ const holdAct = (c, { id, crossing, action, at = null }) => c.query(
   [id, new Date(Date.UTC(2026, 11, 1) + id * 60e3).toISOString(), crossing, action, CUP, at?.x ?? null, at?.y ?? null,
     JSON.stringify({ thing: CUP, holder: action === "take" ? "rei" : null, policy: action === "take" ? "cascade" : "detach", made_by: "rei" })]);
 
-/** The town before the first settlement: Rei's cup standing, then taken and set down in this window (after the first printout's cutoff). */
-async function seed() {
+/** The town before the first settlement: Rei's cup standing, then (`setDown`) taken and set down in this window (after the first printout's cutoff). */
+async function seed({ setDown = true } = {}) {
   await owner(async (c) => {
     await c.query("TRUNCATE escrow_projection, claims, marks, mark_versions, windows, projection_heads, households, household_pins, acts CASCADE");
     for (const id of [WIN - 1, WIN]) {
@@ -81,8 +85,10 @@ async function seed() {
     await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('rei', 'rei', 201, '2026-08-01')");
     // the cup's last version was made by act 50, long before it was set down
     await standingMark(c, { id: CUP_ID, slug: CUP, kind: "thing", at: FIRST, ext: { w: 1, h: 1 }, win: WIN - 1, data: { tier: "home", date: "2026-11-01", _act_id: "50" } });
-    await holdAct(c, { id: 101, crossing: WIN + 0.1, action: "take" });
-    await holdAct(c, { id: 102, crossing: WIN + 0.2, action: "drop", at: SET_DOWN });
+    if (setDown) {
+      await holdAct(c, { id: 101, crossing: WIN + 0.1, action: "take" });
+      await holdAct(c, { id: 102, crossing: WIN + 0.2, action: "drop", at: SET_DOWN });
+    }
     // an act the clearing writes comes after every seeded one, as ids do on the record
     await c.query("SELECT setval(pg_get_serial_sequence('acts', 'id'), 2000)");
   });
@@ -103,11 +109,12 @@ async function settle(win) {
 const cupAt = async () => (await read("SELECT geometry FROM marks WHERE slug = $1 AND status = 'standing'", [CUP]))[0]?.geometry?.at ?? null;
 const crateAt = async () => (await read("SELECT geometry FROM marks WHERE slug = $1 AND status = 'standing'", [CRATE]))[0]?.geometry?.at ?? null;
 
-/** After the set-down is printed: a crate of Rei's put around the cup, and Rei's move of it filed in the next window by act 1201. */
-async function crateAroundAndMoved({ moveAct = 1201 } = {}) {
+/** A crate of Rei's put around `around` (where the cup's row stands), and Rei's move of it filed in the next window by act 1201, before `before` runs. */
+async function crateAroundAndMoved({ moveAct = 1201, around = SET_DOWN, before = null } = {}) {
   await owner(async (c) => {
-    await standingMark(c, { id: CRATE_ID, slug: CRATE, kind: "sited", at: SET_DOWN, ext: { w: 20, h: 20 }, win: WIN, data: { tier: "home", date: "2026-12-01", _act_id: "1100" } });
-    const to = { x: SET_DOWN.x + MOVE.dx, y: SET_DOWN.y + MOVE.dy }, ext = { w: 20, h: 20 };
+    await standingMark(c, { id: CRATE_ID, slug: CRATE, kind: "sited", at: around, ext: { w: 20, h: 20 }, win: WIN, data: { tier: "home", date: "2026-12-01", _act_id: "1100" } });
+    if (before) await before(c);
+    const to = { x: around.x + MOVE.dx, y: around.y + MOVE.dy }, ext = { w: 20, h: 20 };
     await c.query(
       `INSERT INTO acts (id, at, crossing, actor, action, object, class, payload) OVERRIDING SYSTEM VALUE
        VALUES ($1, '2026-12-02T08:00:00Z', $2, 'rei', 'amend', $3, 'mark', $4)`,
@@ -160,4 +167,27 @@ test("the contrast: a set-down made after the move still prints, at the first se
   assert.ok((first.receipts.hold_printed ?? []).some((p) => p.slug === CUP && /^set down by rei/.test(p.why)), "as a set-down, on the receipt");
   await settle(WIN + 2);
   assert.deepEqual(await cupAt(), LATER, "and stays there at the next settlement");
+});
+
+test("a set-down still waiting, outside a crate laid around the place the cup's row still shows: the crate's later move never held it, and the set-down prints", { skip }, async () => {
+  // independent review of #1800 at 01db1ef8, finding 1: by act order the cup had left before the crate moved
+  await seed({ setDown: false });
+  await settle(WIN);
+  assert.deepEqual(await cupAt(), FIRST, "premise: the cup stands where it always stood");
+  await crateAroundAndMoved({
+    around: FIRST,
+    // in the next window, before Rei's move (act 1201): the cup taken and set down at SET_DOWN, outside the crate, not printed yet
+    before: async (c) => {
+      await holdAct(c, { id: 1150, crossing: WIN + 1.05, action: "take" });
+      await holdAct(c, { id: 1151, crossing: WIN + 1.06, action: "drop", at: SET_DOWN });
+    },
+  });
+  const first = await settle(WIN + 1);
+  assert.deepEqual(await crateAt(), { x: FIRST.x + MOVE.dx, y: FIRST.y + MOVE.dy }, "the crate moved");
+  assert.deepEqual(await cupAt(), SET_DOWN, "THE FIRST SETTLEMENT: the cup is where it was set down, not inside the moved crate");
+  assert.ok((first.receipts.hold_printed ?? []).some((p) => p.slug === CUP && /^set down by rei/.test(p.why)), "the set-down printed, on the receipt");
+  const [rider] = await read("SELECT data FROM claims WHERE slug = $1 AND window_id = $2 AND data ? '_carried_by'", [CUP, WIN + 1]);
+  assert.equal(rider?.data?._place_from, undefined, "the carry named no act for a cup that had already left");
+  await settle(WIN + 2);
+  assert.deepEqual(await cupAt(), SET_DOWN, "THE SECOND SETTLEMENT: still where it was set down");
 });

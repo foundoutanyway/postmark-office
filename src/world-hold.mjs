@@ -692,14 +692,14 @@ async function dropExtentOf(thing) {
  *
  * A GROUND THAT COULD NOT BE READ is said as that (POS-625), with the way that costs nothing: try again shortly.
  */
-export async function dropStakeTerms({ thing, actor, stood, accept = false, owner = null }, deps = {}) {
+export async function dropStakeTerms({ thing, actor, stood, accept = false, owner = null, householdOf = null }, deps = {}) {
   if (!stood) return null; // no standpoint: the drop's own path answers
   const verdictOf = deps.verdict ?? (async (a) => (await import("./world.mjs")).dropStakeVerdict(a));
   const purseOf = deps.held ?? (async (h) => (await import("./world-stake.mjs")).heldAtOffice(h));
   const blockOf = deps.block ?? (async (a) => (await import("./world-stake.mjs")).markStakeBlock(a));
   // the OWNER's ground (POS-688 D-O2, Darko 2026-10-19 17:14): whoever has the say over it; its maker until ownership moves
   const maker = owner ?? String(thing).split("/")[0];
-  const rule = await verdictOf({ thing: String(thing), by: maker, at: { x: stood.x, y: stood.y }, extent: await (deps.extentOf ?? dropExtentOf)(thing) });
+  const rule = await verdictOf({ thing: String(thing), by: maker, at: { x: stood.x, y: stood.y }, extent: await (deps.extentOf ?? dropExtentOf)(thing), ...(householdOf ? { householdOf } : {}) });
   if (!(Number(rule?.need) >= DROP_STAKE)) return null; // no stake asked of it there (the walk's home or constitution), or stamps already behind it: free
   let draft = false;
   if (typeof deps.draftOf === "function") { try { draft = await deps.draftOf(); } catch { draft = null; } }
@@ -1572,13 +1572,12 @@ function unreadGround(claim) {
     : "";
 }
 
-/** Who owns a thing now (POS-688): the kept record's fold, or its maker when the record cannot say. */
-async function ownerNow(thing) {
-  try {
-    const [{ holdRecordNow }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
-    const rec = await holdRecordNow();
-    return rec?.owners ? ownershipOf(rec.owners, thing).owner : String(thing).split("/")[0];
-  } catch { return String(thing).split("/")[0]; }
+/** Who owns a thing now (POS-688), and the household map that was judged by, for the set-down that is judged on the owner's ground and the holder that is shut: the record's fold, its maker when it holds nothing on it. Unread, the act waits (POS-1977). */
+export async function ownerAndHouses(thing) {
+  const [{ holdRecordNow, ownerUnread }, { ownershipOf }] = await Promise.all([import("./world-kinds.mjs"), import("./ownership.mjs")]);
+  const rec = await holdRecordNow({ decides: true }).catch(() => null);
+  if (!rec?.owners) throw ownerUnread(thing);
+  return { owner: ownershipOf(rec.owners, thing).owner, householdOf: rec.houses.look };
 }
 
 // POS-637 PR-B: the act, perceived by any creature whose ring holds it (act-watch.mjs § perceived).
@@ -1893,7 +1892,8 @@ async function holdAct(name, args = {}, key = null, verb = null) {
         return await declareHoldingFlipped({ db: null, thing: args.thing, actor, dials, key, classGuard, leftTheWorld: true });
       }
       // a set-down off the OWNER's ground stakes 1✦: its terms, or its refusal, before anything is written (D4 step 3; D-O2)
-      const owner = face === "drop" ? await ownerNow(args.thing) : null;
+      const { owner, householdOf } = face === "drop" ? await ownerAndHouses(args.thing) : { owner: null, householdOf: null };
+      const madeBy = String(args.thing).split("/")[0];
       // postmark#5740: is it the dropper's house's own draft? Asked by the terms only where a stamp is asked, since accepting it
       // puts a draft forward. Canon's record first (a published thing is no draft), then the claim's status, read for this
       // one thing (the refile's scope, without loading the house's other claims; a live draft read first, ahead of a pending claim).
@@ -1901,11 +1901,10 @@ async function holdAct(name, args = {}, key = null, verb = null) {
         if (m) return false;
         const live = await ownLiveClaimStatus(args.thing, key, actor);
         if (live) return live.claim_status === "draft";
-        const householdOf = await (async () => { try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; } })();
-        const house = sameHousehold(String(args.thing).split("/")[0], String(actor), householdOf);
+        const house = sameHousehold(madeBy, String(actor), householdOf);
         return house.how === "household" && !house.same ? false : null; // another house's: never this house's draft; else unread
       };
-      const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner }, { draftOf }) : null;
+      const dropStake = face === "drop" ? await dropStakeTerms({ thing: args.thing, actor, stood, accept: args.accept === true, owner, householdOf }, { draftOf }) : null;
       if (dropStake?.terms) return dropStake.terms;
       const out = await declareHoldingFlipped({ db: null, thing: args.thing, to: args.to ?? null, actor, dials, key, reached, stood, carry: carryForThings, classGuard });
       if (out?.did !== "drop") return out;
@@ -1913,11 +1912,7 @@ async function holdAct(name, args = {}, key = null, verb = null) {
       // NO AMEND (POS-688, E8): the settlement prints a set-down where it was made (D2),
       // so the printout is the one writer of a held thing's place. The POS-138 amend
       // at the door (`fileSetDownAmend`) was a second writer of the same place.
-      const householdOf = await (async () => {
-        try { return await (await import("./households.mjs")).householdLookup(); } catch { return null; }
-      })();
       const house = sameHousehold(String(owner), String(actor), householdOf);
-      const madeBy = String(args.thing).split("/")[0];
       // THE PENDING CLAIM MOVES WITH IT (POS-990/a, Darko 2026-11-13: "Moves with it"). A thing its own household put
       // forward and has not seen published has no standing row for the printout to move, so the printout would leave
       // the claim to be judged, and locked, where it was put forward. The claim itself is re-filed here instead, with

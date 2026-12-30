@@ -189,3 +189,125 @@ test("POS-688 · the owners fold with the record, across the base and its window
   const b = await k.now();
   assert.equal(b.owners.get("berthillon/a-cone").owner, "sb-ash", "the word in the window reaches the take in the base");
 });
+
+// ── WHO OWNS WHAT, OR UNREAD (POS-1977) ─────────────────────────────────────
+
+const GIVEN = "berthillon/a-cone";
+/** A record in which sb-ash was given a thing for good: the take is act 1 and the word on it act 2, then "acts" more. "down" names the reads that do not answer. */
+function givenRecord({ acts = 0, width = 5 } = {}) {
+  const rec = record(), down = new Set(), asked = { words: 0, houses: 0 };
+  rec.commit({ seq: 1, class: "holding", action: "take", actor: "sb-ash", object: GIVEN, payload: { thing: GIVEN, holder: "sb-ash" } });
+  rec.commit(hold(1, GIVEN, "sb-ash"));
+  const words = [{ id: 2, actor: "berthillon", object: GIVEN, payload: { stance: "welcomed", answers: "take", act: { act_id: "1", by: "sb-ash" } } }];
+  let id = 2; const more = (n = 1) => { for (let i = 0; i < n; i++) rec.commit(make(++id, "x/bowl", 1)); };
+  more(acts);
+  const gate = { words: null };
+  const k = holdRecordKeeper({ ...rec.readers, width,
+    readWords: async ({ afterId = null } = {}) => { asked.words++; await gate.words; if (down.has("words")) throw new Error("no answer (test)"); return words.filter((w) => afterId == null || w.id > afterId); },
+    houses: async () => { asked.houses++; return down.has("houses") ? null : (h) => h; } });
+  return { k, rec, down, asked, more, gate, owner: (r) => r.owners && r.owners.get(GIVEN)?.owner };
+}
+
+test("POS-1977 · a read the owners rest on does not answer: the owners are unread; all else is there; the next asker has them, wherever the word stands", async () => {
+  for (const which of ["words", "houses"]) for (const acts of [1, 40]) for (const warm of [false, true]) {
+    const note = which + ", " + acts + " acts, " + (warm ? "a change to a kept record" : "the first read");
+    if (which === "houses" && warm) continue; // the map is read once, with the whole record
+    const w = givenRecord({ acts });
+    if (warm) { assert.equal(w.owner(await w.k.now()), "sb-ash"); w.more(); }
+    w.down.add(which);
+    const r = await w.k.now({ owners: true });
+    assert.equal(r.owners, null, note);
+    assert.equal(liveHolder(r.attachments, GIVEN), "sb-ash", note + ": who holds what is there");
+    assert.equal(totalOf(r.fold, "x/bowl"), acts + (warm ? 1 : 0), note + ": and the counts");
+    assert.equal((await w.k.now({ owners: true })).owners, null, note + ": still unread while it does not answer");
+    w.more(20); // the record moves on meanwhile, past the kept window
+    assert.equal((await w.k.now({ owners: true })).owners, null, note);
+    w.down.clear();
+    assert.equal(w.owner(await w.k.now({ owners: true })), "sb-ash", note + ": the next asker has the owner");
+    w.more(20);
+    assert.equal(w.owner(await w.k.now()), "sb-ash", note + ": and it stays, as the window moves");
+    assert.ok(w.k.stats().cutoff > 0, note + ": the base is kept again");
+  }
+});
+
+test("POS-1977 · an ordinary read never waits on it, and still sets it right for the next; one asking at a time", async () => {
+  const w = givenRecord({ acts: 3 });
+  w.down.add("words"); await w.k.now(); w.down.clear();
+  let open; w.gate.words = new Promise((r) => { open = r; });
+  const before = w.asked.words;
+  const early = await Promise.all([w.k.now(), w.k.now(), w.k.now()]); // answered while the asking is held open
+  assert.ok(early.every((r) => r.owners === null && liveHolder(r.attachments, GIVEN) === "sb-ash"), "answered at once, the owners unread");
+  assert.equal(w.asked.words, before + 1, "one asking, however many read");
+  const waiting = w.k.now({ owners: true });
+  open(); w.gate.words = null;
+  assert.equal(w.owner(await waiting), "sb-ash", "a reader that needs the owner waits for it");
+  assert.equal(w.owner(await w.k.now()), "sb-ash", "and the ordinary read after it has it too");
+  assert.equal(w.asked.words, before + 1);
+});
+
+test("POS-1977 · an asking for an older record never answers for a newer one", async () => {
+  const w = givenRecord({ acts: 3 });
+  w.down.add("words"); await w.k.now();
+  let open; w.gate.words = new Promise((r) => { open = r; });
+  const old = w.k.now({ owners: true });
+  await new Promise((r) => setImmediate(r));
+  const held = w.gate.words; w.gate.words = null;
+  w.more(); const moved = await w.k.now(); // a change, applied while the older asking is still open, and unread too
+  assert.equal(moved.owners, null);
+  w.down.clear();
+  const r = await w.k.now({ owners: true });
+  assert.equal(r.top, moved.top, "the newer record's own answer"); assert.equal(w.owner(r), "sb-ash");
+  const applied = w.k.stats().rebuilds;
+  open(); await held; await old;
+  assert.equal((await w.k.now()).top, moved.top);
+  assert.equal(w.k.stats().rebuilds, applied, "and the older one, answering late, replaces nothing: no change is applied again");
+});
+
+test("POS-1977 · a door about to decide is answered only by a read that began after it asked; an ordinary read still shares the one under way", async () => {
+  const w = givenRecord({ acts: 3 });
+  await w.k.now(); w.more();
+  let open; w.gate.words = new Promise((r) => { open = r; });
+  const older = w.k.now(); await new Promise((r) => setImmediate(r)); // its rows are read, and it is still under way
+  const held = w.gate.words; w.gate.words = null; void held;
+  w.more(); // an act lands after those rows
+  const ordinary = w.k.now(), door = w.k.now({ decides: true }), door2 = w.k.now({ decides: true });
+  await new Promise((r) => setImmediate(r));
+  const runs = w.k.stats().rebuilds;
+  open();
+  assert.equal(totalOf((await older).fold, "x/bowl"), 4);
+  assert.equal(await ordinary, await older, "an ordinary read shares the read under way");
+  assert.equal(totalOf((await door).fold, "x/bowl"), 5, "the door has the act that landed before it asked");
+  assert.equal(await door2, await door, "two doors share one read"); assert.equal(w.k.stats().rebuilds, runs + 1);
+  const r = w.k.stats().rebuilds; await w.k.now({ decides: true });
+  assert.equal(w.k.stats().rebuilds, r + 1, "and a door reads again even when nothing seems to have moved");
+  w.down.add("words"); assert.equal((await w.k.now({ decides: true })).owners, null, "unread is still unread");
+});
+
+test("POS-1977 · the record is folded by the household map as it stands, and an unchanged map costs its print alone", async () => {
+  const rec = record(), asked = { map: 0, print: 0 };
+  // act 1 is a take, act 2 the word on it, by sb-jun
+  rec.commit({ seq: 1, class: "holding", action: "take", actor: "sb-ash", object: GIVEN, payload: { thing: GIVEN, holder: "sb-ash" } });
+  for (let i = 3; i <= 40; i++) rec.commit(make(i, "x/bowl", 1));
+  const words = [{ id: 2, actor: "sb-jun", object: GIVEN, payload: { stance: "welcomed", answers: "take", act: { act_id: "1", by: "sb-ash" } } }];
+  let house = {}, answers = true;
+  const print = () => JSON.stringify(house);
+  const k = holdRecordKeeper({ ...rec.readers, width: 5, readWords: async ({ afterId = null } = {}) => words.filter((w) => afterId == null || w.id > afterId),
+    housesPrint: async () => { asked.print++; if (!answers) throw new Error("no answer (test)"); return print(); },
+    houses: async () => { asked.map++; const now = { ...house }; return Object.assign((h) => now[h] ?? h, { print: print() }); } });
+  const owner = (r) => r.owners?.get(GIVEN)?.owner;
+  assert.equal(owner(await k.now()), "berthillon"); assert.ok(k.stats().cutoff > 2, "both acts are in the base");
+  await k.now({ decides: true }); await k.now({ decides: true });
+  assert.deepEqual([asked.map, k.stats().fullReads], [1, 1], "the map unchanged: neither it nor the whole record is read again");
+  house = { "sb-jun": "berthillon" }; // the map changes, and nothing else does
+  const r = await k.now({ decides: true });
+  assert.equal(owner(r), "sb-ash", "a door's read"); assert.equal(r.houses("sb-jun"), "berthillon", "and says which map it was folded by");
+  assert.deepEqual([asked.map, k.stats().fullReads], [2, 2]);
+  house = {}; rec.commit(make(41, "x/bowl", 1)); // it changes back, and an act lands: an ordinary read of the moved record
+  assert.equal(owner(await k.now()), "berthillon"); assert.equal(k.stats().fullReads, 3);
+  // the print unread: the owners are unread, everything else is there, and the base is kept for when it answers
+  answers = false; const blind = await k.now({ decides: true });
+  assert.deepEqual([blind.owners, blind.houses, totalOf(blind.fold, "x/bowl")], [null, null, 39]);
+  answers = true; assert.equal(owner(await k.now({ owners: true })), "berthillon"); assert.equal(k.stats().fullReads, 3, "the same map: no whole read for it");
+  answers = false; await k.now({ decides: true }); house = { "sb-jun": "berthillon" }; answers = true; // it changed while it could not be read
+  assert.equal(owner(await k.now({ owners: true })), "sb-ash"); assert.equal(k.stats().fullReads, 4);
+});

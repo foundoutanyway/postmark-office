@@ -17,7 +17,8 @@
 //   then  only its maker, and only once a stamp behind it is home; taken back, retired at the next settlement and never printed; the same
 //        name left again on the plot, printed there under the same id; ordinary withdrawals as they were; withdrawn and left again in
 //        ONE window (the leave is refused, and the waiting mark stays: the way out is the ordinary one); no later settlement brings the
-//        original back; and the issue's trial, a note whose parent is taken down and left again
+//        original back; the issue's trial, a note whose parent is taken down and left again; and a mark the candle has just locked,
+//        which is not waiting yet: refused by name until its own settlement has printed it, then withdrawn as any printed mark
 //
 // What it found, for the words (the issue's "to try once it's built"): left again after its parent was taken down and left again, the
 // note is the same note (one id for life, POS-241) on the same parent id, printed in that parent's folder as before. It costs what any
@@ -195,6 +196,8 @@ test("ITS MAKER TAKES IT BACK: one withdraw act, as for every standing mark; it 
   const w = await withdraw("sable", WAITING.slug);
   assert.deepEqual([w.id, w.withdrawn, w.was_published], [WAITING.slug, true, false], JSON.stringify(w).slice(0, 400));
   assert.match(w.effect, /^it was waiting to be printed and never was; the next settlement takes it out of the World without printing it/);
+  // the order the name comes back in, said and not promised for one window (WITHDRAWN AND LEFT AGAIN IN ONE WINDOW, below, holds what happens otherwise)
+  assert.match(w.effect, /To use the name again, leave it after that settlement: left again before it, the new one is refused and this one keeps waiting$/);
   const acts = await actsOf(WAITING.slug);
   assert.deepEqual(acts.map((a) => [a.action, a.actor, a.payload.was_published]), [["withdraw", "sable", false]]);
   assert.equal((await rowOf(WAITING.slug)).status, "standing", "the settlement retires it, not the door");
@@ -307,4 +310,35 @@ test("THE NOTE WHOSE PARENT IS TAKEN DOWN AND LEFT AGAIN (the issue's trial): le
   assert.deepEqual(printed.written.map((w) => [w.id, w.path]), [[FLAG.slug, FLAG.path]], "printed in the stall's folder, as before");
   const row = await rowOf(FLAG.slug);
   assert.deepEqual([row.id, row.status, row.parent], [FLAG_ID, "standing", STALL_ID], "attached to the stall left again: the same parent id, and the same note id");
+});
+
+// ── A MARK THE CANDLE HAS JUST LOCKED IS NOT WAITING YET (Truey F1's independent review of Office #1775, finding 1; the lead's FIX) ──
+// Between its lock and its own settlement a mark stands in the store too, in no live layer and not in canon. But its own settlement's
+// docket still holds it (fold-delta.mjs § THE DOCKET WINS ITS OWN CROSSING), and that settlement prints it whatever is filed now. So the
+// door must not answer it as a waiting mark, "never printed": it is refused by name, nothing is written, and once its settlement has
+// printed it, it is withdrawn as any printed mark is. The reviewer's probe, kept: the same road, the same clearing, the same printout.
+test("A JUST-LOCKED MARK IS NOT WAITING: refused by name before its own settlement, which prints it; then withdrawn as a printed mark", { skip }, async () => {
+  const LAMP = "sable/a-lamp";
+  const left = await leave("sable", "a-lamp", { kind: "naming", parent_id: PLOT.slug, value: "A-LAMP", stamps: 0 });
+  assert.equal(left.put_forward, true, JSON.stringify(left).slice(0, 400));
+  // the candle locks the open window (the real clearing, its own process); its settlement has not been printed
+  window += 1;
+  const r = spawnSync(process.execPath, [JOB, "--window", String(window)], { cwd: ROOT, encoding: "utf8",
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job") } });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  assert.deepEqual((await read("SELECT status, window_id FROM claims WHERE slug = $1", [LAMP])).map((c) => [c.status, c.window_id]), [["locked", window]]);
+  assert.deepEqual([await state(LAMP), printedIds().has(LAMP)], [["standing", null], false], "locked: it stands in the store, unprinted");
+  const before = await actsOf(LAMP);
+  assert.deepEqual(await refusal(withdraw("sable", LAMP)),
+    [409, `"${LAMP}" is locked for the settlement of candle ${window}, which has not been printed yet`]);
+  assert.deepEqual(await actsOf(LAMP), before, "nothing written: no withdrawal is owed, so no later settlement is told to take it out");
+  // its own settlement prints it, as it was locked
+  const printed = await sealAndPrint(window, STAKES());
+  await openWindow();
+  assert.deepEqual(printed.written.map((w) => [w.id, w.path]), [[LAMP, "WORLD/marks/sable/the-plot/a-lamp/mark.md"]]);
+  // printed, it is withdrawn the ordinary way, and the next settlement unpublishes it
+  const w = await withdraw("sable", LAMP);
+  assert.deepEqual([w.withdrawn, w.was_published], [true, true]);
+  await settle();
+  assert.deepEqual([await state(LAMP), printedIds().has(LAMP)], [["retired", "settlement-withdraw"], false]);
 });

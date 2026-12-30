@@ -5850,7 +5850,14 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       // withdrawn as every standing mark is: the escrow guard the caller passed, the stranding check below, and one
       // withdraw act, which the next settlement carries (fold-delta.mjs § THE THIRD TERM: a standing mark whose owner's
       // latest mark act is a withdraw retires, and a retired row of the owner's own is revived by the same name left again).
-      if (standing?.found && standing.status === "standing" && standing.owner === by) waiting = standing;
+      // ONLY ONCE ITS OWN SETTLEMENT HAS PASSED (the lead's FIX on Truey F1's finding 1): a mark the candle has just locked
+      // stands in the store too, but its own settlement's docket still holds it and prints it whatever is filed now, so it is
+      // not waiting yet and is refused by name, with no promise. Asked of the store's printout record, never of canon's silence.
+      const ownStanding = standing?.found && standing.status === "standing" && standing.owner === by;
+      if (ownStanding && standing.locked_window != null && !standing.own_settlement_printed) throw bounce(409,
+        `"${id}" is locked for the settlement of candle ${standing.locked_window}, which has not been printed yet`,
+        "its own settlement still takes it as it was locked, whatever is filed now; once that settlement has run, withdraw it here");
+      if (ownStanding && standing.own_settlement_printed) waiting = standing;
       // A SET-DOWN UNIT'S MARK FROM A HOUSE ITS DROPPER HAS LEFT lands here too,
       // and stays here by ruling (Wright, AUTHORITY 2026-10-13T07:52:24.868Z,
       // WLD-27): the draft or pending claim belongs to the household that filed
@@ -5882,7 +5889,7 @@ export async function journalWithdraw({ by, slug, household, cause = null, guard
       payload: { by, slug, was_published: wasPublished, ...(cause ? { cause } : {}) },
       effect: wasPublished
         ? "your sketchbook lets it go now; canon lets it go at the next settlement — the settlement unpublishes it, and its whole life stays in the log"
-        : waiting ? "it was waiting to be printed and never was; the next settlement takes it out of the World without printing it, and its whole life stays in the log"
+        : waiting ? "it was waiting to be printed and never was; the next settlement takes it out of the World without printing it, and its whole life stays in the log. To use the name again, leave it after that settlement: left again before it, the new one is refused and this one keeps waiting"
         : "the draft is gone — it never crossed, so there is nothing to unpublish; its life stays in the log",
     };
     // Lane six, withdraw's half (runbook C6). The docket half of a withdrawal

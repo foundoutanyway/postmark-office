@@ -984,6 +984,12 @@ export function foldedStateAtRef(repo, ref, { stakes = null } = {}) {
       "--json",
     ];
     if (prev) args.push("--prev", prevPath, "--tick", String(prev.tick ?? 0));
+    // THE COPY NAMES WHERE IT CAME FROM (POS-2039). A World that carries WORLD/ground-welcomes.json is folded at its printed frame:
+    // the latest printout reachable in history (World tools/ground-welcomes.mjs § printoutFrameAt). This archive has no history of its
+    // own, so read by default the fold refused it ("HEAD is not a commit in /tmp/postmark-world-view-…") and every forecast on main
+    // failed from week 53. The fold's own road for a scratch copy is to name its repository and commit, and that is all this does:
+    // the same frame, found in the clone this archive was cut from, at the sha it was cut at. Its refusals all stand.
+    if (existsSync(join(dir, "WORLD", "ground-welcomes.json"))) args.push("--welcomes-repo", repo, "--welcomes-at", sha);
     const state = JSON.parse(execFileSync(process.execPath, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

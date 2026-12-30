@@ -53,7 +53,7 @@ import { declaredParentIdOf, declaredParentRefusal, idOfMarkFileFrom, outsidePar
 import { markFilingSource } from "./mark-filing-source.mjs";
 import { amendmentBeforeRecord, amendmentBeforeVia, guardedDraftsForKey, guardedLiveChildrenOf, guardedLiveMarks } from "./world2-guards.mjs"; // B1: the door guards' own reads, behind W2_GUARDS (runbook §4 B1)
 import { amendmentLossAnswer, journalLoss, lossOf } from "./amendment-loss.mjs"; // POS-1284: what an amendment deletes, said on both answers
-import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
+import { WORLD_STAKE_TOOLS, actingAs, callWorldStakeTool, worldStakeRead, emptyPurseRefusalFor, heldAtOffice, worldPortfolioStakeSlice, markStakeBlock, DOCKET_RULING } from "./world-stake.mjs"; // P3 draft, append-shaped
 import { toConfirm } from "./stamps-preview.mjs"; // POS-83: the inline stake's half of the confirmation step
 import { visitorRulesGate } from "./visitor-rules.mjs"; // POS-300: a berth reads the town's rules for visitors before its first say
 import { berthHandleOf, isBerthHandle, withStanding } from "./speaker-standing.mjs"; // POS-739: a visitor walks and says, where it stands
@@ -7075,7 +7075,8 @@ export async function withdrawMarkViaOffice(worldClone, args = {}, key = null, {
     // a stake or unstake still landing — or about to roll back — is not counted
     // either way; the guard below reads again in the write's own transaction
     const { withMarkHeld } = await import("./mark-stake-lock.mjs");
-    const sr = await withMarkHeld(mark, () => callWorldStakeTool("world_stake_read", { mark }), { refusal: "your mark is exactly as it was", connection: "pool" });
+    // the escrow and its holders only: never the next settlement's forecast, a whole fold of the World under this lock (POS-2039)
+    const sr = await withMarkHeld(mark, () => worldStakeRead({ mark }, { forecast: false }), { refusal: "your mark is exactly as it was", connection: "pool" });
     if (Number(sr?.escrow) > 0) {
       const holders = (sr.holders ?? []).map((h) => `${h.handle} (${h.stamps}✦)`).join(", ");
       throw bounce(409, `${sr.escrow}✦ stand in escrow on "${mark}" — a staked mark cannot be withdrawn`,

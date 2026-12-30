@@ -18,7 +18,9 @@
 //        name left again on the plot, printed there under the same id; ordinary withdrawals as they were; withdrawn and left again in
 //        ONE window (the leave is refused, and the waiting mark stays: the way out is the ordinary one); no later settlement brings the
 //        original back; the issue's trial, a note whose parent is taken down and left again; and a mark the candle has just locked,
-//        which is not waiting yet: refused by name until its own settlement has printed it, then withdrawn as any printed mark
+//        which is not waiting yet: refused by name until its own settlement has printed it, then withdrawn as any printed mark; and,
+//        for Wright's words, a note held because its title is another maker's folder, taken back and left again under another title
+//        in one window: the next settlement retires the old one and prints the new one, another mark with its own id
 //
 // What it found, for the words (the issue's "to try once it's built"): left again after its parent was taken down and left again, the
 // note is the same note (one id for life, POS-241) on the same parent id, printed in that parent's folder as before. It costs what any
@@ -341,4 +343,45 @@ test("A JUST-LOCKED MARK IS NOT WAITING: refused by name before its own settleme
   assert.deepEqual([w.withdrawn, w.was_published], [true, true]);
   await settle();
   assert.deepEqual([await state(LAMP), printedIds().has(LAMP)], [["retired", "settlement-withdraw"], false]);
+});
+
+// ── A TITLE THAT IS ANOTHER MAKER'S FOLDER, LEFT AGAIN UNDER ANOTHER TITLE (Wright's wording trial, relayed by Jetto, 2026-12-30) ──
+// Wright's words for `title-is-a-maker-folder` depend on one question: can taking the held mark back and leaving it again under another
+// title both happen before one settlement? A note's title is its slug: its id is `<maker>/<title>`, and a note on its own household's
+// mark files at `<parent dir>/<title>` (world-journal.mjs § makerFolderRule, the "plain" place). So another title is another id, and
+// another mark, not the held one renamed; the displayed value is left the same here on purpose, because it decides neither.
+// Reached for real: sable's note titled `mari` and mari's own note on sable's plot (filed `<plot>/mari/<title>`, under its maker's name)
+// are locked in one window; the real printout files mari's and holds sable's ("title-is-a-maker-folder"). mari's claim is written in the
+// store, with a stamp behind it, because her note on sable's ground asks a stamp and the town's ledger is not in this rig.
+test("A TITLE THAT IS ANOTHER MAKER'S FOLDER: taken back and left again under another title before one settlement, the old one retired, the new one printed", { skip }, async () => {
+  const held = await leave("sable", "mari", { kind: "naming", parent_id: PLOT.slug, value: "MARI", stamps: 0 });
+  assert.deepEqual([held.put_forward, held.dir], [true, "sable/the-plot/mari"], "the door files it plain: nothing is under that folder on main yet");
+  const [door] = await read("SELECT window_id, parent FROM claims WHERE slug = 'sable/mari' AND status = 'pending'");
+  await as("world2_owner", async (q) => {
+    await q(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug, parent)
+             VALUES ($1, 'naming', 'mari', 'hh:heron', 'pending', 'mari/a-wish, invented.', $2, NULL, 1, $3, 'mari/a-wish', $4)`,
+      [door.window_id, JSON.stringify({ slug: "mari/a-wish" }), JSON.stringify({ by: "mari", date: "2026-12-30", kind: "naming", value: "A-WISH", parent_id: PLOT.slug }), door.parent]);
+    await q("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1, 'mari/a-wish', 'mari', 'hh:heron', 'hh:heron', 1, 1)", [TOWN_SHA]);
+  });
+  const stakes = [...STAKES(), { mark: "mari/a-wish", holder: "mari", n: 1 }];
+  const first = await settle(stakes);
+  assert.deepEqual(first.printed.written.map((w) => [w.id, w.path]), [["mari/a-wish", "WORLD/marks/sable/the-plot/mari/a-wish/mark.md"]]);
+  assert.deepEqual(first.printed.held_path_collision.map((h) => [h.id, h.crossing_output]), [["sable/mari", "title-is-a-maker-folder"]],
+    "held for its title, not for another id's filing");
+  const old = await rowOf("sable/mari");
+  assert.equal(old.status, "standing");
+  // in one window: taken back (it waits: its own settlement has been printed), and left again under another title
+  const w = await withdraw("sable", "sable/mari");
+  assert.deepEqual([w.withdrawn, w.was_published], [true, false]);
+  const other = await leave("sable", "for-mari", { kind: "naming", parent_id: PLOT.slug, value: "MARI", stamps: 0 });
+  assert.deepEqual([other.id, other.put_forward, other.ground_forecast, other.dir],
+    ["sable/for-mari", true, { standing: "home", stake_needed: 0 }, "sable/the-plot/for-mari"]);
+  const next = await settle(stakes);
+  assert.deepEqual((await read("SELECT status FROM claims WHERE slug = 'sable/for-mari'")).map((c) => c.status), ["locked"], "no duplicate: another title is another name");
+  assert.deepEqual(next.printed.written.map((x) => [x.id, x.path]), [["sable/for-mari", "WORLD/marks/sable/the-plot/for-mari/mark.md"]]);
+  assert.deepEqual(await state("sable/mari"), ["retired", "settlement-withdraw"]);
+  assert.ok(!printedIds().has("sable/mari") && printedIds().has("sable/for-mari"), "the held one never printed; the one under another title printed");
+  const now = await rowOf("sable/for-mari");
+  assert.notEqual(now.id, old.id, "another title is another mark, its own id");
+  assert.equal(now.parent, old.parent, "on the same parent");
 });

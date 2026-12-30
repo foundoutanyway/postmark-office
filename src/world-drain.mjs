@@ -856,7 +856,10 @@ export async function fileFramer(repo) {
   // the guard admits — the office does not grow a local definition of "inside".
   const markOfId = new Map((state?.marks ?? []).filter((m) => m?.id).map((m) => [m.id, m]));
   toFileFrame.declaredParentOf = (path) => {
-    const parentId = tree ? [...above(path)].map((f) => batchFiles.get(f) ?? thereAfter(f)?.id).find(Boolean) : declaredParentIdOf(path, idOfMarkFile);
+    // The nearest mark main files above it, as the amend door asks (§ declaredParentGuard). One that leaves in this crossing has no ground to be
+    // outside of, and the next one up is not asked in its place: nobody said the mark is in that one.
+    const nearest = tree ? [...above(path)].find((f) => batchFiles.has(f) || tree.files.has(f)) : null;
+    const parentId = tree ? nearest && (batchFiles.get(nearest) ?? thereAfter(nearest)?.id) : declaredParentIdOf(path, idOfMarkFile);
     if (!parentId) return null;
     const prior = markOfId.get(parentId) ?? null;
     // The parent where it stands after THIS crossing (the batch), and where it

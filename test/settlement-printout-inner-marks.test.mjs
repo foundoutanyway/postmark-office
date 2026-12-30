@@ -32,7 +32,7 @@ const skip = store.skip ?? (existsSync(join(PINNED, "tools", "marks-fold.mjs")) 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
 const as = async (role, fn) => { const c = await store.connect(role); try { return await fn((t, a) => c.query(t, a)); } finally { await c.end(); } };
 const read = (sql, args = []) => as("world2_owner", async (q) => (await q(sql, args)).rows);
-const WIDE = new Set(["sable/the-quay", "sable/the-hall", "sable/the-yard", "sable/the-shed", "sable/the-pier", "sable/the-dock"]);
+const WIDE = new Set(["sable/the-quay", "sable/the-hall", "sable/the-yard", "sable/the-shed", "sable/the-pier", "sable/the-dock", "sable/the-meadow", "sable/the-lodge", "sable/the-annex"]);
 const box = (p, e) => `((${p.x - e.w / 2},${p.y - e.h / 2}),(${p.x + e.w / 2},${p.y + e.h / 2}))`;
 
 /** A World of its own: the pinned one's engine and files, its root mark, and no other mark. */
@@ -58,8 +58,11 @@ const HALL = mark("sable/the-hall", { x: 7000, y: -3000 }), DESK = inside(HALL, 
 const YARD = mark("sable/the-yard", { x: 2000, y: 6000 }), SHED = inside(YARD, "sable/the-shed", { x: 2020, y: 6030 }), TOOL = inside(SHED, "sable/the-tool", { x: 2021, y: 6033 });
 const PIER = mark("sable/the-pier", { x: -8000, y: 4000 }), BOAT = inside(PIER, "rei/the-boat", { x: -7990, y: 4010 });
 const DOCK = mark("sable/the-dock", { x: -12000, y: 2000 }), ROPE = { ...inside(DOCK, "sable/the-rope", { x: -11995, y: 2005 }), says: "sable/the-dock" };   // its row names its parent too
+// three deep: the lodge and the annex, on the meadow's edge, reach beyond it, and each has a mark inside
+const MEADOW = mark("sable/the-meadow", { x: 20000, y: 20000 }), LODGE = inside(MEADOW, "sable/the-lodge", { x: 20095, y: 20000 }), ANNEX = inside(MEADOW, "sable/the-annex", { x: 20000, y: 20095 });
+const COT = inside(LODGE, "sable/the-cot", { x: 20090, y: 20000 }), STOOL = inside(ANNEX, "rei/the-stool", { x: 20000, y: 20090 });
 const BENCH = mark("rei/the-bench", { x: 300, y: 300 });
-const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, BENCH];
+const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH];
 
 let window = 700;
 /** One settlement: `gone` leave, `moved` ([mark, its new place]) are changed by their owners, and the real seal and printout run. */
@@ -129,6 +132,18 @@ test("BOTH IN ONE SETTLEMENT: the folder's mark leaves as the one inside is chan
 test("A ROW THAT NAMES ITS PARENT IS READ THE SAME: only the folders say what a file's numbers are from", { skip }, async () => {
   await settle({ gone: [DOCK], moved: [[ROPE, by(ROPE, 1, 1)]] });
   assert.deepEqual(stands(DOCK, ROPE), [null, by(ROPE, 1, 1)]);
+});
+
+test("THE MARK IT IS IN LEAVES, AND THE ONE AROUND THAT STAYS: a place its maker gave it inside the first is not measured against the second, which nobody named", { skip }, async () => {
+  const there = by(COT, 60, 10);   // in the lodge, beyond the meadow
+  await settle({ gone: [LODGE], moved: [[COT, there]] });
+  assert.deepEqual(stands(MEADOW, LODGE, COT), [MEADOW.at, null, there]);
+});
+
+test("THE MARK IT IS IN MOVES in the same settlement, and the place is inside it where it stands now: that mark is the one asked, not the one around it", { skip }, async () => {
+  const there = by(STOOL, 140, 60);   // in the annex as it stands after the move; beyond the meadow
+  await settle({ moved: [[ANNEX, by(ANNEX, 50, 0)], [STOOL, there]] });
+  assert.deepEqual(stands(MEADOW, ANNEX, STOOL), [MEADOW.at, by(ANNEX, 50, 0), there]);
 });
 
 test("ONE OF TWO FOLDERS: the nearest mark above that still stands is the one its numbers are from, whether the one between left before or leaves now", { skip }, async () => {

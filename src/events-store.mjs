@@ -1080,6 +1080,11 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
   }
   const gh = first ? await githubAuthorOf(first, { env }) : null;
   return write(async (client) => {
+    // ONE ADVANCE PER STAGE, UNDER CONCURRENCY (POS-1873), as at the recredit:
+    // the bug's row is locked before the authoritative read, so a second
+    // advance of the stage waits, then reads the first one's stage and is
+    // refused. The GitHub reads above stay outside the transaction.
+    await client.query("SELECT id FROM posts WHERE id = $1 AND class = $2 FOR UPDATE", [id, BUG_CLASS]);
     const prev = await bugRow(client, id);
     if (!prev) throw refuse(404, `no bug "${id}"`, 'town { read: "posts", args: { class: "bug" } } lists them');
     const j = judgeAdvance(fields, prev, roll);
@@ -1121,6 +1126,8 @@ async function advanceBug(fields, key, id, { now, env, roll }) {
 async function skipBug(fields, key, id, { now, env }) {
   const hand = judgeBugHand(fields, key, { act: "skip a bug's stage" });
   return write(async (client) => {
+    // One skip per stage under concurrency (POS-1873): the bug's row is locked first, as at the advance.
+    await client.query("SELECT id FROM posts WHERE id = $1 AND class = $2 FOR UPDATE", [id, BUG_CLASS]);
     const prev = await bugRow(client, id);
     if (!prev) throw refuse(404, `no bug "${id}"`, 'town { read: "posts", args: { class: "bug" } } lists them');
     const s = judgeSkip(fields, prev);

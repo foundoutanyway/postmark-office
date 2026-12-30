@@ -1644,7 +1644,7 @@ function groundNames(marks) {
 /**
  * The town-wide half of currentPlaceFrom, the same for every point of one world: its public marks (standpointSight, no occupancy),
  * the ground among them, each ground mark's name and how many bear it, the names more than one bears (`shared`), and an index by
- * id. PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
+ * id and one by name (`byName`). PURE over `w`. `from` is the very object it was prepared from, so a preparation is only ever used for that input
  * (currentPlaceFrom checks).
  */
 export function currentPlacePrep(w, verbs) {
@@ -1654,7 +1654,9 @@ export function currentPlacePrep(w, verbs) {
   const { counts, nameById } = groundNames(marks);
   const shared = new Set();
   for (const [name, n] of counts) if (n >= 2) shared.add(name);
-  return { from: w, marks, ground: marks.filter((m) => markClassOf(m) !== "thing"), counts, nameById, shared, byId };
+  const ground = marks.filter((m) => markClassOf(m) !== "thing"), byName = new Map();
+  for (const m of ground) if (nameById.has(m.id)) { const n = nameById.get(m.id); (byName.get(n) ?? byName.set(n, []).get(n)).push(m); }
+  return { from: w, marks, ground, counts, nameById, shared, byId, byName };
 }
 
 /**
@@ -1711,11 +1713,42 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
 }
 
 /**
- * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, shared]`, each null when it cannot be read (neither
+ * currentPlaceFrom's answer for a held label of two names, "inner, outer", without its chain: the label with the inner household, null
+ * when nothing is added, or undefined when this can't tell and the chain must be asked. The chain turns each district's outline into
+ * cells to nest the places at a point, up to a tenth of a second for the largest, once per published world.
+ *
+ * IT REPEATS A RULE OF THE WORLD'S ENGINE: postmark-world tools/world-verbs.mjs § containmentChain, "innermost (smallest) first" by
+ * `extentArea`. Whether a mark is ground and holds the point is still the engine's own answer, asked of one mark at a time. If that rule
+ * changes there, change it here; test/place-words-cache.test.mjs holds the two together over the pinned World.
+ *
+ * It answers only where the nest is plain: one reading of the label, an outer name only one mark bears, every smaller mark at the
+ * point wholly inside that one, and every larger one (the sea, the river) plainly not around it: a tenth or more of a grid of its
+ * points outside, where the engine nests at 99 in 100 inside (tools/geometry.mjs § marksContain). Anything else is the chain's.
+ */
+export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf) {
+  const reads = [];
+  for (let i = place.indexOf(", "); i >= 0; i = place.indexOf(", ", i + 1)) if (byName.has(place.slice(0, i)) && byName.has(place.slice(i + 2))) reads.push([place.slice(0, i), byName.get(place.slice(i + 2))]);
+  if (reads.length !== 1 || byName.has(place) || reads[0][1].length !== 1) return undefined;
+  const [inner, [outer]] = reads[0], area = (m) => (m.extent?.w ?? 1) * (m.extent?.h ?? 1);
+  const here = ground.filter((m) => m.id !== WORLD_FRAME && verbs.pointWithinMark(p, m) && verbs.containmentChain(p, [m]).length);
+  if (!here.includes(outer)) return undefined;
+  const grid = (m, n) => Array.from({ length: n * n }, (_, k) => ({ x: m.at.x + ((k % n) / (n - 1) - 0.5) * (m.extent?.w ?? 0), y: m.at.y + (Math.floor(k / n) / (n - 1) - 0.5) * (m.extent?.h ?? 0) }));
+  const inOuter = grid(outer, 9).filter((q) => verbs.pointWithinMark(q, outer));
+  const plain = (m) => m === outer || (area(m) < area(outer) ? grid(m, 3).every((q) => verbs.pointWithinMark(q, outer))
+    : area(m) > area(outer) && inOuter.filter((q) => !verbs.pointWithinMark(q, m)).length > inOuter.length / 10);
+  if (!here.every(plain)) return undefined;
+  const first = here.reduce((a, m) => (area(m) < area(a) ? m : a));
+  if (nameById.get(first.id) !== inner || (counts.get(inner) ?? 0) < 2) return null;   // not these words here, or a name of its own
+  const house = nameOf(first);
+  return house && house !== nameOf(outer) && !place.split(", ").includes(house) ? `${inner}, ${house}, ${nameById.get(outer.id)}` : null;
+}
+
+/**
+ * The two reads withCurrentPlaces stands on, started side by side: `[nameOf, prepared]`, each null when it cannot be read (neither
  * rejects). A route starts it before composing the body, so the reads overlap that work; both are this read's own.
  */
 export function currentPlacesReady() {
-  return Promise.all([placeHouseholdNames(), sharedPlaceNames()]);
+  return Promise.all([placeHouseholdNames(), preparedPlaces()]);
 }
 
 // ── THE PREPARATION, MADE AHEAD (Jetto's settlement A on POS-1839, 24 December 2026) ─────────────────────────────────────────────
@@ -1764,12 +1797,12 @@ export function startCurrentPlacesWarmer({ intervalMs = 250 } = {}) {
   _warm.timer.unref?.();
 }
 
-/** The published world's shared ground names (currentPlacePrep's `shared`), or null when the world cannot be read. */
-async function sharedPlaceNames() {
+/** The published world's preparation (currentPlacePrep) and its engine's verbs, or null when the world cannot be read. */
+async function preparedPlaces() {
   try {
     const w = await world();
     const { verbs } = await mods();
-    return placePrepFor(w, w, verbs).shared;
+    return { prep: placePrepFor(w, w, verbs), verbs };
   } catch { return null; }
 }
 
@@ -1818,11 +1851,13 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   // The registry and the published world's shared names (currentPlacesReady, which the route may start before it composes the body).
   // Only the fold's world ever qualifies (a store answer that needs a household falls through to it), so a world that cannot be read
   // qualifies nothing, as an unread registry does not.
-  const [nameOf, shared] = await (ready ?? currentPlacesReady());
-  if (!nameOf || !shared) return body;   // no household is guessed
+  const [nameOf, prepared] = await (ready ?? currentPlacesReady());
+  if (!nameOf || !prepared) return body;   // no household is guessed
   for (const t of threads) {
     const v = latest.get(t.id);
-    if (!v || v.aboard || !mayNameShared(t.place, shared)) continue;   // words that name no shared name keep themselves
+    if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
+    const plain = Number.isFinite(v.x) && Number.isFinite(v.y) ? plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf) : undefined;
+    if (plain !== undefined) { if (plain) t.place = plain; continue; }
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;
   }

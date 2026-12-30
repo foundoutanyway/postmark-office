@@ -16,7 +16,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { NO_WORLD, worldModuleUrl } from "./fixture-paths.mjs";
@@ -195,6 +195,14 @@ test("POS-1839 · on the store-served road a declared household is never replace
     const read = serve.storeCounters().by_read.current_place;
     assert.ok(read && read.store >= 1, `the store really answered on this road (a point it needs no household for): ${JSON.stringify(serve.storeCounters())}`);
     assert.equal(serve.storeCounters().cannot_answer["household-grain-not-in-store"], 1, "and said it could not where a household was needed");
+    // a label of two names is told from the fold's world without that read (§ plainPlaceFrom), the declared house included
+    serve.resetStoreCounters();
+    const garden = [FRAME, ...placeMark("the-town/the-lawn", "sited", { x: 30000, y: 0 }, 600, "The Lawn"), ...placeMark("solange/a-nook", "sited", { x: 30000, y: 0 }, 20, "The Nook"), ...placeMark("brick/a-nook", "sited", { x: 30100, y: 0 }, 20, "The Nook")]
+      .map((m) => (m.id === "solange/a-nook" ? { ...m, declared_household: "hh:brick-row" } : m));
+    world.__setWorldForTest({ marks: garden });
+    const nook = await withRegistry(() => world.withCurrentPlaces({ live: [{ id: "t-nook", live: true, place: "The Nook, The Lawn" }] }, new Map([["t-nook", { x: 30000, y: 0, aboard: false }]])));
+    assert.equal(nook.live[0].place, "The Nook, Brick Row, The Lawn");
+    assert.equal(serve.storeCounters().by_read.current_place, undefined, "and the place was never looked up");
   } finally {
     if (was === undefined) delete process.env.WORLD_STORE_READS; else process.env.WORLD_STORE_READS = was;
     resetWorldGraph();
@@ -343,4 +351,41 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
       assert.equal(closed.live[0].place, "the Porch, Brick Row, the Square", "beside a live one, which says whose");
     });
   } finally { uninstallActsPen(); world.__setWorldForTest(null); }
+});
+
+// The answer without the chain (world.mjs § plainPlaceFrom) repeats a rule of the World's engine, "innermost (smallest) first" (tools/world-verbs.mjs §
+// containmentChain). These hold the two together: it gives the chain's own answer, or says it can't tell. It never asks the chain about more than one mark.
+const alone = NO_WORLD ? null : { ...verbs, containmentChain: (p, list) => { assert.equal(list.length, 1, "the chain was asked to nest"); return verbs.containmentChain(p, list); } };
+
+test("POS-1839 · without the chain: a shared inner name says whose it is, and what can't be told is left to the chain", { skip: NO_WORLD || false }, () => {
+  const prep = world.currentPlacePrep({ marks: MARKS_INNER }, verbs), nameOf = (m) => HOUSE_INNER[m.by] ?? null, plain = (label, p, pr = prep) => world.plainPlaceFrom(pr, label, p, alone, nameOf);
+  assert.equal(plain("the Porch, the Square", S1839.porchG), "the Porch, Gael (Mama / the Lighthouse), the Square");
+  assert.equal(plain("the Porch, Castle Solange's Keep", S1839.keepPorch), null, "the outer place is the same household's");
+  assert.equal(plain("the Porch, the Square", S1839.porchLost), null, "a house the registry doesn't hold");
+  assert.equal(plain("the Porch, the Square", S1839.bench), null, "a held label that is not this point's words");
+  assert.equal(plain("the Porch, the Wing", S1839.wingOne), undefined, "a shared outer name is the chain's");
+  assert.equal(plain("the Porch, the Square", S1839.keepPorch), undefined, "an outer place that doesn't hold the point");
+  assert.equal(plain("near the Porch", S1839.porchG), undefined, "one name");
+  // a bigger place that holds the point and all but holds the square, and a smaller one that sticks out of it
+  const with1 = (id, at, size) => world.currentPlacePrep({ marks: [...MARKS_INNER, ...placeMark(id, "sited", at, size, id)] }, verbs);
+  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/around", S1839.ground, 700)), undefined, "a larger place around the outer one");
+  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/beside", { x: 19500, y: 0 }, 1000)), "the Porch, Gael (Mama / the Lighthouse), the Square", "a larger place that only overlaps it changes nothing");
+  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/across", { x: 19700, y: 0 }, 420)), undefined, "a smaller place that sticks out of it");
+});
+
+test("POS-1839 · without the chain, over the pinned World: the engine's own answer at every shared name's place, at its edges and where places overlap", { skip: NO_WORLD || false }, () => {
+  const w = JSON.parse(readFileSync(new URL("../WORLD/world-state.json", worldModuleUrl("tools/world-verbs.mjs")), "utf8")), prep = world.currentPlacePrep(w, verbs), nameOf = (m) => m.declared_household ?? m.by;
+  const asked = new Map(), chain = (p) => { const k = p.x + "," + p.y; return asked.get(k) ?? asked.set(k, world.currentPlaceFrom(w, p, verbs, nameOf, prep)).get(k); };
+  const opens = (l) => l.includes(", ") && world.mayNameShared(l, prep.shared), box = ({ at, extent: e }) => [at.x - (e?.w ?? 0) / 2, at.x + (e?.w ?? 0) / 2, at.y - (e?.h ?? 0) / 2, at.y + (e?.h ?? 0) / 2];
+  const places = prep.ground.filter((m) => m.at && m.id !== FRAME.id), told = { centre: [0, 0], edge: [0, 0], overlap: [0, 0] };
+  const hold = (kind, p, label) => { for (const l of new Set([label, chain(p).words])) { if (!opens(l)) continue;
+    const got = world.plainPlaceFrom(prep, l, p, alone, nameOf), here = chain(p); told[kind][1]++; if (got === undefined) continue; told[kind][0]++;
+    assert.equal(got, here.words === l ? here.qualified : null, `${kind} · "${l}" at ${JSON.stringify(p)}, where the chain says "${here.words}"`); } };
+  for (const m of places) { const label = chain({ x: m.at.x, y: m.at.y }).words; if (!opens(label)) continue;
+    const [a, b, c, d] = box(m), { x, y } = m.at; hold("centre", { x, y }, label);
+    for (const e of [-0.05, 0.05]) for (const [px, py] of [[a - e, y], [b + e, y], [x, c - e], [x, d + e], [a - e, c - e], [b + e, d + e], [a - e, d + e], [b + e, c - e]]) hold("edge", { x: px, y: py }, label);
+    for (const n of places) { const [e, f, g, h] = box(n), x0 = Math.max(a, e), x1 = Math.min(b, f), y0 = Math.max(c, g), y1 = Math.min(d, h); if (n === m || x0 >= x1 || y0 >= y1 || (e <= a && f >= b && g <= c && h >= d)) continue;
+      for (const [px, py] of [[(x0 + x1) / 2, (y0 + y1) / 2], [x0 + 0.05, y0 + 0.05], [x1 - 0.05, y1 - 0.05]]) hold("overlap", { x: px, y: py }, label); } }
+  assert.ok(told.centre[1] > 50 && told.edge[1] > 1000 && told.overlap[1] > 100, `the pinned World has places to compare: ${JSON.stringify(told)}`);
+  assert.ok(told.centre[0] >= 0.8 * told.centre[1], `and most are told without the chain: ${JSON.stringify(told)}`);
 });

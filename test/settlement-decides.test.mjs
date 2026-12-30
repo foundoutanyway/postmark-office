@@ -61,7 +61,7 @@ async function mark(c, slug, ownerHandle, household, x, data = {}, { kind = "sit
   return id;
 }
 
-async function seed({ escrow = true } = {}) {
+async function seed({ escrow = true, law = LAW_SHA } = {}) {
   n = 0;
   await owner(async (c) => {
     await c.query("TRUNCATE settlement_publications, world_snapshot_folds, world_snapshots, world_snapshot_marks, mark_versions, world_snapshot_register, register_versions, escrow_projection, acts, claims, marks, windows, projection_heads, households, household_pins, settlements CASCADE");
@@ -71,7 +71,7 @@ async function seed({ escrow = true } = {}) {
         `INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', $3, $4)`,
         [id, opens, id === WIN ? "open" : "closed", id === WIN ? null : opens]);
     }
-    await c.query("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('town', $2, now())", [LAW_SHA, TOWN_SHA]);
+    await c.query("INSERT INTO projection_heads (repo, sha, ingested_at) VALUES ('world-law', $1, now()), ('town', $2, now())", [law, TOWN_SHA]);
     await c.query(
       `INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts)
        VALUES ('rabbit', 0, 'Rabbit', ARRAY['sable','rei'], '2026-08-01', 'sable', '[]')`);
@@ -448,4 +448,80 @@ test("5 · THE SEED copies today's registry ONCE: every row in the file's order 
   assert.equal(over.out.status, "refused");
   assert.match(over.out.why, /differs from the file/);
   assert.equal((await read("SELECT count(*)::int AS n FROM settlement_publications WHERE to_window IS NULL"))[0].n, rows.length - 1, "and nothing was written");
+});
+
+// POS-2061: THE LAW THE SETTLEMENT JUDGES BY IS ITS PIN, NOT MAIN'S TIP. On the box the clearing's World checkout held only main's
+// newest commit; after the evening's crossing save main had moved past the law the store pins (the settlement before's printout), so
+// none of the four checks could read it: the commons rule kept every candidate, the fold fell back to the forecasts, a parcel claim
+// locked unjudged, and ruling B read unread, and only the log said so. Here the law is the suite World's HEAD~1 and main has moved one
+// commit past it. A checkout of main alone (depth 1) cannot read it: every check keeps its safe fallback and the window's result counts
+// what it could not check. The checkout that holds the law (the suite's, whole history, as deploy/world2-refresh-clone.sh keeps
+// `world` since POS-1875) reads it at all four, the pinned law and not main's tip.
+// THE FLIP: give the clearing the depth-1 checkout in the second half and its asserts go red.
+test("POS-2061 · MAIN MOVED PAST THE PIN: a checkout of main alone reads none of the four checks and the result says how many marks went unchecked and why; the checkout that holds the pinned law reads all four", { skip }, async () => {
+  const law = execFileSync("git", ["-C", WORLD, "rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
+  const { tempDir } = await import("./helpers/temp-dir.mjs");
+  const tip = join(tempDir("pos2061-world-tip-"), "world");
+  execFileSync("git", ["clone", "-q", "--depth", "1", "--no-checkout", `file://${WORLD}`, tip]);
+  assert.notEqual(spawnSync("git", ["-C", tip, "cat-file", "-e", `${law}^{commit}`]).status, 0, "the control: main's checkout does not hold the pinned law");
+  const withParcel = async () => {
+    await seed({ law });
+    await owner((c) => c.query(
+      `INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+       VALUES ($1, 'parcel', 'sable', 'hh:rabbit', 'pending', 'sable/the-yard.', $2, $3::box, 0, '{"date":"2026-10-31"}', 'sable/the-yard')`,
+      [WIN, JSON.stringify({ slug: "sable/the-yard", at: { x: 9800, y: 9000 }, extent: { w: 25, h: 25 } }), box({ x: 9800, y: 9000 }, { w: 25, h: 25 })]));
+  };
+  const receipts = async () => (await read("SELECT receipts FROM windows WHERE id = $1", [WIN]))[0].receipts;
+  // The law pen's rows at the pinned law, as the box's store holds them (the fold before the seal reads its class marks there): the
+  // World's own readers over that commit's tools/, WORLD/marks and the map (WORLD/skeleton.json), written as law-ingest writes them.
+  const lawDir = tempDir("pos2061-law-");
+  const tar = execFileSync("git", ["-C", WORLD, "archive", "--format=tar", law, "tools", "WORLD/marks", "WORLD/skeleton.json"], { maxBuffer: 1 << 29 });
+  assert.equal(spawnSync("tar", ["-x", "-C", lawDir], { input: tar }).status, 0);
+  const { deriveLaw } = await import("../world2/tools/law-ingest.mjs");
+  const { rows: lawRows } = await deriveLaw({ lawRepo: lawDir });
+  const lawPen = async () => owner(async (c) => {
+    await c.query("DELETE FROM law_projection WHERE law_sha = $1", [law]);
+    for (const row of lawRows)
+      await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING", [law, row.kind, row.path, row.key, JSON.stringify(row.data)]);
+  });
+
+  await withParcel();
+  await lawPen();
+  const blind = clear(WIN, { worldRepo: tip });
+  assert.equal(blind.code, 0, blind.out);
+  assert.equal((await marksBy())["sable/the-lamp"], "standing", "kept, as ever, on a law not read");
+  const r = await receipts();
+  assert.ok(r.settlement.unchecked.some((u) => u.slug === "sable/the-lamp"), "the commons rule: unread");
+  assert.equal(r.parcel_cap.checked, false, "the parcel limits: unread");
+  assert.match(r.settlement.takeaway?.unread ?? "", /could not be folded before its seal/, "the fold before the seal: the forecasts");
+  assert.match(blind.out, new RegExp(`law ${law.slice(0, 12)} unread for ruling B`), "ruling B: unread");
+  // THE RESULT SAYS IT (point 2): the window's receipt, and the one line the clearing's wrapper carries into its state file
+  assert.equal(r.not_checked.law_sha, law);
+  assert.equal(r.not_checked.marks, r.settlement.unchecked.length + 1, "every commons mark it kept unjudged, and the parcel claim");
+  assert.equal(r.not_checked.commons, r.settlement.unchecked.length);
+  assert.equal(r.not_checked.parcel_claims, 1);
+  assert.match(r.not_checked.fold.unread, /could not be folded/);
+  assert.equal(r.not_checked.ruling_b, "unread");
+  assert.equal(Object.values(r.not_checked.why).reduce((a, b) => a + b, 0), r.not_checked.marks, "each one counted under its why");
+  assert.match(blind.out, new RegExp(`^  ⚑ not checked: ${r.not_checked.marks} mark\\(s\\) against the law at ${law.slice(0, 12)} — `, "m"));
+
+  const lawWhy = r.settlement.unchecked.find((u) => u.slug === "sable/the-lamp").why;
+
+  await withParcel();
+  await lawPen();
+  const seen = clear(WIN, { worldRepo: WORLD });
+  assert.equal(seen.code, 0, seen.out);
+  const s = await receipts();
+  // what is left unchecked, if anything, is not the law: no mark kept for the unread rule, no parcel unjudged, the fold ran, B read
+  assert.ok(!Object.keys(s.not_checked?.why ?? {}).includes(lawWhy), `no mark kept because the law was unread (${lawWhy})`);
+  assert.equal(s.not_checked?.parcel_claims ?? 0, 0);
+  assert.equal(s.not_checked?.fold, undefined);
+  assert.equal(s.not_checked?.ruling_b, undefined);
+  assert.equal(s.parcel_cap.checked, true, "the parcel limits read the pinned law");
+  assert.equal(s.parcel_cap.world_sha, law, "at the pin, not main's tip");
+  assert.equal(s.settlement.takeaway?.unread, undefined, "the fold before the seal ran");
+  assert.ok(!s.settlement.unchecked.some((u) => u.slug === "sable/the-lamp"), "the commons rule judged the lamp");
+  assert.equal((await marksBy())["sable/the-lamp"], "settlement-unpublish", "and took it, by the law it read");
+  assert.match(seen.out, new RegExp(`law ${law.slice(0, 12)} (carries|does NOT carry) ruling B`), "ruling B: read");
+  assert.match(seen.out, new RegExp(`^  ⚑ not checked: ${s.not_checked?.marks ?? 0} mark\\(s\\) against the law at ${law.slice(0, 12)}`, "m"));
 });

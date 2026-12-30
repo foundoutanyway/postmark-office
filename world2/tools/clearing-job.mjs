@@ -89,6 +89,28 @@ import { OVERLAP } from "./overlap.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
+// WHAT A SETTLEMENT COULD NOT CHECK (POS-2061), its one account from the four law checks' own results: the commons rule's
+// unchecked marks (each with its why), the parcel claims that locked unjudged, the fold that fell back to the forecasts,
+// and ruling B unread. null when every check read and judged. `marks` is the count a reader can alarm on; `why` groups it.
+function notCheckedOf({ lawSha, commons, takeaway, parcelCap, rulingB }) {
+  const why = {};
+  for (const u of commons ?? []) why[u.why] = (why[u.why] ?? 0) + 1;
+  const capClaims = parcelCap && parcelCap.checked === false ? (parcelCap.claims ?? []).length : 0;
+  if (capClaims) why[`parcel limits: ${parcelCap.reason}`] = capClaims;
+  const marks = (commons ?? []).length + capClaims;
+  const fold = takeaway?.unread ?? null;
+  if (!marks && !fold && rulingB !== null) return null;
+  return {
+    law_sha: lawSha ?? null, marks, why,
+    commons: (commons ?? []).length, parcel_claims: capClaims,
+    ...(fold ? { fold: { unread: fold, held_by_forecast: (takeaway.withheld_by_forecast ?? []).length } } : {}),
+    ...(rulingB === null ? { ruling_b: "unread" } : {}),
+  };
+}
+const notCheckedLine = (n) => `  ⚑ not checked: ${n.marks} mark(s) against the law at ${String(n.law_sha ?? "-").slice(0, 12)}`
+  + `${Object.keys(n.why).length ? ` — ${Object.entries(n.why).map(([w, k]) => `${k}: ${w}`).join("; ")}` : ""}`
+  + `${n.fold ? `; the fold before the seal: ${n.fold.unread}` : ""}${n.ruling_b ? "; ruling B unread" : ""}`;
+
 const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null : process.argv[i + 1]; };
 const has = (n) => process.argv.includes(n);
 
@@ -887,6 +909,14 @@ try {
   const b = lawCarriesRulingB(worldRepo, header.law_sha);
   console.log(`  ⚑ stances: ${stances.counted ? "COUNTED" : "not counted"} at S${stances.settlement_inferred ?? "?"} (${stances.how}), cutover ${stances.cutover ?? "unset"}; law ${String(header.law_sha ?? "-").slice(0, 12)} ${b === true ? "carries ruling B" : b === false ? "does NOT carry ruling B (world#171)" : "unread for ruling B (no --world-repo, or the sha is not in it)"}`);
 
+  // WHAT THIS SETTLEMENT COULD NOT CHECK AGAINST ITS LAW (POS-2061; Wright, 2026-12-30: "A settlement that couldn't
+  // check 1,224 marks shouldn't read as clean"). The four law checks each keep their own safe fallback when the law
+  // cannot be read (the commons rule keeps a mark, the fold holds the forecasts, a parcel claim locks unjudged, ruling B
+  // reads unread), and each already names it in its own block above. This is their one account, on the result itself:
+  // how many marks went unchecked, and why. Nothing here changes what any check decided.
+  const notChecked = notCheckedOf({ lawSha, commons: decided.unchecked, takeaway: decided.takeaway, parcelCap: capSeen, rulingB: b });
+  console.log(notChecked ? notCheckedLine(notChecked) : `  ⚑ not checked: 0 mark(s) against the law at ${String(lawSha ?? "-").slice(0, 12)}; every check read it`);
+
   // Close, pin, open the successor.
   //
   // `receipts` is REPLACED, so anything already written there has to be carried
@@ -913,6 +943,8 @@ try {
       // nobody kept. `world_sha` is here because a gate that refuses a resident's
       // ground has to name the law-as-of it refused against.
       ...(capSeen ? { parcel_cap: capSeen } : {}),
+      // WHAT IT COULD NOT CHECK (POS-2061): the four law checks' one account, present only when one of them did not read or judge.
+      ...(notChecked ? { not_checked: notChecked } : {}),
       ...(revived.length ? { revived } : {}),
       // THE LATE STAMP's own account (POS-1776, step 6.15): each mark brought back, the window that took it, the ledger commit each
       // window read and the stamps counted at this one; and each it did not bring back, with why.

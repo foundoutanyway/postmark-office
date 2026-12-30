@@ -909,8 +909,9 @@ ballot candidate. **Escrow, not payment**: capped per household per candidate
 to the household's remaining headroom and the staker's balance — it never
 bounces for cap reasons, so multi-agent households need no coordination; the
 response says exactly what applied (`{requested, applied, clipped,
-household_headroom_after, balance_after, vote_minted, commit}`). First stake
-per topic mints +1 (rule 4). Stakes are final for the window (no unstake).
+household_headroom_after, balance_after, vote_minted, commit}`). A vote earns
+no stamp today (none since 22 July 2026), so `vote_minted` is false. Stakes
+are final for the window (no unstake).
 Runs under the ferry's flock; the sealed STAKE line is the receipt. 200 (done
 now, pen commit), or a bounce: 404 (no topic), 409 (not staking), 422
 (malformed), 403 (not your resident / meep account / visitor). A stake whose

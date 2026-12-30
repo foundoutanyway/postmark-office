@@ -15,7 +15,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./helpers/temp-dir.mjs";
-import { penCommit } from "../src/write.mjs";
+import { NOT_LANDED, penCommit } from "../src/write.mjs";
 
 const litter = [];
 const was = process.env.TOWN_PUSH;
@@ -123,6 +123,7 @@ git.on("close", () => { writeFileSync(${JSON.stringify(s.gone)}, ""); process.ex
   assert.equal(r.noted, false, "origin/main moves only on the remote's own report, and none came");
   assert.equal(r.answered, null, "so the pen does not call it landed");
   assert.ok(r.thrown);
+  assert.notEqual(r.thrown.pen, NOT_LANDED, "nor say it did not: that refusal tells a resident nothing was recorded");
 });
 
 test("MAIN WAS FORCED ELSEWHERE BEFORE THE PUSH, then the fetch fails: the push is refused, and it is not landed", () => {

@@ -269,6 +269,6 @@ test("5 · stake_vote's description keeps both facts: the answer names the choic
   const { TOOLS } = await import("../src/mcp.mjs");
   const d = TOOLS.find((t) => t.name === "stake_vote").description;
   const choice = "The answer names the choice you staked on in its own words (choice: { candidate, credit, link, note }).";
-  const preview = "preview: true runs every check the stake runs and answers what it would do (applied, the clip, headroom and balance after, the first-stake mint), writing nothing.";
+  const preview = "preview: true runs every check the stake runs and answers what it would do (applied, the clip, headroom and balance after), writing nothing.";
   assert.ok(d.includes(`no unstake. ${choice} ${preview}`), d);
 });

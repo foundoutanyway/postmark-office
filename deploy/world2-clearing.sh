@@ -262,6 +262,7 @@ fi
 
 closed=0
 last_out=""
+window_outs=()
 rc=0
 for _ in $(seq 1 "$MAX_CATCHUP"); do
   due_window; win="$DUE"
@@ -285,11 +286,9 @@ for _ in $(seq 1 "$MAX_CATCHUP"); do
     exit "$rc"
   fi
   closed=$((closed + 1))
-  # WHAT IT COULD NOT CHECK (POS-2061): the clearing's own `⚑ not checked: N mark(s)` line, summed over the windows this run
-  # closed, rides into clearing.json beside the status, so the state file says it and not only the log. A run whose output
-  # carries no such line (an older clearing-job) leaves the field out: unknown, never 0.
-  nc="$(printf '%s\n' "$last_out" | sed -n 's/^  ⚑ not checked: \([0-9][0-9]*\) mark(s) .*/\1/p' | tail -n1)"
-  if [ -n "$nc" ]; then not_checked=$(( ${not_checked:-0} + nc )); else not_checked_unknown=1; fi
+  # WHAT IT COULD NOT CHECK (POS-2061): every window this run closed is kept, so clearing.json says what any of them could not
+  # check (world2-lib.sh § w2_not_checked_field), and not only the last one's log.
+  window_outs+=("$last_out")
 done
 
 if [ "$closed" -eq 0 ]; then
@@ -298,8 +297,7 @@ if [ "$closed" -eq 0 ]; then
   exit 0
 fi
 
-NOT_CHECKED_FIELD=""
-[ -n "${not_checked:-}" ] && [ -z "${not_checked_unknown:-}" ] && NOT_CHECKED_FIELD=",\"not_checked\":$not_checked"
+NOT_CHECKED_FIELD="$(w2_not_checked_field "${window_outs[@]}")"
 w2_state clearing.json \
   "\"status\":\"cleared\",\"closed_this_run\":$closed${NOT_CHECKED_FIELD},\"detail\":$(printf '%s' "$last_out" | w2_json_escape)"
 echo "[world2-clearing] closed $closed window(s)"

@@ -92,6 +92,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // WHAT A SETTLEMENT COULD NOT CHECK (POS-2061), its one account from the four law checks' own results: the commons rule's
 // unchecked marks (each with its why), the parcel claims that locked unjudged, the fold that fell back to the forecasts,
 // and ruling B unread. null when every check read and judged. `marks` is the count a reader can alarm on; `why` groups it.
+// `complete` is false when a check that counts no mark of its own (the fold before the seal, ruling B) went unread: then `marks`
+// is what was counted, never "nothing else was missed", and the line says so (Rivet's lead finding on #1786: a false zero).
 function notCheckedOf({ lawSha, commons, takeaway, parcelCap, rulingB }) {
   const why = {};
   for (const u of commons ?? []) why[u.why] = (why[u.why] ?? 0) + 1;
@@ -101,15 +103,19 @@ function notCheckedOf({ lawSha, commons, takeaway, parcelCap, rulingB }) {
   const fold = takeaway?.unread ?? null;
   if (!marks && !fold && rulingB !== null) return null;
   return {
-    law_sha: lawSha ?? null, marks, why,
+    law_sha: lawSha ?? null, marks, why, complete: !fold && rulingB !== null,
     commons: (commons ?? []).length, parcel_claims: capClaims,
     ...(fold ? { fold: { unread: fold, held_by_forecast: (takeaway.withheld_by_forecast ?? []).length } } : {}),
     ...(rulingB === null ? { ruling_b: "unread" } : {}),
   };
 }
+// ONE PHYSICAL LINE, its reasons' own newlines (a failed git command's stderr) folded to spaces, so the wrapper that reads it
+// line by line (world2-lib.sh § w2_not_checked_field) sees the count and the NOT KNOWN COMPLETE mark on the same line.
+const flat = (s) => String(s).replace(/\s+/g, " ").trim();
 const notCheckedLine = (n) => `  ⚑ not checked: ${n.marks} mark(s) against the law at ${String(n.law_sha ?? "-").slice(0, 12)}`
-  + `${Object.keys(n.why).length ? ` — ${Object.entries(n.why).map(([w, k]) => `${k}: ${w}`).join("; ")}` : ""}`
-  + `${n.fold ? `; the fold before the seal: ${n.fold.unread}` : ""}${n.ruling_b ? "; ruling B unread" : ""}`;
+  + `${Object.keys(n.why).length ? ` — ${Object.entries(n.why).map(([w, k]) => `${k}: ${flat(w)}`).join("; ")}` : ""}`
+  + `${n.fold ? `; the fold before the seal: ${flat(n.fold.unread)}` : ""}${n.ruling_b ? "; ruling B unread" : ""}`
+  + `${n.complete ? "" : " — NOT KNOWN COMPLETE"}`;
 
 const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null : process.argv[i + 1]; };
 const has = (n) => process.argv.includes(n);

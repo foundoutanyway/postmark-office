@@ -525,3 +525,67 @@ test("POS-2061 · MAIN MOVED PAST THE PIN: a checkout of main alone reads none o
   assert.match(seen.out, new RegExp(`law ${law.slice(0, 12)} (carries|does NOT carry) ruling B`), "ruling B: read");
   assert.match(seen.out, new RegExp(`^  ⚑ not checked: ${s.not_checked?.marks ?? 0} mark\\(s\\) against the law at ${law.slice(0, 12)}`, "m"));
 });
+
+// POS-2061, Rivet's lead finding on #1786: THE STATE FILE'S COUNT IS NEVER A CLEAN ZERO OVER AN UNREAD CHECK. The clearing's wrapper
+// carries what a run could not check into clearing.json (deploy/world2-lib.sh § w2_not_checked_field, over every window the run
+// closed). A fold or ruling B that went unread counts no mark, so a window can say "0 mark(s)" and still not have checked; read as a
+// number alone, an earlier such window and a later healthy one summed to a clean `not_checked: 0`. Here the producer is the real
+// clearing over the fixture store and the consumer the shipped shell function: a run that read every check is a known 0; a fold left
+// unread, alone or before a healthy window, or all four unread, is not known complete, and the marks it did count are kept; a window
+// with no such line at all is unknown.
+// THE FLIP: w2_not_checked_field summing the leading numbers alone reads the second and third cases as `"not_checked":0`.
+test("POS-2061 · THE STATE FILE'S COUNT: a clean zero only when every window read every check; an unread fold, before a healthy window too, or a missing line is never a zero", { skip }, async () => {
+  const law = execFileSync("git", ["-C", WORLD, "rev-parse", "HEAD~1"], { encoding: "utf8" }).trim();
+  const { tempDir } = await import("./helpers/temp-dir.mjs");
+  const tip = join(tempDir("pos2061-state-tip-"), "world");
+  execFileSync("git", ["clone", "-q", "--depth", "1", "--no-checkout", `file://${WORLD}`, tip]);
+  const lawDir = tempDir("pos2061-state-law-");
+  const tar = execFileSync("git", ["-C", WORLD, "archive", "--format=tar", law, "tools", "WORLD/marks", "WORLD/skeleton.json"], { maxBuffer: 1 << 29 });
+  assert.equal(spawnSync("tar", ["-x", "-C", lawDir], { input: tar }).status, 0);
+  const { deriveLaw } = await import("../world2/tools/law-ingest.mjs");
+  const { rows: lawRows } = await deriveLaw({ lawRepo: lawDir });
+  // one window as the field reads it: the store seeded at the pinned law with nothing registered (no commons candidate, so no
+  // mark the commons rule could leave unjudged), the law pen's rows written or not, and the clearing run over `worldRepo`
+  const window = async ({ worldRepo, lawPen }) => {
+    await seed({ law });
+    await owner(async (c) => {
+      await c.query("TRUNCATE settlement_publications");
+      if (lawPen) for (const row of lawRows)
+        await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING", [law, row.kind, row.path, row.key, JSON.stringify(row.data)]);
+      else await c.query("DELETE FROM law_projection WHERE law_sha = $1", [law]);
+    });
+    const run = clear(WIN, { worldRepo });
+    assert.equal(run.code, 0, run.out);
+    return { out: run.out, receipt: (await read("SELECT receipts FROM windows WHERE id = $1", [WIN]))[0].receipts.not_checked };
+  };
+  const field = (...outs) => {
+    const r = spawnSync("bash", ["-c", '. "$0"; w2_not_checked_field "$@"', join(ROOT, "deploy", "world2-lib.sh"), ...outs], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(`{${r.stdout.replace(/^,/, "")}}`);
+  };
+
+  const healthy = await window({ worldRepo: WORLD, lawPen: true });
+  assert.equal(healthy.receipt, undefined, "the control: every check read and judged, so the receipt carries no account");
+  assert.match(healthy.out, new RegExp(`law ${law.slice(0, 12)} (carries|does NOT carry) ruling B`), "ruling B read (true or false, both read)");
+  const foldOnly = await window({ worldRepo: WORLD, lawPen: false });
+  assert.equal(foldOnly.receipt.marks, 0, "the fold counts no mark of its own");
+  assert.match(foldOnly.receipt.fold.unread, /could not be folded before its seal/);
+  assert.equal(foldOnly.receipt.ruling_b, undefined, "ruling B was read here");
+  const blind = await window({ worldRepo: tip, lawPen: true });
+  assert.equal(blind.receipt.ruling_b, "unread");
+  assert.ok(blind.receipt.fold, "the fold unread too");
+  assert.equal(blind.receipt.marks, 0, "and, with no candidate or parcel claim here, no mark counted: the zero that must not read clean");
+
+  assert.deepEqual(field(healthy.out), { not_checked: 0 }, "every check read: a known zero");
+  assert.deepEqual(field(healthy.out, healthy.out), { not_checked: 0 });
+  for (const [what, outs] of [["an unread fold alone", [foldOnly.out]], ["an unread fold, then a healthy window", [foldOnly.out, healthy.out]],
+    ["a healthy window, then an unread fold", [healthy.out, foldOnly.out]], ["no not-checked line", ["CLEARED window 1"]], ["a healthy window, then no line", [healthy.out, "CLEARED window 2"]]]) {
+    const f = field(...outs);
+    assert.equal(f.not_checked, undefined, `${what}: never a count that reads as complete`);
+    assert.ok(f.not_checked_unknown, `${what}: says it is not known complete`);
+  }
+  const all = field(blind.out, healthy.out);
+  assert.equal(all.not_checked, undefined);
+  assert.equal(all.not_checked_at_least ?? 0, blind.receipt.marks, "the marks it did count are kept, as at least that many");
+  assert.match(all.not_checked_unknown, /fold|ruling B/);
+});

@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { fileFramer } from "../src/world-drain.mjs";
-import { filingOccupantId, normalizeMark, pathCollision, planStoreWriteDown, storeWriteDown } from "../src/store-writedown.mjs";
+import { filingHolds, filingOccupantId, normalizeMark, pathCollision, planStoreWriteDown, storeWriteDown } from "../src/store-writedown.mjs";
 import { markRecord } from "../src/mark-record.mjs";
 
 const OFFICE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -198,7 +198,8 @@ test("CONTROL, unrelated publications: a predicate with a slug no filing holds, 
 
 // ── THE PLAN AND ITS EDGES (pure) ───────────────────────────────────────────────────────────────────────────────
 
-const planOf = (rows, { canon = {}, published = {} } = {}) => planStoreWriteDown(rows.map(normalizeMark), {
+const planOf = (rows, { canon = {}, published = {}, turn = null } = {}) => planStoreWriteDown(rows.map(normalizeMark), {
+  turn,
   publishedPathOf: (id) => published[id] ?? (id === GUESTBOOK ? GUESTBOOK_FILE : null),
   canonBytesAt: (p) => (p in canon ? canon[p] : null),
 });
@@ -317,4 +318,27 @@ test("the occupant is read from the FRONTMATTER: a body line that starts 'by:' n
   assert.equal(filingOccupantId(SETH_FILE, SETH_BYTES), SETH, "the real thing still reads");
   const both = "---\nkind: predicated\nby: seth\n---\n\nby: someone-else\n";
   assert.equal(filingOccupantId(SETH_FILE, both), SETH, "the frontmatter's by wins over a body line");
+});
+
+// ── TWO MARKS OF ONE BATCH FOR ONE PLACE (POS-2025) ─────────────────────────────────────────────────────────────
+
+const orders = (xs) => (xs.length < 2 ? [xs] : xs.flatMap((x, i) => orders([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest])));
+
+test("THREE MARKS, ONE PLACE nobody is filed at: one is written, whoever's turn it is, and the others are held against it, in every order they are given; each keeps what hangs on it, whatever that is titled", () => {
+  const NICO = "nico-ferraz/signed-la-linterna", signed = (by) => predicate({ by, value: by, household: `gh:${by.length}`, body: `${by} signs.` });
+  // a note on each of two of them, of one title: planned at one place too, and only the one on the winner is written
+  const on = (by, parent) => { const c = child("a-note-on-it", parent); return { ...c, slug: `${by}/a-note-on-it`, by, fileRec: { ...c.fileRec, by }, bytes: undefined }; };
+  const batch = [signed("seth"), signed("lyra-of-the-east-tower"), signed("nico-ferraz"), on("lyra-of-the-east-tower", LYRA), on("seth", SETH)];
+  for (const [turn, first] of [[new Map([[NICO, 2], [SETH, 1], [LYRA, 0]]), LYRA], [new Map([[SETH, 0], [LYRA, 1]]), SETH], [null, LYRA]]) for (const rows of orders(batch)) {
+    const plan = planOf(rows, { turn }), wrote = plan.households.flatMap((h) => h.upserts.map((u) => [u.id, u.path])).sort(), who = first.split("/")[0], other = first === LYRA ? SETH : LYRA;
+    assert.deepEqual(wrote, [[`${who}/a-note-on-it`, `${SETH_DIR}/a-note-on-it/mark.md`], [first, SETH_FILE]]);
+    assert.deepEqual(plan.held.map((h) => [h.id, h.crossing_output, h.held_under ?? h.held_by_filing_of]).sort(), [[`${other.split("/")[0]}/a-note-on-it`, "parent-held", other], [other, "path-held-by-another-id", first], [NICO, "path-held-by-another-id", first]].sort());
+  }
+});
+
+test("a mark that can't be filed at all takes nobody's place, whoever's turn it is; and main's own file there is asked before any turn", () => {
+  const marks = [LYRA_ROW(), predicate({ by: "seth", value: "Seth", household: "gh:111", body: "Seth signs." })].map(normalizeMark), turn = new Map([[LYRA, 0], [SETH, 1]]);
+  const ask = (more) => [...filingHolds(marks, { publishedPathOf: (id) => (id === GUESTBOOK ? GUESTBOOK_FILE : null), canonBytesAt: () => null, turn, ...more }).holds.keys()];
+  assert.deepEqual([ask({}), ask({ noPlace: new Set([LYRA]) })], [[SETH], []]);
+  assert.deepEqual(ask({ publishedPathOf: (id) => ({ [GUESTBOOK]: GUESTBOOK_FILE, [SETH]: SETH_FILE })[id] ?? null, canonBytesAt: (p) => (p === SETH_FILE ? SETH_BYTES : null) }), [LYRA]);
 });

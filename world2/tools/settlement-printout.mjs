@@ -163,9 +163,9 @@ export function savedHeader(d) {
 /** The registry AS SEALED at window W (095): every row holding at W, by slug. */
 export async function registryAt(q, window) {
   const { rows } = await q(
-    `SELECT slug, class, stale, ord FROM settlement_publications
+    `SELECT slug, class, stale, ord, from_window FROM settlement_publications
       WHERE from_window <= $1 AND (to_window IS NULL OR to_window > $1) ORDER BY ord`, [window]);
-  return new Map(rows.map((r) => [r.slug, { class: r.class, stale: r.stale, ord: Number(r.ord) }]));
+  return new Map(rows.map((r) => [r.slug, { class: r.class, stale: r.stale, ord: Number(r.ord), from_window: Number(r.from_window) }]));
 }
 
 /** The seal's held list (095 `held`) as a set of slugs: the standing marks that settlement decided not to publish. PURE. */
@@ -340,6 +340,62 @@ export function publishedPathReader(world, head) {
     }
     return null;
   };
+}
+
+/**
+ * WHOSE TURN IT IS (POS-2025): of `slugs`, the order in which each first locked, as the locked claims up to `window` record it. Two marks that
+ * want one place are answered by it, at the seal and at the printout alike. A locked claim is never rewritten, so a rerun gives the same order.
+ * A mark taken back and left again under its old name counts from when it was left again: that claim, unlike an amendment, supersedes nothing.
+ */
+export async function turnsOf(q, { window, slugs }) {
+  if (window == null || slugs.length < 2) return new Map();
+  const { rows } = await q(
+    `SELECT slug FROM claims WHERE status = 'locked' AND window_id <= $1 AND slug = ANY($2::text[]) GROUP BY slug
+      ORDER BY coalesce(max(window_id) FILTER (WHERE supersedes IS NULL), min(window_id)),
+               coalesce(max(submitted_at) FILTER (WHERE supersedes IS NULL), min(submitted_at)), slug`, [window, slugs]);
+  return new Map(rows.map((r, i) => [r.slug, i]));
+}
+
+/** Every mark file at `head` by its id, with who holds it by that file (`held_by`, or null): one search of the tree, read off each file's header. */
+function handsOnMain(world, head) {
+  const out = new Map();
+  let found = "";
+  try { found = git(world, ["grep", "-nE", "^(---|by:.*|held_by:.*)$", head, "--", MARKS_REL]); } catch (e) { if (e.status !== 1) throw e; }   // 1: no mark file there at all
+  for (const line of found.split("\n")) {
+    const m = /^[^:]+:(.+)\/([^/]+)\/mark\.md:\d+:(.*)$/.exec(line.replace(/\r$/, ""));
+    if (!m) continue;
+    const at = `${m[1]}/${m[2]}`, f = out.get(at) ?? { leaf: m[2], fences: 0, by: null, held_by: null };
+    if (m[3] === "---") f.fences += 1;
+    else if (f.fences === 1) { const [, k, v] = /^(by|held_by):\s*(.*)$/.exec(m[3]); f[k] ??= v.trim().replace(/^(["'])(.*)\1$/, "$2"); }
+    out.set(at, f);
+  }
+  return new Map([...out.values()].filter((f) => f.by).map((f) => [`${f.by}/${f.leaf}`, f.held_by]));
+}
+
+/**
+ * THE THINGS WHOSE FILE NAMES ANOTHER HOLDER THAN THE STORE DOES (POS-2025; Bevel, 2026-12-29: held updates count too), of S's rows, by slug. A change
+ * of hands that no printout was ever handed as a change (it was older than the first of them) is in no delta, and would never be printed. Only a
+ * thing whose file says the same in everything but its hands (store-writedown § handOffPrint): where the words differ too, somebody edited the file
+ * in the World's repository, and the store's older words are never printed over it. Nor does a line somebody took out of the file come back: what is
+ * printed is the file's own bytes with the hands changed, whoever made the thing.
+ */
+function otherHands(world, head, sRows, { pathOf, canonOf, left }) {
+  const onMain = handsOnMain(world, head), out = [];
+  for (const { slug, row: text } of sRows) {
+    if (!onMain.has(slug) || (onMain.get(slug) === null && !text.includes('"held_by"'))) continue;
+    const row = JSON.parse(text);
+    if ((row.data?.held_by ?? null) === onMain.get(slug)) continue;
+    const canon = canonOf(slug);
+    try {
+      const bytes = canon === null ? null : renderedMark({ ...row, first_claimed: null, first_claim_submitted_at: null }).bytes, print = bytes && handOffPrint(canon, bytes);
+      if (!print) continue;
+      // set down again in a folder, it can't be printed over its file's own bytes (its numbers are framed first): then a line the file no longer has would come back
+      if (print.ignored.some((k) => k !== "tier") && !handOffPrint(canon, bytes, { nested: isNestedFiling(pathOf(slug)) })) continue;
+      out.push(slug);
+    }
+    catch (e) { left.set(slug, e?.reason ?? "unreadable"); }   // its row can't be written as a file at all: left as its file is
+  }
+  return out;
 }
 
 /** How long the whole reading of saved places may take, in ms. It is a tenth of a second or two; past this it is unread, never waited for. */
@@ -681,8 +737,37 @@ const heldEntriesOf = (header) => {
   return new Map((Array.isArray(v) ? v : []).map((e) => [String(e.slug), e]));
 };
 
-export async function printSettlement(q, { world, window, sinceWindow = null, dryRun = false, stakes = null, townRepo = null }) {
+/** Which of the things `inIt` (`{ slug, path }`) a refusal leaves as their files are, each with its word: those it names, or a file beneath; all, when it names none. PURE. */
+export function leftBy(e, inIt) {
+  const said = new Set(String(e?.detail ?? e?.message ?? "").split(/[\s,;:()"'`]+/)), files = (e?.refused ?? []).map((r) => String(r.file ?? "").replace(/\\/g, "/"));
+  const named = inIt.filter((h) => said.has(h.slug) || files.some((f) => f.includes(`${dirname(h.path)}/`)));
+  return new Map((named.length ? named : inIt).map((h) => [h.slug, e?.reason ?? "printout-tripped"]));
+}
+
+/**
+ * THE PRINTOUT OF ONE SETTLEMENT (§ printOnce), AND WHAT IT MAY LEAVE (POS-2025). A thing whose file only names the wrong holder (§ otherHands) is
+ * printed as a kindness to its file. One that can't be written, for whatever reason, is left as its file is: the clone is put back as it was, those
+ * the refusal names are taken out (all of them, when it names none) and named in the holds with its word, and the rest is printed. They are looked
+ * for again at the next settlement. A refusal that isn't about them is answered as it always was.
+ */
+export async function printSettlement(q, { world, ...options }) {
   world = resolve(world);
+  const hands = { head: null, inIt: [], left: new Map() };
+  for (;;) {
+    hands.inIt = [];
+    try { return await printOnce(q, { world, ...options }, hands); }
+    catch (e) {
+      if (!hands.inIt.length || git(world, ["rev-parse", "HEAD"]).trim() !== hands.head) throw e;
+      for (const [slug, why] of leftBy(e, hands.inIt)) hands.left.set(slug, why);
+      // WORLD/ was clean when this began (§ printOnce asks first), so all that goes is what this very printout wrote
+      git(world, ["reset", "--quiet", hands.head, "--", "WORLD"]);
+      git(world, ["checkout", "--quiet", hands.head, "--", "WORLD"]);
+      git(world, ["clean", "-fdq", "--", "WORLD"]);
+    }
+  }
+}
+
+async function printOnce(q, { world, window, sinceWindow = null, dryRun = false, stakes = null, townRepo = null }, hands) {
   const head = git(world, ["rev-parse", "HEAD"]).trim();
   if (git(world, ["status", "--porcelain", "--", "WORLD"]).trim())
     throw new PrintoutRefusal("dirty-world", "the clone's WORLD/ is not clean at HEAD: a printout writes over main and nothing else");
@@ -719,12 +804,23 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   // POS-1776: the returning marks still to be printed, beside the delta
   const { waiting, back, owed, hangsOn } = await returnsInPlay(q, { window, world, head, sRows, sHeld,
     listed: new Set(Object.keys(prev.published ?? {})), registered: sealedRegistry.keys() });
-  const changed = [...new Set([...delta.changed, ...owed])].sort();
+  // POS-2025: a mark that waited for its file and is admitted is printed now, whether or not its words changed since. It stood in the last
+  // printout too, which had no file for it; so it isn't new, and if it can't be filed after all it waits on, and the rest is printed. One admitted
+  // before that printout is looked for only if no settlement ever carried it (049): else its file was taken away by hand, and nothing brings it back.
+  const stoodAtP = new Set(pRows.map((r) => r.slug)), listedThen = prev.published ?? {};
+  const unfiled = [...sealedRegistry].filter(([slug]) => stoodAtP.has(slug) && !Object.hasOwn(listedThen, slug) && !sHeld.has(slug) && !publishedPathOf(slug));
+  const carried = new Set(unfiled.length ? (await q("SELECT mark FROM mark_carried WHERE mark = ANY($1::text[])", [unfiled.map(([slug]) => slug)])).rows.map((r) => r.mark) : []);
+  const waited = new Set(unfiled.filter(([slug, r]) => r.from_window > P.window_id || !carried.has(slug)).map(([slug]) => slug));
+  const inHands = new Set(otherHands(world, head, sRows.filter((r) => !sHeld.has(r.slug)), { left: hands.left, pathOf: publishedPathOf,
+    canonOf: (slug) => { const p = publishedPathOf(slug); return p ? canonBytesAt(p) : null; } }));
+  hands.head = head;
+  hands.inIt = [...inHands].filter((slug) => !hands.left.has(slug)).map((slug) => ({ slug, path: publishedPathOf(slug) }));
+  const changed = [...new Set([...delta.changed, ...owed, ...waited, ...inHands])].filter((slug) => !hands.left.has(slug)).sort();
   const houseOf = await sealedHouseOf(q, S, { needed: changed.length > 0 });
-  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) });
-  // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
+  const { entries, noHouse } = await entriesOf(q, S, sRows, changed, { houseOf, mayWait: (slug) => hangsOn(slug, waiting) || waited.has(slug) || inHands.has(slug) });
+  // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint), and so does any thing whose file names the wrong holder.
   const marks = entries.map((m) => {
-    if (!isTheTown(m.household, m.by)) return m;
+    if (!isTheTown(m.household, m.by) && !inHands.has(m.slug)) return m;
     for (const p of [publishedPathOf(m.slug), `${MARKS_REL}/${m.slug}/mark.md`]) {
       const canon = p ? canonBytesAt(p) : null;
       if (canon === null) continue;
@@ -755,12 +851,14 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     // `marks` rows or roll), for its maker and its parent's maker alike, and over main's marks beneath a plain note's folder
     const { registry, pins } = await sealedRegisterOf(q, S);
     plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world),
-      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces, tree });
+      houseOf: noteHouseIn(registry, pins), marksBeneathOnMain: marksBeneathAt(world, head), savedPlaces, tree, turn: await turnsOf(q, { window, slugs: changed }) });
   } catch (e) {
     if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
     throw e;
   }
-  plan.held.push(...noHouse);
+  plan.held.push(...noHouse, ...[...hands.left].map(([slug, why]) => ({ id: slug, by: slug.split("/")[0], slug: slug.slice(slug.indexOf("/") + 1), household: null,
+    locked_window: null, path: publishedPathOf(slug), held_by_filing_of: null, crossing_output: why, as_filed: true })));
+  const sameBatch = new Set(plan.held.filter((h) => h.same_batch).map((h) => h.id));
   const upserts = plan.households.flatMap((h) => h.upserts);
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
@@ -822,7 +920,8 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
-    if (!path && hangsOn(slug, stillOut)) continue;
+    if (!path && (hangsOn(slug, stillOut) || waited.has(slug) || sameBatch.has(slug))) continue;
+    if (inHands.has(slug) && !printedPath.has(slug)) continue;   // left as its file is (POS-2025)
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held, returning: savedPlaces });
     if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
     published[slug] = { household, path, class: sealed.class };

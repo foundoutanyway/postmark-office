@@ -512,7 +512,7 @@ function atomicWrite(path, text) {
  * (what was already crystallized, what is being crystallized now) — which is
  * what makes an interrupted run converge to the same bytes.
  */
-export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null } = {}) {
+export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null, wordsLeftOut = false } = {}) {
   const logPath = join(stateDir, "log", `${crossing}.journal.jsonl`);
   const metaPath = join(stateDir, "log", `${crossing}.journal.meta.json`);
 
@@ -537,6 +537,7 @@ export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null
     last_seq: merged.length ? merged.at(-1).seq : null,
     event_count: merged.length,
     counts,
+    ...(wordsLeftOut ? { words_left_out: true } : {}), // POS-2087: written with no list of covered words to go by; the next run with one writes the lines again
   };
 
   const wrote = [];

@@ -69,6 +69,7 @@
 
 import { placedCentreOfRow } from "../../src/held.mjs"; // a held anchor's last place (POS-688, W4)
 import { markIdOf, sayIdOf, sayLines, circleIndex, findConversation, ROOM_VOICES_MAX } from "../../src/circles.mjs"; // POS-1035: the one flat say line and its circle, shared with voices.mjs
+import { coveredVoice } from "../../src/covered-words.mjs"; // a word in a spoken line that a household asks us to hide: the one list, shared with voices.mjs
 import { roomOpen } from "../../src/hearing-window.mjs"; // CORE-97: the ONE room-across-a-settlement policy
 import { roomsOf, roomsOfInSteps, roomIdOf, roomKeyOf, isRoomId } from "../../src/rooms.mjs"; // POS-1185: which room a say is in, decided once — shared with voices.mjs, never a second copy
 export { roomsOf, roomsOfInSteps }; // the record's rooms, for every reader of this module (the door's kept rooms, an event's rooms)
@@ -341,7 +342,7 @@ export function voiceOf(row, centreOf = null) {
       return { refused: true, reason: `act ${row?.id} is a sound emission missing handle/at/x/y — the record cannot say who spoke, when, or where` };
     }
     return { era: "crystallized", voice: {
-      handle, text: String(e.text ?? ""), at, x: e.x, y: e.y,
+      handle, text: String(e.text ?? ""), ...coveredVoice({ id: row.id, at, handle, text: e.text }), at, x: e.x, y: e.y,
       place: e.place ?? null, aboard: Boolean(e.aboard), act_id: String(row.id) } };
   }
 
@@ -362,7 +363,7 @@ export function voiceOf(row, centreOf = null) {
     // act is the crossing save's emission, not a say, so it carries no say id: old talk stays a timeline (call 13).
     const id = sayIdOf(row.id), replyTo = sayIdOf(p?.reply_to);
     return { era: "live", voice: {
-      handle, text: String(p?.text ?? ""), at, x: point.x, y: point.y,
+      handle, text: String(p?.text ?? ""), ...coveredVoice({ id: row.id, at, handle, text: p?.text }), at, x: point.x, y: point.y,
       place: p?.place ?? null, aboard: Boolean(p?.aboard), act_id: String(row.id),
       ...(id != null ? { id } : {}), ...(replyTo != null ? { reply_to: replyTo } : {}),
       // POS-1185: the conversation this say joined, as its act recorded it when it was spoken (`payload.conversation`, a room id). An act
@@ -440,7 +441,11 @@ export function sayActsAsEmissions(rows, { centreOf = null, earshotM, fadeMs } =
   const unplaced = [];
   let live = 0;
   for (const row of rows ?? []) {
-    if (row?.action !== "say") { out.push(row); continue; }
+    if (row?.action !== "say") {
+      const e = row?.payload?.payload, shown = e ? coveredVoice({ id: row.id, at: Date.parse(row.payload.at ?? row.at), handle: e.spoken_by ?? row.actor ?? null, text: e.text }) : null;
+      out.push(shown ? { ...row, payload: { ...row.payload, payload: { ...e, ...shown } } } : row);
+      continue;
+    }
     const r = voiceOf(row, centreOf);
     if (r.unplaced) { unplaced.push({ act_id: r.act_id, anchor: r.anchor, reason: r.reason }); continue; }
     if (!r.voice) continue; // a say with no actor or instant: no one to hear
@@ -448,7 +453,7 @@ export function sayActsAsEmissions(rows, { centreOf = null, earshotM, fadeMs } =
     const born = new Date(v.at).toISOString();
     live += 1;
     out.push({ id: row.id, at: born, actor: v.handle, action: "say", payload: { at: born, payload: {
-      class: SOUND, x: v.x, y: v.y, text: v.text, spoken_by: v.handle, aboard: v.aboard, place: v.place,
+      class: SOUND, x: v.x, y: v.y, text: v.text, ...(v.words_note ? { words_note: v.words_note } : {}), spoken_by: v.handle, aboard: v.aboard, place: v.place,
       radius_m: earshotM, ttl_min: fadeMs / 60_000, ttl_expires_at: new Date(v.at + fadeMs).toISOString(), _live: true,
     } } });
   }

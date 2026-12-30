@@ -34,6 +34,7 @@ import { PEN_CALLERS } from "./pen-caller-labels.mjs";
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.earpiece); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { composeAnchor } from "./world-journal.mjs";
+import { coveredVoice } from "./covered-words.mjs";
 import { refuse, EVENT_CLASS, ACT_RSVP, ACT_WITHDRAW_RSVP } from "./events.mjs";
 import { standpointHandle, announcementsOf } from "./events-store.mjs";
 import { CHARGED, KIND_NEWS, KIND_ANNOUNCEMENT, standingFirstRsvps } from "./earpiece.mjs";
@@ -93,9 +94,14 @@ export async function tapRows(client, event, since, until) {
   const markRow = event.place_mark
     ? (await client.query("SELECT slug, geometry FROM marks WHERE slug = $1", [event.place_mark])).rows[0] ?? null
     : null;
-  const { rows: voiceActs } = await client.query(
-    `SELECT actor, at, at_anchor, at_dx, at_dy, payload FROM acts
+  const { rows: spoken } = await client.query(
+    `SELECT id, actor, at, at_anchor, at_dx, at_dy, payload FROM acts
       WHERE class = 'voice' AND action = 'say' AND at > $1 AND at <= $2 ORDER BY at, id`, [since, until]);
+  // a word covered at a household's asking is covered in the letter too (covered-words.mjs)
+  const voiceActs = spoken.map((a) => {
+    const shown = coveredVoice({ id: a.id, at: new Date(a.at).getTime(), handle: a.actor, text: a.payload?.text });
+    return shown ? { ...a, payload: { ...a.payload, ...shown } } : a;
+  });
   const anchors = [...new Set(voiceActs.map((a) => a.at_anchor).filter(Boolean))];
   const centres = new Map();
   if (anchors.length) {

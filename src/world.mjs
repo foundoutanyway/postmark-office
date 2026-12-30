@@ -5045,7 +5045,8 @@ async function groundMinimumStake(clean, canon, { amending = false, actor = null
   if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null, tier: "home" };
   // `own`, for the note only (§ groundNoteOf): the household's parcels by the store's registry (POS-545), the solo grain when the
   // office cannot ask it.
-  // `householdOf`: the map the door asking has already read and judged by (POS-1977), so one act never rests on two.
+  // `householdOf`: the map the door asking has already read (POS-1977). It names the household's own parcels here and decides no stake:
+  // the walk below reads the household map for itself.
   const houses = householdOf ?? await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
@@ -5110,7 +5111,7 @@ export async function dropStakeVerdict({ thing, by, at, extent = null, household
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });
-  // `unread` (POS-625): no walk answered, so the drop is asked the safe stake and its words claim no ground
+  // `unread` (POS-625): no walk answered, so the set-down waits (world-hold.mjs § dropStakeTerms)
   return { min, ground: ground?.ground ?? null, escrow_behind: escrowBehind, need: verdict.put_forward ? 0 : min, ...(ground?.unread ? { unread: ground.unread } : {}) };
 }
 

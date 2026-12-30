@@ -6,7 +6,8 @@
 //
 // WHERE IT IS ASKED, once on each road a say takes to a reader: world2/tools/conversations.mjs § voiceOf (every say read from the store,
 // both eras) and § sayActsAsEmissions (the say read's older rows), src/voices.mjs § hydrate (the office's memory: the conversations page,
-// the listen, the stream, the creatures' ears), and src/earpiece-store.mjs § tapRows (the letters). A new read of a say's words asks here.
+// the listen, the stream, the creatures' ears), src/earpiece-store.mjs § tapRows (the letters), and src/creatures.mjs § lineWords (words a
+// creature repeated). A new read of a say's words asks here.
 //
 // THE LIST lies only on the server: a JSON file, its path in COVERED_WORDS_FILE, written by tools/cover-word.mjs. An array of
 //
@@ -144,6 +145,21 @@ export function coveredVoice({ id = null, at = null, handle = null, text = null 
   const shown = coverText(text, entries), act = entries[0].act;
   if (!shown.fits && !misfits.has(act)) { misfits.add(act); log(`act ${act}: the list does not fit the words there, so none of the line's words are shown`); }
   return { text: shown.text, covered: true };
+}
+
+/**
+ * Words repeated out of somebody's line, whose act nobody kept (a creature says again the last few it heard, creatures.mjs § D5): any stretch
+ * of them that is a covered part of ANY line on the list shows as COVERED_LINE. A part cut in two by the repeating can't be known.
+ */
+export function coveredEcho(words) {
+  look();
+  if (held.empty || typeof words !== "string" || !words) return words;
+  if (held.all) return COVERED_LINE;
+  let chars = Array.from(words);
+  for (const e of [...held.byAct.values()].flat())
+    for (let i = 0; i + e.length <= chars.length; i++)
+      if (sha(chars.slice(i, i + e.length).join("")) === e.sha256) { const put = Array.from(e.instead); chars = [...chars.slice(0, i), ...put, ...chars.slice(i + e.length)]; i += put.length - 1; }
+  return chars.join("");
 }
 
 /** Tests only: forget everything read, as a new process has. */

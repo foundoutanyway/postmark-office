@@ -4242,3 +4242,34 @@ Box steps (Jetto's hand, never a lane's):
 3. **Rollback** needs no store step, and 105 is not undone: the column is nullable, and older code neither reads nor writes it. A redeploy of the previous release leaves the column in place, unread.
 
 **Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), on the condition that a new-house co-sign is walked on the Testing site first; that walk had not happened when this was written.
+
+## A word in a spoken line that a household asks us to hide: the list
+
+The privacy page says we can hide something from the site and the town's current reads when somebody asks. The Office shows a listed part of a spoken line covered, wherever it shows the line's words (`src/covered-words.mjs`). The record, the voices log and the World's files are not changed by it.
+
+**Once, for an office that is to have a list.** The list lies only on the server, in a folder the office's user can write (it keeps a copy of the last good list beside it), and outside the release folder, which a deploy replaces:
+
+```sh
+sudo install -d -o meepo -g meepo -m 0700 /srv/postmark-covered
+sudo sh -c 'grep -q ^COVERED_WORDS_FILE= /etc/postmark-office.env || echo COVERED_WORDS_FILE=/srv/postmark-covered/words.json >> /etc/postmark-office.env'
+sudo -u meepo sh -c '[ -e /srv/postmark-covered/words.json ] || (umask 077; echo "[]" > /srv/postmark-covered/words.json)'
+sudo systemctl restart postmark-office      # only this once: the setting is read at a start, the list itself is read again when it changes
+```
+
+An office on another store or another voices log (dev, Testing) shows its own copy of the same lines, and needs its own list.
+
+**An entry, by the tool, never by hand.** It prints no word of the line. The env file is root's alone, so root reads it inside the process and the tool runs as the office's user:
+
+```sh
+cover() { sudo -n bash -c 'set -a; . /etc/postmark-office.env; set +a; cd /srv/postmark-office && exec setpriv --reuid=meepo --regid=meepo --init-groups env HOME=/home/meepo node tools/cover-word.mjs "$@"' cover "$@"; }
+cover --act <n>                                        # the line, every word as its place and its length
+cover --act <n> --word <k> --instead "[a name]"        # what readers would see; writes nothing
+cover --act <n> --word <k> --instead "[a name]" --write
+cover --act <n> --remove --write                       # the old line shows again
+```
+
+**It worked if** the conversation shows the replacement and `"covered": true` on that line. The Office looks at the list once a second; nginx may hold the old page for up to about a minute.
+
+**To clear the list, write `[]` into it.** Deleting the file does not clear it: the last good list stands, as it does while the file is broken. With the file unreadable at a start and no copy of a good one beside it, every spoken line reads `[covered]`, and the journal says `[covered-words] ... EVERY spoken line`. `journalctl -u postmark-office | grep covered-words` has every trouble with the list; it names act numbers, never words.
+
+**What it does not reach:** the World's public log (`STATE/log`), what the crossing save writes there, and anything built from those files.

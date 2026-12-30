@@ -3331,11 +3331,16 @@ export async function markRows(ids = [], w = null) {
   if (!byId) _byIds.set(w, byId = new Map((w?.marks ?? []).map((m) => [m.id, m])));
   const out = [];
   let made = null; // a thing made in hand is not in canon; the overlay names it (POS-766/d), asked only on a miss
+  let posted = null; // nor is a mark on the docket for the first time: the docket has its words, asked only on a miss
   for (const id of ids) {
     let m = byId.get(id);
     if (!m) {
       made ??= await heldPlaced(w).then((p) => new Map((p?.marks ?? []).filter((x) => !byId.has(x.id)).map((x) => [x.id, x])), () => new Map());
       m = made.get(id);
+    }
+    if (!m) {
+      posted ??= await import("./world2-claims.mjs").then((c) => c.postedMarks(ids.filter((x) => !byId.has(x) && !made.has(x)))).catch(() => new Map());
+      m = posted.get(id);
     }
     if (m) out.push({ id, name: markName(m, w.marks ?? [], determinedOf(w)), body: m.body ?? "" });
   }
@@ -5028,7 +5033,7 @@ async function ringHonest(mark) {
  * `own` is the household's parcels, for the door's ground note (§ groundNoteOf)
  * and nothing else: the ranges a resident aims at, never the rule.
  */
-async function groundMinimumStake(clean, canon, { amending = false, actor = null } = {}) {
+async function groundMinimumStake(clean, canon, { amending = false, actor = null, householdOf = null } = {}) {
   const commons = { min: 1, ground: null };
   // A PARCEL IS ITS OWN GROUND, AND PUBLISHES FREE (Keemin, 2026-09-27, POS-233):
   // "a parcel's lawful minimum stake is 0, for EVERYONE (otherwise they just
@@ -5041,7 +5046,8 @@ async function groundMinimumStake(clean, canon, { amending = false, actor = null
   if (clean.kind === "parcel") return { min: 0, ground: clean.slug ? `${clean.by}/${clean.slug}` : null, tier: "home" };
   // `own`, for the note only (§ groundNoteOf): the household's parcels by the store's registry (POS-545), the solo grain when the
   // office cannot ask it.
-  const houses = await householdLookup();
+  // `householdOf`: the map the door asking has already read and judged by (POS-1977), so one act never rests on two.
+  const houses = householdOf ?? await householdLookup();
   const credOf = (h) => houses?.(h)?.key ?? `solo:${h}`;
   const mine = credOf(clean.by);
   const own = canon.marks.filter((g) => g.kind === "parcel" && credOf(g.by ?? g.household) === mine);
@@ -5099,9 +5105,9 @@ export const __groundMinimumStakeForTest = (clean, canon, opts) => groundMinimum
  * (POS-625): its own id, amended to where it is set down, so a ground whose
  * consent map welcomes it by name answers as the walk answers.
  */
-export async function dropStakeVerdict({ thing, by, at, extent = null }) {
+export async function dropStakeVerdict({ thing, by, at, extent = null, householdOf = null }) {
   const [maker, ...leaf] = String(thing).split("/");
-  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by });
+  const ground = await groundMinimumStake({ by: maker, slug: leaf.join("/"), kind: "sited", at, extent: extent ?? { w: 1, h: 1 } }, canonForGuards(), { amending: true, actor: by, householdOf });
   const min = Number(ground?.min) || 0;
   const escrowBehind = min >= 1 ? await escrowBehindMark(thing) : 0;
   const verdict = putForwardVerdict({ amending: true, escrowBehind, groundMin: min });

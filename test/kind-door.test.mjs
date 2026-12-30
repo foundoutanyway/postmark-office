@@ -155,7 +155,7 @@ test("7b · a closed holder given away: its owner puts in, takes out and makes i
 });
 
 test("7c · the hold record's owner decides, before the settlement prints `owned_by` and after it goes stale; a housemate of the owner's passes; the holder in hand is not a claim to it", async () => {
-  const w = (owner, mark = {}) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => owner; return x; };
+  const w = (owner, mark = {}) => { const x = stocked(world({ marks: givenBox(mark) })); x.deps.ownerOf = async () => ({ owner, householdOf: x.deps.householdOf }); return x; };
   await go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-bo"); // given this window: nothing printed yet
   await assert.rejects(go(w("sbx-bo", { owned_by: undefined }), ...PUT_IN, "sbx-ana"), shut);
   await go(w("sbx-ana"), ...PUT_IN, "sbx-ana"); // given back since the printout

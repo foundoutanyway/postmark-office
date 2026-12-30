@@ -1722,8 +1722,9 @@ export function currentPlaceFrom(w, { x, y }, verbs, nameOf, prep = null) {
  * changes there, change it here; test/place-words-cache.test.mjs holds the two together over the pinned World.
  *
  * It answers only where the nest is plain: one reading of the label, an outer name only one mark bears, every smaller mark at the
- * point wholly inside that one, and every larger one (the sea, the river) plainly not around it: a tenth or more of a grid of its
- * points outside, where the engine nests at 99 in 100 inside (tools/geometry.mjs § marksContain). Anything else is the chain's.
+ * point inside that one by the nine points of its box, and every larger one (the sea, the river) plainly not around it: more than a
+ * tenth of that one's middle points, a grid of 81, outside it, where the engine nests at 99 in 100 inside (tools/geometry.mjs §
+ * marksContain). Anything else is the chain's. Where those points mislead, only a label from before the World changed there can differ.
  */
 export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, verbs, nameOf) {
   const reads = [];
@@ -1732,9 +1733,9 @@ export function plainPlaceFrom({ ground, counts, nameById, byName }, place, p, v
   const [inner, [outer]] = reads[0], area = (m) => (m.extent?.w ?? 1) * (m.extent?.h ?? 1);
   const here = ground.filter((m) => m.id !== WORLD_FRAME && verbs.pointWithinMark(p, m) && verbs.containmentChain(p, [m]).length);
   if (!here.includes(outer)) return undefined;
-  const grid = (m, n) => Array.from({ length: n * n }, (_, k) => ({ x: m.at.x + ((k % n) / (n - 1) - 0.5) * (m.extent?.w ?? 0), y: m.at.y + (Math.floor(k / n) / (n - 1) - 0.5) * (m.extent?.h ?? 0) }));
-  const inOuter = grid(outer, 9).filter((q) => verbs.pointWithinMark(q, outer));
-  const plain = (m) => m === outer || (area(m) < area(outer) ? grid(m, 3).every((q) => verbs.pointWithinMark(q, outer))
+  const grid = (m, steps) => steps.flatMap((i) => steps.map((j) => ({ x: m.at.x + i * (m.extent?.w ?? 0), y: m.at.y + j * (m.extent?.h ?? 0) })));
+  const inOuter = grid(outer, [-4, -3, -2, -1, 0, 1, 2, 3, 4].map((i) => i / 9)).filter((q) => verbs.pointWithinMark(q, outer));
+  const plain = (m) => m === outer || (area(m) < area(outer) ? grid(m, [-0.5, 0, 0.5]).every((q) => verbs.pointWithinMark(q, outer))
     : area(m) > area(outer) && inOuter.filter((q) => !verbs.pointWithinMark(q, m)).length > inOuter.length / 10);
   if (!here.every(plain)) return undefined;
   const first = here.reduce((a, m) => (area(m) < area(a) ? m : a));
@@ -1856,7 +1857,8 @@ export async function withCurrentPlaces(body, latest, ready = null) {
   for (const t of threads) {
     const v = latest.get(t.id);
     if (!v || v.aboard || !mayNameShared(t.place, prepared.prep.shared)) continue;   // words that name no shared name keep themselves
-    const plain = Number.isFinite(v.x) && Number.isFinite(v.y) ? plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf) : undefined;
+    let plain;   // undefined, a fault included: the lookup answers
+    if (Number.isFinite(v.x) && Number.isFinite(v.y)) try { plain = plainPlaceFrom(prepared.prep, t.place, { x: v.x, y: v.y }, prepared.verbs, nameOf); } catch { /* as if it couldn't tell */ }
     if (plain !== undefined) { if (plain) t.place = plain; continue; }
     const here = await currentPlaceAt(v, nameOf);
     if (here?.qualified && here.words === t.place) t.place = here.qualified;

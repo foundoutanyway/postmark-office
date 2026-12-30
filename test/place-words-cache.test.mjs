@@ -349,6 +349,10 @@ test("POS-1839 · on the conversations page a live thread on a shared Porch says
       const closed = await world.withCurrentPlaces({ live: [thread("t-b", held)], closed: [], find: { room: thread("t-c", held, false) } }, latest);
       assert.equal(closed.find.room.place, held, "a closed room found by name keeps the words it was recorded with");
       assert.equal(closed.live[0].place, "the Porch, Brick Row, the Square", "beside a live one, which says whose");
+      // a fault in the answer without the chain costs the page nothing: the lookup answers
+      const [nameOf, prepared] = await world.currentPlacesReady(), broken = { ...prepared, prep: { ...prepared.prep, get byName() { throw new Error("a fault"); } } };
+      const still = await world.withCurrentPlaces({ live: [thread("t-g", held)] }, latest, Promise.resolve([nameOf, broken]));
+      assert.equal(still.live[0].place, "the Porch, Gael (Mama / the Lighthouse), the Square");
     });
   } finally { uninstallActsPen(); world.__setWorldForTest(null); }
 });
@@ -369,6 +373,7 @@ test("POS-1839 · without the chain: a shared inner name says whose it is, and w
   // a bigger place that holds the point and all but holds the square, and a smaller one that sticks out of it
   const with1 = (id, at, size) => world.currentPlacePrep({ marks: [...MARKS_INNER, ...placeMark(id, "sited", at, size, id)] }, verbs);
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/around", S1839.ground, 700)), undefined, "a larger place around the outer one");
+  assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/nearly", { x: 20201.5, y: 0 }, 1000)), undefined, "a larger place that misses a quarter of a percent of it is too close to call");
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/beside", { x: 19500, y: 0 }, 1000)), "the Porch, Gael (Mama / the Lighthouse), the Square", "a larger place that only overlaps it changes nothing");
   assert.equal(plain("the Porch, the Square", S1839.porchG, with1("sea/across", { x: 19700, y: 0 }, 420)), undefined, "a smaller place that sticks out of it");
 });

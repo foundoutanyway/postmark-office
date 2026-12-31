@@ -150,26 +150,24 @@ test("the numeric, type and structure refusals stay, each with its reason, and t
 // reads back whole. (The two characters are built from their codes, LS and PS above, never typed into this file.)
 const ESCAPE = String.fromCharCode(92) + "u202";   // the start of either escape as the writer spells it
 
-test("POS-1713: a list and an object holding U+2028 or U+2029 are accepted, written on one matchable line, and read back whole, as the same type", () => {
-  const cases = [
-    ["a list holding U+2028", "rooms", ["room" + LS + "one", "room two"]],
-    ["a list holding U+2029", "rooms", ["room" + PS + "one"]],
-    ["an object holding U+2028", "acts", { toast: "first" + LS + "second", n: 2 }],
-    ["an object holding U+2029", "acts", { toast: "first" + PS + "second", nested: ["deep" + PS + "er"] }],
-  ];
-  for (const [what, k, v] of cases) {
+for (const [what, k, v] of [
+  ["a list holding U+2028", "rooms", ["room" + LS + "one", "room two"]],
+  ["a list holding U+2029", "rooms", ["room" + PS + "one"]],
+  ["an object holding U+2028", "acts", { toast: "first" + LS + "second", n: 2 }],
+  ["an object holding U+2029", "acts", { toast: "first" + PS + "second", nested: ["deep" + PS + "er"] }],
+]) {
+  test(`POS-1713: ${what} is accepted, and the pinned reader gives the whole field back, as the same type, from one escaped line`, () => {
     const { carried, text, back } = roundTrip(k, v);
-    assert.equal(carried.refused, undefined, `${what}: the guard accepts it, no new refusal`);
+    assert.equal(carried.refused, undefined, "the guard accepts it, no new refusal");
+    assert.ok(Object.hasOwn(back, k), "the pinned reader keeps the field (it was dropped whole)");
+    assert.equal(Array.isArray(back[k]), Array.isArray(v), "the same type");
+    assert.deepEqual(back[k], v, "the complete value, exactly");
     const line = lineOf(text, k);
-    assert.ok(line, `${what}: the writer writes the field`);
-    assert.ok(!line.includes(LS) && !line.includes(PS), `${what}: no raw line separator on the written line`);
-    assert.ok(line.includes(ESCAPE), `${what}: spelled as JSON's own escape`);
-    assert.ok(Object.hasOwn(back, k), `${what}: the pinned reader keeps the field`);
-    assert.equal(Array.isArray(back[k]), Array.isArray(v), `${what}: the same type`);
-    assert.deepEqual(back[k], v, `${what}: the complete value, exactly`);
-    assert.deepEqual(fold.lossyValues(text), [], `${what}: the World's lint names no loss`);
-  }
-});
+    assert.ok(!line.includes(LS) && !line.includes(PS), "no raw line separator on the written line");
+    assert.ok(line.includes(ESCAPE), "spelled as JSON's own escape");
+    assert.deepEqual(fold.lossyValues(text), [], "the World's lint names no loss");
+  });
+}
 
 test("POS-1713 controls: an ordinary structure, a numeric pair and a text with a separator are written as before; the # refusal stands", () => {
   assert.equal(lineOf(markRecord({ kind: "spark", by: "a", rooms: ["one", "two"] }, "b"), "rooms"), 'rooms: ["one","two"]', "an ordinary list, byte for byte");

@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 // Steps 6 and 7's law, extracted the day the REVIEW lane became a second tool
 // holding the same `clearing_job` pen (`review-rule.mjs`). One definition, two
 // callers — see materialize.mjs's header for why it is not a copy.
-import { materializeClaims, restoreLateBacked, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, houseOrRefusal, unfileableCheckOf } from "./materialize.mjs";
+import { materializeClaims, restoreLateBacked, recomputeStanding, slugOf, liveHouseOfVia, houseOrRefusal } from "./materialize.mjs";
 // The escrow PRESENCE gate — the sweep's own rule, ported to the candle before
 // G1 deletes the path it lives on. See step 5.5. Step 3's sufficiency rule
 // lives there too (POS-411), reading the same escrow.
@@ -81,12 +81,12 @@ import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
 import { carryPlan, carrySentence } from "./carry.mjs";
+import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
 import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
 // WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
-import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
 import { OVERLAP } from "./overlap.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -592,27 +592,12 @@ try {
       const { rows: standingRows } = await q(
         `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body
            FROM marks WHERE status = 'standing'`);
-      const waiting = new Set(pending.filter((c) => !c.data?._adopted).map((c) => slugOf(c)).filter(Boolean)); // an adoption moves nothing, so it never pins a rider (POS-1941)
+      const waiting = carryWaiting(pending);   // carry-file.mjs: the one answer the ruling asks too
       const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes });
       const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
       const notLocking = [...outcomes.keys()].map(String);
       for (const [claimId, plan] of plans) {
-        const stuck = [...plan.stuck];
-        for (const r of plan.riders) {
-          try { await ownerHouseholdFor(q, r.owner); }
-          catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }
-          if (r.row.kind !== "parcel" || !r.geometry.extent) continue;
-          const box = boxOf(r.geometry.at, r.geometry.extent);
-          const { rows: onStanding } = await q(
-            `SELECT slug FROM marks WHERE kind = 'parcel' AND status = 'standing' AND bbox && $1::box AND NOT (slug = ANY($2)) LIMIT 1`,
-            [box, [...moving]]);
-          const { rows: onClaim } = await q(
-            `SELECT slug FROM claims WHERE window_id = $1 AND status = 'pending' AND class = 'parcel' AND bbox && $2::box
-               AND id::text <> $3 AND NOT (id::text = ANY($4)) LIMIT 1`,
-            [windowId, box, claimId, notLocking]);
-          const hit = onStanding[0]?.slug ?? onClaim[0]?.slug;
-          if (hit) stuck.push({ slug: r.slug, why: `carried, it would overlap the parcel "${hit}"` });
-        }
+        const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId, moving, except: [claimId, ...notLocking] })];
         if (stuck.length) {
           decide(claimId, "refused", `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`);
           continue;
@@ -702,36 +687,7 @@ try {
     const fail = (x, check) => { failed ??= { x, check }; };
     await q("SAVEPOINT file_one_move");
     await materializeClaims(q, { claims: [c], amends, revives, windowId, label: `window ${windowId}`, refuseEach: fail });
-    const riderClaims = [], riderAmends = new Map();
-    const carryAct = placeActOf(c.data);
-    for (const r of failed ? [] : plan.riders) {
-      const { _fileAt, _origin, ...data } = r.row.data ?? {};
-      // The rider's house, resolved BEFORE the insert's try: a NO_SUCH_HOUSE
-      // carries no SQLSTATE, so inside the try it would rethrow and refuse the
-      // whole window. A rider the roll does not name refuses its move, alone
-      // (Darko, 2026-10-08: a mover and its riders are one unit). 5.7 checks this
-      // first today; the ruling holds here too, whatever runs before it.
-      const house = await houseOrRefusal(q, r.row.owner);
-      if (house.check) { fail({ slug: r.slug }, house.check); break; }
-      try {
-        const { rows: [rc] } = await q(
-          `INSERT INTO claims (window_id, slug, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, parent, supersedes)
-           VALUES ($1, $2, $3, $4, $5, 'locked', now(), $6, $7, $8, 0, $9, $10, $11)
-           RETURNING *`,
-          [windowId, r.slug, r.row.kind, r.row.owner, house.household, r.row.body ?? null, JSON.stringify(r.geometry),
-            r.geometry.extent ? boxOf(r.geometry.at, r.geometry.extent) : null,
-            JSON.stringify({ ...data, _carried_by: String(c.id), ...(carryAct == null || leftBefore.has(r.slug) ? {} : { [PLACE_FROM]: { act: String(carryAct) } }) }), r.row.parent ?? null, r.row.id]);
-        riderClaims.push(rc);
-        riderAmends.set(String(rc.id), { id: r.row.id });
-      } catch (err) {
-        const check = unfileableCheckOf(err, { slug: r.slug });
-        if (!check) throw err;
-        fail({ slug: r.slug }, check);
-        break;
-      }
-    }
-    if (!failed && riderClaims.length)
-      await materializeClaims(q, { claims: riderClaims, amends: riderAmends, windowId, label: `window ${windowId} carry of ${plan.slug}`, refuseEach: fail });
+    if (!failed) await fileRiders(q, { mover: c, plan, windowId, leftBefore, fail, label: `window ${windowId} carry of ${plan.slug}` });   // carry-file.mjs
     if (failed) {
       await q("ROLLBACK TO SAVEPOINT file_one_move");
       await q("RELEASE SAVEPOINT file_one_move");

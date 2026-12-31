@@ -218,21 +218,26 @@ test("068's trigger: clearing_job may insert a carried mark's claim and nothing 
 // so inside the try it rethrew and took the WHOLE window down. Step 5.7 checks
 // the roll first today, so to test 6.1's own answer this runs a copy of the job
 // with 5.7's roll check taken out: the ruling (a mover and its riders refuse as
-// one unit, alone) must hold in 6.1 whatever runs before it.
+// one unit, alone) must hold in 6.1 whatever runs before it. Since POS-2144 the
+// check is carry-file.mjs § riderStuck's, shared with the review ruling, so the
+// copy takes a copy of that file with it.
 const GHOST_ID = "a0000000-0000-4000-8000-000000000099";
 function jobWithout57() {
-  const src = readFileSync(JOB, "utf8");
-  const check = "          try { await ownerHouseholdFor(q, r.owner); }\n          catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }\n";
-  assert.equal(src.split(check).length, 2, "5.7's roll check is where this test expects it");
   const tools = pathToFileURL(join(ROOT, "world2", "tools")).href, root = pathToFileURL(ROOT).href;
-  const copy = src.replace(check, "")
-    .replaceAll('from "./', `from "${tools}/`).replaceAll('from "../../', `from "${root}/`)
+  const rewire = (src) => src.replaceAll('from "./', `from "${tools}/`).replaceAll('from "../../', `from "${root}/`);
+  const shared = readFileSync(join(ROOT, "world2", "tools", "carry-file.mjs"), "utf8");
+  const check = "    try { await ownerHouseholdFor(q, r.owner); }\n    catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }\n";
+  assert.equal(shared.split(check).length, 2, "5.7's roll check is where this test expects it");
+  const src = readFileSync(JOB, "utf8");
+  assert.equal(src.split('from "./carry-file.mjs"').length, 2, "and the job asks it of carry-file.mjs");
+  const copy = rewire(src).replace(`from "${tools}/carry-file.mjs"`, 'from "./carry-file.mjs"')
     .replace('await import("pg")', `await import(${JSON.stringify(pathToFileURL(createRequire(join(ROOT, "package.json")).resolve("pg")).href)})`)
     .replace("const HERE = dirname(fileURLToPath(import.meta.url));", `const HERE = ${JSON.stringify(join(ROOT, "world2", "tools"))};`);
   const dir = mkdtempSync(join(tmpdir(), "pos457-job-"));
-  const path = join(dir, "clearing-job.mjs");
+  const path = join(dir, "clearing-job.mjs"), sharedPath = join(dir, "carry-file.mjs");
   writeFileSync(path, copy);
-  return { path, done: () => { rmSync(path); rmdirSync(dir); } };
+  writeFileSync(sharedPath, rewire(shared.replace(check, "")));
+  return { path, done: () => { rmSync(path); rmSync(sharedPath); rmdirSync(dir); } };
 }
 
 test("A RIDER THE ROLL DOES NOT NAME refuses its move alone, and the window locks the rest (6.1, with 5.7's check taken out)", { skip }, async () => {

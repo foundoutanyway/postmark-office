@@ -74,7 +74,15 @@ let linesRead = 0; // unique lines seen — the count the page used to take from
 const RE_DAY = /^(?:\S+ )?\S+ - \S+ \[(\d{2})\/(\w{3})\/(\d{4}):/;
 const dayOf = (m) => `${m[3]}-${MONTHS[m[2]]}-${m[1]}`;
 // Every pass reads the file that was opened when the run began, whatever it is renamed to by a rotation meanwhile.
-const bytesOf = (src) => { const raw = createReadStream("", { fd: src.fd, start: 0, autoClose: false }); return src.gz ? raw.pipe(createGunzip()) : raw; };
+function bytesOf(src) {
+  const raw = createReadStream("", { fd: src.fd, start: 0, autoClose: false });
+  if (!src.gz) return raw;
+  const gunzip = createGunzip();
+  // A read that fails ends the unpacking, as a damaged file does. After a damaged file, one read can still be on its way
+  // when the file is closed; its error comes here too, where the unpacking has ended already, and ends nothing else.
+  raw.on("error", (e) => gunzip.destroy(e));
+  return raw.pipe(gunzip);
+}
 
 /** Which days a file's lines carry, first to last, and the sum of its text (null when it could not be read to its end). */
 async function survey(src) {

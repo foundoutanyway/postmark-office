@@ -81,6 +81,21 @@ test("a damaged archive gives what it can, and is nobody's copy", () => {
   assert.deepEqual(daysOf(both.data)["2026-11-28"], plainly([whole]).days["2026-11-28"]);
 });
 
+test("a damaged archive never ends the report, though its file is closed while a read of it is still on its way", () => {
+  // Unpacking fails on the first piece, the file is closed, and only then does the second piece's read come. That read was
+  // nobody's to catch, and about one run in ten died of it; here every read after a file's first waits, so all would.
+  const hook = join(scratch, "slow-reads.mjs");
+  writeFileSync(hook, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const { read } = fs; fs.read = (fd, buffer, offset, length, position, cb) => position > 0 ? setTimeout(() => read(fd, buffer, offset, length, position, cb), 40) : read(fd, buffer, offset, length, position, cb); syncBuiltinESMExports();`);
+  const noise = Buffer.alloc(400_000, "not a gzip at all, "), whole = gzipSync(text(Array.from({ length: 40_000 }, (_, i) => line("2026-11-28", `203.0.${100 + (i % 90)}.${i % 250}`, `/api/${Math.imul(i, 2654435761) >>> 0}`))));
+  const wrong = Buffer.from(whole); wrong.fill(0x5a, 20_000, 20_400);
+  assert.ok(whole.length > 200_000, "more than one read long");
+  const files = { archive: { "access-2026-11-28.gz": noise, "access-2026-11-29.gz": wrong, "access-2026-11-30.gz": text([line("2026-11-30", "203.0.113.100", "/api/me")]) } };
+  const slow = report(files, ["--import", pathToFileURL(hook).href]);
+  assert.equal(slow.data.days["2026-11-30"].total, 1, "the sound file after them is read");
+  assert.deepEqual(daysOf(slow.data), daysOf(report(files).data), "and the damaged ones give what they gave");
+});
+
 test("lines written to the live log while the report runs are counted, though the log was empty when it looked", () => {
   // just after a rotation: today's first lines are archived already, and the live log is empty until the first file has been read
   const now = new Date().toISOString(), today = now.slice(0, 10), stamp = `${today.slice(8)}/${new Date().toLocaleString("en-US", { month: "short", timeZone: "UTC" })}/${today.slice(0, 4)}:00:00:01 +0000`;

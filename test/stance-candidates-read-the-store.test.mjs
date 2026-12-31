@@ -383,3 +383,11 @@ test("a posted mark with a private change elsewhere still asks the ground it is 
     assert.deepEqual(asked.map((c) => c.at), [{ x: 100, y: 100 }], "asked once, about the posted one");
   }
 });
+
+test("the store is asked for a mark's versions oldest first, the order answeredClaim reads them in", async () => {
+  const asked = [];
+  __setStancePoolForTest({ async query(text) { asked.push(text); return { rows: [] }; }, async end() { /* nothing to close */ } });
+  await worldForStances(repo, { dbPath });
+  const live = asked.find((q) => /data ->> .by./.test(q));   // the candidate read, not the locked one after it
+  assert.match(live, /ORDER BY slug, submitted_at, id\s*$/, "two posted rows on one mark answer the same one here and in versionsFromRows");
+});

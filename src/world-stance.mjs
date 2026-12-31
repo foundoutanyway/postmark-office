@@ -599,7 +599,7 @@ const STANCE_CLAIM_SELECT = `
     FROM claims
    WHERE status = ANY($1)
      AND NOT (status = 'draft' AND COALESCE(data ? '_returned', false))
-   ORDER BY slug`;
+   ORDER BY slug, submitted_at, id`; // oldest first within a mark, as answeredClaim reads them
 
 // The same two statuses `guard-reads.mjs § LIVE_STATUSES` reads, spelled here
 // rather than imported: `world2/tools/` is the port's own tree and `src/` does

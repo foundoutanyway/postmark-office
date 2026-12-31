@@ -104,9 +104,9 @@ test("THE STAKE goes through the stake door, ✦1 on the thing in the dropper's 
 // ground, and it stays a draft with no stamp." "Where the ground couldn't be read just then: say so, and say to try again shortly.
 // Nobody should spend a stamp because our read failed."
 //
-// THE FLIPS (each run, then restored): the draft branch of `dropWords` taken out → D1, D5 and U1 red; its could-not-tell branch
-// taken out → D3 and D5 red; the unread words put back → U1 and U2 red; `draftOf` asked before the ground is judged → D2 red (and
-// D3, whose throwing read then escapes). With the old words (the head before this change), D1, D2, D3, D5, U1 and U2 are red, and
+// THE FLIPS (each run, then restored): the draft branch of `dropWords` taken out → D1 and D5 red; its could-not-tell branch
+// taken out → D3 and D5 red; the wait for an unread ground taken out → U1 and U2 red; `draftOf` asked before the ground is judged → D2 red (and
+// D3, whose throwing read then escapes). With the old words (the head before #1601), D1, D2, D3 and D5 are red, and
 // D4, the published thing's control, stays green.
 
 const PUBLISHED_TERMS = "setting berthillon/a-cone down here stakes ✦1 from you onto it. This is not berthillon's ground, and it has not welcomed berthillon/a-cone, so the thing would stand on the commons, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.";
@@ -167,28 +167,26 @@ test("D5 · AN EMPTY PURSE, for a draft: the same refusal, saying the free way k
   });
 });
 
-test("U1 · GROUND THAT COULD NOT BE READ, any thing: the terms say so in plain words and to try again shortly; the stamp asked is the same", async () => {
-  const unread = "the walk could not be read (the record could not be read just now)";
-  const again = " Nothing is lost by waiting: try the same call again shortly, and if the ground is berthillon's it is free then.";
-  const pub = (await dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD }, deps({ ground: unread }))).terms;
-  assert.equal(pub.stake, 1);
-  assert.equal(pub.terms, `setting berthillon/a-cone down here stakes ✦1 from you onto it. The ground here could not be read just now, so this door cannot tell whether it is berthillon's and asks the commons stake, rather than risk the thing leaving the world, where a mark stands only with a stamp behind it. The stamp stays yours, in escrow behind the thing; if you take it back, the thing leaves the world at the next settlement.${again}`,
-    "LAW: \"Where the ground couldn't be read just then: say so, and say to try again shortly\"");
-  assert.equal(pub.note, "nothing was recorded. Call again with accept: true to set it down and stake ✦1, or set it down on berthillon's ground, where it is free, or try again shortly, once the ground can be read.");
-  const dr = (await dropStakeTerms({ thing: CONE, actor: "berthillon", stood: STOOD }, { ...deps({ ground: unread }), draftOf: async () => true })).terms;
-  assert.match(dr.terms, /^setting berthillon\/a-cone down here stakes ✦1 from you onto it, and that puts your draft forward: .* The ground here could not be read just now, so this door cannot tell whether it is berthillon's and asks the commons stake, where a mark stands only with a stamp behind it\. /);
-  assert.ok(dr.terms.endsWith(`where it is free and stays your draft.${again}`), dr.terms);
-  assert.doesNotMatch(dr.terms, /leaving the world|leaves the world/, "a draft is never told it risks leaving the world");
-  for (const t of [pub, dr]) assert.doesNotMatch(t.terms, /could not be read \(/, "one plain sentence: the walk's reason is not nested in it");
+const WAITS = (e) => {
+  assert.deepEqual([e.code, e.defect, e.hint], [503, "whose ground this is could not be read",
+    "the town's record did not answer, so nothing was placed and no stamp was taken. berthillon/a-cone is still in your hands; try again shortly."]);
+  return true;
+};
+
+test("U1 · GROUND THAT COULD NOT BE READ: the set-down waits, with accept and without, for a published thing and a draft, whatever the purse; no stamp is offered or taken", async () => {
+  for (const accept of [false, true]) for (const draftOf of [undefined, async () => true, async () => null]) for (const liquid of [3, 0]) {
+    const d = deps({ liquid, ground: "the walk could not be read (the record could not be read just now)" });
+    await assert.rejects(dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD, accept }, { ...d, ...(draftOf ? { draftOf } : {}) }), WAITS,
+      "LAW (Wright, POS-1807): \"Nobody should spend a stamp because our read failed.\"");
+    assert.deepEqual([d.calls.held, d.calls.block], [[], []], "no purse is asked for a stamp that isn't asked");
+  }
 });
 
-test("U2 · AN EMPTY PURSE WHERE THE GROUND COULD NOT BE READ: the refusal offers trying again shortly", async () => {
-  await assert.rejects(dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD }, deps({ liquid: 0, ground: "the candle is dark" })), (e) => {
-    assert.equal(e.code, 422);
-    assert.match(e.hint, /^the ground here could not be read just now, so this door cannot tell whether it is berthillon's and asks the commons stake, rather than risk the thing leaving the world, /);
-    assert.match(e.hint, /keep holding it until you have a stamp \(household \{ read: "quests" \} shows what pays\), or try again shortly, once the ground can be read\. Nothing was recorded\.$/);
-    return true;
-  });
+test("U2 · ONLY THEN: ground that reads as somebody else's or the commons keeps its offer of one stamp, and stamps already behind the thing set it down though the ground can't be read", async () => {
+  const offer = (await dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD }, deps())).terms;
+  assert.deepEqual([offer.stake, offer.recorded, offer.terms], [1, false, PUBLISHED_TERMS]);
+  assert.deepEqual(await dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD, accept: true }, deps()), { stake: 1 });
+  assert.equal(await dropStakeTerms({ thing: CONE, actor: "sb-ash", stood: STOOD }, deps({ need: 0, ground: "the walk could not be read" })), null, "no stamp is asked of it, so there is nothing to wait for");
 });
 
 test("A STAKE THAT BOUNCES never unwrites the drop: the receipt says the thing leaves at the settlement unless a stamp stands, and gives the call", async () => {

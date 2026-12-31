@@ -35,6 +35,7 @@
 
 import { slugFromTitle } from "./events.mjs";
 import { roomFrame, placeFrame } from "./event-sparks.mjs";
+import { isUnconfirmed, STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 export const SPARK_ACT = "spark";
 export const SPARK_TOOL = "world_spark";
@@ -369,6 +370,8 @@ function publishStep(id, call, result) {
   const bounced = result?.stake_bounce != null;
   if (pf === true && !bounced)
     return { put_forward: true, ...asked, says: "leave-mark put it forward: the next settlement takes it to ordinary acceptance, and leave-mark's own `publishing` above says where it stands." };
+  if (pf === true && isUnconfirmed(result.stake_bounce)) // POS-2046
+    return { put_forward: true, stake_bounce: true, ...asked, says: `The spark itself went through: leave-mark put it forward. ${STAKE_UNCONFIRMED}` };
   if (pf === true)
     return { put_forward: true, stake_bounce: true, ...asked, says: `leave-mark put it forward, but its stake did not land (stake_bounce says why), so what stands behind it is only what \`publishing\` above says. To back it: ${stakeCall}.` };
   if (pf === false) {

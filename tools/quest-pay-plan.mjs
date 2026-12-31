@@ -713,6 +713,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
   }
 
   const { penTransaction } = await import("../src/write.mjs");
+  const { putBackSaid } = await import("../src/unconfirmed.mjs"); // POS-2046
   const { landStampedTold, UNRECORDED_EXIT } = await import("../src/stamp-lines.mjs");
   const source = QUEST_SOURCES[quest];
   const pass = async () => {
@@ -766,7 +767,7 @@ export async function main(argv = process.argv.slice(2), { facts = null, spawn =
     const message = receiptMessage(owed, { quest });
     // POS-1309: landed and not recorded by the store is its own outcome, never "put back" and never to be applied again
     const landed = await landStampedTold(town, [join(town, LEDGER_REL)], message, { env });
-    if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). Put back, nothing written.` };
+    if (landed?.error) return { error: `quest-pay-plan: the quest lines could not land (${landed.error.defect ?? landed.error.code}). ${putBackSaid(landed.error)}` };
     if (landed?.unrecorded) return { written: owed, commit: landed.unrecorded.commit, unrecorded: landed.unrecorded };
     return { written: owed, commit: landed };
   };

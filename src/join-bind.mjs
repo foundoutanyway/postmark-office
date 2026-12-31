@@ -39,6 +39,7 @@ import { recordAshore } from "./ashore.mjs";
 import { landSource } from "./arrival-source.mjs"; // POS-770: where a household came from, privately
 import { faultLogged, isHttpStatus } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { fullAddressOf } from "./join-fields.mjs"; // POS-1237: the full address, under its old name too
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 export const BIND_REFUSALS = Object.freeze({
   NO_RECORD: Object.freeze({
@@ -181,7 +182,7 @@ export async function bindUnderLock({ args, key, clone, db, env = process.env, d
   // Git landed and the store did not record: the admission happened (no retry is invited), and the answer says `unrecorded`.
   const landing = await landStampedTold(clone, paths,
     `address: ${handle} joins · bound to ${plan.slug} at admission (via postmark-office)`, { env });
-  if (landing?.error) return landing;
+  if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(residentRead(handle))) }; // POS-2046
   const unrecorded = landing?.unrecorded ?? null;
   const commit = unrecorded ? unrecorded.commit : landing;
 

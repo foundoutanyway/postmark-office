@@ -127,7 +127,7 @@ import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's ow
 import { trailingFlight } from "./store-pool.mjs"; // POS-1048: one enter-record scan for a whole burst of acts
 import { actSpan } from "./read-timing.mjs"; // POS-1110: that scan's wait, timed under the act's request (measurement only)
 import { residentLens, lensNow, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's records, read under the name they hold now
-import { isUnconfirmed, STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
+import { isUnconfirmed, markStakeRead, STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 // ── engine + world cache ─────────────────────────────────────────────────────
 let _mods = null;         // { verbs, build }
@@ -7031,8 +7031,9 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
     }
     // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting). A landing nobody could
     // confirm is no answer from the ledger (POS-2046): the stamp may be lent, so the keep stands, and its words say look before staking again
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) {
-      if (isUnconfirmed(result.stake_bounce)) Object.assign(result, keepIfNeverLanded(result.id, clean, by));
+    // (`already_lent`: the ledger found the keep's stamp there from before, so it is kept)
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1) && !(Number(result.staked?.already_lent ?? 0) >= 1)) {
+      if (isUnconfirmed(result.stake_bounce)) Object.assign(result, { stake_bounce: { ...result.stake_bounce, hint: KEEP_UNSURE } }, keepIfNeverLanded(result.id, clean, by));
       else await keepOfferWaiting(result, clean, by);
     }
   }
@@ -7603,17 +7604,25 @@ const stakeMoneyOnly = (staked) => {
   const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
   return money;
 };
+/** That answer's hint, for a kept spark alone (Wright, 31 December 2026): the general one waits for the boat (unconfirmed.mjs § stampsHint), which is too late here. */
+export const KEEP_UNSURE = "Nobody could say just now whether your stamp was lent. What to do is under if_it_never_landed.";
 /**
  * BESIDE A KEEP WHOSE STAMP NOBODY COULD CONFIRM (POS-1918). The keep stands put forward. If its stamp never landed, nothing backs it: on
  * its host's own ground the settlement publishes it all the same, and on the commons the settlement refuses it, and it is then neither on
  * the docket nor on the host's list. So the answer says how to keep it again in either state, and hands back the whole declaration.
+ *
+ * HALF AN HOUR, NOT THE NEXT BOAT (the words are Wright's, 31 December 2026). The office pulls the town every quarter of an hour
+ * (postmark-office-keep.timer) and again just before it writes a stamp, and a pull that fails writes nothing. So a keep sent again meets a
+ * landed stamp in the ledger and lends no second one (world-stake.mjs § A KEEP LENDS ONCE), and waiting longer buys nothing: the boats come
+ * at 00:00 and 12:00 UTC and the settlements at 06:00 and 18:00, so for half of every day the settlement would come first.
  */
 export function keepIfNeverLanded(id, clean, by) {
   const copy = draftAsItStands({ slug: id, body: clean.body, geometry: { at: clean.at, extent: clean.extent }, data: { ...clean, kind: clean.class ?? clean.kind } });
   const { amend: _a, ...args } = copy ?? {};
-  return { if_it_never_landed: { says: `If its stamp still isn't there once the next boat has come in, keep it again: world { do: "stake", args: { mark: "${id}", stamps: 1 } }. `
-      + "If that answers that there is no such mark, a settlement has refused it for want of a stamp, and it is off your list too: "
-      + (copy ? "send re_leave as it stands (its whole declaration, with one stamp) and it is kept anew." : "leave it again from your offer's as_it_stands, without amend and with stamps: 1."),
+  return { if_it_never_landed: { says: "Look again in half an hour. If no stamp stands behind it, keep it again. If the town then says there is no such mark, a settlement turned it away because it had no stamp. "
+      + (copy ? "In that case send the call under re_leave exactly as it is, and the spark is kept anew with one stamp."
+        : "In that case leave it again from your offer's as_it_stands, without amend and with stamps: 1."),
+    look: markStakeRead(id), keep_again: `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`,
     ...(copy ? { re_leave: { do: "leave-mark", handle: by, tool: "world_leave_mark", args: { ...args, by, stamps: 1 } } } : {}) } };
 }
 

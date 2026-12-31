@@ -345,16 +345,25 @@ test("7b · A LANDING NOBODY COULD CONFIRM IS NOT A NO (POS-1918: POS-1808 meets
   assert.equal((await leave(spark("unsure-leave", here(), CHOSEN))).put_forward, false, "the offer's draft, made");
   const kept = await leave(spark("unsure-leave", here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake: async () => ({ error: "bounce", ...unsure }) });
   never(kept, "the leave door");
+  const UNSURE = "Nobody could say just now whether your stamp was lent. What to do is under if_it_never_landed.";   // Wright, 31 December 2026
+  for (const o of [kept.stake_bounce, kept]) assert.doesNotMatch(JSON.stringify(o), /next boat/, "the general sentence, which waits for the boat, is not said here");
+  assert.equal(kept.stake_bounce.hint, UNSURE);
   assert.equal(kept.put_forward, true); assert.ok(isUnconfirmed(kept.stake_bounce)); assert.ok(kept.publishing.note.includes(STAKE_UNCONFIRMED));
   assert.deepEqual([(await claimOf(atLeave))?.status, (await statusesOf(atLeave)).includes("retracted")], ["pending", false], "the keep's claim stands on the docket");
   // the stake door: a stamp put behind the offered draft
   const atStake = await drafted(HOST, "unsure-stake", here(), CHOSEN);
   const out = await stakeDoor({ handle: HOST, mark: atStake, stamps: 1 }, { ledger: async () => ({ error: "bounce", ...unsure }) });
   never(out, "the stake door");
-  assert.ok(isUnconfirmed(out)); assert.match(out.hint, /Don't make it again yet/);
+  assert.ok(isUnconfirmed(out)); assert.equal(out.hint, UNSURE); assert.doesNotMatch(JSON.stringify(out), /next boat/);
+  // THE CONTROL: any other mark is told the general sentence, as before
+  const plain = await stakeDoor({ handle: HOST, mark: await drafted(HOST, "unsure-plain", here(), null), stamps: 1 }, { ledger: async () => ({ error: "bounce", ...unsure }) });
+  assert.match(plain.hint, /Don't make it again yet.*next boat/); assert.equal(plain.if_it_never_landed, undefined);
   assert.deepEqual([(await claimOf(atStake))?.status, (await statusesOf(atStake)).includes("retracted")], ["pending", false]);
 });
 
+// Wright's words, 31 December 2026
+const NEVER_LANDED = "Look again in half an hour. If no stamp stands behind it, keep it again. If the town then says there is no such mark, a settlement turned it away because it had no stamp. "
+  + "In that case send the call under re_leave exactly as it is, and the spark is kept anew with one stamp.";
 // The town's own exec writes every stamp below; only its ANSWER is lost. `landed` says whether the line had reached the ledger.
 const lostAnswer = async (landed) => {
   const { UNCONFIRMED_DEFECT, stampsHint, wentRead } = await import("../src/unconfirmed.mjs");
@@ -362,6 +371,14 @@ const lostAnswer = async (landed) => {
   const unsure = { error: "bounce", code: 503, defect: UNCONFIRMED_DEFECT, hint: stampsHint(wentRead()) };
   const really = async (f) => { if (landed) assert.equal(Number((await f()).applied), 1, "the stamp did land"); return unsure; };
   return { stake: (a, k) => really(() => worldStakeViaOffice(a, k)), ledger: (p) => really(() => runExec(p)) };
+};
+/** The answer of a keep whose stamp the ledger already held: kept, nothing more lent, in Wright's words (31 December 2026), and never an error. */
+const isKept = (a, id) => assert.deepEqual([a?.error, a?.put_forward, a?.applied, a?.already_lent, a?.kept, a?.note], [undefined, true, 0, 1,
+  `“${id}” is kept already, with one stamp of yours behind it, so no second one was lent.`,
+  "Keeping a spark lends one stamp, once. When a settlement has published it, you can put more stamps behind it if you like."], JSON.stringify(a)?.slice(0, 500));
+const settlementRefuses = async (id) => {
+  const job = await store.connect("clearing_job");
+  try { await job.query("UPDATE claims SET status = 'refused', refusal_check = 'escrow-absent', decided_at = now() WHERE slug = $1 AND status = 'pending'", [id]); } finally { await job.end(); }
 };
 const behind = async (id) => Number((await (await import("../src/world-stake.mjs")).worldStakeRead({ mark: id })).escrow ?? 0);
 const moreStamps = (slug, n) => {
@@ -376,15 +393,16 @@ test("7c · KEPT AGAIN AFTER A LOST ANSWER, at either door: one stamp is lent if
     const keep = (body, opts) => leave(spark(slug, at, CHOSEN, { amend: true, stamps: 1, body }), opts);
     const out = first === "leave" ? await keep("kept", { stake: lost.stake }) : await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger: lost.ledger });
     assert.equal(out.put_forward, true, `${slug}: ${JSON.stringify(out).slice(0, 600)}`);
-    assert.match(out.if_it_never_landed?.says ?? "", /keep it again/, `${slug}: told how`);
+    assert.equal(out.if_it_never_landed?.says, NEVER_LANDED, `${slug}: told how`);
+    assert.deepEqual([out.if_it_never_landed.look, out.if_it_never_landed.keep_again], [`world { read: "stake", args: { mark: "${id}" } }`, `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`], "with the two calls");
     // the host looks: the stake read says which it was
     assert.equal(await behind(id), landed ? 1 : 0, `${slug}: the look tells the truth`);
     // …and keeps it again, first by the leave door, then by the stake door
     const again = await keep("kept again");
     assert.equal(again.put_forward, true); assert.equal(await behind(id), 1, `${slug}: one stamp behind it`); assert.equal(held - liquid(), 1, `${slug}: one stamp lent`);
-    if (landed) assert.match(again.stake_bounce?.defect ?? "", /is kept already: ✦1 of yours stands behind it, so no other was lent/);
-    const third = await stakeDoor({ handle: HOST, mark: id, stamps: 1 });
-    assert.deepEqual([third.error, third.code], ["bounce", 409], `${slug}: ${JSON.stringify(third).slice(0, 400)}`); assert.match(third.defect, /is kept already/);
+    if (landed) isKept(again.staked, id);
+    assert.equal(again.stake_bounce, undefined, `${slug}: kept is no refusal`);
+    isKept(await stakeDoor({ handle: HOST, mark: id, stamps: 1 }), id);
     assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"], `${slug}: still the one`);
   }
   // THE CONTROL: a spark no event offered takes its author's second stamp while it waits, as before
@@ -399,13 +417,12 @@ test("7d · THE SETTLEMENT REFUSED IT for want of the stamp that never landed: n
   for (const landed of [false, true]) {
     const slug = `refused-${landed ? "landed" : "lost"}`, id = await drafted(HOST, slug, COMMONS, CHOSEN), held = liquid();
     const out = await leave(spark(slug, COMMONS, CHOSEN, { amend: true, stamps: 1, body: "kept, with my words" }), { stake: (await lostAnswer(landed)).stake });
-    const job = await store.connect("clearing_job");
-    try { await job.query("UPDATE claims SET status = 'refused', refusal_check = 'escrow-absent', decided_at = now() WHERE slug = $1 AND status = 'pending'", [id]); } finally { await job.end(); }
+    await settlementRefuses(id);
     assert.equal(await claimOf(id), null); assert.equal((await listedOf(HOST, CHOSEN)).includes(id), false, "neither on the docket nor on the list");
     const spent = held - liquid();
     const gone = await stakeDoor({ handle: HOST, mark: id, stamps: 1 });
     assert.equal(gone.code, 404); assert.match(gone.defect, /^no mark /); assert.equal(held - liquid(), spent, "nothing is charged");
-    assert.match(out.if_it_never_landed.says, /answers that there is no such mark, a settlement has refused it .* send re_leave as it stands/);
+    assert.equal(out.if_it_never_landed.says, NEVER_LANDED);
     const { re_leave } = out.if_it_never_landed, { validateArgs } = await import("../src/validate-args.mjs");
     assert.equal(validateArgs(door.WORLD_TOOLS.find((t) => t.name === "world_leave_mark"), structuredClone(re_leave.args)), null, "a call the tool takes");
     const anew = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, { ...structuredClone(re_leave.args), handle: re_leave.handle }, KEY2);
@@ -414,6 +431,37 @@ test("7d · THE SETTLEMENT REFUSED IT for want of the stamp that never landed: n
     assert.deepEqual([c?.status, c?.body, c?.data?.event], ["pending", "kept, with my words", CHOSEN], "its words and its event");
     assert.deepEqual([await behind(id), held - liquid()], [1, 1], "one stamp, whether or not the first had landed");
   }
+});
+
+test("7f · REFUSED WITH THE STAMP STILL BEHIND IT, then left again in the host's own words: keeping that draft lends nothing more at either door, and it is kept, never taken back (Truey's review of POS-1918)", { skip }, async () => {
+  await setup(); moreStamps("pos1918-behind", 6);
+  for (const door2 of ["leave", "stake"]) {
+    const slug = `behind-${door2}`, id = await drafted(HOST, slug, COMMONS, CHOSEN), held = liquid();
+    assert.equal((await leave(spark(slug, COMMONS, CHOSEN, { amend: true, stamps: 1, body: "kept" }))).put_forward, true);
+    await settlementRefuses(id);
+    assert.equal((await leave(spark(slug, COMMONS, CHOSEN, { body: "in my own words" }))).put_forward, false, "left again, a draft");
+    assert.equal(await behind(id), 1, "the first stamp still stands behind it");
+    for (let i = 0; i < 2; i++) {
+      const out = door2 === "leave" ? await leave(spark(slug, COMMONS, CHOSEN, { amend: true, stamps: 1, body: "in my own words" })) : await stakeDoor({ handle: HOST, mark: id, stamps: 1 });
+      assert.doesNotMatch(JSON.stringify(out), /no stamp was lent|your draft again/, JSON.stringify(out).slice(0, 700));
+      isKept(door2 === "leave" ? out.staked : out, id); assert.equal(out.put_forward, true);
+      assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"], `${door2}, time ${i + 1}: kept, with the one stamp`);
+    }
+  }
+});
+
+test("7g · TWO KEEPS AT ONCE: whichever reaches the ledger first, one stamp is lent; and a docket that cannot be read lends nothing on a guess (Truey's review of POS-1918)", { skip }, async () => {
+  await setup(); moreStamps("pos1918-race", 4);
+  const { runExec } = await import("../src/world-stake.mjs");
+  const id = await drafted(HOST, "raced", here(), CHOSEN), held = liquid();
+  let second = null;
+  // the first keep has put the draft forward and is about to ask the ledger; the retry gets there before it
+  const first = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger: async (p) => { second = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }); return runExec(p); } });
+  assert.equal(Number(second.applied), 1); isKept(first, id);
+  assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"]);
+  const blind = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { keptAndWaiting: async () => { throw new Error("the docket is down"); }, ledger: async () => { throw new Error("the ledger was asked"); } });
+  assert.deepEqual([blind.error, blind.code], ["bounce", 503]); assert.match(blind.defect, /nothing was staked/);
+  assert.deepEqual([await behind(id), held - liquid()], [1, 1]);
 });
 
 test("7e · LET GO after a lost answer: the spark comes off the docket", { skip }, async () => {

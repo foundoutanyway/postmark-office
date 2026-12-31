@@ -928,7 +928,7 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
       try { keeping = await keptAndWaiting({ by, mark: args.mark }); }
       catch (e) {
         console.error(`[world-stake] could not ask whether "${args.mark}" is a kept spark waiting for its settlement: ${String(e?.message ?? e)}`);
-        return bounce(503, `the docket could not be read, so nothing was staked behind "${args.mark}"`, "your stamps are untouched: try the same stake again shortly");
+        return bounce(503, `The town couldn't read just now what is waiting for the next settlement, so no stamp of yours went behind "${args.mark}".`, "Your stamps are untouched: try the same stake again shortly.");
       }
     }
   }

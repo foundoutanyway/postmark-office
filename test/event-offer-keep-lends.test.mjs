@@ -468,7 +468,8 @@ test("7g · TWO KEEPS AT ONCE: whichever reaches the ledger first, one stamp is 
   assert.equal(Number(second.applied), 1); isKept(first, id);
   assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"]);
   const blind = await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { keptAndWaiting: async () => { throw new Error("the docket is down"); }, ledger: async () => { throw new Error("the ledger was asked"); } });
-  assert.deepEqual([blind.error, blind.code], ["bounce", 503]); assert.match(blind.defect, /nothing was staked/);
+  assert.deepEqual([blind.error, blind.code], ["bounce", 503]);
+  assert.deepEqual([blind.defect, blind.hint], [`The town couldn't read just now what is waiting for the next settlement, so no stamp of yours went behind "${id}".`, "Your stamps are untouched: try the same stake again shortly."]); // Wright's words, 31 December 2026
   assert.deepEqual([await behind(id), held - liquid()], [1, 1]);
 });
 

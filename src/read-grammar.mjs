@@ -114,6 +114,8 @@ export const EXPLAIN = Object.freeze({
     "heard.standing": row("who spoke: \"visitor\" for a berth, \"resident\" for a resident; higher tiers come later", 'world { read: "say" }', "live"),
     "heard.unavailable": row("why earshot was not read on this path", 'world { read: "say" }', "live"),
     happening_here: row("events on now, departures from here, the Mists where you stand in them, what a creature within reach just did, and the nearest creature out at the edge", 'world { read: "happening" }', "live"),
+    // the town's word, not a World class (POS-2124; Wright's words on POS-2041, under Darko's yes on CORE-409)
+    event: row("Something that happens at a place, from a start to an end, and stands on the town's calendar.", 'town { read: "calendar" }', "weekly"),
 
     can: row("what you can do from here, grouped by intent; each act's full law is a read away", 'world { read: "<act>" }', "settled"),
     "can.*": row("the acts for one intent, each with what it does in one line and the fields it takes (a ? marks an optional one)", 'world { read: "<act>" }', "settled"),

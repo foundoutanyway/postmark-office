@@ -272,7 +272,8 @@ export const PENDING_ADOPTIONS_SQL = `
 
 /**
  * Standing `solo:` marks the ceremony leaves alone, because something of the maker's own is waiting on them (POS-1941).
- * ANY pending claim counts, so a kind of change nobody has thought of yet is covered: when it locks, the pen files the mark under
+ * ANY claim waiting counts, for the settlement or for a person's ruling (`held_review`: a copy filed now would lock after the ruling
+ * and undo it), so a kind of change nobody has thought of yet is covered: when it locks, the pen files the mark under
  * its OWNER's house (materialize.mjs § the ownership grain), which is the adoption. A withdrawal of a published mark files no claim,
  * so it is asked for by name, the way fold-delta.mjs § WITHDRAWN_OWED_SELECT asks it.
  */
@@ -282,11 +283,11 @@ export const WAITING_ON_SQL = `
   SELECT m.id::text AS id, CASE WHEN ${LAST_WORD_SQL} = 'withdraw' THEN 'withdrawal' ELSE 'change' END AS what
     FROM marks m
    WHERE m.status = 'standing' AND m.household LIKE 'solo:%'
-     AND (EXISTS (SELECT 1 FROM claims p WHERE p.status = 'pending' AND p.supersedes = m.id AND NOT p.data ? '${ADOPTED_KEY}')
+     AND (EXISTS (SELECT 1 FROM claims p WHERE p.status IN ('pending', 'held_review') AND p.supersedes = m.id AND NOT p.data ? '${ADOPTED_KEY}')
           OR ${LAST_WORD_SQL} = 'withdraw')`;
 
 const LEFT_WHY = {
-  change: "its maker's own change is waiting for the settlement; when that change locks, it files the mark under this house",
+  change: "its maker's own change is waiting; when that change locks, it files the mark under this house",
   withdrawal: "its maker has withdrawn it, and the settlement takes it out",
 };
 
@@ -326,7 +327,7 @@ export const CEREMONY_ADOPT_SQL = `
        AND m.household LIKE 'solo:%'
        -- a mark with ANYTHING of its maker's waiting is left alone (POS-1941): a claim on the docket files the mark
        -- under its maker's house when it locks (materialize.mjs § the ownership grain), and a withdrawal needs no adoption
-       AND NOT EXISTS (SELECT 1 FROM claims p WHERE p.status = 'pending' AND p.supersedes = m.id)
+       AND NOT EXISTS (SELECT 1 FROM claims p WHERE p.status IN ('pending', 'held_review') AND p.supersedes = m.id)
        AND ${LAST_WORD_SQL} IS DISTINCT FROM 'withdraw'
   ), adopt_act AS (
     INSERT INTO acts (at, crossing, actor, action, object, class, payload, effect, household)

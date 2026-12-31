@@ -13,6 +13,7 @@
 // THE FLIPS (each run, then restored):
 //   the ceremony adopts a mark with a claim waiting, as it did -> A1, C2, F1, H1, L1, L2, J1 red
 //   a withdrawal is not counted as waiting                     -> D1 red
+//   a change held for a ruling is not counted as waiting       -> I1 red
 //   an adoption pins a rider at the clearing's carry (5.7)     -> C1 red
 //   the marks' locks not taken                                 -> J1 red
 //   the second look not kept to the locked marks               -> J3 red
@@ -219,6 +220,23 @@ run("H1 a waiting change the settlement refuses, then her next one", async () =>
   ok(await world.leaveMarkViaOffice(repo, { by: "sbx-ann", slug: "a-bench", amend: true, kind: "sited", body: "THIRD WORDS bench." }, { household: "sbx-cy", handles: new Set(["sbx-ann", "sbx-cy"]) }), "third");
   settled(clear(WIN + 1));
   await expectMark(M.bench, { household: CY, body: "THIRD WORDS bench." }, "her next change lands, in the house");
+});
+run("I1 a change held for a person's ruling, then join, then the ruling, then settle", async () => {
+  const MOVED = { x: 1110, y: 10 }, RIVAL = { x: 1115, y: 10 };
+  await post(M.home, { at: MOVED, body: "NEW WORDS home." });
+  await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+    VALUES ($1, 'parcel', 'sbx-dee', 'hh:sbx-dee', 'pending', 'A rival.', $2, $3::box, 0, '{}', 'sbx-dee/rival')`,
+    [WIN, JSON.stringify({ slug: "sbx-dee/rival", at: RIVAL, extent: P }), box(RIVAL, P)]));
+  settled(clear());
+  const [held] = await read("SELECT id::text FROM claims WHERE slug = $1 AND status = 'held_review'", [M.home.id]);
+  assert.ok(held, "the rig: the two parcel claims contest the ground, and both are held");
+  const j = await joinCy();
+  assert.ok(j.adopted.left.some((l) => l.slug === M.home.id), `the land is left alone: ${JSON.stringify(j.adopted)}`);
+  const r = spawnSync(process.execPath, [join(ROOT, "world2", "tools", "review-rule.mjs"), "--claim", held.id, "--rule", "grant", "--by", "a-mind", "--because", "hers"],
+    { cwd: ROOT, encoding: "utf8", env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"), WORLD2_OFFICE_URL: store.url("office_api") } });
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`.slice(-1500));
+  settled(clear(WIN + 1));
+  await expectMark(M.home, { household: CY, at: MOVED, body: "NEW WORDS home." }, "the ruling stands after the next settlement, in the house");
 });
 run("L1 the joining's act names what it filed", async () => {
   await amend(M.stool, "sbx-dee", { body: "NEW WORDS stool." });

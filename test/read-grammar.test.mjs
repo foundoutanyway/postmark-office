@@ -173,6 +173,13 @@ test("the doors answer explain: before anything is read, and never beside an act
   assert.equal((await townApex({ explain: "who" }, null, {})).code, 422, "a world path is not a town path");
 });
 
+test("POS-2124 · world { explain: \"event\" } answers in the town's words (Wright, POS-2041), from the table and before anything is read", async () => {
+  const e = await worldApex({ explain: "event" }, null, {});
+  assert.deepEqual(e, { explains: "event", what: "Something that happens at a place, from a start to an end, and stands on the town's calendar.",
+    deeper: 'town { read: "calendar" }', changes: "weekly" });
+  assert.equal((await worldApex({ explain: "event", read: "view" }, null, {})).code, 422, "and never beside a read");
+});
+
 test("POS-697 G3a: a live walk carries its destination (the act row's object), and around_you rows say where and how far", async () => {
   const { aroundYou } = await import("../src/world-happened.mjs");
   const at = new Date("2026-10-15T00:01:00Z");

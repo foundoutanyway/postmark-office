@@ -43,15 +43,18 @@ import { WITHDRAW_CAUSE, UNPUBLISH_CAUSE } from "../world2/tools/settlement-deci
 import { retireMarks, returnToDrafts } from "../world2/tools/materialize.mjs";
 
 // ── the clock of the fixture ────────────────────────────────────────────────
-// A window opens at 05:45:40 / 17:45:40Z, and the settlement it opened for runs at
-// 06:00 / 18:00Z (alerts.mjs § settlementOfWindow). This one opens at 17:45:40Z.
+// A window opens and closes at 05:45:40 / 17:45:40Z, and the settlements run at 06:00 / 18:00Z (alerts.mjs § settlementOfWindow).
+// The retire step runs in a window's CLEARING, at its close (POS-2129): this one opens at 05:45:40Z, before the 06:00 settlement,
+// and closes at 17:45:40Z, where the 18:00 settlement takes the mark. The two edges name different settlements, twelve hours apart.
 const WIN = 300;
-const OPENED = Date.UTC(2026, 10, 13, 17, 45, 40);
+const OPENED = Date.UTC(2026, 10, 13, 5, 45, 40);
+const CLOSED = OPENED + 12 * 3600e3;
 const SETTLED = "2026-11-13T18:00:00.000Z";
+const AT_OPENING = "2026-11-13T06:00:00.000Z";   // where the opening's reading put it
 const CROSS = currentCrossing(Date.parse(SETTLED));
 const NOW_MS = Date.UTC(2026, 10, 13, 20, 0, 0);
 
-const WROW = (over = {}) => ({ slug: "rei/the-garage", owner: "rei", retired_window: WIN, retired_cause: WITHDRAW_RETIRE_CAUSE, opens_at: new Date(OPENED), ...over });
+const WROW = (over = {}) => ({ slug: "rei/the-garage", owner: "rei", retired_window: WIN, retired_cause: WITHDRAW_RETIRE_CAUSE, closes_at: new Date(CLOSED), ...over });
 const asking = (over = {}) => claimEffectsFrom({ rows: [], withdrawn: [WROW()], mineOwners: new Set(["rei"]), sinceCrossing: CROSS, nowCrossing: CROSS, ...over });
 const WITHDRAWN = {
   kind: "mark-withdrawn", mark: "rei/the-garage", at: SETTLED, crossing: CROSS, window: WIN, yours: true, on_your_ground: false,
@@ -91,7 +94,7 @@ test("FLIP · CAUSE: any other retirement cause, or none, writes nothing", () =>
 
 test("FLIP · PRE-RETIREMENT: a mark that has not left canon, a draft withdrawal and a request are not this event", () => {
   // the reader asks for retired rows only; handed a standing one the pure function still writes nothing without a retirement window or cause
-  assert.deepEqual(asking({ withdrawn: [WROW({ retired_cause: null, retired_window: null, opens_at: null })] }), [], "a standing mark carries no retirement");
+  assert.deepEqual(asking({ withdrawn: [WROW({ retired_cause: null, retired_window: null, closes_at: null })] }), [], "a standing mark carries no retirement");
   // a draft or retracted claim is the author's own compose space or request: it writes no withdrawn event
   const draft = { slug: "rei/the-sketch", claimant: "rei", status: "draft", window_id: WIN, submitted_at: "2026-11-13T09:00:00Z", decided_at: null };
   const retracted = { slug: "rei/the-sketch", claimant: "rei", status: "retracted", window_id: WIN, submitted_at: "2026-11-13T09:00:00Z", decided_at: "2026-11-13T09:30:00Z" };
@@ -100,20 +103,35 @@ test("FLIP · PRE-RETIREMENT: a mark that has not left canon, a draft withdrawal
   assert.deepEqual(ev.map((e) => e.kind), ["claim-pending"], "(the retracted row's own submission is the only event, as before)");
 });
 
-test("FLIP · CURSOR: the crossing of the settlement the window opened for, inside since..now, and nothing else is the cursor", () => {
+test("FLIP · CURSOR: the crossing of the settlement at the window's close, inside since..now, and nothing else is the cursor", () => {
   assert.deepEqual(asking({ sinceCrossing: CROSS, nowCrossing: CROSS }), [WITHDRAWN], "at the boundary, both ends");
   assert.deepEqual(asking({ sinceCrossing: CROSS + 1, nowCrossing: CROSS + 2 }), [], "since after the crossing");
   assert.deepEqual(asking({ sinceCrossing: CROSS - 3, nowCrossing: CROSS - 1 }), [], "now before the crossing");
-  // the window id is not the cursor: a window whose NUMBER equals the crossing, opened long before, is outside
-  assert.deepEqual(asking({ withdrawn: [WROW({ retired_window: CROSS, opens_at: new Date(OPENED - 10 * 86400e3) })] }), [], "window id == crossing number, opened ten days earlier");
-  // and a window with a huge number, opened inside the range, is inside
-  assert.equal(asking({ withdrawn: [WROW({ retired_window: 999999 })] })[0].crossing, CROSS, "the cursor comes from the opening, not the id");
+  // the window id is not the cursor: a window whose NUMBER equals the crossing, closed long before, is outside
+  assert.deepEqual(asking({ withdrawn: [WROW({ retired_window: CROSS, closes_at: new Date(CLOSED - 10 * 86400e3) })] }), [], "window id == crossing number, closed ten days earlier");
+  // and a window with a huge number, closed inside the range, is inside
+  assert.equal(asking({ withdrawn: [WROW({ retired_window: 999999 })] })[0].crossing, CROSS, "the cursor comes from the close, not the id");
   assert.equal(asking({ withdrawn: [WROW({ retired_window: 999999 })] })[0].window, 999999, "(and the window field is the retired_window, whatever its size)");
-  // the settlement's crossing, not the opening's: a window that opens at 11:50Z names the 18:00Z settlement, whose crossing is the 12:00Z one
+  // the settlement's crossing, not the close's: a window that closes at 11:50Z names the 18:00Z settlement, whose crossing is the 12:00Z one
   const early = Date.UTC(2026, 10, 13, 11, 50, 0);
-  assert.notEqual(currentCrossing(early), CROSS, "control: the opening is in the crossing before");
-  assert.equal(asking({ withdrawn: [WROW({ opens_at: new Date(early) })] })[0].crossing, CROSS);
-  assert.deepEqual(asking({ withdrawn: [WROW({ opens_at: new Date(early) })], sinceCrossing: currentCrossing(early), nowCrossing: currentCrossing(early) }), [], "so the opening's own crossing does not hold it");
+  assert.notEqual(currentCrossing(early), CROSS, "control: the close is in the crossing before");
+  assert.equal(asking({ withdrawn: [WROW({ closes_at: new Date(early) })] })[0].crossing, CROSS);
+  assert.deepEqual(asking({ withdrawn: [WROW({ closes_at: new Date(early) })], sinceCrossing: currentCrossing(early), nowCrossing: currentCrossing(early) }), [], "so the close's own crossing does not hold it");
+});
+
+test("POS-2129 · THE CLOSE, NOT THE OPENING: a window opened before the 06:00 settlement and cleared at its 17:45:40 close names 18:00", () => {
+  const [ev] = asking({ withdrawn: [WROW({ opens_at: new Date(OPENED) })] });   // the opening beside it, as a store row could carry it, is not read
+  assert.equal(ev.at, SETTLED, "the settlement that took it");
+  assert.notEqual(ev.at, AT_OPENING);
+  assert.equal(ev.crossing, CROSS);
+  // the cursor edge: the crossing the opening's settlement falls in does not hold it, and the closing one does
+  const openingCross = currentCrossing(Date.parse(AT_OPENING));
+  assert.notEqual(openingCross, CROSS, "control: the two settlements are in different crossings");
+  assert.deepEqual(asking({ sinceCrossing: openingCross, nowCrossing: openingCross }), [], "a reader paging the opening's crossing does not see it there");
+  assert.equal(asking({ sinceCrossing: CROSS, nowCrossing: CROSS }).length, 1, "a reader paging the closing's crossing does");
+  // a row with only its opening is undated: never dated by the opening instead
+  assert.deepEqual(asking({ withdrawn: [WROW({ closes_at: null, opens_at: new Date(OPENED) })] }), []);
+  assert.deepEqual(unplacedWithdrawals([WROW({ closes_at: null, opens_at: new Date(OPENED) })]), ["rei/the-garage"]);
 });
 
 test("FLIP · SCOPE: the mark's OWNER is the scope; a stranger's, a slug prefix alone and the ground do not make it the house's", () => {
@@ -127,8 +145,8 @@ test("FLIP · SCOPE: the mark's OWNER is the scope; a stranger's, a slug prefix 
 });
 
 test("UNDATABLE: a retirement whose window the store cannot date writes no event and is named, never dropped silently", () => {
-  assert.deepEqual(asking({ withdrawn: [WROW({ opens_at: null })] }), []);
-  assert.deepEqual(unplacedWithdrawals([WROW({ opens_at: null }), WROW({ slug: "rei/ok" }), WROW({ slug: "rei/x", opens_at: null, retired_cause: "settlement-unpublish" })]), ["rei/the-garage"]);
+  assert.deepEqual(asking({ withdrawn: [WROW({ closes_at: null })] }), []);
+  assert.deepEqual(unplacedWithdrawals([WROW({ closes_at: null }), WROW({ slug: "rei/ok" }), WROW({ slug: "rei/x", closes_at: null, retired_cause: "settlement-unpublish" })]), ["rei/the-garage"]);
 });
 
 // ═══ A REAL POSTGRES: the writer's own rows, and the whole shared path ═══════
@@ -256,6 +274,24 @@ test("THE CURSOR, through the store: the settlement's crossing holds it; an olde
   });
 });
 
+test("POS-2129 · THROUGH THE STORE: the window opened before the 06:00 settlement and cleared at its close is dated 18:00, in the closing's crossing", { skip }, async () => {
+  await seed();
+  await retire({ withdrawn: ["rei/the-garage"] });
+  const [win] = await read("SELECT opens_at, closes_at FROM windows WHERE id = $1", [WIN]);
+  assert.deepEqual([new Date(win.opens_at).toISOString(), new Date(win.closes_at).toISOString()], [new Date(OPENED).toISOString(), new Date(CLOSED).toISOString()],
+    "fixture: the window that retired it opened at 05:45:40 and closed at 17:45:40");
+  await officeReads(async () => {
+    const [ev] = (await effectsFor(["rei"])).events.filter((e) => e.kind === "mark-withdrawn");
+    assert.equal(ev.at, SETTLED, "the settlement at the close, the one that took it");
+    assert.equal(ev.crossing, CROSS);
+    // the cursor edge: paging only the crossing the opening's settlement falls in misses it, as it must; paging the closing's finds it
+    const openingCross = currentCrossing(Date.parse(AT_OPENING));
+    assert.notEqual(openingCross, CROSS);
+    assert.deepEqual(slugsOf(await effectsFor(["rei"], { sinceCrossing: openingCross, nowCrossing: openingCross })), [], "not in the opening's crossing");
+    assert.deepEqual(slugsOf(await effectsFor(["rei"], { sinceCrossing: CROSS, nowCrossing: CROSS })), ["rei/the-garage"], "in the closing's crossing");
+  });
+});
+
 test("UNREADABLE: a store that answered the docket and not the marks cannot say 'nothing was withdrawn'", { skip }, async () => {
   await seed();
   await retire({ withdrawn: ["rei/the-garage"] });
@@ -285,7 +321,7 @@ test("UNDATED: a retirement whose window the store cannot date is named, with th
     assert.match(r.reason, /1 withdrawn mark of yours \(rei\/the-garage\) left the world at a window the store does not date, so it cannot be placed on a crossing/);
     assert.equal(r.events.filter((e) => e.kind === "mark-withdrawn").length, 0, "no event is invented for it");
     assert.ok(r.events.some((e) => e.kind === "claim-locked"), "and the claim events stay");
-  }, { marksRows: (rows) => rows.map((x) => ({ ...x, opens_at: null })) });
+  }, { marksRows: (rows) => rows.map((x) => ({ ...x, closes_at: null })) });
 });
 
 test("NO SILENT CUT: the retirement read has no row cap, and 510 withdrawn marks of one owner all come back", { skip }, async () => {

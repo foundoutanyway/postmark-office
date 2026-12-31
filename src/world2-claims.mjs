@@ -1459,34 +1459,38 @@ export async function claimRowsSince(since, { claimants = [], slugs = [], key = 
  * `marks.status = 'retired'`, `retired_cause = 'settlement-withdraw'` (the
  * constant `claim-effects.mjs § WITHDRAW_RETIRE_CAUSE`, the writer's own
  * `retire-unpublished.mjs § WITHDRAW_CAUSE`) and `retired_window`, the window the
- * retire step ran in. No instant is recorded. So this hands back the window's
- * opening (`opens_at`) beside each row, and `claim-effects.mjs` dates the
- * retirement by the settlement that window opened for.
+ * retire step ran in. No instant is recorded. The retire step runs in the
+ * CLEARING of that window (clearing-job.mjs § settlementDecides), which then
+ * closes it, so this hands back the window's close (`closes_at`) beside each row,
+ * and `claim-effects.mjs` dates the retirement by the settlement at that close:
+ * the one that took the mark (POS-2129; the same edge the mark-taken alert reads
+ * since POS-2000).
  *
  * SCOPE IS THE MARK'S OWNER, the store's own column, and nothing else: not the
  * slug's prefix, not custody, not the ground the mark stood on. `marks` is a
  * public record (no row policy: `002_grants.sql` lets the office role read it
  * whole), so no household key rides here; the owners named are the scope.
  *
- * BOUNDED by the window, not by a row count: rows whose window opened a day
+ * BOUNDED by the window, not by a row count: rows whose window closed a day
  * before `since` or later, oldest settlements first, none dropped (as
  * `claimRowsSince` beside it drops none). A day of margin because the settlement
- * a window names is the NEXT one (up to twelve hours after the opening); the
- * caller filters by crossing again, and over-reading is the safe direction. A
- * retirement whose window is not in the store (the foreign key makes that a
- * defect, not a state) comes back with `opens_at: null` and is NOT filtered out:
- * the caller says it could not be placed.
+ * a window names is the NEXT one after its close (minutes later on the sweep's
+ * clock); the caller filters by crossing again, and over-reading is the safe
+ * direction. A retirement whose window is not in the store, or names no close
+ * (the foreign key makes the first a defect, not a state), comes back with
+ * `closes_at: null` and is NOT filtered out: the caller says it could not be
+ * placed, never dating it by the opening or by today.
  */
 export async function withdrawnRetirementsSince(since, { owners = [], env = process.env, p: injected = null } = {}) {
   if (!owners.length) return [];
   const p = injected ?? await pool(env);
   const { rows } = await p.query(
-    `SELECT m.slug, m.owner, m.household, m.retired_window, m.retired_cause, w.opens_at
+    `SELECT m.slug, m.owner, m.household, m.retired_window, m.retired_cause, w.closes_at
        FROM marks m LEFT JOIN windows w ON w.id = m.retired_window
       WHERE m.status = 'retired' AND m.retired_cause = $1
         AND m.owner = ANY($2::text[])
-        AND (w.opens_at IS NULL OR w.opens_at >= $3::timestamptz - interval '1 day')
-      ORDER BY w.opens_at ASC NULLS FIRST, m.slug COLLATE "C" ASC`,
+        AND (w.closes_at IS NULL OR w.closes_at >= $3::timestamptz - interval '1 day')
+      ORDER BY w.closes_at ASC NULLS FIRST, m.slug COLLATE "C" ASC`,
     ["settlement-withdraw", owners, since]);
   return rows;
 }

@@ -25,7 +25,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -98,6 +98,7 @@ function run({ bucket, stub, before = () => {} }) {
   const r = spawnSync("bash", [harness], { encoding: "utf8" });
   const statePath = join(dir, "state", "backup.json");
   return {
+    dir,
     code: r.status,
     stderr: r.stderr,
     state: existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : null,
@@ -157,6 +158,28 @@ test("a killed upload prints nothing, and the exit code says it was a kill", { s
   assert.equal(r.state?.stage, "ship");
   assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 137, try 3\): aws printed nothing; 137 is a kill, most likely for memory/);
   noLeak(r);
+});
+
+test("the unit lets the lane live on when its upload is killed for memory, and the hand command checks the dump first", () => {
+  // Text pins, the weakest kind: only systemd can run the first, and only a person the second. By default systemd stops the
+  // whole unit after a kill for memory, which would land in the wait before the second try: no receipt, and nothing kept.
+  assert.match(readFileSync("deploy/postmark-world2-backup.service", "utf8"), /^OOMPolicy=continue$/m);
+  assert.match(readFileSync("deploy/DEPLOY.md", "utf8"), /sha256sum -c unshipped-<stamp>\/world2-<stamp>\.dump\.sha256 && w2_ship_s3 /);
+});
+
+test("the hand command ships a kept night whole, and refuses one whose dump is gone", { skip: bash }, () => {
+  const cmd = /\n    sha256sum -c (unshipped-<stamp>[^\n]*)\\\n([^\n]*?) {2,}#/.exec(readFileSync("deploy/DEPLOY.md", "utf8"));
+  assert.ok(cmd, "DEPLOY.md no longer has the command for shipping a kept night by hand");
+  const typed = `sha256sum -c ${cmd[1]} ${cmd[2]}`.replaceAll("<stamp>", "20261112T081000Z").replaceAll("<bucket>", "a-bucket");
+  for (const gone of [false, true]) {
+    const r = run({ bucket: "a-bucket", stub: "fail" }), dumps = join(r.dir, "dumps"), p = (...s) => posix(join(r.dir, ...s));
+    if (gone) renameSync(join(dumps, "world2-20261112T081000Z.dump"), join(r.dir, "trimmed.dump"));
+    const by = spawnSync("bash", ["-c", `cd '${posix(dumps)}' && . '${posix(LIB)}'; aws() { bash '${p("bin", "aws")}' "$@"; }; export AWS_STUB=ok AWS_STUB_LOG='${p("by-hand.log")}' AWS_STUB_DIR='${p("s3")}'; ${typed}`], { encoding: "utf8" });
+    const went = existsSync(join(r.dir, "by-hand.log")) ? readFileSync(join(r.dir, "by-hand.log"), "utf8").trim().split("\n").map((c) => c.split("/").at(-1)) : [];
+    if (gone) { assert.notEqual(by.status, 0); assert.deepEqual(went, [], "a night with no dump got a LATEST.json"); continue; }
+    assert.equal(by.status, 0, by.stderr);
+    assert.deepEqual(went, ["world2-20261112T081000Z.dump", "world2-20261112T081000Z.dump.sha256", "LATEST.json"]);
+  }
 });
 
 test("a long complaint still leaves the file and the exit code in the receipt, on one line", { skip: bash }, () => {

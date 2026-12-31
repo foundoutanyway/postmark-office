@@ -3443,12 +3443,14 @@ alone fails every night at `ship`, because the lane won't run without a bucket:
 **When a night's upload fails (POS-1813).** The lane tries each file three times
 (20 and 60 seconds apart). If it still can't, the unit fails at `ship`, and the
 journal and `state/backup.json` name the file, aws's exit code and what it said.
-An exit of 137 is a kill, most likely for memory. The dump is on the box, and
+An exit of 137 is a kill, most likely for memory; the unit's `OOMPolicy=continue`
+is what lets the script go on after one. The dump is on the box, and
 its sum and `LATEST.json` are kept beside it in `unshipped-<stamp>` (the newest
-only). Ship that night by hand, as meepo, `LATEST.json` last:
+only). Ship that night by hand, as meepo, `LATEST.json` last. The check of the sum
+comes first: a dump that is damaged, or trimmed since, must not get a `LATEST.json`:
 
     cd /srv/world2-lab/private-dumps && . /srv/world2-lab/ops/world2-lib.sh
-    w2_ship_s3 <bucket> world2/<stamp> world2-<stamp>.dump unshipped-<stamp>/world2-<stamp>.dump.sha256 \
+    sha256sum -c unshipped-<stamp>/world2-<stamp>.dump.sha256 && w2_ship_s3 <bucket> world2/<stamp> world2-<stamp>.dump unshipped-<stamp>/world2-<stamp>.dump.sha256 \
       roles-<stamp>.db intake-<stamp>/* unshipped-<stamp>/LATEST.json     # prints how many went; a missing file is skipped
 
 **The cold restore, when the box is gone.** This is a hand-run, and **only ever

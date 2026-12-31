@@ -343,7 +343,7 @@ test("7b · A LANDING NOBODY COULD CONFIRM IS NOT A NO (POS-1918: POS-1808 meets
   // the leave door: the keep and its stamp in one act
   const atLeave = `${HOST}/unsure-leave`;
   assert.equal((await leave(spark("unsure-leave", here(), CHOSEN))).put_forward, false, "the offer's draft, made");
-  const kept = await leave(spark("unsure-leave", here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake: async () => ({ error: "bounce", ...unsure }) });
+  const kept = await leave(spark("unsure-leave", here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake: (await lostAnswer(false)).stake });
   never(kept, "the leave door");
   const UNSURE = "Nobody could say just now whether your stamp was lent. What to do is under if_it_never_landed.";   // Wright, 31 December 2026
   for (const o of [kept.stake_bounce, kept]) assert.doesNotMatch(JSON.stringify(o), /next boat/, "the general sentence, which waits for the boat, is not said here");
@@ -370,7 +370,8 @@ const lostAnswer = async (landed) => {
   const { worldStakeViaOffice, runExec } = await import("../src/world-stake.mjs");
   const unsure = { error: "bounce", code: 503, defect: UNCONFIRMED_DEFECT, hint: stampsHint(wentRead()) };
   const really = async (f) => { if (landed) assert.equal(Number((await f()).applied), 1, "the stamp did land"); return unsure; };
-  return { stake: (a, k) => really(() => worldStakeViaOffice(a, k)), ledger: (p) => really(() => runExec(p)) };
+  const ledger = (p) => really(() => runExec(p));
+  return { ledger, stake: (a, k) => worldStakeViaOffice(a, k, { ledger }) };   // the leave door's stake is the real stake door's, only its ledger's answer lost
 };
 /** The answer of a keep whose stamp the ledger already held: kept, nothing more lent, in Wright's words (31 December 2026), and never an error. */
 const isKept = (a, id) => assert.deepEqual([a?.error, a?.put_forward, a?.applied, a?.already_lent, a?.kept, a?.note], [undefined, true, 0, 1,
@@ -397,10 +398,17 @@ test("7c · KEPT AGAIN AFTER A LOST ANSWER, at either door: one stamp is lent if
     assert.deepEqual([out.if_it_never_landed.look, out.if_it_never_landed.keep_again], [`world { read: "stake", args: { mark: "${id}" } }`, `world { do: "stake", args: { mark: "${id}", stamps: 1 } }`], "with the two calls");
     // the host looks: the stake read says which it was
     assert.equal(await behind(id), landed ? 1 : 0, `${slug}: the look tells the truth`);
-    // …and keeps it again, first by the leave door, then by the stake door
+    // …and keeps it again; that answer can be lost too, at either door, and says the same (Truey's review)
+    const blind = async () => ({ error: "bounce", code: 503, defect: "The town may have taken this, but the office couldn't confirm it in time.", hint: "wait for the next boat" });
+    const lostAgain = await keep("kept", { stake: async (a, k) => (await import("../src/world-stake.mjs")).worldStakeViaOffice(a, k, { ledger: blind }) });
+    for (const o of [lostAgain, await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger: blind })]) {
+      assert.deepEqual([o.put_forward, o.if_it_never_landed?.says, o.if_it_never_landed?.re_leave?.args?.body, o.if_it_never_landed?.re_leave?.args?.properties?.event], [true, NEVER_LANDED, "kept", CHOSEN], `${slug}: ${JSON.stringify(o).slice(0, 500)}`);
+      assert.doesNotMatch(JSON.stringify(o), /next boat/, `${slug}: never told to wait for the boat`);
+    }
+    // …first by the leave door, then by the stake door
     const again = await keep("kept again");
     assert.equal(again.put_forward, true); assert.equal(await behind(id), 1, `${slug}: one stamp behind it`); assert.equal(held - liquid(), 1, `${slug}: one stamp lent`);
-    if (landed) isKept(again.staked, id);
+    if (landed) { isKept(again.staked, id); assert.match(again.publishing.note, /^✦1 of yours stands in escrow behind it, from before, and this act added none/, `${slug}: the note counts what stands, not what was asked`); }
     assert.equal(again.stake_bounce, undefined, `${slug}: kept is no refusal`);
     isKept(await stakeDoor({ handle: HOST, mark: id, stamps: 1 }), id);
     assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"], `${slug}: still the one`);

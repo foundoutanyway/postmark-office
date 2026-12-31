@@ -7015,6 +7015,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // included (postmark#3593). The stake did not land, so it leaves only
       // what was found.
       const unstaked = result.amended && result.publishing?.note ? amendmentStakeBounceNote(verdictSeen) : null;
+      if (staked.if_it_never_landed) result.if_it_never_landed = staked.if_it_never_landed; // POS-1918: a kept spark's, from the stake door
       if (isUnconfirmed(staked)) result.publishing = { note: `The mark itself went through. ${STAKE_UNCONFIRMED}` }; // POS-2046: never "did not land"
       else if (unstaked) result.publishing = { note: unstaked };
     } else {
@@ -7025,17 +7026,17 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // same place they would read it at the stake door, rather than one level
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
-      if (result.publishing?.heads_up) result.publishing = {
+      // POS-1918: a spark kept already lent nothing now, so no note may count the stamps this act asked for
+      if (Number(staked?.already_lent) >= 1) result.publishing = { note: `✦${staked.already_lent} of yours stands in escrow behind it, from before, and this act added none — the claim is on the public docket: ${DOCKET_RULING}.` };
+      else if (result.publishing?.heads_up) result.publishing = {
         note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };
     }
     // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting). A landing nobody could
     // confirm is no answer from the ledger (POS-2046): the stamp may be lent, so the keep stands, and its words say look before staking again
     // (`already_lent`: the ledger found the keep's stamp there from before, so it is kept)
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1) && !(Number(result.staked?.already_lent ?? 0) >= 1)) {
-      if (isUnconfirmed(result.stake_bounce)) Object.assign(result, { stake_bounce: { ...result.stake_bounce, hint: KEEP_UNSURE } }, keepIfNeverLanded(result.id, clean, by));
-      else await keepOfferWaiting(result, clean, by);
-    }
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1) && !(Number(result.staked?.already_lent ?? 0) >= 1)
+      && !isUnconfirmed(result.stake_bounce)) await keepOfferWaiting(result, clean, by);
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //

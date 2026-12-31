@@ -681,12 +681,14 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
       const live = (await guardedLiveMarks(null, { household, actor: asking })).find((m) => m?.id === mark) ?? null;
       return (await import("./world.mjs")).isEventOfferDraft(live, null, author);
     },
-    // Is this author's claim on the docket an event offer's spark, kept and waiting for its settlement? (§ A KEEP LENDS ONCE)
+    // This author's claim on the docket, as it declares itself, when it is an event offer's spark, kept and waiting for its settlement; else null (§ A KEEP LENDS ONCE)
     keptAndWaiting = async ({ by: author, mark }) => {
-      if (!(await import("./world2-claims.mjs")).candleEnabled()) return false;   // no docket here: nothing waits on one
+      if (!(await import("./world2-claims.mjs")).candleEnabled()) return null;   // no docket here: nothing waits on one
       const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.worldStake);
-      const row = await officeRead(async (c) => (await c.query("SELECT class, data FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [mark, author])).rows[0] ?? null, { by: "keptAndWaiting" });
-      return row != null && (await import("./world.mjs")).isEventOfferDraft({ ...row.data, class: row.class, claim_status: "draft" }, null, author);
+      const row = await officeRead(async (c) => (await c.query("SELECT class, body, geometry, data FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [mark, author])).rows[0] ?? null, { by: "keptAndWaiting" });
+      if (row == null) return null;
+      const declared = { ...row.data, class: row.class, body: row.body, at: row.geometry?.at, extent: row.geometry?.extent };
+      return await (await import("./world.mjs")).isEventOfferDraft({ ...declared, claim_status: "draft" }, null, author) ? declared : null;
     },
   } = deps;
   const who = actingAs(args.handle, key);
@@ -917,19 +919,20 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   // `already_lent`. That is a yes: the spark is kept, and neither door takes it back. Every other mark, every other resident and a published
   // spark are staked as before. "Offered" is what the offer's own list goes by: the host's own spark naming an event of theirs that has ended
   // and whose sparks they choose. A docket that cannot be read is no answer, so nothing is staked on a guess.
-  let once = false;
+  let keeping = null; // the spark's declaration, when this stake keeps one
   if (who.handle === by && status?.status !== "standing") {
-    if (putForward?.promoted) once = putForward.released?.declaration != null
-      && await (await import("./world.mjs")).isEventOfferDraft({ ...putForward.released.declaration, claim_status: "draft" }, null, by);
-    else {
-      try { once = await keptAndWaiting({ by, mark: args.mark }); }
+    if (putForward?.promoted) {
+      const declared = putForward.released?.declaration ?? null;
+      if (declared && await (await import("./world.mjs")).isEventOfferDraft({ ...declared, claim_status: "draft" }, null, by)) keeping = declared;
+    } else {
+      try { keeping = await keptAndWaiting({ by, mark: args.mark }); }
       catch (e) {
         console.error(`[world-stake] could not ask whether "${args.mark}" is a kept spark waiting for its settlement: ${String(e?.message ?? e)}`);
         return bounce(503, `the docket could not be read, so nothing was staked behind "${args.mark}"`, "your stamps are untouched: try the same stake again shortly");
       }
     }
   }
-  const staked = await ledger({ verb: "stake", handle: who.handle, mark: args.mark, n, via: "api", date: townDay(), ...(once ? { once } : {}) });
+  const staked = await ledger({ verb: "stake", handle: who.handle, mark: args.mark, n, via: "api", date: townDay(), ...(keeping ? { once: true } : {}) });
   if (Number(staked?.already_lent) >= 1)
     return { mark: args.mark, handle: who.handle, verb: "stake", applied: 0, already_lent: Number(staked.already_lent), put_forward: true, kept: staked.defect, note: staked.hint };
   // THE PURSE EMPTIED (or the ledger refused) AFTER THE LOOK ABOVE, and the promotion had already put an event offer's draft forward: it is
@@ -948,11 +951,10 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         ...(staked?.error ? { stake_bounce: { defect: staked.defect, hint: staked.hint } } : {}) };
     }
   }
-  // an offer's keep whose stamp nobody could confirm: put forward, and handed what brings it back if the stamp never landed (POS-1918)
-  if (isUnconfirmed(staked) && putForward?.promoted && putForward.released?.declaration) {
-    const { isEventOfferDraft, keepIfNeverLanded, KEEP_UNSURE } = await import("./world.mjs");
-    if (await isEventOfferDraft({ ...putForward.released.declaration, claim_status: "draft" }, null, by))
-      return { ...staked, hint: KEEP_UNSURE, put_forward: true, ...keepIfNeverLanded(args.mark, putForward.released.declaration, by) };
+  // a keep whose stamp nobody could confirm, the first or a later one: put forward, and handed what brings it back if the stamp never landed (POS-1918)
+  if (isUnconfirmed(staked) && keeping) {
+    const { keepIfNeverLanded, KEEP_UNSURE } = await import("./world.mjs");
+    return { ...staked, hint: KEEP_UNSURE, put_forward: true, ...keepIfNeverLanded(args.mark, keeping, by) };
   }
   if (staked?.error) {
     // THE ONE RACE THAT KEEPS ITS WRITE (Darko, 2026-11-13, "Honest partial answer"): a writer slipped in after the door's look, and the exec refused the dirty copy AFTER the

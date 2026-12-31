@@ -592,7 +592,7 @@ try {
       const { rows: standingRows } = await q(
         `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body
            FROM marks WHERE status = 'standing'`);
-      const waiting = new Set(pending.map((c) => slugOf(c)).filter(Boolean));
+      const waiting = new Set(pending.filter((c) => !c.data?._adopted).map((c) => slugOf(c)).filter(Boolean)); // an adoption moves nothing, so it never pins a rider (POS-1941)
       const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes });
       const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
       const notLocking = [...outcomes.keys()].map(String);

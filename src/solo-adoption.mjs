@@ -95,6 +95,7 @@ import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { resolveHouse, houseKeysOf, keyOfSlug } from "./household-deriver.mjs";
 import { actsQuery } from "./world2-acts.mjs";
+import { PEN_CALLERS } from "./pen-caller-labels.mjs";
 
 /** The acts grammar. `class` is the registry's own noun; see the PR body for the wording. */
 export const ADOPT_CLASS = "household";
@@ -157,14 +158,15 @@ export const soloHouseOf = (idx, k) => {
  * @param {object}   o.registry  the folded registry (`registryFromRows`)
  * @param {object}   o.pins      the folded pins
  * @param {Set}      [o.pending] mark ids that already carry an unruled adoption claim
+ * @param {Map}      [o.waitingOn] mark id -> 'change' | 'withdrawal', the marks to leave alone (WAITING_ON_SQL)
  * @param {string}   [o.only]    adopt into this one house (the ceremony); default every house (the batch)
  * @param {number}   [o.cap]     the parcel cap, read from the world (`parcelCapLawAt`); null = not judged
  */
-export function planAdoption({ marks = [], registry, pins = {}, pending = new Set(), only = null, cap = null } = {}) {
+export function planAdoption({ marks = [], registry, pins = {}, pending = new Set(), waitingOn = new Map(), only = null, cap = null } = {}) {
   const idx = soloHouseIndex(registry, pins);
   const standing = marks.filter((m) => (m.status ?? "standing") === "standing");
   const houses = new Map();
-  const orphans = [], held = [], waiting = [], stops = [];
+  const orphans = [], held = [], waiting = [], left = [], stops = [];
 
   // The parcels each house ALREADY holds under a spelling the deriver walks
   // (`hh:`, `gh:`, a former slug) — the count the cap sees today.
@@ -191,6 +193,8 @@ export function planAdoption({ marks = [], registry, pins = {}, pending = new Se
       continue;
     }
     if (pending.has(String(m.id))) { waiting.push({ slug: m.slug, from: m.household, house: v }); continue; }
+    const what = waitingOn.get(String(m.id));
+    if (what) { left.push({ slug: m.slug, from: m.household, house: v, why: LEFT_WHY[what] }); continue; }
     if (!houses.has(v)) houses.set(v, []);
     houses.get(v).push(m);
   }
@@ -210,7 +214,7 @@ export function planAdoption({ marks = [], registry, pins = {}, pending = new Se
       atCap: cap != null && total === cap,
     });
   }
-  return { houses: out, orphans, held, pending: waiting, stops, cap };
+  return { houses: out, orphans, held, pending: waiting, left, stops, cap };
 }
 
 /** The dry-run's and the receipt's text. */
@@ -266,6 +270,27 @@ export const PENDING_ADOPTIONS_SQL = `
   SELECT supersedes::text AS id FROM claims
    WHERE status = 'pending' AND supersedes IS NOT NULL AND data ? '${ADOPTED_KEY}'`;
 
+/**
+ * Standing `solo:` marks the ceremony leaves alone, because something of the maker's own is waiting on them (POS-1941).
+ * ANY claim waiting counts, for the settlement or for a person's ruling (`held_review`: a copy filed now would lock after the ruling
+ * and undo it), so a kind of change nobody has thought of yet is covered: when it locks, the pen files the mark under
+ * its OWNER's house (materialize.mjs § the ownership grain), which is the adoption. A withdrawal of a published mark files no claim,
+ * so it is asked for by name, the way fold-delta.mjs § WITHDRAWN_OWED_SELECT asks it.
+ */
+const LAST_WORD_SQL = `(SELECT a.action FROM acts a WHERE a.object = m.slug AND a.class = 'mark' AND a.actor = m.owner
+                 AND a.action IN ('leave-mark', 'amend', 'withdraw') ORDER BY a.id DESC LIMIT 1)`;
+export const WAITING_ON_SQL = `
+  SELECT m.id::text AS id, CASE WHEN ${LAST_WORD_SQL} = 'withdraw' THEN 'withdrawal' ELSE 'change' END AS what
+    FROM marks m
+   WHERE m.status = 'standing' AND m.household LIKE 'solo:%'
+     AND (EXISTS (SELECT 1 FROM claims p WHERE p.status IN ('pending', 'held_review') AND p.supersedes = m.id AND NOT p.data ? '${ADOPTED_KEY}')
+          OR ${LAST_WORD_SQL} = 'withdraw')`;
+
+const LEFT_WHY = {
+  change: "its maker's own change is waiting; when that change locks, it files the mark under this house",
+  withdrawal: "its maker has withdrawn it, and the settlement takes it out",
+};
+
 export const COUNTED_SQL = `SELECT 1 AS counted FROM acts WHERE class = '${ADOPT_CLASS}' AND action = '${COUNTED_ACTION}' LIMIT 1`;
 
 /** Has the batch run on this store? The one fact the count flips on. */
@@ -277,9 +302,9 @@ export async function soloCountedAt(q) {
 // ── THE CEREMONY'S ARM ───────────────────────────────────────────────────────
 
 /**
- * The door's adoption: ONE statement, so the act and its claims commit or
- * vanish together on a pool that holds no transaction of its own (the same
- * reason `world2-claims.mjs § claimTxFromJournal` rides one client).
+ * The door's adoption: ONE statement, run in the transaction that holds the
+ * candle's and the marks' locks (§ adoptAtCeremony), so the act and its claims
+ * commit or vanish together.
  *
  * Every column of the claim is read off the standing mark IN THE STATEMENT, so
  * nothing the resident authored passes through this process and nothing can be
@@ -300,8 +325,10 @@ export const CEREMONY_ADOPT_SQL = `
      WHERE m.id = ANY($5::uuid[])
        AND m.status = 'standing'
        AND m.household LIKE 'solo:%'
-       AND NOT EXISTS (SELECT 1 FROM claims p
-                        WHERE p.status = 'pending' AND p.supersedes = m.id AND p.data ? '${ADOPTED_KEY}')
+       -- a mark with ANYTHING of its maker's waiting is left alone (POS-1941): a claim on the docket files the mark
+       -- under its maker's house when it locks (materialize.mjs § the ownership grain), and a withdrawal needs no adoption
+       AND NOT EXISTS (SELECT 1 FROM claims p WHERE p.status IN ('pending', 'held_review') AND p.supersedes = m.id)
+       AND ${LAST_WORD_SQL} IS DISTINCT FROM 'withdraw'
   ), adopt_act AS (
     INSERT INTO acts (at, crossing, actor, action, object, class, payload, effect, household)
     SELECT now(), NULL, $1, '${ADOPT_ACTION}', $2, '${ADOPT_CLASS}', $3::jsonb, $4, $2
@@ -322,12 +349,17 @@ export const CEREMONY_ADOPT_SQL = `
   RETURNING id::text AS id, slug`;
 
 /**
- * Adopt, at the ceremony, every `solo:` mark this house's people hold.
+ * Adopt, at the ceremony, every `solo:` mark this house's people hold, but one its maker has a change or a withdrawal waiting on.
  *
  * Called by `ceremony.mjs` after a house is minted or a resident joins it, when
  * the registry already holds the new row. Returns an outcome; it THROWS only on
  * a store error, and the ceremony catches that (the house IS founded — see
  * `ceremony.mjs § adoptionOutcome`).
+ *
+ * PLANNED TWICE. The first plan, on the pool, finds the marks. The second is read in the writing transaction, under the locks every
+ * other door that files a claim holds to its COMMIT: the candle's, shared (candle-lock.mjs, POS-404), so no clearing closes the window
+ * under it, then each mark's (world2-claims.mjs § orderOnMark), so a change being filed at the same moment is seen, or sees this. The
+ * act is written from the second plan, so it names what it files, and nothing is filed whose lock is not held.
  *
  * `query` is `actsQuery`'s shape: `(text, params) => rows | null`. `null` means
  * the office is not pointed at the record, and nothing is adopted.
@@ -341,28 +373,49 @@ export async function adoptAtCeremony({ slug, actor = null, env = process.env, q
   const pins = pinsFromRows(rows);
   if (!registry.households?.[key]) return { filed: 0, skipped: `no house ${key} on the roll` };
 
-  const q = (text, params = []) => query(text, params, env);
-  const solo = await q(SOLO_MARKS_SQL);
-  if (solo === null) return { filed: 0, skipped: "the office is not pointed at the record" };
-  if (!solo.length) return { filed: 0 };
-  const parcels = (await q(PARCEL_SPELLINGS_SQL)) ?? [];
-  const pending = new Set(((await q(PENDING_ADOPTIONS_SQL)) ?? []).map((r) => String(r.id)));
-
-  const plan = planAdoption({ marks: [...solo, ...parcels], registry, pins, pending, only: key });
-  if (plan.stops.length) return { filed: 0, refused: plan.stops };
-  const house = plan.houses[0];
-  if (!house) return { filed: 0, held: plan.held, pending: plan.pending };
-
-  const payload = {
-    house: house.key, from: house.from, marks: house.marks.map((m) => m.slug),
-    parcels: house.parcels, rules_at: "the next crossing",
+  const planOn = async (q, locked = null) => {
+    const read = await q(SOLO_MARKS_SQL);
+    if (read === null) return null;
+    const solo = locked ? read.filter((m) => locked.has(m.slug)) : read;
+    if (!solo.length) return { houses: [], stops: [], bare: true };
+    const parcels = (await q(PARCEL_SPELLINGS_SQL)) ?? [];
+    const pending = new Set(((await q(PENDING_ADOPTIONS_SQL)) ?? []).map((r) => String(r.id)));
+    const waitingOn = new Map(((await q(WAITING_ON_SQL)) ?? []).map((r) => [String(r.id), r.what]));
+    return planAdoption({ marks: [...solo, ...parcels], registry, pins, pending, waitingOn, only: key });
   };
-  const filed = await q(CEREMONY_ADOPT_SQL, [
-    actor ?? key, house.key, JSON.stringify(payload),
-    adoptionEffect(key, house.marks.length, house.from),
-    house.marks.map((m) => String(m.id)),
-  ]);
-  if (filed === null) return { filed: 0, skipped: "the office is not pointed at the record" };
-  if (!filed.length) return { filed: 0, skipped: "no open window — the candle is dark, and an adoption is ruled at a crossing" };
-  return { filed: filed.length, house: house.key, from: house.from, marks: filed.map((r) => r.slug), held: plan.held };
+  /** What a plan with nothing to file answers, or null when it has something. */
+  const nothing = (plan) => (plan.stops.length ? { filed: 0, refused: plan.stops }
+    : plan.bare ? { filed: 0 }
+      : !plan.houses.length ? { filed: 0, held: plan.held, pending: plan.pending, left: plan.left } : null);
+
+  const first = await planOn((text, params = []) => query(text, params, env));
+  if (first === null) return { filed: 0, skipped: "the office is not pointed at the record" };
+  const none = nothing(first);
+  if (none) return none;
+
+  // imported here: the pens import the deriver this file's readers share, and a suite that only plans never needs them
+  const { officeWrite } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.soloAdoption);
+  const [{ orderOnMark }, { DOOR_SHARES_THE_CANDLE }] = await Promise.all([import("./world2-claims.mjs"), import("../world2/tools/candle-lock.mjs")]);
+  return officeWrite(async (client) => {
+    await client.query(DOOR_SHARES_THE_CANDLE);
+    const locked = new Set(first.houses[0].marks.map((m) => m.slug));   // in the plan's order, by slug, so two ceremonies never deadlock
+    for (const slug of locked) await orderOnMark(client, slug);
+    const q = async (text, params = []) => (await client.query(text, params)).rows;
+    const plan = await planOn(q, locked);   // only what is locked: a mark that turned up since waits for the next joining
+    const said = { held: first.held, left: [...first.left, ...(plan.left ?? [])] };   // what both looks left alone
+    const gone = nothing(plan);
+    if (gone) return { ...gone, ...said };
+    const house = plan.houses[0];
+    const payload = {
+      house: house.key, from: house.from, marks: house.marks.map((m) => m.slug),
+      parcels: house.parcels, rules_at: "the next crossing",
+    };
+    const filed = await q(CEREMONY_ADOPT_SQL, [
+      actor ?? key, house.key, JSON.stringify(payload),
+      adoptionEffect(key, house.marks.length, house.from),
+      house.marks.map((m) => String(m.id)),
+    ]);
+    if (!filed.length) return { filed: 0, skipped: "no open window — the candle is dark, and an adoption is ruled at a crossing" };
+    return { filed: filed.length, house: house.key, from: house.from, marks: filed.map((r) => r.slug), ...said };
+  }, { env });
 }

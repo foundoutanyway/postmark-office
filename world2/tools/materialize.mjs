@@ -101,10 +101,26 @@ export function orderByParent(claims, { label = "this batch", onCycle = null } =
  * retired row's slug is `marks_slug_key` and the whole caller's transaction rolls
  * back (window 212, 09-26). The row keeps its id, takes the claim's record as an
  * amend does, goes `standing`, and drops `retired_window`; the caller records
- * what it overwrote. `revives` maps a claim id to that retired row, and only the
- * clearing resolves it (clearing-job.mjs § step 1). Every other caller passes
- * none and keeps exactly the behaviour it had.
+ * what it overwrote. `revives` maps a claim id to that retired row, resolved by
+ * `retiredRowOf` below for both doors that lock a resident's claim: the clearing
+ * (clearing-job.mjs § step 1) and a mind's ruling (review-rule.mjs § reCheckGrant,
+ * POS-2026). Every other caller passes none and keeps exactly the behaviour it had.
  */
+/**
+ * THE RETIRED ROW A CLAIM'S NAME STILL CARRIES, or null. `refusal` is set when the
+ * row is another resident's: only its author may leave a mark again. Asked by both
+ * doors, so the settlement and a ruling can't disagree about what a retired row is.
+ */
+export async function retiredRowOf(q, c) {
+  const { rows: [gone] } = await q(
+    "SELECT id::text, owner, locked_window, retired_window FROM marks WHERE slug = $1 AND status = 'retired'", [slugOf(c)]);
+  if (!gone) return null;
+  return { row: gone, refusal: gone.owner === c.claimant ? null : `a retired mark of ${gone.owner} carries this slug — only its author may leave it again` };
+}
+
+/** What a revive wrote over, for the record of the window it happened in: the row itself now says only what is true today. */
+export const revivedReceipt = (slug, was) => ({ slug, id: was.id, retired_window: was.retired_window, locked_window_before: was.locked_window });
+
 /**
  * THE OWNERSHIP GRAIN IS THE CLAIMANT'S, RESOLVED — never the claim's scope
  * label (2026-09-02, the flip week's first catch; the standing falsifier's

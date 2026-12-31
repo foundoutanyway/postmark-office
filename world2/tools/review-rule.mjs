@@ -131,7 +131,7 @@
 
 import { realpathSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia } from "./materialize.mjs";
+import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, retiredRowOf, revivedReceipt } from "./materialize.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // The #2594 predicate, for NAMING only — this door is deliberately not gated by
@@ -210,15 +210,82 @@ export async function planRulingCarry(q, winner, { amended, windowId }) {
 }
 
 /**
+ * DID ITS MAKER LET THE MARK GO AFTER ASKING FOR THIS CHANGE? The withdraw act, or null (POS-2026).
+ *
+ * A withdrawal takes back a change still waiting for the settlement. It can't take back a held one: the office may only retract a
+ * pending claim (`claims_update_guard`). So the held change outlives a mark its maker let go, and a grant would refuse the other side
+ * for a mark that leaves again at the next settlement, or write over the one its maker has since left afresh.
+ *
+ * ASKED OF THIS CLAIM, NOT OF THE MARK'S LATEST ACT. A maker who withdrew, and then left the mark again, has a latest act that is no
+ * withdrawal, and the old held change is still from before it. The claim's own act says when it was asked for; one with none on
+ * record is dated by when it was submitted.
+ */
+export async function withdrawnSince(q, c) {
+  const { rows: [act] } = await q(
+    `SELECT a.id::text, a.at FROM acts a JOIN claims c ON c.id = $1
+      WHERE a.object = $2 AND a.class = 'mark' AND a.actor = c.claimant AND a.action = 'withdraw'
+        AND CASE WHEN c.data->>'_act_id' ~ '^[0-9]{1,18}$' THEN a.id > (c.data->>'_act_id')::bigint ELSE a.at > c.submitted_at END
+      ORDER BY a.id DESC LIMIT 1`, [c.id, slugOf(c)]);
+  return act ?? null;
+}
+
+/**
+ * DOES A NEWER VERSION OF THE MARK ALREADY STAND? (POS-2172) A mark keeps one id for life, so `supersedes` says which mark a claim changes
+ * and never which version. The version's own act and the claim's say which its maker asked for last; the window a version landed in says
+ * only when it was ruled, and an older change granted late would look newer than the one asked for after it. Windows are asked only where
+ * an act is not on record, and of a mark that was CARRIED: the move of the ground under it gives it a new place and a new window and keeps
+ * its own last act (clearing-job.mjs § 6.1, `_carried_by`), so the acts alone would call it unchanged.
+ */
+export async function newerVersionStands(q, c) {
+  const { rows: [m] } = await q("SELECT data->>'_act_id' AS act, data ? '_carried_by' AS carried, locked_window FROM marks WHERE slug = $1 AND status = 'standing' AND id <> $2", [slugOf(c), c.id]);
+  if (!m) return null;
+  const mine = String(c.data?._act_id ?? ""), its = String(m.act ?? ""), id = /^[0-9]{1,18}$/;
+  const later = Number(m.locked_window) > Number(c.window_id);
+  const newer = id.test(mine) && id.test(its) ? BigInt(its) > BigInt(mine) : later;
+  if (newer) return { ...m, how: "asked" };
+  return m.carried && later ? { ...m, how: "carried" } : null;
+}
+
+/**
+ * IS A NEWER CHANGE OF ITS MAKER'S WAITING FOR THE SETTLEMENT? Granting the older one first would refuse the other side for a version the
+ * next settlement replaces. Refusing the run moves nothing: if the newer change doesn't settle, this one is still held and can be granted.
+ * An adoption copy is nobody's change (solo-adoption.mjs).
+ */
+export async function newerChangeWaits(q, c) {
+  const { rows: [p] } = await q(
+    `SELECT p.id::text, p.window_id FROM claims p JOIN claims c ON c.id = $1
+      WHERE p.slug = $2 AND p.claimant = c.claimant AND p.status = 'pending' AND p.id <> c.id AND NOT coalesce(p.data, '{}') ? '_adopted'
+        AND CASE WHEN p.data->>'_act_id' ~ '^[0-9]{1,18}$' AND c.data->>'_act_id' ~ '^[0-9]{1,18}$'
+                 THEN (p.data->>'_act_id')::bigint > (c.data->>'_act_id')::bigint ELSE p.submitted_at > c.submitted_at END
+      ORDER BY p.submitted_at DESC LIMIT 1`, [c.id, slugOf(c)]);
+  return p ?? null;
+}
+
+/**
  * HAS THE WORLD MOVED UNDER THIS RULING? Steps 1 and 4 of the clearing, re-asked
- * at ruling time. Returns the reasons the run must refuse, and the standing mark
- * the winner amends when there is one.
+ * at ruling time. Returns the reasons the run must refuse, the standing mark
+ * the winner amends when there is one, and its maker's own retired mark it brings back
+ * when that is what its name still carries (the settlement's step 1, POS-2026).
  */
 export async function reCheckGrant(q, winner, { townSha = null } = {}) {
   const blockers = [];
-  let amended = null;
+  let amended = null, revived = null;
   const slug = slugOf(winner);
-  if (!slug) return { blockers: ["the granted claim names no mark (no slug, no geometry.slug) — there is nothing for a grant to materialize"], amended };
+  if (!slug) return { blockers: ["the granted claim names no mark (no slug, no geometry.slug) — there is nothing for a grant to materialize"], amended, revived };
+
+  const letGo = await withdrawnSince(q, winner);
+  if (letGo) blockers.push(`${winner.claimant} withdrew "${slug}" after asking for this change (act ${letGo.id}), so there is nothing of theirs left to grant — ` +
+    `grant another claim in this contest, or rule \`refuse\` to close it`);
+
+  const newer = letGo ? null : await newerVersionStands(q, winner);
+  if (newer) blockers.push((newer.how === "carried"
+    ? `"${slug}" was carried to a new place in window ${newer.locked_window}, when the ground it stands on moved, after this claim was held — granting this would take it from there to where it was asked for before — `
+    : `"${slug}" already stands in a version its maker asked for after this one (locked in window ${newer.locked_window}), so granting this would put older words and an older place over it — `) +
+    `grant another claim in this contest, or rule \`refuse\` to close it`);
+
+  const waits = letGo || newer ? null : await newerChangeWaits(q, winner);
+  if (waits) blockers.push(`${winner.claimant} has asked for a newer change to "${slug}", and it settles in window ${waits.window_id} — ` +
+    `grant another claim in this contest, or rule again after that settlement`);
 
   const { rows: standing } = await q(
     "SELECT id::text, slug FROM marks WHERE slug = $1 AND status = 'standing' AND id <> $2", [slug, winner.id]);
@@ -226,6 +293,15 @@ export async function reCheckGrant(q, winner, { townSha = null } = {}) {
     if (winner.supersedes && String(winner.supersedes) === standing[0].id) amended = standing[0];
     else blockers.push(`a standing mark already carries "${slug}" (${standing[0].id.slice(0, 8)}) and this claim does not supersede it — ` +
       `the ground was taken while the claim was held, and that is a fact the mind ruled without`);
+  } else {
+    const gone = await retiredRowOf(q, winner);
+    if (gone?.refusal) blockers.push(gone.refusal);
+    // it left after this claim was held, by some other door than its maker's withdrawal (which is said above): the claim was no asking for it back
+    else if (gone && Number(gone.row.retired_window) >= Number(winner.window_id)) {
+      if (!letGo) blockers.push(`"${slug}" left the World in window ${gone.row.retired_window}, after this claim was held in window ${winner.window_id} — ` +
+        `grant another claim in this contest, or rule \`refuse\` to close it; if ${winner.claimant} wants it back, they can leave it again`);
+    }
+    else if (gone) revived = gone.row;
   }
   if (winner.class === "parcel" && winner.bbox) {
     const { rows } = await q(
@@ -277,7 +353,7 @@ export async function reCheckGrant(q, winner, { townSha = null } = {}) {
     console.log(`  ⚑ escrow NOT CHECKED for ${slug} — this window pinned no town read, so the presence rule could not be asked`);
   }
 
-  return { blockers, amended };
+  return { blockers, amended, revived };
 }
 
 // ── the run ──────────────────────────────────────────────────────────────────
@@ -339,7 +415,7 @@ async function main() {
     const at = new Date().toISOString();
     const ruling = { by, kind, because, at, contest: contest.map((c) => String(c.id)) };
 
-    let amended = null;
+    let amended = null, revived = null;
     let carry = null, carried = null;
     if (kind === "grant") {
       // THE TOWN SHA IS THE LATEST PINNED ONE, NOT THE OPEN WINDOW'S.
@@ -357,7 +433,7 @@ async function main() {
         throw new Error(`the world moved while this claim was held, so the ruling is REFUSED rather than applied:\n  - ` +
           re.blockers.join("\n  - ") + `\nNothing was written. Re-decide the contest against the world as it now stands.`);
       }
-      amended = re.amended;
+      ({ amended, revived } = re);
       carry = await planRulingCarry(q, claim, { amended, windowId: open.id });
       if (carry?.stuck.length) {
         throw new Error(`the move this ruling grants carries all of its household's marks inside it or none (POS-441), and ` +
@@ -408,6 +484,7 @@ async function main() {
       materialized = await materializeClaims(q, {
         claims: [claim],
         amends: amended ? new Map([[String(claim.id), amended]]) : new Map(),
+        revives: revived ? new Map([[String(claim.id), revived]]) : new Map(),
         windowId: open.id, label: `the review ruling on ${String(claim.id).slice(0, 8)}`,
       });
       // THE RIDERS, as the candle's step 6.1 files them: each its own locked claim superseding its standing mark, its owner's
@@ -438,12 +515,14 @@ async function main() {
         ...(canonNote ? { canon_note: canonNote } : {}),
         ...(kind === "grant" ? { materialized, standing_moved: standingMoved.moved.length } : {}),
         ...(carried ? { carried } : {}),
+        ...(revived ? { revived: [revivedReceipt(slugOf(claim), revived)] } : {}),
       }])]);
 
     out = {
       claim: String(claim.id), slug: slugOf(claim), rule: kind, by, because, at,
       held_window: claim.window_id, ruled_in_window: open.id,
       contest: contest.length, outcomes, materialized, canon_note: canonNote, ...(carried ? { carried } : {}),
+      ...(revived ? { revived: [revivedReceipt(slugOf(claim), revived)] } : {}),
       standing: { recomputed: standingMoved.standing.length, moved: standingMoved.moved.length, moves: standingMoved.moved.slice(0, 10) },
       notes: standingMoved.notes,
       act: null,
@@ -576,6 +655,7 @@ function report(out) {
   for (const o of out.outcomes) console.log(`    ${o.claim.slice(0, 8)} ${o.slug ?? "—"}: ${o.was} → ${o.now}`);
   if (out.materialized) console.log(`  materialized ${out.materialized} mark(s); standing recomputed over ${out.standing.recomputed}, ${out.standing.moved} moved` +
     (out.standing.moves.length ? ` (${out.standing.moves.map((m) => `${m.slug} ${m.from}→${m.to}`).join(", ")})` : ""));
+  for (const r of out.revived ?? []) console.log(`  brought back ${r.slug}, which had left at window ${r.retired_window}: the same mark, the same id`);
   for (const n of out.notes) console.log(`  ⚑ standing: ${n}`);
   if (out.dry_run) console.log("  (rolled back — nothing moved)");
   else if (out.act?.written) console.log(`  act ${out.act.act_id} · class ${REVIEW_CLASS} action ${REVIEW_ACTION}`);

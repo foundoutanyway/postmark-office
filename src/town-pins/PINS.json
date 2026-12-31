@@ -1,7 +1,7 @@
 {
   "town_repo": "postmark-town/postmark",
-  "town_commit": "c0d166de8c2b2244964ea111a662cededf4ebb86",
-  "read_at": "2026-12-29T15:48:52.707Z",
+  "town_commit": "14a742a6a5780c62e65935587d497aef58d98fa2",
+  "read_at": "2026-12-31T06:47:35.672Z",
   "files": {
     "PROJECTS/the-town-seal/seal.mjs": {
       "blob": "0e2c054bd21d256a2856cfddbc8ed9d3235632b8",
@@ -81,7 +81,7 @@
       "closure": []
     },
     "tools/stamp-verify.mjs": {
-      "blob": "7f69ad6e2dd4b879a270e4b6683d6ad6885a8c5c",
+      "blob": "babf6265fe0d767fb3242ec04f78aec15cd62855",
       "closure": [
         "tools/census-fold.mjs",
         "tools/crossings.mjs",

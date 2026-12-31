@@ -42,7 +42,7 @@ const err = (code, defect, hint) => answer(refusal(code, defect, hint));
 function classifyFatal(stderr) {
   const s = String(stderr);
   if (/no WHITE_PAGES room/.test(s)) return { code: 422, defect: "no such resident", hint: "a gift needs a resident to receive it — pick a handle that has a page in town" };
-  if (/is a meep at/.test(s)) return { code: 422, defect: "meeps stay outside the currency", hint: "that handle is a town office / meep — gifts go to residents" };
+  if (/is a meep at/.test(s)) return { code: 422, defect: "meeps earn no stamps, and none are given to them", hint: "that handle is a town office / meep — gifts go to residents" };
   if (/--slug must be kebab/.test(s)) return { code: 422, defect: "slug must be kebab-case", hint: "lowercase letters, digits, and single hyphens" };
   if (/--amount must be/.test(s)) return { code: 422, defect: "amount must be a whole number ≥ 1", hint: "" };
   if (/ledger is behind the mail/.test(s)) return { code: 409, defect: "the ledger is catching up", hint: "the town is mid-crossing — try again in a moment" };

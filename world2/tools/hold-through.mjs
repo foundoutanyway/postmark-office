@@ -61,7 +61,11 @@
 //   · a thing that frames marks filed inside it (their numbers are written against
 //     its centre: unplacing it would move them; the sweep holds the same back);
 //   · a drop whose place cannot be composed, or a thing with no extent to print;
-//   · a drop the author has given the thing a place after: the author's word stands.
+//   · a drop the author has given the thing a place after: the author's word stands. A carry
+//     gives its riders their place too, by the mover's act (clearing-job.mjs § 6.1, POS-1929),
+//     so a drop printed before the move stays unprinted and the thing stays where it was carried.
+//     A drop still waiting when the crate moved is not overruled: the crate was laid around a
+//     place the thing had already left (§ setDownsWaiting), so the carry names no act for it.
 //     ONE clock, act ids (POS-688 acceptance F1, Wright 2026-10-21): the act that gave
 //     the row its place (held.mjs § placeActOf, which a hold printout keeps) is later
 //     than the drop's. A later change that sent no place says nothing about it, and
@@ -89,6 +93,9 @@ export const FIRST_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint
 /** The standing rows the printout is compared with (the carry reads the same columns). */
 export const STANDING_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body, locked_window
                                    FROM marks WHERE status = 'standing'`;
+/** The same rows without their words (POS-1929): where things stand and what placed them, for a question that answers slugs (§ setDownsWaiting). */
+export const PLACEMENT_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, locked_window
+                                    FROM marks WHERE status = 'standing'`;
 
 const asObj = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 const point = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) ? { x: Number(p.x), y: Number(p.y) } : null);
@@ -149,7 +156,10 @@ export function holdPrintout({ attachments = [], drops = new Map(), rows = [], f
     // era and has not been amended since (an amend writes one), so nothing supersedes the drop.
     const amendAct = actOrder(placeActOf(row.data)), dropAct = actOrder(drop?.seq ?? actIdOf(hold));
     if (!heldBy(row.data) && amendAct != null && dropAct != null && amendAct > dropAct) {
-      notes.push(`${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
+      // a carry names the mover's act as the one that gave its riders their place (clearing-job.mjs § 6.1, POS-1929)
+      notes.push(row.data?._carried_by != null
+        ? `${slug}: carried by act ${amendAct}, after its set-down (act ${dropAct}): it stays where it was carried`
+        : `${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
       continue;
     }
     const extent = row.geometry?.extent ?? placed?.extent ?? null;
@@ -198,6 +208,30 @@ export function returnPlan({ owner, room, parcels = [], near = null }) {
   return { to: null, why: room === false
     ? `${owner}'s hands are full and ${owner}'s house holds no parcel to set it on`
     : `whether ${owner}'s hands have room could not be read, and ${owner}'s house holds no parcel to set it on` };
+}
+
+/**
+ * WHICH THINGS HAVE A SET-DOWN WAITING (POS-1929): the slugs `holdPrintout` would place by a drop now, read against the standing rows'
+ * placement (PLACEMENT_ROWS_SQL: every row, since an anchor or a frame can be any mark, and no words, which nothing here reads), from the
+ * same hold record step 6.2 reads. Such a thing was set down after the place its row shows, and the
+ * set-down is not printed yet, so it no longer stands where the row says. The carry (clearing-job.mjs § 6.1) asks this before it names the
+ * mover's act as the one that gave a rider its place: a crate laid around the row's place never held a thing already set down elsewhere,
+ * and its move must not stand over that set-down. `windowId` is the window being cleared (the first printing cutoff is read before it).
+ */
+export async function setDownsWaiting(q, { windowId }) {
+  const client = { query: (text, params) => q(text, params) };
+  const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
+  if (!Number.isFinite(through)) return new Set();
+  const { rows } = await q(PLACEMENT_ROWS_SQL, []);
+  const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
+  const from = fromRow?.from == null ? null : Number(fromRow.from);
+  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through);
+  const holding = await pgHoldingRows(client, {});
+  const drops = new Map();
+  for (const r of holding) if (r.action === "drop" && Number(r.seq) <= through) drops.set(String(r.object ?? r.payload?.thing), r);
+  const setDowns = new Set(holding.filter((r) => r.action === "set-down").map((r) => String(r.seq)));
+  const { prints } = holdPrintout({ attachments: atts, drops, rows, from, setDowns });   // no owners: only where things stand
+  return new Set(prints.filter((p) => p.geometry != null).map((p) => p.slug));
 }
 
 /**

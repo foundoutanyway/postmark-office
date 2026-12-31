@@ -223,6 +223,8 @@ run("H1 a waiting change the settlement refuses, then her next one", async () =>
 });
 run("I1 a change held for a person's ruling, then join, then the ruling, then settle", async () => {
   const MOVED = { x: 1110, y: 10 }, RIVAL = { x: 1115, y: 10 };
+  // this case is the land's own: the bench on it is filed under the house already, so the joining has no copy of it to file
+  await owner((c) => c.query("UPDATE marks SET household = $2 WHERE slug = $1", [M.bench.id, CY]));
   await post(M.home, { at: MOVED, body: "NEW WORDS home." });
   await owner((c) => c.query(`INSERT INTO claims (window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
     VALUES ($1, 'parcel', 'sbx-dee', 'hh:sbx-dee', 'pending', 'A rival.', $2, $3::box, 0, '{}', 'sbx-dee/rival')`,

@@ -159,14 +159,15 @@ w2_json_escape() {
 # missing file is skipped. Prints how many went; or, when it returns non-zero, WHY it stopped: 3 with no aws CLI, 1 when
 # one file's upload failed on every try.
 #
-# A FAILED UPLOAD IS TRIED TWICE MORE AND SAYS WHY (POS-1813: on 2026-12-23 and 12-31 a night stopped here and nothing
-# said why). Each failed try goes to the journal with the file, the exit code and what aws printed. The exit code is
-# kept because a killed upload prints nothing: 137 is a kill, and on a full box that means memory.
+# A FAILED UPLOAD IS TRIED AGAIN AND SAYS WHY (POS-1813, two lost nights). aws is a snap: while meepo is logged in it runs in
+# that login's session, and is stopped with it (SIGTERM, no text) when the login ends. With that login gone, the next stays in our own unit.
+# Each failed try goes to the journal with the file, the exit code, the signal when there was one, and what aws printed.
+# (After a kill for memory systemd stops the whole job, so there is no further try, and only the journal tells.)
 # W2_SHIP_WAITS is the seconds before each further try.
 w2_ship_s3() {
   local bucket="$1" prefix="$2"; shift 2
   command -v aws >/dev/null 2>&1 || { echo "no aws CLI on this box"; return 3; }
-  local n=0 f name said code try wait why
+  local n=0 f name said code sig try wait why
   for f in "$@"; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"; try=0
@@ -176,8 +177,8 @@ w2_ship_s3() {
       [ "$code" -eq 0 ] && break
       # one line of plain characters, and its end only: the receipt keeps 600, and the file and the code must be among them
       said="$(printf '%s' "$said" | tr -s '[:space:]' ' ' | tr -cd '\40-\176' | tail -c 240)"
-      why="$name (exit $code, try $try): ${said:-aws printed nothing}"
-      [ "$code" -eq 137 ] && why="$why; 137 is a kill, most likely for memory"
+      sig=""; [ "$code" -gt 128 ] && sig="$(kill -l $((code - 128)) 2>/dev/null)"      # aws's own codes, 252 to 255, are no signals
+      why="$name (exit $code${sig:+, ended by SIG$sig}, try $try): ${said:-aws printed nothing}"
       if [ "$wait" = last ]; then echo "$why"; return 1; fi
       echo "[world2] upload failed: $why; trying again in ${wait}s" >&2
       sleep "$wait"

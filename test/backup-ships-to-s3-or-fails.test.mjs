@@ -48,7 +48,8 @@ function laneFail() {
 }
 
 // `aws s3 cp <src> s3://…` → copy <src> into s3/ and log it (AWS_STUB=ok), or refuse: always (fail), always with a long
-// text (long), silently as a killed process does (killed), or only the first two times it is given the sum (recovers)
+// text (long), silently as a killed process does (killed), only the first two times it is given the sum (recovers), or only
+// the first time of all, ended by SIGTERM before it says a word (stopped)
 const STUB = `#!/bin/bash
 echo "$*" >> "$AWS_STUB_LOG"
 for a in "$@"; do case "$a" in s3://*|--*|s3|cp) ;; *) src="$a" ;; esac; done
@@ -56,6 +57,7 @@ case "$AWS_STUB" in
   fail) echo "stub: upload refused" >&2; exit 1 ;;
   long) for i in 1 2 3 4 5 6 7 8 9 10; do echo "line $i of a very long complaint, with “quotes” and a \\"tail\\" that goes on for a good while yet and then some" >&2; done; echo "the last word" >&2; exit 254 ;;
   killed) exit 137 ;;
+  stopped) [ "$(wc -l < "$AWS_STUB_LOG")" -gt 1 ] || { kill -TERM $$; sleep 5; } ;;
   recovers) case "$src" in *.sha256) [ "$(grep -c '\\.sha256 s3://' "$AWS_STUB_LOG")" -gt 2 ] || { echo "stub: Connection reset by peer" >&2; exit 1; } ;; esac ;;
 esac
 cp "$src" "$AWS_STUB_DIR/"
@@ -152,19 +154,26 @@ test("a night that could not ship says which file, the exit code and what aws sa
   assert.match(r.stderr, /\(exit 1, try 2\)/);
 });
 
-test("a killed upload prints nothing, and the exit code says it was a kill", { skip: bash }, () => {
-  const r = run({ bucket: "a-bucket", stub: "killed" });
-  assert.equal(r.code, 1);
-  assert.equal(r.state?.stage, "ship");
-  assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 137, try 3\): aws printed nothing; 137 is a kill, most likely for memory/);
+test("an upload that is stopped with a login's session says nothing, is told as a stop, and goes through on the next try", { skip: bash }, () => {
+  // what stopped 23 and 31 December: systemd closed meepo's login session and the snap's aws with it, and nothing else of the job
+  const r = run({ bucket: "a-bucket", stub: "stopped" });
+  assert.equal(r.code, 0, `exited ${r.code}: ${r.stderr.slice(-300)}`);
+  assert.equal(r.state?.status, "shipped");
+  assert.equal(r.state?.s3, "s3://a-bucket/world2/20261112T081000Z (4 files)");
+  assert.match(r.stderr, /upload failed: world2-20261112T081000Z\.dump \(exit 143, ended by SIGTERM, try 1\): aws printed nothing; trying again/);
+  assert.doesNotMatch(r.stderr, /memory/);
+  assert.equal(r.calls.length, 5, "one more try, for that file alone");
+  assert.match(r.calls.at(-1), /LATEST\.json s3:/);
   noLeak(r);
 });
 
-test("the unit lets the lane live on when its upload is killed for memory, and the hand command checks the dump first", () => {
-  // Text pins, the weakest kind: only systemd can run the first, and only a person the second. By default systemd stops the
-  // whole unit after a kill for memory, which would land in the wait before the second try: no receipt, and nothing kept.
-  assert.match(readFileSync("deploy/postmark-world2-backup.service", "utf8"), /^OOMPolicy=continue$/m);
-  assert.match(readFileSync("deploy/DEPLOY.md", "utf8"), /sha256sum -c unshipped-<stamp>\/world2-<stamp>\.dump\.sha256 && w2_ship_s3 /);
+test("a killed upload prints nothing, and the exit code and the signal are said", { skip: bash }, () => {
+  const r = run({ bucket: "a-bucket", stub: "killed" });
+  assert.equal(r.code, 1);
+  assert.equal(r.state?.stage, "ship");
+  assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 137, ended by SIGKILL, try 3\): aws printed nothing — the dump/);
+  assert.doesNotMatch(r.state.detail, /memory/, "the receipt says what is known, and guesses at nothing");
+  noLeak(r);
 });
 
 test("the hand command ships a kept night whole, and refuses one whose dump is gone", { skip: bash }, () => {
@@ -184,6 +193,7 @@ test("the hand command ships a kept night whole, and refuses one whose dump is g
 
 test("a long complaint still leaves the file and the exit code in the receipt, on one line", { skip: bash }, () => {
   const r = run({ bucket: "a-bucket", stub: "long" });
+  // (254 is aws's own code for an error it was given back, not a signal)
   assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 254, try 3\): .*the last word — the dump is on the box and NOWHERE ELSE/);
   assert.ok(r.state.detail.startsWith("S3 upload to s3://a-bucket/"), `the receipt's start was cut off: ${r.state.detail.slice(0, 60)}`);
   assert.doesNotMatch(r.state.detail, /\n/);

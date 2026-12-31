@@ -17,9 +17,6 @@ EnvironmentFile=/etc/postmark-world2-dev.env
 # backup did (the dump still shipped; see /srv/world2-lab/state/backup.json).
 ExecStart=/bin/bash /srv/world2-lab/ops/world2-backup.sh
 TimeoutStartSec=3600
-# When the kernel kills one process of a unit for memory, systemd by default stops the rest of it. Here that is the
-# upload, and the script must live on to try it again, or to say why it failed (POS-1813).
-OOMPolicy=continue
 Nice=15
 IOSchedulingClass=idle
 

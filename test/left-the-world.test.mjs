@@ -71,7 +71,7 @@ const CY = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
 const DEE = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
 const LAMP = "sbx-dee/a-lamp", ROPE = "sbx-dee/a-rope";
 
-let pool, hold, kinds, world, resetLawSnapshot;
+let pool, hold, kinds, world, resetLawSnapshot, walk;
 if (!skip) {
   mkdirSync(join(repo, "tools"), { recursive: true });
   for (const f of readdirSync(join(WORLD, "tools")).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs")))
@@ -92,12 +92,16 @@ if (!skip) {
   const snap = await import("../src/law-snapshot.mjs");
   resetLawSnapshot = snap.resetLawSnapshot;
   await snap.reloadLawSnapshot({ force: true, query: async (sql) => ({ rows: sql === snap.LAW_REFRESH_SQLS.pin ? [{ newest: 300, pinned: 300 }] : LAW }) });
+  // a set-down's ground is the settlement's own walk over the store (POS-625), and it waits when that can't be read (POS-1977): the
+  // walk gets this canon and these houses in a store of its own (test/helpers/walk-store.mjs)
+  walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "left_the_world_walk", houses: { "sbx-cy": ["sbx-cy"], "sbx-dee": ["sbx-dee"] }, marks });
   [hold, kinds, world] = await Promise.all([import("../src/world-hold.mjs"), import("../src/world-kinds.mjs"), import("../src/world.mjs")]);
 }
 after(async () => {
   for (const k of FLAGS) { if (saved[k] == null) delete process.env[k]; else process.env[k] = saved[k]; }
   resetLawSnapshot?.();
   if (!skip) (await import("../src/world2-pen.mjs")).__setPoolForTest(null);
+  await walk?.stop();
   if (pool) await pool.end();
   await store.stop();
 });

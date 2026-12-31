@@ -56,6 +56,7 @@ import { StampTrustUnusable, uatHandoff, uatTrustRequested } from "./stamp-trust
 
 import { NOT_LANDED, penCommit } from "./write.mjs";
 import { errorSaid } from "./fault-words.mjs";
+import { UNCONFIRMED, stampsHint, wentRead } from "./unconfirmed.mjs"; // POS-2046
 
 const LEDGER_REL = join("WHITE_PAGES", "stamp-ledger.md");
 const ledgerOf = (clone) => join(clone, LEDGER_REL);
@@ -342,11 +343,16 @@ export const UNRECORDED_EXIT = 5;
 /** The window's answer as a caller reports it: `{ code, commit, defect, hint }`. */
 export const unrecordedOf = (e) => ({ code: LANDED_UNRECORDED, commit: e.commit ?? null, defect: e.defect, hint: e.hint });
 
-/** landOrRefuse for a stamped commit: a push that cannot land is the exec's answer, not a trip. */
+/** An unconfirmed landing (unconfirmed.mjs) that carries ledger lines says so in the words for stamps, and looks in "went" unless its exec knows better. */
+const inStampWords = (e) => (e?.pen === UNCONFIRMED ? Object.assign(e, { hint: stampsHint(wentRead()) }) : e);
+
+/** landOrRefuse for a stamped commit: a push that cannot land, or whose landing is not known (POS-2046), is the exec's answer, not a trip. */
 export async function landStamped(clone, addPaths, message, opts = {}) {
   try { return await stampedCommit(clone, addPaths, message, opts); }
   catch (e) {
-    if (e?.pen !== NOT_LANDED) throw e;
+    // (a declaration's or a join's line is a house's key and moves no stamps: those execs put the plain words back on, § hinted)
+    if (addPaths.some((p) => isLedger(clone, p))) inStampWords(e);
+    if (e?.pen !== NOT_LANDED && e?.pen !== UNCONFIRMED) throw e;
     return { error: { code: e.code, defect: e.defect, hint: e.hint } };
   }
 }
@@ -419,7 +425,9 @@ export async function landPlannedVia(client, clone, plan, addPaths, message, { e
 }
 
 const gitIn = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+// An unconfirmed push is THROWN, never answered here (POS-2046): a caller that reads `{ error }` says nothing was recorded, and this
+// one may have been. It carries its own code, defect and hint, which the vote's exec and the event's relay as their answer.
 const notLanded = (e) => {
-  if (e?.pen !== NOT_LANDED) throw e;
+  if (e?.pen !== NOT_LANDED) throw inStampWords(e);
   return { error: { code: e.code, defect: e.defect, hint: e.hint } };
 };

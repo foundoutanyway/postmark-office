@@ -319,7 +319,7 @@ test("a word on a thing waits while whose it is can't be read, and nothing is wr
   } finally { for (const h of Object.keys(HOMES)) delete HOMES[h]; }
 });
 
-test("one act rests on one reading of the household map, and waits when that can't be read", { skip }, async () => {
+test("whose a thing is rests on one reading of the household map, and the act waits when that can't be read", { skip }, async () => {
   /** The nth read of the household map (its print or the map itself) inside fn does not answer. */
   const nth = async (k, fn, unanswered = () => Promise.reject(new Error("no answer (test)"))) => { let i = 0;
     acts.__setPoolForTest({ query: (sql, params) => (HOUSES_SQL(String(sql?.text ?? sql)) && ++i === k ? unanswered() : pool.query(sql, params)) });

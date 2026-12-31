@@ -73,10 +73,19 @@ import { needsQuoting } from "./world-pins/tools/marks-fold.mjs";
  */
 const allNumeric = (v) => Object.values(v).every((n) => typeof n === "number" && Number.isFinite(n));
 
-export const fmtVal = (v) => Array.isArray(v) ? JSON.stringify(v)
+// A STRUCTURE'S LINE HOLDS NO RAW U+2028 OR U+2029 (POS-1713). `JSON.stringify` leaves both line separators raw, and the pinned
+// reader's bare field matcher (marks-fold.mjs § parseRecord, `^key:\s*(.*)$` without the dotall flag) can't read across either,
+// so a list or object holding one lost its whole field, silently, after the door's guard (event-sparks.mjs § recordLoss) had
+// accepted it. Spelled as JSON's own six-character escape instead (backslash, u, then the four hex digits), the line matches and
+// `JSON.parse` gives the value back exactly. Only the two JSON arms: a text is quoted by its own rule above, and a numeric pair
+// holds no text. The two characters are named by code here, never typed, so this source holds neither raw.
+const LINE_SEP = String.fromCharCode(0x2028), PARA_SEP = String.fromCharCode(0x2029);
+const structureJson = (v) => JSON.stringify(v).split(LINE_SEP).join("\\u2028").split(PARA_SEP).join("\\u2029");
+
+export const fmtVal = (v) => Array.isArray(v) ? structureJson(v)
   : (v && typeof v === "object") ? (allNumeric(v)
     ? `{ ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")} }`
-    : JSON.stringify(v))
+    : structureJson(v))
   : typeof v === "string" && needsQuoting(v) ? JSON.stringify(v)
   : String(v);
 

@@ -76,6 +76,7 @@ export const SOURCE_ACT_FIELDS = Object.freeze({
 export const SEQ_CONTRACT =
   `seq is the world's record's own act id (acts.id): the number every STATE/log/<crossing>.journal.jsonl line carries above crossing ${DRAIN_LAST_CROSSING}, as the store pen writes it. `
   + `It is not the movement log's seq (STATE/log/<n>.jsonl), and not the seq in the drain's journal files at and below ${DRAIN_LAST_CROSSING}, which used the old sqlite numbering; this read maps neither. `
+  + `A spoken line with a covered part carries payload.words_note here and in the journal file alike; if only one of the two carries it, or they cover differently, the list of covered words changed after the file was written, and that is no fault of either. `
   + `Check the answer's act.crossing against the <crossing> of the journal file you took the seq from: a number from another file can name a different act.`;
 
 export const SOURCE_ACT_SQL = `SELECT ${ACT_COLUMNS} FROM acts WHERE id = $1`;

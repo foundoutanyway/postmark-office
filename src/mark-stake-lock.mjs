@@ -208,6 +208,11 @@ export async function stakeRefusalUnderLock(client, id) {
   return pending ? pendingRemovalRefusal(id, pending) : null;
 }
 
+/** A kept spark whose host keeps it again: the stamp a keep lends is in the ledger. The door reads `already_lent` as kept, never as a refusal (POS-1918; world-stake.mjs § A KEEP LENDS ONCE). */
+export const keptAlready = (id, lent) => ({ code: 409, already_lent: lent, // the words are Wright's (31 December 2026); a host who first kept it with more is told that number
+  defect: `“${id}” is kept already, with ${lent === 1 ? "one stamp" : `${lent} stamps`} of yours behind it, so no ${lent === 1 ? "second one" : "more"} ${lent === 1 ? "was" : "were"} lent.`,
+  hint: "Keeping a spark lends one stamp, once. When a settlement has published it, you can put more stamps behind it if you like." });
+
 /**
  * THE PUBLIC WITHDRAWAL'S SIDE, as its write transaction's guard: under the
  * mark's lock, the escrow is read again and a staked mark is refused. `escrow`

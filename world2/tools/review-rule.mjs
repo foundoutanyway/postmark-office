@@ -131,7 +131,8 @@
 
 import { realpathSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia } from "./materialize.mjs";
+import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, ownerKeysVia } from "./materialize.mjs";
+import { withRecordedOwner } from "./prospective-standing.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
 // The #2594 predicate, for NAMING only — this door is deliberately not gated by
 // it. See § THE SECOND DOOR below.
@@ -229,12 +230,15 @@ export async function reCheckGrant(q, winner, { townSha = null } = {}) {
     const { rows: standingRows } = await q(
       `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data
          FROM marks WHERE status = 'standing'`);
-    const candidate = {
+    // The owner's ground, as the clearing's gate and step 7 judge it (POS-1297; prospective-standing.mjs § withRecordedOwner).
+    const candidate = withRecordedOwner({
       id: String(winner.id), slug, kind: winner.class, owner: winner.claimant,
       household: await ownerHouseholdFor(q, winner.claimant),
       geometry: winner.geometry, parent: winner.parent, data: winner.data,
-    };
-    const tiers = computeStanding([...standingRows, candidate], { houseOf: await liveHouseOfVia(q), classes: await classLayerVia(q) });
+    }, standingRows.find((row) => row.slug === slug));
+    const ownerHouseOf = await ownerKeysVia(q, [...standingRows, candidate]);
+    const tiers = computeStanding([...standingRows, candidate],
+      { houseOf: await liveHouseOfVia(q), classes: await classLayerVia(q), ...(ownerHouseOf ? { ownerHouseOf } : {}) });
     const escrowByMark = await escrowPresenceAt(q, { townSha });
     const verdict = escrowAbsentAmong([{ id: winner.id, slug }], { tiers, escrowByMark, townSha });
     if (verdict.refused.length)

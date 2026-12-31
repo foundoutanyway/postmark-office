@@ -34,6 +34,7 @@ import { execUnderTownLock, lockTimedOut, LOCK_BUSY } from "./town-lock.mjs";
 import { heldFor, clipTo, stampsBlock, toConfirm, RULE_MARK, NOTHING_MOVED } from "./stamps-preview.mjs"; // POS-83: the confirmation step for every act that moves stamps
 import { householdLookup } from "./households.mjs"; // POS-545: the portfolio's roster is the store's registry
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { isUnconfirmed } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 import { perceived } from "./act-watch.mjs"; // POS-637 PR-B: every act door perceives creatures
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -680,6 +681,15 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
       const live = (await guardedLiveMarks(null, { household, actor: asking })).find((m) => m?.id === mark) ?? null;
       return (await import("./world.mjs")).isEventOfferDraft(live, null, author);
     },
+    // This author's claim on the docket, as it declares itself, when it is an event offer's spark, kept and waiting for its settlement; else null (§ A KEEP LENDS ONCE)
+    keptAndWaiting = async ({ by: author, mark }) => {
+      if (!(await import("./world2-claims.mjs")).candleEnabled()) return null;   // no docket here: nothing waits on one
+      const { officeRead } = (await import("./world2-pen.mjs")).penFor(PEN_CALLERS.worldStake);
+      const row = await officeRead(async (c) => (await c.query("SELECT class, body, geometry, data FROM claims WHERE slug = $1 AND claimant = $2 AND status = 'pending' ORDER BY window_id DESC LIMIT 1", [mark, author])).rows[0] ?? null, { by: "keptAndWaiting" });
+      if (row == null) return null;
+      const declared = { ...row.data, class: row.class, body: row.body, at: row.geometry?.at, extent: row.geometry?.extent };
+      return await (await import("./world.mjs")).isEventOfferDraft({ ...declared, claim_status: "draft" }, null, author) ? declared : null;
+    },
   } = deps;
   const who = actingAs(args.handle, key);
   if (who.bounce) return who.bounce;
@@ -901,11 +911,36 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
   const refusal = stakeRefusalFor({ mark: args.mark, n, promoted: !!putForward?.promoted, status, refused: promotionRefused, docket });
   if (refusal) return refusal;
 
-  const staked = await ledger({ verb: "stake", handle: who.handle, mark: args.mark, n, via: "api", date: townDay() });
+  // ── A KEEP LENDS ONCE (POS-1918; Jetto, 31 December 2026: in neither case may two stamps be lent) ──
+  // Keeping an offered spark lends one stamp. When that stamp's landing could not be confirmed, or a settlement refused the spark with the
+  // stamp still behind it, the host may keep it again, at this door or by the leave door, which stakes here. So until the spark is published
+  // EVERY stake of its host's carries `once`, the one that puts the draft forward too (two calls may reach the ledger in either order): the
+  // exec, under the lock and on the ledger it has just pulled, lends nothing more where one of the host's stamps already stands, and says
+  // `already_lent`. That is a yes: the spark is kept, and neither door takes it back. Every other mark, every other resident and a published
+  // spark are staked as before. "Offered" is what the offer's own list goes by: the host's own spark naming an event of theirs that has ended
+  // and whose sparks they choose. A docket that cannot be read is no answer, so nothing is staked on a guess.
+  let keeping = null; // the spark's declaration, when this stake keeps one
+  if (who.handle === by && status?.status !== "standing") {
+    if (putForward?.promoted) {
+      const declared = putForward.released?.declaration ?? null;
+      if (declared && await (await import("./world.mjs")).isEventOfferDraft({ ...declared, claim_status: "draft" }, null, by)) keeping = declared;
+    } else {
+      try { keeping = await keptAndWaiting({ by, mark: args.mark }); }
+      catch (e) {
+        console.error(`[world-stake] could not ask whether "${args.mark}" is a kept spark waiting for its settlement: ${String(e?.message ?? e)}`);
+        return bounce(503, `The town couldn't read just now what is waiting for the next settlement, so no stamp of yours went behind "${args.mark}".`, "Your stamps are untouched: try the same stake again shortly.");
+      }
+    }
+  }
+  const staked = await ledger({ verb: "stake", handle: who.handle, mark: args.mark, n, via: "api", date: townDay(), ...(keeping ? { once: true } : {}) });
+  if (Number(staked?.already_lent) >= 1)
+    return { mark: args.mark, handle: who.handle, verb: "stake", applied: 0, already_lent: Number(staked.already_lent), put_forward: true, kept: staked.defect, note: staked.hint };
   // THE PURSE EMPTIED (or the ledger refused) AFTER THE LOOK ABOVE, and the promotion had already put an event offer's draft forward: it is
   // taken back off the docket and filed again as the draft it was, by the leave door's own road for the same case (world.mjs §
-  // keepOfferWaiting), whatever ground it stands on, and the answer says only what is known. Only an offer's draft (POS-1808).
-  if (putForward?.promoted && putForward.released?.declaration && status?.status !== "standing" && (staked?.error || Number(staked?.applied ?? 0) === 0)) {
+  // keepOfferWaiting), whatever ground it stands on, and the answer says only what is known. Only an offer's draft (POS-1808). A landing
+  // nobody could confirm is no answer from the ledger (POS-2046): the stamp may be lent, so the keep stands and that answer goes out as it is.
+  if (putForward?.promoted && putForward.released?.declaration && status?.status !== "standing" && !isUnconfirmed(staked)
+    && (staked?.error || Number(staked?.applied ?? 0) === 0)) {
     const { isEventOfferDraft, keepOfferWaiting, EVENT_OFFER_WAITS } = await import("./world.mjs");
     const { act, action, declaration } = putForward.released;
     if (await isEventOfferDraft({ ...declaration, claim_status: "draft" }, null, by)) {
@@ -915,6 +950,11 @@ export async function worldStakeViaOffice(args = {}, key = null, deps = {}) {
         defect: kept.offer_not_restored ? `no stamp was lent behind "${args.mark}", and it could not be put back as the draft it was` : `no stamp was lent behind "${args.mark}", so it is your draft again`,
         ...(staked?.error ? { stake_bounce: { defect: staked.defect, hint: staked.hint } } : {}) };
     }
+  }
+  // a keep whose stamp nobody could confirm, the first or a later one: put forward, and handed what brings it back if the stamp never landed (POS-1918)
+  if (isUnconfirmed(staked) && keeping) {
+    const { keepIfNeverLanded, KEEP_UNSURE } = await import("./world.mjs");
+    return { ...staked, hint: KEEP_UNSURE, put_forward: true, ...keepIfNeverLanded(args.mark, keeping, by) };
   }
   if (staked?.error) {
     // THE ONE RACE THAT KEEPS ITS WRITE (Darko, 2026-11-13, "Honest partial answer"): a writer slipped in after the door's look, and the exec refused the dirty copy AFTER the

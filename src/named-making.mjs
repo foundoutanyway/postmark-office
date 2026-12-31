@@ -32,6 +32,7 @@
 // branch of leaveMarkAct; the act is world-kinds.mjs § makeNamed.
 
 import { HOLDER_FIELDS } from "./kind-holding.mjs";
+import { STAKE_UNCONFIRMED } from "./unconfirmed.mjs"; // POS-2046: a stake whose landing is not known
 
 /** The hold face a named make writes, and the one a named thing is eaten by (guard-reads § HOLD_FACES). */
 export const MAKE_FACE = "make";
@@ -227,13 +228,15 @@ export function setDownDraftOf(made, { at, free }) {
 /**
  * The words a set-down answers with. `stake`: "free" (the maker's own ground),
  * "staked" (the dropper's stamp stands behind it) or "bounced" (asked, and the
- * stake did not land: the answer's `stake_bounce` carries the call that does).
+ * stake did not land: the answer's `stake_bounce` carries the call that does)
+ * or "unconfirmed" (asked, and whether it landed is not known, POS-2046).
  */
 export function setDownWords({ id, maker, stake, holds = null }) {
   // WLD-138 F3: a holder set down FULL says what it holds and what that means while it is pending (Darko, "Yes,
   // at settlement": its contents stay inside it and print with it; Wright 12:01, withdrawn first, it comes back whole)
   const inside = holds ? `, holding ${holds}: they stay inside it and publish with it; until then nothing goes in or comes out, and withdrawing it before it publishes, or once the clearing refuses it, brings it back whole to the hands it was set down from, if they have room` : "";
   if (stake === "staked") return `${id} is set down where you stood, as ${maker}'s draft, with your stamp behind it: it publishes at the next settlement${inside}`;
+  if (stake === "unconfirmed") return `${id} is set down where you stood, as ${maker}'s draft${inside}. ${STAKE_UNCONFIRMED}`;
   if (stake === "bounced") return `${id} is set down where you stood, as ${maker}'s draft, but the stamp did not land: it publishes only with one behind it (stake_bounce has the call)${inside}`;
   return `${id} is set down where you stood, as ${maker}'s draft, on its own ground, free: it publishes at the next settlement${inside}`;
 }

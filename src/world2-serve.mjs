@@ -1306,7 +1306,10 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
   if (path === "/world2/mark") {
     const slug = searchParams?.get("slug");
     if (!slug) return { code: 422, body: { error: "bounce", defect: "which mark?", hint: "?slug=<owner>/<name>" } };
-    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1", [slug]);
+    // STANDING ONLY (POS-2134), the register's own predicate: a mark that has left the World is answered as one that was
+    // never there, the same 404 and the same words. Its row stays in the store, and the holder's last words (POS-1805) keep
+    // their own keyed road (held-view.mjs § goneInHands); this keyless door is not it.
+    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1 AND status = 'standing'", [slug]);
     if (!mark) return { code: 404, body: { error: "bounce", defect: `no mark "${slug}"` } };
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }

@@ -30,6 +30,7 @@ import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS
 import { humanHouseOf, speakerFieldsOf } from "./speaker-line.mjs"; // POS-1217: a human's hand is told by the same rule, and presented by the same book, as a conversation's line
 import { needsQuoting } from "./world-pins/tools/marks-fold.mjs"; // POS-1710 (WLD-281): the pinned reader's own text selector, the writer's too (mark-record.mjs § fmtVal)
 import { keepsAllSparks } from "./events.mjs"; // POS-1808: the host's one switch, read in one place (events.mjs is pure)
+import { cancellingHint, hinted, hostingHint, wentRead } from "./unconfirmed.mjs"; // POS-2046
 
 // ── THE HOSTING STAKE (call 22; Darko 11:00 EST and 17:37:45Z) ───────────────
 //
@@ -56,7 +57,9 @@ export function hostingStakeNote(n, by, keepAll = false) {
  * WILL THIS EVENT'S WORDS SURVIVE AS ITS SPARK? (Rivet 18:39Z: representability is checked before a paid host or amend commits,
  * never discovered after 20 stamps are charged.) Its title becomes the spark's headline and its invitation the text its recounting
  * is drawn from (the mapping itself is Wright's Call), each a line of the spark's record: a text that line would not read back
- * whole is refused now, plainly, by field — never truncated, quoted or re-encoded. Null when both survive.
+ * whole is refused now, plainly, by field (§ recordLoss), never truncated. A text the reader needs quoted (a line break, a `#`, edge
+ * spaces) is not refused: the writer quotes it as one JSON string and it reads back whole (mark-record.mjs § fmtVal, WLD-281,
+ * POS-1710). Null when both survive.
  */
 export function sparkTextRefusal({ title, body }) {
   for (const [field, v] of [["title", title], ["invitation", body]]) {
@@ -592,6 +595,9 @@ const asAnswer = (e) => {
   throw e;
 };
 
+/** An act's answer with its own words for a landing that is not known (unconfirmed.mjs); any other answer as it is. */
+const answerHinted = (a, hint) => (a?.error ? { ...a, error: hinted(a.error, hint) } : a);
+
 /** The town's engine and the ledger as it stands, for one act under the lock. */
 async function ledgerOf(clone) {
   const { readFileSync } = await import("node:fs");
@@ -606,6 +612,7 @@ async function ledgerOf(clone) {
 
 /** Post an event with its hosting stake: the posting resident's own liquid EVENT_STAKE, firm, or nothing at all. */
 export async function stakedPost({ handle, input, door, now = Date.now(), date, via = "api" }, { clone, keyPem, env = process.env }) {
+  let id = null; // the event's id once it is minted: an unconfirmed landing names it (POS-2046)
   try {
     const store = await import("./events-store.mjs");
     const { planStampedCommit, landPlannedVia } = await import("./stamp-lines.mjs");
@@ -616,12 +623,12 @@ export async function stakedPost({ handle, input, door, now = Date.now(), date, 
     if (liquid < EVENT_STAKE)
       return refusal(422, `hosting an event stakes ${EVENT_STAKE} of your own stamps, and ${handle} holds ${liquid}`,
         `a household without ${EVENT_STAKE} stamps can't host yet — the stake is ${handle}'s own (no housemate's, never part of it); nothing was written. They are held while the event runs, and all ${EVENT_STAKE} come home when it ends or is cancelled`);
-    const id = await store.nextEventId(handle, input?.title, { now, env });
+    id = await store.nextEventId(handle, input?.title, { now, env });
     mint.appendSigned(clone, [mint.postStakeLine({ date, handle, post: id, n: EVENT_STAKE, side: "for", via })], keyPem);
     const plan = await planStampedCommit(clone, { env });
     return await store.postStakedEvent(handle, input, { now, env, door, stake: { id, n: EVENT_STAKE, by: handle,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake: ${handle} -> ${id} · ${EVENT_STAKE} (via ${via})`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), hostingHint(id, wentRead())); }
 }
 
 /** Cancel a staked event: the whole position comes home to the one who paid it, in the cancellation's own act — once. */
@@ -643,7 +650,7 @@ export async function stakedCancel({ handle, id, door, now = Date.now(), date },
     const plan = await planStampedCommit(clone, { env });
     return await store.closeStakedEvent(handle, id, { now, env, door, stakeReturn: { n: Number(staked.n), to: staked.by,
       land: (client) => landPlannedVia(client, clone, plan, [path], `event stake home: ${id} -> ${staked.by} · ${staked.n} (cancelled)`, { env }) } });
-  } catch (e) { return asAnswer(e); }
+  } catch (e) { return answerHinted(asAnswer(e), cancellingHint(id)); }
 }
 
 // ── THE COMPLETION (call 22; Darko 11:00 EST "a spark anyway, 1 kept"; Rivet's seam responses) ──────────────────────────────

@@ -2387,6 +2387,16 @@ test("§11 judgeQuietRange: a range of saves, merges and registry commits is cov
   assert.equal(isSweepPublication("settlement: S214 printout — 0 written, 0 removed, 0 re-framed"), false);
 });
 
+test("§11 a settlement whose spoken lines went out covered for now rings, naming the crossings and what mends it; put back, it doesn't (POS-2087)", () => {
+  const seen = (state_log) => classifySettlement({ receipt: RECEIPT({ settlement: 214, state_log: { ran: true, mode: "store", ...state_log } }), newestTag: { n: 214, sha: W_1011 }, covered: true, nowMs: at("2026-10-11T18:05:00Z") });
+  const r = seen({ words_left_out: [300.25] }), owed = seen({ words_still_owed: [299] });
+  assert.match(r.reason, /published S214 with every spoken line of crossing 300\.25 covered for now.*Mend the list/);
+  assert.match(owed.reason, /crossing 299, written earlier.*look at the store/); assert.doesNotMatch(owed.reason, /Mend the list/);
+  const fine = seen({ words_put_back: [300.25] }); assert.equal(fine.verdict, seen({}).verdict);
+  // and it is really sent, from every state it can follow
+  for (const next of [r, owed]) for (const prev of [null, { verdict: "OK", reason: "ok", since: T0 - HOUR, last_alert_at: null }]) assert.ok(transition({ prev, next, nowMs: T0 }).alert, `${next.verdict} after ${prev?.verdict ?? "nothing"} is sent`);
+});
+
 // ── §11 THE PRINTOUT'S REPORT-ONLY FINDINGS (POS-1025/c) ────────────────────
 test("§11 a published printout whose harm gate named harm is DOWN at once, naming the check and the marks — no grace", () => {
   const receipt = RECEIPT({

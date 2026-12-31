@@ -195,12 +195,14 @@ run("C2 land's words, then join", async () => {
   await post(M.home, { body: "NEW WORDS home." }); await joinCy(); settled(clear());
   await expectMark(M.home, { household: CY, body: "NEW WORDS home." }, "the land's waiting words stand, in the house");
 });
+// dee's, not ann's: a set-down waits while the door cannot read whose ground it is (POS-1977), and the walk it asks judges only for an
+// owner the roll puts in a house. dee is on the roll with an old mark still under solo:, so her house's next join is what would adopt it.
 run("E1 set down, then join", async () => {
-  await carry(M.bench.id, "sbx-ann");
-  const out = await callHoldTool("world_hold", { thing: M.bench.id, accept: true }, keyOf("sbx-ann"), { verb: "drop" });
-  assert.deepEqual(out.set_down?.at && { x: out.set_down.at.x, y: out.set_down.at.y }, STANDS["sbx-ann"], `the rig: set down where she stands: ${JSON.stringify(out.set_down)}`);
-  await joinCy(); settled(clear());
-  await expectMark(M.bench, { household: CY, at: STANDS["sbx-ann"] }, "#1710's half: the set-down stands, in the house");
+  await carry(M.stool.id, "sbx-dee");
+  const out = await callHoldTool("world_hold", { thing: M.stool.id, accept: true }, keyOf("sbx-dee"), { verb: "drop" });
+  assert.deepEqual(out.set_down?.at && { x: out.set_down.at.x, y: out.set_down.at.y }, STANDS["sbx-dee"], `the rig: set down where she stands: ${JSON.stringify(out.set_down)}`);
+  await annJoinsDee(); settled(clear());
+  await expectMark(M.stool, { household: DEE, at: STANDS["sbx-dee"] }, "#1710's half: the set-down stands, in the house");
 });
 run("F1 one-person house, a newcomer joins", async () => {
   await amend(M.stool, "sbx-dee", { body: "NEW WORDS stool." }); await annJoinsDee(); settled(clear());

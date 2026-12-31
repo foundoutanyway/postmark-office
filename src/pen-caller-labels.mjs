@@ -53,6 +53,7 @@ export const PEN_CALLERS = Object.freeze({
   saveEmissions: "save-emissions",
   sessionKeys: "session-keys",
   setPieces: "set-pieces",
+  soloAdoption: "solo-adoption",
   stampLines: "stamp-lines",
   townIndex: "town-index",
   townPosts: "town-posts",

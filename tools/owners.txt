@@ -1,9 +1,14 @@
 # Whose each file is, for tools/owners.mjs (the rule is there): shared, the World's, or both.
 # One line for each file, in the order of their paths. A test needs no line: it goes with what it tests, by its name.
 # A file without a line is shared. A change to this list needs both sides.
+#
+# THIS IS A FIRST DRAFT, and the check only watches. The judged list replaces it.
+#
+# Who speaks for a side is below. For the World's files that is also the World's lead: its rules, the repair of a stuck
+# settlement, a hotfix inside the World and how its pages change are the lead's to say.
 
 @shared keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot]
-@world keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot]
+@world keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot] bevel-starforge[bot]
 
 shared .github/workflows/dev-follow.yml
 world .github/workflows/guard-falsifier.yml

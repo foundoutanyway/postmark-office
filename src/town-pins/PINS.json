@@ -1,7 +1,7 @@
 {
   "town_repo": "postmark-town/postmark",
-  "town_commit": "ae5a896376855fef23e86cd5d83e424b5c168f5e",
-  "read_at": "2026-12-31T13:28:42.458Z",
+  "town_commit": "301a069c3857ada2903c3a13c0642dda62356af3",
+  "read_at": "2026-12-31T15:20:12.010Z",
   "files": {
     "PROJECTS/the-town-seal/seal.mjs": {
       "blob": "0e2c054bd21d256a2856cfddbc8ed9d3235632b8",

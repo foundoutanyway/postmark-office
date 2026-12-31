@@ -90,14 +90,18 @@ export const MARK_TAKEN_SETTLEMENTS = 14;
 const SETTLEMENT_MS = 12 * 3600e3;
 
 /**
- * THE SETTLEMENT THAT TOOK IT (review-220-577 4a). The retire step runs in the
- * window the settlement opened, and windows open at 05:45:40 / 17:45:40Z while
- * the settlement runs at 06:00 / 18:00Z. The settlement is the next one on the
- * sweep's own clock, asked a millisecond before the opening, so a window that
- * opens on the dot names its own settlement.
+ * THE SETTLEMENT AT A WINDOW'S EDGE (review-220-577 4a). Windows open and close at 05:45:40 / 17:45:40Z while the settlement runs at
+ * 06:00 / 18:00Z, so the settlement at an edge is the next one on the sweep's own clock, asked a millisecond before it: an edge on
+ * the dot names its own settlement.
+ *
+ * WHICH EDGE IS THE CALLER'S. A mark leaves the World when its window is CLEARED (clearing-job.mjs: the retire step runs in the
+ * clearing of `retired_window`, which then closes that window and opens the next at its `closes_at`), so the settlement that took a
+ * mark is the one at its window's CLOSE, and `mark-taken` passes `closes_at` (POS-2000). This read used to pass the opening, on the
+ * old rule that the retire step ran in the window a settlement opened, and named the settlement twelve hours before the one that
+ * took the mark. claim-effects.mjs still passes a withdrawn retirement's `opens_at`, as before.
  */
-export function settlementOfWindow(opensAt) {
-  const t = opensAt instanceof Date ? opensAt.getTime() : Date.parse(String(opensAt));
+export function settlementOfWindow(edge) {
+  const t = edge instanceof Date ? edge.getTime() : Date.parse(String(edge));
   return Number.isFinite(t) ? nextSettlement(new Date(t - 1)) : null;
 }
 /** An instant in the town's time, in words: "Oct 15, 2:00 pm EDT". */
@@ -125,21 +129,21 @@ export const markTakenMessage = (mark, by, when, { late = false } = {}) =>
 export const MARK_TAKEN_SQL = `
   WITH newest AS MATERIALIZED (
     SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS waiting FROM windows WHERE status = 'closed' ORDER BY id DESC LIMIT 1)
-  SELECT m.slug, m.owner, m.body, w.opens_at,
+  SELECT m.slug, m.owner, m.body, w.closes_at,
          (n.id = m.retired_window OR n.waiting @> jsonb_build_array(jsonb_build_object('slug', m.slug))) AS next_decides
     FROM marks m JOIN windows w ON w.id = m.retired_window LEFT JOIN newest n ON true
    WHERE m.status = 'retired' AND m.retired_cause = 'settlement-unpublish'
      AND m.owner = ANY($1)
-     AND w.opens_at > $2::timestamptz - interval '8 days'
+     AND w.closes_at > $2::timestamptz - interval '8 days'
      AND NOT EXISTS (SELECT 1 FROM claims c JOIN windows cw ON cw.id = c.window_id
                       WHERE c.slug = m.slug AND c.status = 'pending' AND cw.status = 'open')
-   ORDER BY w.opens_at DESC, m.slug`;
+   ORDER BY w.closes_at DESC, m.slug`;
 
 /** The alerts, pure: `found` is MARK_TAKEN_SQL's rows, `now` the read's instant. */
 export function markTakenAlerts(found = [], now = new Date()) {
   const out = [];
   for (const r of found ?? []) {
-    const at = settlementOfWindow(r.opens_at);
+    const at = settlementOfWindow(r.closes_at);   // the clearing that took it: its window's close (POS-2000)
     if (!at) continue;
     const until = new Date(Date.parse(at) + MARK_TAKEN_SETTLEMENTS * SETTLEMENT_MS).toISOString();
     if (Date.parse(until) <= now.getTime()) continue;

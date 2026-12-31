@@ -87,8 +87,10 @@ test("lines written to the live log while the report runs are counted, though th
   const l = (ip, path) => `postmark.town ${ip} - - [${stamp}] "GET ${path} HTTP/1.1" 200 5 "-" "node"\n`;
   const hook = join(scratch, "a-visitor-comes.mjs");
   writeFileSync(hook, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { join } from "node:path";
-const close = fs.closeSync; let done = false;
-fs.closeSync = (fd) => { close(fd); if (!done) { done = true; fs.appendFileSync(join(process.env.NGINX_LOG_DIR, "access.log"), process.env.LATE); } }; syncBuiltinESMExports();`);
+// the report opens every log, looks at each, then reads each and closes it: the first close after the live log was opened is the first file read
+const { openSync, closeSync } = fs, live = join(process.env.NGINX_LOG_DIR, "access.log"); let opened = false;
+fs.openSync = (path, ...a) => { if (path === live) opened = true; return openSync(path, ...a); };
+fs.closeSync = (fd) => { closeSync(fd); if (opened) { opened = false; fs.writeSync(fs.openSync(live + "", "a"), process.env.LATE); opened = false; } }; syncBuiltinESMExports();`);
   process.env.LATE = l("203.0.113.102", "/api/mail") + l("203.0.113.101", "/api/world");
   const { data, lines } = report({ archive: { [`access-${today}.gz`]: l("203.0.113.101", "/api/world") }, nginx: { "access.log": "" } }, ["--import", pathToFileURL(hook).href]);
   delete process.env.LATE;

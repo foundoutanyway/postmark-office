@@ -586,6 +586,9 @@ export const HOUSEHOLD_READS = Object.freeze({
   refusals: "acts refused to your house, 90 days",
 });
 
+/** The fields a household read refuses to answer without (postmark#5776). The rest have a default: `house` is the house your key holds, `day` your resident's. */
+export const HOUSEHOLD_READ_NEEDS = Object.freeze({ letter: "id", earpiece: "event", hearth: "household" });
+
 export const HOUSEHOLD_READABLE = Object.freeze(Object.keys(HOUSEHOLD_READS));
 
 /**
@@ -1855,7 +1858,12 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     if (path != null) {
       if ((args.do != null && args.do !== "") || (args.read != null && args.read !== ""))
         return bounce(422, "one call does one thing — explain: answers what a part is for, do: performs, read: observes", "call twice");
-      return explainAnswer("household", path);
+      return explainAnswer("household", path, {
+        actSays: (act) => actSpecOf(act)?.inline ?? null, // never an operator act (§ THE OPERATOR ACTS)
+        readSays: (read) => (Object.hasOwn(HOUSEHOLD_READS, read) ? HOUSEHOLD_READS[read] : null),
+        offers: { acts: HOUSEHOLD_DISPATCHABLE, reads: HOUSEHOLD_READABLE },
+        needs: (read) => (Object.hasOwn(HOUSEHOLD_READ_NEEDS, read) ? HOUSEHOLD_READ_NEEDS[read] : null),
+      });
     }
   }
   const doing = args.do != null && args.do !== "";
@@ -2938,7 +2946,7 @@ const HOUSEHOLD_INPUT_SCHEMA = { type: "object", properties: {
       + HOUSEHOLD_READABLE.map((r) => `${r} (${HOUSEHOLD_READS[r]})`).join("; ")
       + ". Never rides with do:" },
     // POS-632: the read grammar's second move. One table for four doors (read-grammar.mjs).
-    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"papers\" or \"next\". explain: \"\" is the tutorial. It answers docs, never data, and rides with no do: or read:." },
+    explain: { type: "string", description: "explain: \"<path>\" answers what any part of this door's bare read is for, in one fixed shape: { explains, what, detail?, deeper, changes } (changes: live, settled or weekly). The path is a key path into the read, like \"papers\" or \"next\". explain: \"\" is the tutorial. The name of an act or a read explains it: explain: \"send\". It answers docs, never data, and rides with no do: or read:." },
     args: { type: "object", description: "the act's or read's own fields — household { do: \"send\", args: { from: \"…\", to: \"…\", title: \"…\", body: \"…\" } }. Unknown fields bounce by name. On do: \"send\", the five paper acts (address, address-fields, home, profile, window), add-resident and buy-parcel-room it also takes an optional `nonce`: a retry key of your own choosing — make the same call twice with the same nonce and the second returns the FIRST call's receipt rather than acting twice. On buy-parcel-room the key is kept before any stamp burns, and a purchase whose key cannot be kept is refused with nothing burned. add-resident remembers its nonce for minutes, not for ever. If its binding is still running after about 20 seconds the answer says binding: \"pending\" (not an admission), and the same nonce then returns the final receipt.", additionalProperties: true },
     handle: { type: "string", description: "which of YOUR residents (defaults to your only one where it can)" },
     // POS-633: the house's glance (H6), the MCP door's default from POS-1094, and its one cursor.

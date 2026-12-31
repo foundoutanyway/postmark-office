@@ -142,10 +142,14 @@ export function fieldsTail(card) {
  * names no speed.
  */
 export function oneLine(card, { pace = null } = {}) {
-  const fixed = ONE_LINERS[card.action];
-  let says = fixed?.says ?? firstSentence(card.blurb);
-  if (card.action === "walk") says = pace ? says.replace(/about [\d.]+ km an hour/, `about ${Math.round(pace * 10) / 10} km an hour`) : "Walk to a mark or a point.";
-  return { action: card.action, line: `${says} ${fieldsTail(card)}` };
+  return { action: card.action, line: `${saysOf(card, { pace })} ${fieldsTail(card)}` };
+}
+
+/** What an act does, in its line's words and without the fields: `explain: "<act>"` says the same sentence (class-read.mjs § explainAct). */
+export function saysOf(card, { pace = null } = {}) {
+  const says = ONE_LINERS[card.action]?.says ?? firstSentence(card.blurb);
+  if (card.action !== "walk") return says;
+  return pace ? says.replace(/about [\d.]+ km an hour/, `about ${Math.round(pace * 10) / 10} km an hour`) : "Walk to a mark or a point.";
 }
 
 // ── the records ─────────────────────────────────────────────────────────────

@@ -63,9 +63,8 @@ import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed 
  */
 export const SAY_REPLY_SQL = "CASE WHEN action = 'say' THEN payload->>'reply_to' END AS reply_to";
 
-const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", LOWER = "abcdefghijklmnopqrstuvwxyz";
-/** sqlite's LIKE: ASCII case folded on both sides, nothing else. */
-const likeAscii = (col, param, escape = "\\") => `translate(${col}, '${UPPER}', '${LOWER}') LIKE translate(${param}, '${UPPER}', '${LOWER}') ESCAPE '${escape}'`;
+/** sqlite's LIKE: ASCII case folded on both sides, nothing else. The fold is search's, and for its reason (`like` below, POS-1072): `translate` made a read of one file's log take seconds (POS-2114). */
+const likeAscii = (col, param, escape = "\\") => `lower(${col} COLLATE "C") LIKE lower(${param}::text COLLATE "C") ESCAPE '${escape}'`;
 
 /**
  * The town's mail ledger, every event in ledger order (POS-351: the site's
@@ -903,6 +902,13 @@ export async function actsIdSince(q, sinceIso) {
 }
 
 /**
+ * A DELIVERED LETTER, as these reads count one (POS-1880). An outbox row's `delivered_at` is its writer's publication, not a ferry's delivery (queries.mjs §
+ * WRITTEN IS NOT DELIVERED), so a letter still in its writer's outbox has not sailed and is no letter that crossed. An inbox row and an older row with no box
+ * count by their stamp, as they always have. Said in the SQL, so a row that has not sailed is never selected, counted or opened.
+ */
+const SAILED = "delivered_at IS NOT NULL AND box IS DISTINCT FROM 'outbox'";
+
+/**
  * The letters between `handles` and anyone, DELIVERED (a letter that never
  * arrived is no correspondence), written since `sinceDay`. The indexes
  * (to_h, date) and (from_h, date) serve it: one range per side.
@@ -916,13 +922,13 @@ export async function actsIdSince(q, sinceIso) {
 export async function lettersAround(q, handles, sinceDay, { multi = false, multiSinceDay = sinceDay } = {}) {
   const cols = `id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi`;
   const list = [...handles];
-  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL
-    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND delivered_at IS NOT NULL`, [list, sinceDay])).rows;
+  const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}
+    UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}`, [list, sinceDay])).rows;
   if (!multi) return byIndex;
   const seen = new Set(byIndex.map((r) => r.id));
   // the scan's window is its own (review of #678, item 3): read: "closer" caps it at MULTI_DAYS whatever `days` asks
   const many = (await q.query(`SELECT ${cols} FROM town_letters
-     WHERE date >= $1 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
+     WHERE date >= $1 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
   return [...byIndex, ...many.filter((r) => !seen.has(r.id))];
 }
 
@@ -970,7 +976,7 @@ export const writtenTo = (names, trim) =>
  */
 export async function lettersBetween(q, a, b) {
   return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
-    WHERE delivered_at IS NOT NULL AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
+    WHERE ${SAILED} AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */
@@ -990,7 +996,7 @@ export async function letterBodies(q, ids) {
 export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = null, resume = null, limit = 200 } = {}) {
   const n = Math.min(Math.max(Number(limit) || 200, 1), 1000);
   const params = [];
-  let where = "delivered_at IS NOT NULL";
+  let where = SAILED;
   if (sinceIso) { params.push(sinceIso); where += ` AND delivered_at COLLATE "C" >= $${params.length}`; }
   if (resume?.at) {
     // the feed's cursor, as a POSITION in its order (time newest first, then id ascending): older letters, and at that very instant only those after the cursor's id
@@ -1015,8 +1021,8 @@ export async function lettersOfDay(q, handle, day) {
   const before = new Date(Date.parse(`${day}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10);
   // the column holds the letter's FIRST recipient (town-index.mjs § letterRows: `l.to`); the rest of a letter to several ride only in its json toList, which no index
   // reaches, so that half is a scan of the same 15-day window (as lettersAround's multi scan), kept to the letters that really name this resident
-  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND delivered_at IS NOT NULL`, [handle, before, day])).rows;
-  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND delivered_at IS NOT NULL AND strpos(json, '"toList"') > 0`, [before, day])).rows
+  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND ${SAILED}`, [handle, before, day])).rows;
+  const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows
     .filter((r) => recipientsOf(r).includes(handle));
   const seen = new Set(first.map((r) => r.id));
   const got = [...first, ...several.filter((r) => !seen.has(r.id))].filter((r) => String(r.delivered_at).startsWith(day));
@@ -1079,7 +1085,7 @@ export async function stampLinesSince(q, sinceIso, { limit = 5000, beforeSeq = n
  */
 export async function mailWindow(q, handles, house, sinceDay) {
   const cols = "id, from_h, to_h, thread, date, delivered_at";
-  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND delivered_at IS NOT NULL
+  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND ${SAILED}
     UNION SELECT ${cols} FROM town_letters WHERE from_h = ANY($2::text[]) AND date >= $3`, [[...handles], [...house], sinceDay])).rows;
 }
 

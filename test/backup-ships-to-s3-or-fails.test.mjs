@@ -9,6 +9,11 @@
 //   shipped         the upload succeeds: exit 0, the receipt reads `shipped`,
 //                   and the night's files went up with LATEST.json last
 //
+// And since POS-1813 (two nights stopped at `ship` and nothing said why): a failed
+// upload is tried twice more; the journal and the receipt name the file, the exit
+// code and what aws said, a kill that says nothing included; and the night's sum and
+// LATEST.json stay beside the dump, the newest only, to be shipped by hand.
+//
 // THE PROGRAM UNDER TEST IS THE LANE'S OWN: § 4 to the end of
 // deploy/world2-backup.sh, with its own fail(), the real world2-lib.sh (so the
 // real w2_ship_s3 and w2_state), and a stub `aws` function. Only the
@@ -20,7 +25,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -42,21 +47,28 @@ function laneFail() {
   return m[0];
 }
 
-// `aws s3 cp <src> s3://…` → copy <src> into s3/ and log it (AWS_STUB=ok), or refuse (AWS_STUB=fail)
+// `aws s3 cp <src> s3://…` → copy <src> into s3/ and log it (AWS_STUB=ok), or refuse: always (fail), always with a long
+// text (long), silently as a killed process does (killed), or only the first two times it is given the sum (recovers)
 const STUB = `#!/bin/bash
 echo "$*" >> "$AWS_STUB_LOG"
-[ "$AWS_STUB" = ok ] || { echo "stub: upload refused" >&2; exit 1; }
 for a in "$@"; do case "$a" in s3://*|--*|s3|cp) ;; *) src="$a" ;; esac; done
+case "$AWS_STUB" in
+  fail) echo "stub: upload refused" >&2; exit 1 ;;
+  long) for i in 1 2 3 4 5 6 7 8 9 10; do echo "line $i of a very long complaint, with “quotes” and a \\"tail\\" that goes on for a good while yet and then some" >&2; done; echo "the last word" >&2; exit 254 ;;
+  killed) exit 137 ;;
+  recovers) case "$src" in *.sha256) [ "$(grep -c '\\.sha256 s3://' "$AWS_STUB_LOG")" -gt 2 ] || { echo "stub: Connection reset by peer" >&2; exit 1; } ;; esac ;;
+esac
 cp "$src" "$AWS_STUB_DIR/"
 `;
 
-function run({ bucket, stub }) {
+function run({ bucket, stub, before = () => {} }) {
   const dir = mkdtempSync(join(scratch, "night-"));
   const p = (...s) => posix(join(dir, ...s));
   for (const d of ["bin", "lab", "state", "dumps", "base", "wal", "intake", "s3", "tmp"]) mkdirSync(join(dir, d));
   writeFileSync(join(dir, "bin", "aws"), STUB, { mode: 0o755 });
   writeFileSync(join(dir, "dumps", "world2-20261112T081000Z.dump"), "a custom-format dump\n");
   writeFileSync(join(dir, "intake", "wallets-registrations.jsonl"), '{"act":"register"}\n');
+  before(join(dir, "dumps"));
   const harness = join(dir, "harness.sh");
   writeFileSync(harness, [
     "set -uo pipefail",
@@ -72,6 +84,7 @@ function run({ bucket, stub }) {
     // a function, not a PATH entry: it shadows a real aws on the runner, and a Windows path's drive colon can't split PATH
     `aws() { bash '${p("bin", "aws")}' "$@"; }`,
     `export AWS_STUB='${stub}' AWS_STUB_LOG='${p("aws.log")}' AWS_STUB_DIR='${p("s3")}'`,
+    "W2_SHIP_WAITS='0 0'",      // the lane waits 20 and 60 seconds between tries; the test does not
     laneFail(),
     // what §§ 1–3 leave behind on an in-store night
     `DUMPS='${p("dumps")}'; BASEBACKUPS='${p("base")}'; WAL='${p("wal")}'; KEEP_DUMPS=14; KEEP_BASE=3`,
@@ -91,6 +104,8 @@ function run({ bucket, stub }) {
     calls: existsSync(join(dir, "aws.log")) ? readFileSync(join(dir, "aws.log"), "utf8").trim().split("\n") : [],
     uploaded: readdirSync(join(dir, "s3")).sort(),
     leftInTmp: readdirSync(join(dir, "tmp")),
+    unshipped: Object.fromEntries(readdirSync(join(dir, "dumps")).filter((f) => f.startsWith("unshipped-")).map((f) => [f, readdirSync(join(dir, "dumps", f)).sort()])),
+    inUnshipped: (f) => readFileSync(join(dir, "dumps", "unshipped-20261112T081000Z", f), "utf8"),
     python: existsSync(join(dir, "python.log")),
   };
 }
@@ -118,7 +133,61 @@ test("a failed upload fails the unit at ship", { skip: bash }, () => {
   assert.equal(r.state?.status, "failed");
   assert.equal(r.state?.stage, "ship");
   assert.match(r.state?.detail ?? "", /S3 upload to s3:\/\/a-bucket\/world2\/20261112T081000Z failed/);
-  assert.equal(r.calls.length, 1, "the lane kept uploading after the first refusal");
+  // until 31 December 2026 this was one call; POS-1813 tries the same file twice more, and still goes on to no other
+  assert.equal(r.calls.length, 3, "one file, three tries");
+  assert.equal(new Set(r.calls).size, 1, "the lane went on to another file after a refusal");
+  assert.match(r.calls[0], /world2-20261112T081000Z\.dump s3:/);
+  assert.deepEqual(r.uploaded, [], "nothing went up, LATEST.json least of all");
+  noLeak(r);
+});
+
+test("a night that could not ship says which file, the exit code and what aws said, in the journal and the receipt", { skip: bash }, () => {
+  const r = run({ bucket: "a-bucket", stub: "fail" });
+  const why = /world2-20261112T081000Z\.dump \(exit 1, try 3\): stub: upload refused/;
+  assert.match(r.state?.detail ?? "", why);
+  assert.match(r.stderr, why);
+  // each try is in the journal as it happens
+  assert.match(r.stderr, /upload failed: world2-20261112T081000Z\.dump \(exit 1, try 1\): stub: upload refused; trying again in 0s/);
+  assert.match(r.stderr, /\(exit 1, try 2\)/);
+});
+
+test("a killed upload prints nothing, and the exit code says it was a kill", { skip: bash }, () => {
+  const r = run({ bucket: "a-bucket", stub: "killed" });
+  assert.equal(r.code, 1);
+  assert.equal(r.state?.stage, "ship");
+  assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 137, try 3\): aws printed nothing; 137 is a kill, most likely for memory/);
+  noLeak(r);
+});
+
+test("a long complaint still leaves the file and the exit code in the receipt, on one line", { skip: bash }, () => {
+  const r = run({ bucket: "a-bucket", stub: "long" });
+  assert.match(r.state?.detail ?? "", /world2-20261112T081000Z\.dump \(exit 254, try 3\): .*the last word — the dump is on the box and NOWHERE ELSE/);
+  assert.ok(r.state.detail.startsWith("S3 upload to s3://a-bucket/"), `the receipt's start was cut off: ${r.state.detail.slice(0, 60)}`);
+  assert.doesNotMatch(r.state.detail, /\n/);
+});
+
+test("an upload that fails twice and then goes through recovers by itself, and the night is shipped", { skip: bash }, () => {
+  const r = run({ bucket: "a-bucket", stub: "recovers" });
+  assert.equal(r.code, 0, `exited ${r.code}: ${r.stderr.slice(-300)}`);
+  assert.equal(r.state?.status, "shipped");
+  assert.equal(r.state?.s3, "s3://a-bucket/world2/20261112T081000Z (4 files)");
+  assert.equal(r.calls.length, 6, "two more tries for the one file, none for the rest");
+  assert.match(r.calls.at(-1), /LATEST\.json s3:/, "LATEST.json is still last, after the file that was tried again");
+  assert.match(r.stderr, /\.dump\.sha256 \(exit 1, try 2\): stub: Connection reset by peer; trying again/, "and the journal tells of it");
+  assert.deepEqual(r.unshipped, {}, "a shipped night keeps no staged folder");
+  noLeak(r);
+});
+
+test("a night that could not ship keeps its sum and LATEST.json beside the dump, says where, and keeps only the newest", { skip: bash }, () => {
+  const older = "unshipped-20261111T081000Z";
+  const r = run({ bucket: "a-bucket", stub: "fail", before: (dumps) => {
+    mkdirSync(join(dumps, older)); writeFileSync(join(dumps, older, "LATEST.json"), "{}");
+    utimesSync(join(dumps, older), new Date("2026-11-11T08:10:00Z"), new Date("2026-11-11T08:10:00Z"));
+  } });
+  assert.deepEqual(r.unshipped, { "unshipped-20261112T081000Z": ["LATEST.json", "world2-20261112T081000Z.dump.sha256"] });
+  assert.match(r.state?.detail ?? "", /its sum and LATEST\.json are in \S*\/dumps\/unshipped-20261112T081000Z$/);
+  assert.equal(JSON.parse(r.inUnshipped("LATEST.json")).dump, "s3://a-bucket/world2/20261112T081000Z/world2-20261112T081000Z.dump", "whole, as it would have shipped");
+  assert.match(r.inUnshipped("world2-20261112T081000Z.dump.sha256"), /^[0-9a-f]{64} /);
   noLeak(r);
 });
 

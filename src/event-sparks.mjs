@@ -56,7 +56,9 @@ export function hostingStakeNote(n, by, keepAll = false) {
  * WILL THIS EVENT'S WORDS SURVIVE AS ITS SPARK? (Rivet 18:39Z: representability is checked before a paid host or amend commits,
  * never discovered after 20 stamps are charged.) Its title becomes the spark's headline and its invitation the text its recounting
  * is drawn from (the mapping itself is Wright's Call), each a line of the spark's record: a text that line would not read back
- * whole is refused now, plainly, by field — never truncated, quoted or re-encoded. Null when both survive.
+ * whole is refused now, plainly, by field (§ recordLoss), never truncated. A text the reader needs quoted (a line break, a `#`, edge
+ * spaces) is not refused: the writer quotes it as one JSON string and it reads back whole (mark-record.mjs § fmtVal, WLD-281,
+ * POS-1710). Null when both survive.
  */
 export function sparkTextRefusal({ title, body }) {
   for (const [field, v] of [["title", title], ["invitation", body]]) {

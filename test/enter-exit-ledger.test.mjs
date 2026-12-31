@@ -692,10 +692,9 @@ test("END TO END through the real pen — crossing-exec writes, the mirror carri
 //
 // ⚑ THE FIXTURE CARRIES THE CHAINED ACT ON PURPOSE. `world-verbs.mjs § enter`
 // pushes one formatted line per mark of a chain, so ONE act can hold several
-// lines — and that is the measured reason this port reads `payload.lines`
-// through `journalLinesIn` rather than folding through `live-reads § passageOf`,
-// which reads `lines[0]` and would drop the rest of every chain. Take the chain
-// out of this fixture and the equality would hold for the wrong reason.
+// lines — and a reader that took only the first of them would drop the rest of
+// every chain. Take the chain out of this fixture and the equality would hold
+// for the wrong reason.
 
 /** One payload, written into both records, so a difference cannot be a typo. */
 const EQUALITY_FIXTURE = [
@@ -800,6 +799,27 @@ test("E4 · THE FOUNDING ERA IN `acts` NEVER DOUBLES THE ARCHIVE", async () => {
   assert.equal(served.derived.journal_acts, 1, "the founding era is not the live era");
   assert.deepEqual(acts(served.ledger), [FROZEN_A, FROZEN_B, live],
     "two frozen in their own order, then the live one — never the frozen line a second time at the end");
+});
+
+test("E5 · THE OTHER READER — `/world2/occupancy`'s own fold stands everyone where this record does, at every instant", { skip: GRAMMAR ? false : `no world clone at ${WORLD_CLONE_FOR_TEST} — the grammar module travels with it` }, async () => {
+  // TWO READERS OF ONE RECORD. This one serves the lines and the engine folds
+  // them; the occupancy door folds the acts itself (live-reads § passageRecords),
+  // and it read one line per act until 2026-12-31, so everyone who had gone in
+  // through two doors at once stood in the first of them only.
+  EQUALITY_FIXTURE.forEach((f, i) => store.acts.push({
+    id: i + 1, at: `2026-09-22T10:0${i}:00.000Z`, crossing: String(f.at), actor: f.handle, action: f.act,
+    object: "the-town/the-post-office", payload: { ledger: f.ledger, lines: f.lines, summary: `${f.act}s` } }));
+  const live = await import("../world2/tools/live-reads.mjs");
+  const engine = await import(pathToFileURL(join(WORLD_CLONE_FOR_TEST, GRAMMAR)));
+  // the live era only: the frozen lines come from the clone's file here, and from their own backfilled rows there
+  const text = `${(await servedEnterExitLedger(repo, { env: RECORD_ON })).ledger.split("\n").filter((l) => FIXTURE_LINES.includes(l)).join("\n")}\n`;
+  const { acts: folded } = engine.parseEnterExitLedger(text);
+  const { passages } = live.passageRecords(store.acts);
+  assert.equal(passages.length, FIXTURE_LINES.length, "one passage per line, chain included");
+  for (const { at } of EQUALITY_FIXTURE)
+    assert.deepEqual([...live.occupancyAt(passages, at)], [...engine.occupancyAt(folded, at)], `the two readers disagree at ${at}`);
+  assert.deepEqual(live.occupancyAt(passages, 151.41).get("keith"), ["keith/the-shard-house", "keith/the-garage"],
+    "control: at the chain's own instant he is in both rooms");
 });
 
 // ── THE SOURCE PINS (the weaker kind, and labelled as such) ─────────────────

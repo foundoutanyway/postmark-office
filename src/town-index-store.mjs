@@ -63,9 +63,8 @@ import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed 
  */
 export const SAY_REPLY_SQL = "CASE WHEN action = 'say' THEN payload->>'reply_to' END AS reply_to";
 
-const UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", LOWER = "abcdefghijklmnopqrstuvwxyz";
-/** sqlite's LIKE: ASCII case folded on both sides, nothing else. */
-const likeAscii = (col, param, escape = "\\") => `translate(${col}, '${UPPER}', '${LOWER}') LIKE translate(${param}, '${UPPER}', '${LOWER}') ESCAPE '${escape}'`;
+/** sqlite's LIKE: ASCII case folded on both sides, nothing else. The fold is search's, and for its reason (`like` below, POS-1072): `translate` made a read of one file's log take seconds (POS-2114). */
+const likeAscii = (col, param, escape = "\\") => `lower(${col} COLLATE "C") LIKE lower(${param}::text COLLATE "C") ESCAPE '${escape}'`;
 
 /**
  * The town's mail ledger, every event in ledger order (POS-351: the site's

@@ -335,6 +335,96 @@ test("7 · THE STAKE DOOR, the purse emptied after the look (or the ledger refus
   }
 });
 
+test("7b · A LANDING NOBODY COULD CONFIRM IS NOT A NO (POS-1918: POS-1808 meets POS-2046): the stamp may be lent, so the keep stands, and neither door says that no stamp was lent", { skip }, async () => {
+  await setup();
+  const { UNCONFIRMED_DEFECT, STAKE_UNCONFIRMED, stampsHint, wentRead, isUnconfirmed } = await import("../src/unconfirmed.mjs");
+  const unsure = { code: 503, defect: UNCONFIRMED_DEFECT, hint: stampsHint(wentRead()) };
+  const never = (out, where) => assert.doesNotMatch(JSON.stringify(out), /no stamp was lent|No stamp moved|your draft again/, `${where}: ${JSON.stringify(out).slice(0, 900)}`);
+  // the leave door: the keep and its stamp in one act
+  const atLeave = `${HOST}/unsure-leave`;
+  assert.equal((await leave(spark("unsure-leave", here(), CHOSEN))).put_forward, false, "the offer's draft, made");
+  const kept = await leave(spark("unsure-leave", here(), CHOSEN, { amend: true, stamps: 1, body: "the room by the window, kept" }), { stake: async () => ({ error: "bounce", ...unsure }) });
+  never(kept, "the leave door");
+  assert.equal(kept.put_forward, true); assert.ok(isUnconfirmed(kept.stake_bounce)); assert.ok(kept.publishing.note.includes(STAKE_UNCONFIRMED));
+  assert.deepEqual([(await claimOf(atLeave))?.status, (await statusesOf(atLeave)).includes("retracted")], ["pending", false], "the keep's claim stands on the docket");
+  // the stake door: a stamp put behind the offered draft
+  const atStake = await drafted(HOST, "unsure-stake", here(), CHOSEN);
+  const out = await stakeDoor({ handle: HOST, mark: atStake, stamps: 1 }, { ledger: async () => ({ error: "bounce", ...unsure }) });
+  never(out, "the stake door");
+  assert.ok(isUnconfirmed(out)); assert.match(out.hint, /Don't make it again yet/);
+  assert.deepEqual([(await claimOf(atStake))?.status, (await statusesOf(atStake)).includes("retracted")], ["pending", false]);
+});
+
+// The town's own exec writes every stamp below; only its ANSWER is lost. `landed` says whether the line had reached the ledger.
+const lostAnswer = async (landed) => {
+  const { UNCONFIRMED_DEFECT, stampsHint, wentRead } = await import("../src/unconfirmed.mjs");
+  const { worldStakeViaOffice, runExec } = await import("../src/world-stake.mjs");
+  const unsure = { error: "bounce", code: 503, defect: UNCONFIRMED_DEFECT, hint: stampsHint(wentRead()) };
+  const really = async (f) => { if (landed) assert.equal(Number((await f()).applied), 1, "the stamp did land"); return unsure; };
+  return { stake: (a, k) => really(() => worldStakeViaOffice(a, k)), ledger: (p) => really(() => runExec(p)) };
+};
+const behind = async (id) => Number((await (await import("../src/world-stake.mjs")).worldStakeRead({ mark: id })).escrow ?? 0);
+const moreStamps = (slug, n) => {
+  MINT.appendSigned(town, [MINT.giftLine({ date: "2026-12-02", handle: HOST, n, slug, by: "the-town" })], readFileSync(process.env.STAMP_KEY, "utf8"));
+  git(town, "add", "-A"); git(town, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", "commit", "-q", "-m", slug);
+};
+
+test("7c · KEPT AGAIN AFTER A LOST ANSWER, at either door: one stamp is lent if the first never landed, and none more if it did (POS-1918)", { skip }, async () => {
+  await setup(); moreStamps("pos1918-again", 20);
+  for (const landed of [true, false]) for (const first of ["leave", "stake"]) for (const [where, at] of [["home", here()], ["commons", COMMONS]]) {
+    const slug = `again-${landed ? "landed" : "lost"}-${first}-${where}`, id = await drafted(HOST, slug, at, CHOSEN), held = liquid(), lost = await lostAnswer(landed);
+    const keep = (body, opts) => leave(spark(slug, at, CHOSEN, { amend: true, stamps: 1, body }), opts);
+    const out = first === "leave" ? await keep("kept", { stake: lost.stake }) : await stakeDoor({ handle: HOST, mark: id, stamps: 1 }, { ledger: lost.ledger });
+    assert.equal(out.put_forward, true, `${slug}: ${JSON.stringify(out).slice(0, 600)}`);
+    assert.match(out.if_it_never_landed?.says ?? "", /keep it again/, `${slug}: told how`);
+    // the host looks: the stake read says which it was
+    assert.equal(await behind(id), landed ? 1 : 0, `${slug}: the look tells the truth`);
+    // …and keeps it again, first by the leave door, then by the stake door
+    const again = await keep("kept again");
+    assert.equal(again.put_forward, true); assert.equal(await behind(id), 1, `${slug}: one stamp behind it`); assert.equal(held - liquid(), 1, `${slug}: one stamp lent`);
+    if (landed) assert.match(again.stake_bounce?.defect ?? "", /is kept already: ✦1 of yours stands behind it, so no other was lent/);
+    const third = await stakeDoor({ handle: HOST, mark: id, stamps: 1 });
+    assert.deepEqual([third.error, third.code], ["bounce", 409], `${slug}: ${JSON.stringify(third).slice(0, 400)}`); assert.match(third.defect, /is kept already/);
+    assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"], `${slug}: still the one`);
+  }
+  // THE CONTROL: a spark no event offered takes its author's second stamp while it waits, as before
+  const plain = await drafted(HOST, "again-plain", here(), null), had = liquid();
+  for (let i = 0; i < 2; i++) assert.equal(Number((await stakeDoor({ handle: HOST, mark: plain, stamps: 1 })).applied), 1);
+  assert.equal(had - liquid(), 2);
+});
+
+test("7d · THE SETTLEMENT REFUSED IT for want of the stamp that never landed: nothing is charged for a mark that isn't there, and re_leave, sent as it stands, keeps it anew with one stamp (POS-1918)", { skip }, async () => {
+  await setup(); moreStamps("pos1918-refused", 5);
+  // the settlement's own role refuses the claim, as its commons gate does (clearing-job.mjs § 5.5). `landed`: the stamp was in the ledger after all
+  for (const landed of [false, true]) {
+    const slug = `refused-${landed ? "landed" : "lost"}`, id = await drafted(HOST, slug, COMMONS, CHOSEN), held = liquid();
+    const out = await leave(spark(slug, COMMONS, CHOSEN, { amend: true, stamps: 1, body: "kept, with my words" }), { stake: (await lostAnswer(landed)).stake });
+    const job = await store.connect("clearing_job");
+    try { await job.query("UPDATE claims SET status = 'refused', refusal_check = 'escrow-absent', decided_at = now() WHERE slug = $1 AND status = 'pending'", [id]); } finally { await job.end(); }
+    assert.equal(await claimOf(id), null); assert.equal((await listedOf(HOST, CHOSEN)).includes(id), false, "neither on the docket nor on the list");
+    const spent = held - liquid();
+    const gone = await stakeDoor({ handle: HOST, mark: id, stamps: 1 });
+    assert.equal(gone.code, 404); assert.match(gone.defect, /^no mark /); assert.equal(held - liquid(), spent, "nothing is charged");
+    assert.match(out.if_it_never_landed.says, /answers that there is no such mark, a settlement has refused it .* send re_leave as it stands/);
+    const { re_leave } = out.if_it_never_landed, { validateArgs } = await import("../src/validate-args.mjs");
+    assert.equal(validateArgs(door.WORLD_TOOLS.find((t) => t.name === "world_leave_mark"), structuredClone(re_leave.args)), null, "a call the tool takes");
+    const anew = await door.leaveMarkViaOffice(process.env.WORLD_CLONE, { ...structuredClone(re_leave.args), handle: re_leave.handle }, KEY2);
+    assert.equal(anew.put_forward, true, JSON.stringify(anew).slice(0, 600));
+    const c = await claimOf(id);
+    assert.deepEqual([c?.status, c?.body, c?.data?.event], ["pending", "kept, with my words", CHOSEN], "its words and its event");
+    assert.deepEqual([await behind(id), held - liquid()], [1, 1], "one stamp, whether or not the first had landed");
+  }
+});
+
+test("7e · LET GO after a lost answer: the spark comes off the docket", { skip }, async () => {
+  await setup();
+  const id = await drafted(HOST, "unsure-let-go", COMMONS, CHOSEN);
+  await leave(spark("unsure-let-go", COMMONS, CHOSEN, { amend: true, stamps: 1, body: "kept" }), { stake: (await lostAnswer(false)).stake });
+  assert.equal((await claimOf(id))?.status, "pending");
+  const out = await door.callWorldTool("world_withdraw_mark", { mark: id, handle: HOST }, KEY);
+  assert.equal(out.withdrawn, true, JSON.stringify(out)); assert.equal(await claimOf(id), null);
+});
+
 test("8 · THE STAKE DOOR, the controls: a stake that lends keeps the offer; a draft that is not an offer's is answered as before", { skip }, async () => {
   await setup();
   const kept = await drafted(HOST, "staked-kept", here(), CHOSEN), held = liquid();

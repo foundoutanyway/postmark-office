@@ -7029,8 +7029,12 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
         note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };
     }
-    // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting)
-    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) await keepOfferWaiting(result, clean, by);
+    // POS-1808 FIX 6: an event offer's keep stands only on a stamp the ledger actually moved (§ keepOfferWaiting). A landing nobody could
+    // confirm is no answer from the ledger (POS-2046): the stamp may be lent, so the keep stands, and its words say look before staking again
+    if (verdictSeen?.event_offer_keep === true && !(Number(result.staked?.applied ?? 0) >= 1)) {
+      if (isUnconfirmed(result.stake_bounce)) Object.assign(result, keepIfNeverLanded(result.id, clean, by));
+      else await keepOfferWaiting(result, clean, by);
+    }
   }
   // ── THE PREVIEW'S HALF (POS-83) ──────────────────────────────────────────
   //
@@ -7599,6 +7603,20 @@ const stakeMoneyOnly = (staked) => {
   const { effect: _e, put_forward: _p, claim: _c, window: _w, late_from_crossing: _l, ...money } = staked;
   return money;
 };
+/**
+ * BESIDE A KEEP WHOSE STAMP NOBODY COULD CONFIRM (POS-1918). The keep stands put forward. If its stamp never landed, nothing backs it: on
+ * its host's own ground the settlement publishes it all the same, and on the commons the settlement refuses it, and it is then neither on
+ * the docket nor on the host's list. So the answer says how to keep it again in either state, and hands back the whole declaration.
+ */
+export function keepIfNeverLanded(id, clean, by) {
+  const copy = draftAsItStands({ slug: id, body: clean.body, geometry: { at: clean.at, extent: clean.extent }, data: { ...clean, kind: clean.class ?? clean.kind } });
+  const { amend: _a, ...args } = copy ?? {};
+  return { if_it_never_landed: { says: `If its stamp still isn't there once the next boat has come in, keep it again: world { do: "stake", args: { mark: "${id}", stamps: 1 } }. `
+      + "If that answers that there is no such mark, a settlement has refused it for want of a stamp, and it is off your list too: "
+      + (copy ? "send re_leave as it stands (its whole declaration, with one stamp) and it is kept anew." : "leave it again from your offer's as_it_stands, without amend and with stamps: 1."),
+    ...(copy ? { re_leave: { do: "leave-mark", handle: by, tool: "world_leave_mark", args: { ...args, by, stamps: 1 } } } : {}) } };
+}
+
 /** `action` is the act the keep made public: an `amend` from the leave door, the draft's own released act from the stake door. */
 export async function keepOfferWaiting(result, clean, by, { action = "amend" } = {}) {
   const id = result.id;

@@ -19,7 +19,7 @@ import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
-import { withMarkHeld, stakeRefusalUnderLock } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
+import { withMarkHeld, stakeRefusalUnderLock, keptAlready } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
 import { hinted, markStakeRead, takenBackHint } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -65,6 +65,14 @@ async function main() {
       // cannot land leaves no line and no commit behind.
       return penTransaction(CLONE, async () => {
         freshenExec(CLONE);   // POS-382: a dirty copy is answered by name (503) and exits, before anything is written
+
+        // A KEEP LENDS ONCE (POS-1918): an earlier keep whose landing nobody could confirm may stand in the ledger just pulled, so it is
+        // asked here and nowhere earlier (world-stake.mjs § A KEEP LENDS ONCE says which stakes carry `once`)
+        if (verb === "stake" && payload.once === true) {
+          const M = await importTownTool(CLONE, "stamp-mint.mjs");
+          const lent = M.foldWorldMarkPositions(M.parseStampLedger(readFileSync(join(CLONE, "WHITE_PAGES", "stamp-ledger.md"), "utf8"))).get(`${payload.mark}|${payload.handle}`) ?? 0;
+          if (lent >= 1) return { error: keptAlready(payload.mark, lent) };
+        }
 
         let result;
         try {

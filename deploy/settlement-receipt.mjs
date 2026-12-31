@@ -236,6 +236,8 @@ const receipt = {
               : ((stateLog.crossings ?? []).find((c) => !c.byte_equal)?.first_difference ?? null),
             unnamed_households: [...new Set((stateLog.crossings ?? stateLog.windows ?? [])
               .flatMap((c) => c.unnamed_households ?? []))],
+            // POS-2087: the crossings whose spoken lines went out covered for now, the list of covered words being unreadable; the sentinel rings on them
+            ...Object.fromEntries(["words_left_out", "words_put_back", "words_still_owed"].filter((k) => stateLog[k]?.length).map((k) => [k, stateLog[k]])),
           })
     : { ran: false },
 

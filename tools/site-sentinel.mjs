@@ -1600,6 +1600,19 @@ export function classifySettlement({
     };
   }
 
+  // SPOKEN LINES THAT WENT OUT COVERED FOR NOW (POS-2087): the settlement had no list of covered words to go by, so it left the words out rather
+  // than hold the town up. DOWN, as the finding above: a person must act, and `transition` sends nothing for DEGRADED. The next settlement with a list puts the lines in by itself; a crossing it could not put them into is a second thing.
+  const without = receipt.state_log?.words_left_out ?? [], owed = receipt.state_log?.words_still_owed ?? [];
+  if (without.length || owed.length) {
+    return {
+      verdict: "DOWN",
+      reason: without.length
+        ? `${sweep} published ${printedS} with every spoken line of crossing ${without.join(", ")} covered for now: the office's list of covered words could not be read. Mend the list (deploy/DEPLOY.md § A word in a spoken line); the next settlement puts the lines in`
+        : `${sweep} published ${printedS}, and crossing ${owed.join(", ")}, written earlier without its spoken words, could not be given them: the store did not answer, or holds no act for one of its lines. The list of covered words reads; look at the store`,
+      detail,
+    };
+  }
+
   // A SWEEP WE CANNOT VERIFY: UNKNOWN inside the hour, STALE past it, and the
   // error is in the sentence so the reader knows which instrument failed.
   const unverifiable = (error) => (late

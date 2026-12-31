@@ -77,6 +77,8 @@
 // lane 3's `src/store-writedown.mjs § sketchbookNameFor` and belongs there, not
 // in a second copy here.
 
+import { coveredAct } from "./covered-words.mjs";
+
 /**
  * The drain's line grammar, field for field, IN ORDER.
  *
@@ -254,7 +256,9 @@ export function logLineFromAct(act, { householdNameFor = (k) => k, seqOf = (a) =
     standing: standingFieldOf(act),
     witnesses: witnessesOf(act),
     effect: act.effect ?? null,
-    payload: act.payload ?? null,
+    // POS-2087: a covered line is written as readers see it. The settlement's journal and the Worldkeeper's source read (source-act.mjs) both
+    // build their line here, so the two stay the same byte for byte
+    payload: coveredAct(act) ?? null,
   };
   // The field list is the grammar. Building the literal above in order is what
   // makes the bytes right; this assertion is what makes a future edit that

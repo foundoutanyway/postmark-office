@@ -450,7 +450,11 @@ const townDay = () => new Date().toLocaleDateString("en-CA", { timeZone: process
 
 // Read-side: what a mark carries, and who put it there. No key needed — escrow is
 // public, the way a mark's ✦weight already is in every telling.
-export async function worldStakeRead(args = {}) {
+//
+// `forecast: false` is the withdrawal's own preflight (world.mjs § withdrawMarkViaOffice, POS-2039): it needs the escrow and the
+// holders, read under the mark's lock, and never the next settlement's fold, which archives and folds the whole World. Not an
+// argument a caller's `args` can carry: every door that answers this read still forecasts.
+export async function worldStakeRead(args = {}, { forecast = true } = {}) {
   const mark = args.mark;
   if (!mark) return bounce(422, "which mark?", "pass mark: '<by>/<slug>'");
   const mod = await townStakeEngine();
@@ -487,7 +491,7 @@ export async function worldStakeRead(args = {}) {
   // make of it, folded by the crossing's own judgment. Absent when the next save
   // would say what the last one already did — a door that announced "no change"
   // would be adding a sentence to every mark in the world to say nothing.
-  const proposed = await forecastForMark(mark, { worldClone: WORLD_CLONE, townClone: TOWN_CLONE });
+  const proposed = forecast ? await forecastForMark(mark, { worldClone: WORLD_CLONE, townClone: TOWN_CLONE }) : null;
   return {
     mark,
     escrow,

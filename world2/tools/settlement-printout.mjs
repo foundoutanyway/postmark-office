@@ -491,6 +491,28 @@ export async function lastPrintedOf(q, { repos, slugs }) {
   return null;
 }
 
+/**
+ * WHAT MAIN FILES NOW, of `slugs` (POS-2003): `{ head, filed }` at the checkout's HEAD, the main the clearing is deciding against (refreshed to main's
+ * tip before every run, world2-clearing.sh) and the one the next printout will find a file on; by the writer's own rule (§ filedAt). Null when
+ * that HEAD or its tree can't be read whole: then nobody knows, which is not "not filed".
+ */
+export function filedOnMainOf(repo, slugs) {
+  if (!repo) return null;
+  try {
+    const head = git(repo, ["rev-parse", "--verify", "HEAD^{commit}"], { timeout: SAVED_PLACES_WITHIN_MS }).trim();
+    return { head, filed: new Set(filedAt(repo, head, slugs, Date.now() + SAVED_PLACES_WITHIN_MS).at.keys()) };
+  } catch { return null; }
+}
+
+/**
+ * Every mark a clearing registered by `window` because a settlement had printed it while it couldn't read the World's rules, by slug, as the
+ * clearings' receipts name them (POS-2003, settlement-decides.mjs § printedUnregistered). Its file is on main already.
+ */
+export async function everCaughtUp(q, { window }) {
+  const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'settlement'->'registry'->'caught_up') r WHERE w.id <= $1 AND jsonb_typeof(w.receipts->'settlement'->'registry'->'caught_up') = 'array' ORDER BY 1", [window]);
+  return rows.map((r) => r.slug);
+}
+
 /** Every mark a late stamp has brought back by `window`, by slug, as the clearings' receipts name them (POS-1776). */
 export async function everReturned(q, { window }) {
   const { rows } = await q("SELECT DISTINCT r->>'slug' AS slug FROM windows w CROSS JOIN LATERAL jsonb_array_elements(w.receipts->'late_stamp'->'restored') r WHERE w.id <= $1 ORDER BY 1", [window]);
@@ -1057,13 +1079,18 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   }
   const stillOut = new Set([...waiting].filter((slug) => !printedPath.has(slug)));
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
+  // POS-2003: any other mark a settlement printed and couldn't register, which a later clearing registered (its receipt names it)
+  const caughtUp = missing.length ? new Set(await everCaughtUp(q, { window })) : new Set();
   for (const [slug, sealed] of missing) {
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
     // a return that a settlement printed and couldn't register (it couldn't read the World's rules, POS-1875) is registered here, its file already
-    // on main and nothing of it changed, so its house is read from the seal as any entry's is
-    const key = householdOf.get(slug) ?? (path && back.has(slug) ? houseOrNull(houseOf, sRows, slug) : null);
+    // on main and nothing of it changed, so its house is read from the seal as any entry's is. So is any mark caught up that way (POS-2003), while
+    // main still files it: one whose file was taken off main after its clearing is no late entry, and goes the road any admitted mark does with
+    // no file (POS-2025 files it again; else the named refusal below), never skipped unlisted
+    const late = back.has(slug) || (caughtUp.has(slug) && !!path);
+    const key = householdOf.get(slug) ?? (path && late ? houseOrNull(houseOf, sRows, slug) : null);
     const household = key ? sketchbookNameFor(key, wall) : null;
-    if (!household && back.has(slug)) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
+    if (!household && late) continue;   // no house is on record for its owner any more: it waits for its row, and stops nobody
     // A RETURNING MARK THAT CAN'T BE FILED HERE WAITS, AND SO DOES WHAT HANGS ON IT (POS-1776): held after its seal, or by it, each is left
     // out of the file, named in the holds, and looked for again at the next printout (§ returnsInPlay). The rest is printed.
     if (!path && (hangsOn(slug, stillOut) || waited.has(slug) || sameBatch.has(slug))) continue;

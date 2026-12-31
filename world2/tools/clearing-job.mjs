@@ -854,6 +854,9 @@ try {
   for (const s of decided.withdrawn) console.log(`  ⚑ settlement: ${s} withdrawn by its owner — retired (${WITHDRAW_CAUSE})${(decided.over_hold_printout ?? []).includes(s) ? ", over this window's hold printout (WLD-179: withdrawal wins)" : ""}`);
   for (const s of decided.unpublished) console.log(`  ⚑ settlement: ${s} a commons mark with no stamps behind it — retired (${UNPUBLISH_CAUSE}), back to its household's drafts`);
   for (const u of decided.unchecked ?? []) console.log(`  ⚑ settlement: ${u.slug} UNCHECKED for the commons rule (kept) — ${u.why}`);
+  // POS-2003: what a settlement printed while it couldn't read the World's rules, registered at this one
+  for (const c of decided.registry?.caught_up ?? []) console.log(`  ⚑ settlement: ${c.slug} printed at window ${c.locked_window} while the World's rules couldn't be read — registered now (${c.class})`);
+  if (decided.registry?.caught_up_unchecked) console.log(`  ⚑ settlement: ${decided.registry.caught_up_unchecked}`);
   if (decided.restanding) console.log(`  ⚑ settlement: the standing walked again after ${decided.withdrawn.length + decided.unpublished.length} retirement(s): ${decided.restanding.moved} moved`);
 
   // 8 · THE SEAL — the World this window leaves, copied into the store's

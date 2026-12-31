@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const TOOL = resolve(dirname(fileURLToPath(import.meta.url)), "..", "tools", "traffic-report.mjs");
 const scratch = mkdtempSync(join(tmpdir(), "pos1996-traffic-"));
@@ -81,11 +81,35 @@ test("a damaged archive gives what it can, and is nobody's copy", () => {
   assert.deepEqual(daysOf(both.data)["2026-11-28"], plainly([whole]).days["2026-11-28"]);
 });
 
-test("the memory does not grow with the log: 24 days of new visitors in a heap of 40 MB", () => {
+test("lines written to the live log while the report runs are counted, though the log was empty when it looked", () => {
+  // just after a rotation: today's first lines are archived already, and the live log is empty until the first file has been read
+  const now = new Date().toISOString(), today = now.slice(0, 10), stamp = `${today.slice(8)}/${new Date().toLocaleString("en-US", { month: "short", timeZone: "UTC" })}/${today.slice(0, 4)}:00:00:01 +0000`;
+  const l = (ip, path) => `postmark.town ${ip} - - [${stamp}] "GET ${path} HTTP/1.1" 200 5 "-" "node"\n`;
+  const hook = join(scratch, "a-visitor-comes.mjs");
+  writeFileSync(hook, `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module"; import { join } from "node:path";
+const close = fs.closeSync; let done = false;
+fs.closeSync = (fd) => { close(fd); if (!done) { done = true; fs.appendFileSync(join(process.env.NGINX_LOG_DIR, "access.log"), process.env.LATE); } }; syncBuiltinESMExports();`);
+  process.env.LATE = l("203.0.113.102", "/api/mail") + l("203.0.113.101", "/api/world");
+  const { data, lines } = report({ archive: { [`access-${today}.gz`]: l("203.0.113.101", "/api/world") }, nginx: { "access.log": "" } }, ["--import", pathToFileURL(hook).href]);
+  delete process.env.LATE;
+  assert.equal(lines, 2, "the line that stands in both is counted once");
+  assert.deepEqual(daysOf(data), { [today]: { total: 2, uniqueIps: 2 } });
+});
+
+test("the memory does not grow with one busy day either: its addresses are kept, and not the lines they came in", () => {
+  // 100 MB of one day, every line from another address
+  const busy = Array.from({ length: 10 }, (_, k) => text(Array.from({ length: 16_000 }, (_, i) => line("2026-11-28", `${100 + k}.100.${100 + (i >> 8)}.${i & 255}`, "/api/world", { ua: "node ".repeat(120) }))));
+  const { data } = report({ archive: Object.fromEntries(busy.map((t, k) => [`access-2026-11-28-${k}.gz`, t])) }, ["--max-old-space-size=60"]);
+  assert.deepEqual(daysOf(data), { "2026-11-28": { total: 160_000, uniqueIps: 160_000 } });
+});
+
+test("the memory does not grow with the log: 24 days of new visitors, each day in both folders, in a heap of 40 MB", () => {
   // 25,000 lines a day, every one from another address: 95 MB of log, which the report until POS-1996 could not hold in 200
-  const archive = {}, day = (d) => `2026-11-${String(d + 1).padStart(2, "0")}`;
+  const archive = {}, nginx = {}, day = (d) => `2026-11-${String(d + 1).padStart(2, "0")}`;
   for (let d = 0; d < 24; d++) archive[`access-${day(d)}.gz`] = text(Array.from({ length: 25_000 }, (_, i) => line(day(d), `${100 + d}.${100 + (i >> 16)}.${100 + ((i >> 8) & 127)}.${i & 255}`, `/api/world/${i % 50}`, { ua: "node ".repeat(16) })));
-  const { data, lines } = report({ archive }, ["--max-old-space-size=40"]);
+  // a rotation is packed again, so it is another file with the same text
+  for (let d = 0; d < 24; d++) nginx[`access.log.${30 - d}.gz`] = gzipSync(archive[`access-${day(d)}.gz`], { level: 1 });
+  const { data, lines } = report({ archive, nginx }, ["--max-old-space-size=40"]);
   assert.equal(Object.keys(data.days).length, 24);
   assert.equal(lines, 24 * 25_000);
   assert.ok(Object.values(data.days).every((v) => v.total === 25_000 && v.uniqueIps === 25_000), JSON.stringify(data.days).slice(0, 300));

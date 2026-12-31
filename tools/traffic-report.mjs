@@ -91,7 +91,13 @@ async function survey(src) {
     src.sum = sum.digest("hex");
   } catch { /* a damaged file: what it gave up to there is counted, as ever, and it is nobody's copy */ }
   note(rest);
-  if (src.live) src.to = "\uffff";      // it is still being written to
+  // It is still being written to: what comes after this look is of today, or of yesterday around midnight. Just after a
+  // rotation it is empty here, while today's first lines already stand in an archive.
+  if (src.live) {
+    const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+    if (src.from > yesterday) src.from = yesterday;
+    src.to = "\uffff";
+  }
 }
 async function streamLines(src, onLine) {
   for await (const ln of createInterface({ input: bytesOf(src), crlfDelay: Infinity })) {

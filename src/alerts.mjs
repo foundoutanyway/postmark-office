@@ -98,7 +98,8 @@ const SETTLEMENT_MS = 12 * 3600e3;
  * clearing of `retired_window`, which then closes that window and opens the next at its `closes_at`), so the settlement that took a
  * mark is the one at its window's CLOSE, and `mark-taken` passes `closes_at` (POS-2000). This read used to pass the opening, on the
  * old rule that the retire step ran in the window a settlement opened, and named the settlement twelve hours before the one that
- * took the mark. claim-effects.mjs still passes a withdrawn retirement's `opens_at`, as before.
+ * took the mark. A withdrawn retirement is dated at the same close (claim-effects.mjs, through world2-claims.mjs §
+ * withdrawnRetirementsSince, POS-2129): the clearing retires it in the same step.
  */
 export function settlementOfWindow(edge) {
   const t = edge instanceof Date ? edge.getTime() : Date.parse(String(edge));

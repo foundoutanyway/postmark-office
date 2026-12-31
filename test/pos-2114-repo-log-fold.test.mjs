@@ -10,7 +10,8 @@
 // § 2 THE ANSWER: whole answers of `repoLog`, page and total and files, against the old predicate put back into the very statements it sends (the oracle).
 // § 3 THE CAUSE: no statement of the log folds with `translate`.
 //
-// FLIPS, in town-index-store.mjs § likeAscii: drop COLLATE "C" → § 2 and § 3; ilike → § 2 and § 3; no escape character → § 2; translate again → § 2 (the oracle finds nothing to put back) and § 3.
+// FLIPS, in town-index-store.mjs § likeAscii: drop COLLATE "C" → § 2 and § 3; ilike → § 2 and § 3; ESCAPE '' for `path` → § 2; no ESCAPE at all → § 2 (the author said outright) and § 3; translate again → § 2 (the oracle finds nothing to put back) and § 3. In § repoLog: the author's own escape rule → § 2.
+// The oracle takes the escape rule along from the new statement, so it can't see that change; the filters said outright at the end of § 2 hold it.
 //
 //   node --test test/pos-2114-repo-log-fold.test.mjs
 
@@ -77,11 +78,13 @@ test("§ 2 every answer is the old one: capitals, accents, other scripts, %, _, 
   t.diagnostic(`${asks.length} filters, ${some} of them with commits`);
   assert.ok(some > 200 && some < asks.length, `${some} of ${asks.length} filters found something`);
 
-  // and three said outright, so the oracle isn't the only judge
+  // and four said outright, so the oracle isn't the only judge
   const names = async (path) => [...new Set((await repoLog(api, { path, limit: 200 })).commits.flatMap((c) => c.files.map((f) => f.path)))].filter((p) => p.endsWith("/letter.md")).sort();
   assert.deepEqual(await names("DOCS/É"), ["docs/Éclair/letter.md"], "and not docs/éclair: an ASCII capital is folded, an accented one is not");
   assert.deepEqual(await names("docs/100%"), ["docs/100% sure/letter.md"], "% is a letter here, not a wildcard");
   assert.deepEqual(await names("docs/BACK\\"), ["docs/back\\slash/letter.md"], "and the backslash is one too");
+  const authors = [...new Set((await repoLog(api, { author: "BACK\\", limit: 200 })).commits.map((c) => c.author))].sort();
+  assert.deepEqual(authors, FOLDERS.map((f) => `back\\slash of ${f}`).sort(), "in an author too, where no character escapes another");
 });
 
 test("§ 3 the cause: the log's statements fold with lower(x COLLATE \"C\"), and none with translate", async (t) => {

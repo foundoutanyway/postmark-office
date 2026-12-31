@@ -371,7 +371,9 @@ export const ROUTE_BODY_FIELDS = Object.freeze({
   "POST /keys": Object.freeze([]), // it reads no body at all
   "PATCH /households/{slug}/settings": Object.freeze(["likeness", "hearth"]), // household-settings.mjs § SETTINGS is this list
   "PATCH /households/{slug}/hearth": Object.freeze(["hearth"]),
-  "PATCH /profile/{handle}/avatar": Object.freeze(["image", "type"]), // `type` and `name`: a caller's courtesy, never authoritative (edit.mjs)
+  // `type` and `name`, at both picture doors: words callers send today, known so that none of them breaks (POS-2045; Rivet and Jetto,
+  // 30 December 2026). A caller's courtesy, never authoritative: the picture's bytes say what it is (edit.mjs)
+  "PATCH /profile/{handle}/avatar": Object.freeze(["image", "type", "name"]),
   "PATCH /home/{handle}/image": Object.freeze(["image", "type", "name"]),
   "POST /ops/gift": Object.freeze(["handle", "amount", "slug"]),
   "POST /ops/berth-key-end": Object.freeze(["berth"]),
@@ -379,6 +381,36 @@ export const ROUTE_BODY_FIELDS = Object.freeze({
 /** The body with only the fields `route` reads; a body that is no object comes back as it came, for the door to refuse. */
 export const onlyNamed = (route, body) => (body && typeof body === "object" && !Array.isArray(body)
   ? Object.fromEntries(ROUTE_BODY_FIELDS[route].filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]])) : body);
+
+/**
+ * A WORD IN THE BODY THAT THE DOOR DOESN'T TAKE (POS-2045; Darko, 30 December 2026, POS-2045/looking-first-never-acts: "yes, the same
+ * rule everywhere"): the refusal, or null when every word is the route's own. `onlyNamed` reads a body and drops what it doesn't
+ * know, so `{"preview": true}` used to be dropped and the real act done: a key rotated, a gift minted. Asked BEFORE `onlyNamed`, which
+ * would lose the names, and before the door does anything. `exempt` names a word the door owns itself (the path's own `handle`, which
+ * the door has already held to the address). A body that is no object is the door's own to refuse, as it always was.
+ *
+ * The refusal is judgeActFields's shape, and says what the door does take: it never offers a preview the door doesn't have.
+ */
+export function bodyRefusal(route, body, { door = route, exempt = [] } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const allowed = [...ROUTE_BODY_FIELDS[route]];
+  const unknown = unknownNames(body, Object.fromEntries(allowed.map((k) => [k, true])), exempt);
+  if (!unknown.length) return null;
+  return { code: 422, defect: `${door} does not take: ${unknown.join(", ")}`,
+    hint: allowed.length ? `nothing was done; the fields it takes: ${allowed.join(", ")}` : "nothing was done; this door takes no field in its body, and a call with none does the real thing",
+    unknown_fields: unknown, allowed };
+}
+
+/**
+ * A BODY'S `handle` THAT IS NOT THE ADDRESS'S (POS-2045, the issue's third point): the address names whose page a PATCH changes, and
+ * the door used to overwrite a body's other `handle` with it in silence. Refused, or null: one absent, or the same string the
+ * address carries (a handle is compared as the doors' own scope compares it, exactly; edit.mjs § scope), keeps working.
+ */
+export function handleMismatch(door, body, handle) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "handle") || body.handle === handle) return null;
+  return { code: 422, defect: `${door} is for "${handle}", and the body names ${JSON.stringify(body.handle)}`,
+    hint: `nothing was done; the address says whose page this is: send the body without a handle, or with "${handle}"` };
+}
 
 /** The contract's name for a call (`PATCH /home/{handle}`), or null when it names none. */
 export const routeOf = (method, path) => [...Object.keys(ROUTE_ACTS), ...Object.keys(ROUTE_BODY_FIELDS)]

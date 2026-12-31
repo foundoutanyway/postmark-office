@@ -265,17 +265,21 @@ test("G3, THE ALERT (mark-taken): for the house that owns it, for 14 settlements
   assert.equal((await retire(["rei/the-garage", "sable/the-lamp"])).code, 0);
   // a mark marks-ingest retired (a file-side change on main) is not a take
   await owner((c) => c.query("UPDATE marks SET status = 'retired', retired_window = $1, retired_cause = 'marks-ingest' WHERE id = $2", [WIN, IDS.ghost]));
-  const at = "2026-10-07T06:00:00.000Z";   // the settlement, never the window's opening (05:45:40Z)
-  const until = "2026-10-14T06:00:00.000Z"; // 14 settlements on
+  // POS-2000: the window that took it opened at 05:45:40Z, before the 06:00 settlement, and was cleared at its 17:45:40Z close, where
+  // the 18:00 settlement took the mark. That one is named, never the one at the window's opening, and its fourteen count from there.
+  const at = "2026-10-07T18:00:00.000Z";
+  const until = "2026-10-14T18:00:00.000Z"; // 14 settlements on
+  const openingsUntil = "2026-10-14T06:00:00.000Z";   // where the opening's reading ended it, half a day early
 
-  const now = new Date(OPENED.getTime() + 3600e3);
+  const now = new Date(OPENED.getTime() + 13 * 3600e3);   // after the clearing
   assert.deepEqual(await ask(["rei", "ghost"], now), { alerts: [{
     kind: "mark-taken", severity: "act",
     about: { mark: "rei/the-garage", body: "rei/the-garage, as it stood." },
-    message: "rei/the-garage had no stamps behind it, so it left the world at the Oct 7, 2:00 am EDT settlement. It's back in your household's drafts, and its author, rei, can stake it, or leave it again with a stamp, to bring it back.",
+    message: "rei/the-garage had no stamps behind it, so it left the world at the Oct 7, 2:00 pm EDT settlement. It's back in your household's drafts, and its author, rei, can stake it, or leave it again with a stamp, to bring it back.",
     act: { verb: "world.stake", args: { mark: "rei/the-garage", stamps: 1, handle: "rei" } },
     since: at, until,
   }], unread: [] }, "the house's own take only: not sable's lamp, not the ingest's lantern");
+  assert.deepEqual((await ask(["rei"], new Date(Date.parse(openingsUntil)))).alerts.map((a) => a.about.mark), ["rei/the-garage"], "still there where the opening's reading dropped it");
   assert.deepEqual((await ask(["rei"], new Date(Date.parse(until)))).alerts, [], "gone at the 14th settlement");
   assert.deepEqual((await ask(["rei"], new Date(Date.parse(until) - 1000))).alerts.map((a) => a.about.mark), ["rei/the-garage"], "still there a second before");
 

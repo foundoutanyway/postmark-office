@@ -121,8 +121,8 @@ const BIG = () => {
       // built by alerts.mjs's own producers (WLD-51), bodies whole by law: two marks the settlement took, one escrow on a mark that is not in the world
       alerts: sortAlerts([
         ...markTakenAlerts([
-          { slug: "r000/old-shed", owner: "r000", body: body(400, "mark-taken body"), opens_at: "2026-11-13T12:00:00.000Z" },
-          { slug: "r001/old-well", owner: "r001", body: body(3, "small body"), opens_at: "2026-11-13T12:00:00.000Z" },
+          { slug: "r000/old-shed", owner: "r000", body: body(400, "mark-taken body"), closes_at: "2026-11-13T12:00:00.000Z" },
+          { slug: "r001/old-well", owner: "r001", body: body(3, "small body"), closes_at: "2026-11-13T12:00:00.000Z" },
         ], new Date(NOW)),
         ...escrowOnMissingAlerts([{ mark: "r001/ghost-kiln", holder: "r001", n: 3, body: body(300, "escrow body") }], () => false),
       ]),

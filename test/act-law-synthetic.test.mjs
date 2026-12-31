@@ -499,7 +499,8 @@ async function explainVia(answer) {
   for (const spec of ["./act-law.mjs", "./class-read.mjs", "./admin-role.mjs", "./door-class.mjs"]) src = replaceOnce(src, `import("${spec}")`, `__load("${spec}")`, `explainClassOr's import of ${spec}`);
   const modules = {
     "./act-law.mjs": { lawForAnAnswer: async () => { events.push("ask"); await answer(); events.push("asked"); } },
-    "./class-read.mjs": { explainClass: (db, path) => { events.push(`explain:${db.build}:S${law.lawSnapshot()?.pin?.settlement}`); return { class: path }; }, nearestClasses: () => [] },
+    "./class-read.mjs": { explainClass: (db, path) => { events.push(`explain:${db.build}:S${law.lawSnapshot()?.pin?.settlement}`); return { class: path }; }, nearestClasses: () => [],
+      explainAct: () => null }, // postmark#5776: an act's name is asked first; "test-lamp" is no act (class-read.test.mjs § C10)
     "./admin-role.mjs": { withAdminMakers: (a) => a },
     "./door-class.mjs": { withDoorMakers: async (a) => a }, // POS-1238: door's own makers words, tested in door-class.test.mjs § D6
   };

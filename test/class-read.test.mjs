@@ -23,6 +23,10 @@
 //       mark; a class node points at itself
 //   C6b a failing statement throws to the door (an empty answer would read as
 //       "no such class"); putting a catch back in `ask` reds it
+//   C10 an act's name explains the act (postmark#5776): by the name it is offered
+//       under, never by the name of the class it leaves behind only; an act and
+//       class of one name answer as before; a candy that shares an act's name
+//       does not answer for it, and still opens by its full id
 //   C7  every statement this module registers is its SQL, row for row, over the
 //       fixture (the census in world-graph-db.test.mjs holds them over the
 //       blessed world too)
@@ -439,4 +443,158 @@ test("POS-672 W3: a creature's afforded actions are explained on its class, and 
     const acts = gatherActions(db, { spineIds }).entries.map((e) => e.action);
     assert.ok(!acts.includes("watch") && !acts.includes("whisper"), `no grant at ${JSON.stringify(spineIds)}: ${acts.join(", ")}`);
   }
+});
+
+// ── C10 · AN ACT, ASKED BY THE NAME IT IS OFFERED UNDER (postmark#5776) ─────
+// The law's own shapes: the resident's acts beside the class each leaves behind,
+// a candy named as an act is, and two creatures that share an act.
+function actLayer() {
+  const t = layer("property");
+  const resident = t.nodes.find((n) => n.id === "the-town/resident");
+  const pairs = { say: "say", walk: "depart", enter: "enter", exit: "enter", stake: "stake", unstake: "stake", give: "attach", take: "attach", drop: "attach",
+    consume: "attach", "note-to-self": "make-note", describe: "predicate" };
+  resident.props = JSON.stringify({ ...JSON.parse(resident.props), actions: Object.entries(pairs).map(([action, r]) => ({ action, residue: `the-town/${r}` })) });
+  const creatureActs = (name, acts) => klass(name, { extends: name === "creature" ? "entity" : "creature", body: `the ${name} class`,
+    actions: acts.map(([action, effect]) => ({ action, effect, who: "anyone", from: "the ring", residue: `the-town/${name}` })) });
+  t.nodes.unshift(klass("berth", { extends: "entity", actions: [{ action: "walk", for: "berth", residue: "the-town/depart" }] })); // before the resident, in the record's order
+  t.nodes.push(
+    klass("enter", { body: "An entry is one passage written." }), klass("stake", { body: "A stake is held in escrow behind a mark." }),
+    klass("attach", { body: "An attachment says what becomes of it." }), klass("make-note", { body: "Make-note is the private writing verb. Nobody else reads it." }),
+    klass("predicate", { body: "A predicate describes the node it stands under. It has no place of its own." }),
+    klass("note-to-self", { extends: "candy", body: "Note to Self: a wafer of mint." }),
+    creatureActs("creature", [["watch", "It is watched."]]), creatureActs("raven", [["call", "It tilts its head."]]), creatureActs("wolf", [["call", "It may howl."], ["persuade", "It listens. Or not."]]),
+    klass("odd-ground", { extends: "mark", actions: [{ action: "hum", residue: "the-town/no-such-residue" }] }),
+    // a class outside the Works grants nothing
+    node("the-town/stray-granter", { class: "stray-granter", actions: [{ action: "juggle", residue: "the-town/say" }], in_works: false, path: "WORLD/marks/elsewhere/s" }),
+  );
+  child(t, "the-town/resident", property("the-town/resident-pace", "pace_km_per_crossing", 48, "The stride."));
+  return t;
+}
+const child = (t, cls, n) => { t.nodes.push(n); t.edges.push(describes(cls, n.id)); };
+
+test("C10: every act the World offers a resident is explained by the name it is offered under (postmark#5776)", async () => {
+  await withWorld(actLayer(), async () => {
+    const offered = cr.explainClass(graphDb(actLayer()), "resident").actions.map((a) => a.action);
+    assert.equal(offered.length, 12);
+    for (const act of offered) {
+      const r = await worldApex({ explain: act }, null, {});
+      assert.ok(!r.error, `${act}: ${r.defect ?? ""}`);
+      assert.equal(r.explains, act, `${act} answers for itself, never for another name`);
+      assert.ok(r.what.length > 0, `${act} says what it does`);
+      if (!r.act) continue;
+      // the remedy it names is followed, not only read: the class it leaves behind opens
+      const named = /explain: "([^"]+)" is the class it leaves behind/.exec(r.deeper)[1];
+      assert.equal((await worldApex({ explain: named }, null, {})).class, r.law.class, `${act}: explain: "${named}" opens the class its law quotes`);
+      assert.match(r.deeper, new RegExp(`read: "${act}"`), "and it names its card");
+    }
+    const walk = await worldApex({ explain: "walk" }, null, {});
+    assert.equal(walk.what, "Walk to a mark or a point, at about 4 km an hour.", "the approved line, at the resident class's own pace");
+    assert.deepEqual(walk.law, { class: "the-town/depart", text: "A departure is one line written when you set out." });
+    assert.deepEqual(walk.granted_by.map((g) => [g.class, g.who]), [["resident", "resident"], ["berth", "berth"]], "the resident's grant leads, wherever the record holds it");
+    assert.equal((await worldApex({ explain: " walk " }, null, {})).explains, "walk", "spaces around the name are not part of it");
+  });
+});
+
+test("C10b: an act and class of one name answer exactly as they did; a candy that only shares an act's name does not answer for it", async () => {
+  const db = graphDb(actLayer());
+  for (const name of ["say", "enter", "stake"]) assert.equal(cr.explainAct(db, name), null, `${name}: its own class explains it`);
+  await withWorld(actLayer(), async () => {
+    assert.deepEqual(await worldApex({ explain: "say" }, null, {}), cr.explainClass(db, "say"));
+    const note = await worldApex({ explain: "note-to-self" }, null, {});
+    assert.equal(note.act, true);
+    assert.equal(note.what, "Write a private note only your household can read.");
+    assert.equal(note.law.class, "the-town/make-note");
+    assert.deepEqual(note.also_a_class, { class: "the-town/note-to-self", explain: 'explain: "the-town/note-to-self"' });
+    assert.equal((await worldApex({ explain: "the-town/note-to-self" }, null, {})).what, "Note to Self: a wafer of mint.", "the candy still opens, by the call the answer names");
+    assert.ok(!("also_a_class" in await worldApex({ explain: "walk" }, null, {})));
+  });
+});
+
+test("C10d: a class that shares an act's name is pointed to by its full id, so what a thing says of itself still opens that thing", async () => {
+  const layered = () => {
+    const t = actLayer();
+    t.nodes.push(klass("minted-note", { extends: "note-to-self", body: "A kind of the candy." }), klass("other-candy", { extends: "candy", body: "Another." }),
+      node("kai/a-note", { class: "note-to-self", body: "a wafer" }, { subkind: "sited", tier: "resident", by: "kai" }));
+    return t;
+  };
+  await withWorld(layered(), async () => {
+    const opened = async (words) => worldApex({ explain: /explain: "([^"]+)"/.exec(words)[1] }, null, {});
+    const candy = "Note to Self: a wafer of mint.";
+    assert.equal(cr.markPointer("kai/a-note"), 'kind: note-to-self · a candy · a consumable — explain: "the-town/note-to-self"');
+    assert.equal((await opened(cr.markPointer("kai/a-note"))).what, candy, "the candy's own label, followed");
+    assert.equal((await opened(cr.markPointer("the-town/note-to-self"))).what, candy, "the class's own label, followed");
+    const kind = await worldApex({ explain: "minted-note" }, null, {});
+    assert.equal((await opened(kind.extends[0].explain)).what, candy, "a step of the climb, followed");
+    assert.equal((await opened(kind.deeper)).what, candy, "and the climb's next move");
+    assert.equal(cr.classPointer(graphDb(layered()), "say"), 'kind: say — explain: "say"', "an act and class of one name keep the plain name");
+  });
+});
+
+test("C10e: a class's list of kinds, and the nearest names to a miss, still lead to the class; the bare kind is still the name it is made by", async () => {
+  await withWorld(actLayer(), async () => {
+    const opened = async (name) => worldApex({ explain: name }, null, {});
+    const candy = await opened("candy");
+    assert.deepEqual(candy.kinds, ["note-to-self"], "leave-mark { kind } takes this name, so it stays bare");
+    assert.deepEqual(candy.kinds_by_id, [{ kind: "note-to-self", explain: 'explain: "the-town/note-to-self"' }]);
+    // every kind of every class, followed by the call the answer gives for it, is a class under the one that listed it
+    let followed = 0;
+    for (const klass of ["postmark-node", "mark", "consumable", "candy", "entity", "creature"]) {
+      const r = await opened(klass);
+      for (const kind of r.kinds) {
+        const call = r.kinds_by_id?.find((k) => k.kind === kind);
+        const k = await opened(call ? /"([^"]+)"/.exec(call.explain)[1] : kind);
+        assert.ok(!k.act && k.explains === kind && k.extends[0].class === klass, `${klass} lists ${kind}, and it opens as a ${klass}`);
+        followed += 1;
+      }
+    }
+    assert.ok(followed >= 6);
+    assert.ok(!("kinds_by_id" in await opened("mark")), "nothing to say, no key");
+    const miss = await opened("note-to-sel");
+    assert.deepEqual([miss.code, miss.nearest_acts, miss.nearest_classes], [422, ["note-to-self"], ["the-town/note-to-self"]]);
+    assert.equal((await opened(miss.nearest_acts[0])).act, true);
+    assert.equal((await opened(miss.nearest_classes[0])).what, "Note to Self: a wafer of mint.");
+    assert.match(miss.hint, /An act is explained by the name it is offered under, like explain: "walk"/);
+    for (const act of ["walk", "note-to-self", "call", "happened"]) assert.ok(miss.explainable.includes(act), `${act} is on the list of what explain: answers`);
+    for (const name of miss.explainable) assert.ok(!(await opened(name)).error, `and "${name}", on that list, is answered`);
+  });
+});
+
+test("C10f: the World page's own question, a kind by its bare name, still learns that the kind is a thing", async () => {
+  await withWorld(actLayer(), async () => {
+    const asked = await worldApex({ explain: "note-to-self" }, null, {});
+    const itself = await worldApex({ explain: "the-town/note-to-self" }, null, {});
+    assert.equal(asked.act, true);
+    assert.deepEqual(asked.extends, itself.extends, "the climb of the class that shares the name, spelled as the class answers it");
+    assert.ok(asked.extends.some((c) => c.class === "thing"));
+    assert.ok(!("extends" in await worldApex({ explain: "walk" }, null, {})), "no class of that name, no climb");
+  });
+});
+
+test("C10g: an act's own pointers use the full id where a class they name shares an act's name; a card only some ground grants says where", async () => {
+  const t = actLayer();
+  const resident = t.nodes.find((n) => n.id === "the-town/resident"), p = JSON.parse(resident.props);
+  resident.props = JSON.stringify({ ...p, actions: [...p.actions, { action: "make-note", residue: "the-town/attach" }, { action: "raven", residue: "the-town/attach" }] });
+  await withWorld(t, async () => {
+    const note = await worldApex({ explain: "note-to-self" }, null, {});
+    assert.match(note.deeper, /explain: "the-town\/make-note" is the class it leaves behind$/);
+    assert.equal((await worldApex({ explain: "the-town/make-note" }, null, {})).class, note.law.class);
+    assert.match((await worldApex({ explain: "call" }, null, {})).deeper, /^explain: "the-town\/raven", the class that takes it/);
+    assert.match((await worldApex({ explain: "hum" }, null, {})).deeper, /is its card, every field it takes, where an odd-ground that grants it is in reach$/);
+    assert.doesNotMatch((await worldApex({ explain: "walk" }, null, {})).deeper, /in reach/, "the resident's own acts read anywhere");
+  });
+});
+
+test("C10c: a creature's act names every class that takes it, with each one's effect; a missing residue is said; no act is still the bounce", async () => {
+  await withWorld(actLayer(), async () => {
+    const call = await worldApex({ explain: "call" }, null, {});
+    assert.deepEqual(call.granted_by.map((g) => [g.class, g.effect]), [["raven", "It tilts its head."], ["wolf", "It may howl."]]);
+    assert.ok(!("law" in call), "it leaves no class behind");
+    assert.equal((await worldApex({ explain: "persuade" }, null, {})).what, "It listens.", "no approved line: the effect it declares, never its class's body");
+    assert.match(call.deeper, /explain: "raven"/);
+    assert.equal((await worldApex({ explain: "hum" }, null, {})).residue_unresolved, "the-town/no-such-residue");
+    for (const name of ["juggle", "actions", "zzzzzzzzzz"]) {
+      const r = await worldApex({ explain: name }, null, {});
+      assert.equal(r.code, 422, `${name} is no act the law grants`);
+    }
+  });
 });

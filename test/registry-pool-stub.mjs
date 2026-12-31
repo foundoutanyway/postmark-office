@@ -104,6 +104,12 @@ export function makePool(seed) {
   };
   return {
     state,
+    // one connection of this pool, for a write that holds a transaction (the ceremony's adoption, POS-1941): the locks and the
+    // transaction's own words answer nothing, and every other statement is this pool's
+    async connect() {
+      const ask = (text, params) => (/^\s*(BEGIN|COMMIT|ROLLBACK)\b|pg_advisory_xact_lock|'application_name'/.test(text) ? { rows: [], rowCount: 0 } : this.query(text, params));
+      return { query: async (text, params) => ask(text, params), on() {}, removeListener() {}, release() {} };
+    },
     async query(text, params = []) {
       // ASHORE (src/ashore.mjs), before the pins read below: its read names
       // household_pins in a subquery, and the pins branch would answer it with
@@ -314,6 +320,9 @@ export function makePool(seed) {
         }
         return { rows: out };
       }
+      // what the ceremony leaves alone (POS-1941): a mark with a pending claim of its maker's own (this stand-in files no withdrawals)
+      if (/THEN 'withdrawal' ELSE 'change' END AS what/.test(text))
+        return { rows: state.claims.filter((c) => c.status === "pending" && c.supersedes && !(c.data && "_adopted" in c.data)).map((c) => ({ id: String(c.supersedes), what: "change" })) };
       throw new Error(`the stub pool was asked something it does not answer: ${text}`);
     },
   };

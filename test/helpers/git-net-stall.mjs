@@ -16,15 +16,16 @@ import { gitNet } from "../../src/git-net.mjs";
 
 const [op, clone] = process.argv.slice(2);
 const t0 = Date.now();
+let commit = null;
 const say = (o) => process.stdout.write(`${JSON.stringify({ ...o, ms: Date.now() - t0 })}\n`);
 try {
   if (op === "pen") {
     appendFileSync(join(clone, "ledger.md"), "- row two\n");
-    penCommit(clone, ["ledger.md"], "row two");
+    commit = penCommit(clone, ["ledger.md"], "row two");
   } else if (op === "freshen") freshenClone(clone, { waitMs: 0 });
   else if (op === "ls-remote") execFileSync(...gitNet(["-C", clone, "ls-remote", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
   else throw new Error(`unknown op ${op}`);
-  say({ ok: true });
+  say({ ok: true, commit });
 } catch (e) {
   say({
     ok: false, status: e?.status ?? null, signal: e?.signal ?? null, pen: e?.pen ?? null, tending: isNeedsTending(e),

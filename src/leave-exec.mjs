@@ -198,7 +198,7 @@ async function main() {
     let pushedW = false, pushErrW;
     if (pushReqW && commitW) {
       try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushedW = true; }
-      catch (e) { pushErrW = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); }
+      catch (e) { pushErrW = String(e.stderr || e.message || e).split("\n").find(Boolean)?.slice(0, 160); }
     }
     return answer({ id, withdrawn: true, was_published: wasPublished,
       effect: wasPublished
@@ -492,7 +492,7 @@ async function main() {
   let pushed = false, push_error;
   if (pushRequested && commit) {
     try { timed("push", () => execFileSync(...gitNet(["-C", CLONE, "push", "-q", "--set-upstream", "origin", branch], { encoding: "utf8" }))); pushed = true; }
-    catch (e) { push_error = String(e.stderr ?? e.message ?? e).split("\n").find(Boolean)?.slice(0, 160); console.error(`[leave-exec] push pending for ${id}: ${push_error}`); }
+    catch (e) { push_error = String(e.stderr || e.message || e).split("\n").find(Boolean)?.slice(0, 160); console.error(`[leave-exec] push pending for ${id}: ${push_error}`); }
   }
 
   console.error(`[timing] child=${Math.round(performance.now() - T0)}ms ${phases.join(" ")}`);

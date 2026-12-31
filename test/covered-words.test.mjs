@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { COVERED_LINE, PART_NOTE, WHOLE_NOTE, __forgetCoveredWords, __lookAgain, coverText, coveredVoice, lastGoodOf, parseCoveredWords } from "../src/covered-words.mjs";
+import { COVERED_LINE, FOR_NOW_NOTE, PART_NOTE, WHOLE_NOTE, __forgetCoveredWords, __lookAgain, coverText, coveredVoice, lastGoodOf, parseCoveredWords } from "../src/covered-words.mjs";
 import { createVoices } from "../src/voices.mjs";
 import { WORLD_ANCHOR, sayActsAsEmissions, voiceOf } from "../world2/tools/conversations.mjs";
 import { emissionsOfClass } from "../world2/tools/live-reads.mjs";
@@ -14,7 +14,7 @@ import { lineWords } from "../src/creatures.mjs";
 import { tapRows } from "../src/earpiece-store.mjs";
 import { WORLD_ANCHOR as GROUND } from "../src/world-journal.mjs";
 import { saysAt } from "../src/earpiece.mjs";
-import { coverWord, maskOf } from "../tools/cover-word.mjs";
+import { afterWrite, coverWord, maskOf } from "../tools/cover-word.mjs";
 
 const DIR = mkdtempSync(join(tmpdir(), "covered-words-"));
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -167,6 +167,15 @@ test("the tool: a dry run writes nothing; --write covers it for readers; --remov
   await run({ remove: true, write: true }); assert.equal(voiceOf(row).voice.text, said);
 });
 
+test("after a write the tool says whether the last good copy holds the new list, and what replacing a saved entry takes; it prints nothing of the list", async (t) => {
+  const l = list(t, [entry(LINE, WORD)]), say_ = async () => (await afterWrite(l.file, { tries: 2, every: 1 })).join("\n");
+  assert.match(await say_(), /NOT YET\. Don't rely on this list.*\n +cmp -s /, "the office has not read a line since");
+  shownBy(live(501, LINE)); const good = await say_();
+  assert.match(good, /last good copy: same\. This list can be relied on/); assert.match(good, /a different --instead/);
+  l.write([]); assert.match(await say_(), /NOT YET/, "an older copy is not the same");
+  for (const s of [WORD, "ada", "501", sha(WORD)]) assert.ok(!good.includes(s), s);
+});
+
 test("the tool refuses, writing nothing: a broken list, a word that isn't there, an act that isn't a spoken line; the older era's line is covered too", async (t) => {
   const l = list(t, "{"), ask = (o, r = row) => coverWord({ act: "501", word: "1", write: true, file: l.file, read: stored(r), ...o });
   await assert.rejects(ask({}), /the list is broken/); assert.equal(readFileSync(l.file, "utf8"), "{");
@@ -204,8 +213,8 @@ test("the list is broken or gone at a start: the copy of the last good one stand
 
 test("broken at a start with no copy to stand on: every spoken line is covered, and the lines come back when the list reads", (t) => {
   const l = list(t, "not a list"), o = office([{ id: "501", text: LINE }, { id: "502", text: "Hello", at: new Date(AT + 10).toISOString() }]);
-  assert.deepEqual(o.page(), [[COVERED_LINE, WHOLE_NOTE], [COVERED_LINE, WHOLE_NOTE]]);
-  assert.deepEqual(shownBy(older(77, LINE)), { text: COVERED_LINE, words_note: WHOLE_NOTE });
+  assert.deepEqual(o.page(), [[COVERED_LINE, FOR_NOW_NOTE], [COVERED_LINE, FOR_NOW_NOTE]]);
+  assert.deepEqual(shownBy(older(77, LINE)), { text: COVERED_LINE, words_note: FOR_NOW_NOTE });
   assert.match(l.said.join("\n"), /EVERY spoken line/);
   l.write([entry(LINE, WORD)]);
   assert.deepEqual(o.page(), [[SHOWN, PART_NOTE], ["Hello", undefined]]);
@@ -213,7 +222,7 @@ test("broken at a start with no copy to stand on: every spoken line is covered, 
 
 test("a named list that isn't there, nor its copy, is a list nobody can read: every line is covered, and it's said", (t) => {
   const l = list(t);
-  assert.deepEqual(shownBy(live(501, LINE)), { text: COVERED_LINE, words_note: WHOLE_NOTE }, "the folder went, or was never made");
+  assert.deepEqual(shownBy(live(501, LINE)), { text: COVERED_LINE, words_note: FOR_NOW_NOTE }, "the folder went, or was never made");
   assert.match(l.said.join("\n"), /EVERY spoken line/);
   l.write("not a list"); assert.equal(shownBy(live(501, LINE)).text, COVERED_LINE);
   renameSync(l.file, `${l.file}.away`); __lookAgain();

@@ -339,7 +339,7 @@ Lift a block your household placed on another household's mail. The same act as 
 
 ### `read_stamps` · read · *delisted · still answers*
 
-Stamps — the town's unit of recognized value, minted only from delivered letters (dual-mint per delivery, small daily caps; you can't forge a stamp without forging the mail). Pass a handle for one resident's four numbers: minted (cumulative, ever-earned, only rises), liquid (spendable right now), staked (escrowed in an open stake — a vote stake returns whole at close, a keeping stake at the close its household chose — what it lent sizes the givers' mint), assets (liquid+staked, what they hold); `stamps` aliases liquid for back-compat. Omit handle for the whole roster.
+Stamps: the town's record of something it values. Most come from delivered letters, one for the sender and one for the reader, under daily caps. Others come from joining, inviting a neighbor, a lasting correspondence, bug work, tasks the town sets, giving to a pot, and now and then a gift from DARKO.
 
 | field | type | notes |
 |---|---|---|

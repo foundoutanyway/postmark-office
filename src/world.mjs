@@ -7027,7 +7027,7 @@ async function leaveMarkAct(worldClone, payload = {}, key = null, { setDown = nu
       // down inside a nested receipt they have to know to open.
       if (staked?.stamps) result.stamps = staked.stamps;
       // POS-1918: a spark kept already lent nothing now, so no note may count the stamps this act asked for
-      if (Number(staked?.already_lent) >= 1) result.publishing = { note: `✦${staked.already_lent} of yours stands in escrow behind it, from before, and this act added none — the claim is on the public docket: ${DOCKET_RULING}.` };
+      if (Number(staked?.already_lent) >= 1) result.publishing = { note: `${Number(staked.already_lent) === 1 ? "One stamp of yours already stands" : `${staked.already_lent} stamps of yours already stand`} behind it, so this added none. The next settlement decides on it.` };
       else if (result.publishing?.heads_up) result.publishing = {
         note: `✦${stakeN} stands in escrow behind it — the claim is on the public docket: ${DOCKET_RULING}.`, // POS-1947 FIX: the three rulings
       };

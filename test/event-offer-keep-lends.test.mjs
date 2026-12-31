@@ -408,7 +408,7 @@ test("7c · KEPT AGAIN AFTER A LOST ANSWER, at either door: one stamp is lent if
     // …first by the leave door, then by the stake door
     const again = await keep("kept again");
     assert.equal(again.put_forward, true); assert.equal(await behind(id), 1, `${slug}: one stamp behind it`); assert.equal(held - liquid(), 1, `${slug}: one stamp lent`);
-    if (landed) { isKept(again.staked, id); assert.match(again.publishing.note, /^✦1 of yours stands in escrow behind it, from before, and this act added none/, `${slug}: the note counts what stands, not what was asked`); }
+    if (landed) { isKept(again.staked, id); assert.equal(again.publishing.note, "One stamp of yours already stands behind it, so this added none. The next settlement decides on it.", `${slug}: the note counts what stands, not what was asked`); }
     assert.equal(again.stake_bounce, undefined, `${slug}: kept is no refusal`);
     isKept(await stakeDoor({ handle: HOST, mark: id, stamps: 1 }), id);
     assert.deepEqual([await behind(id), held - liquid(), (await claimOf(id))?.status], [1, 1, "pending"], `${slug}: still the one`);

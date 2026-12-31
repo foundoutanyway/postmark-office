@@ -41,7 +41,9 @@
 // Then THE REGISTRY, kept as the sweep kept the file: each mark this window locked (riders and hold
 // write-throughs included) is (re)admitted at the class its tier walks now, except a HAND-OFF (the hold
 // fields alone moved: mark-kind.mjs § holdOnlyChange), which is not a publication and changes nothing but a
-// drop's class; the town's own marks are never registered. Both doors close their row.
+// drop's class; the town's own marks are never registered. Both doors close their row. A settlement that can't read the rules registers
+// nothing, though it still prints what it locked; the next that can catches those marks up, by the commons rule first (POS-2003,
+// § printedUnregistered).
 //
 // A retirement moves ground, so when either door took anything the standing is walked again before the seal:
 // the snapshot is the World as the settlement decided it, and the printout renders exactly that.
@@ -52,7 +54,7 @@ import { execFileSync } from "node:child_process";
 
 import { filingHolds, normalizeMark } from "../../src/store-writedown.mjs";
 import { renderedMark } from "./mark-render.mjs";
-import { everReturned, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf, turnsOf } from "./settlement-printout.mjs";
+import { everReturned, filedOnMainOf, lastPrintedOf, lateReturns, publishedPathReader, savedPlacesOf, turnsOf } from "./settlement-printout.mjs";
 
 import { retireMarks, returnToDrafts, recomputeStanding } from "./materialize.mjs";
 import { registerRowsNow, registerOfVersions } from "../../src/world-snapshot.mjs";
@@ -240,6 +242,59 @@ async function stillHeld(q, { windowId, before, repos, skip }) {
   return { rows: rows.map(({ slug, tier }) => ({ slug, tier })), leftOut: rows.filter((m) => before.has(m.slug)).map((m) => m.slug), named, read: Boolean(last) || !mine.length };
 }
 
+/**
+ * THE MARKS A SETTLEMENT PRINTED WITHOUT REGISTERING THEM (POS-2003; Bevel, 2026-12-30: catch up at the next settlement that can read the
+ * pinned World rules, rather than stop the settlement). A settlement that can't read the rules leaves the registry as it was (`registry.unchecked`
+ * on its receipt), yet its claims lock and its printout files them; with no row, no later settlement would ever ask the commons rule of them, and
+ * they would stand for good, whatever stood behind them. A late return is found again by its own receipt (§ settlementDecides); this finds the rest
+ * the same way, from the clearings' own evidence and nothing new: each window whose receipt says its registry was unchecked, the slugs it locked,
+ * standing now with no live row. Never the town's, never a class.
+ *
+ * ONLY WHAT WAS PUBLISHED, AND IS STILL: the last printout files it or lists it, and main as this clearing sees it (its `--world-repo`, refreshed to
+ * main's tip before the run) still files it (settlement-printout.mjs § filedOnMainOf). A mark the seal held has no file and is § stillHeld's to ask;
+ * one whose file was taken off main, by a printout or by anyone since, isn't caught up either, so the next printout is never handed a row it has
+ * no file to list for. And only a publication: a lock that moved only the hold fields (mark-kind.mjs § holdOnlyChange), asked of the version that
+ * window sealed against the one sealed before it, is a hand-off, which no settlement registers (so founding estate stays out). One later lock that
+ * published is enough.
+ *
+ * `{ rows: [{ slug, tier, locked_window }], read, why }`, `locked_window` the first window that published it unregistered. `read` is false, with
+ * `why`, when the last printout or main now can't be read: then nobody knows, and they wait for the next settlement that can.
+ */
+async function printedUnregistered(q, { windowId, repos, main, skip, rules }) {
+  const { rows } = await q(
+    `SELECT c.slug, m.data->>'tier' AS tier, array_agg(DISTINCT c.window_id ORDER BY c.window_id) AS windows
+       FROM windows w JOIN claims c ON c.window_id = w.id AND c.status = 'locked' AND c.slug IS NOT NULL
+       JOIN marks m ON m.slug = c.slug AND m.status = 'standing'
+       LEFT JOIN settlement_publications r ON r.slug = c.slug AND r.to_window IS NULL
+      WHERE w.id < $1 AND w.receipts->'settlement'->'registry'->>'unchecked' IS NOT NULL AND r.slug IS NULL
+        AND m.kind <> 'class' AND m.owner <> 'the-town' AND COALESCE(m.household, '') NOT LIKE '%:the-town'
+      GROUP BY c.slug, m.data->>'tier' ORDER BY c.slug`, [windowId]);
+  const mine = rows.filter((r) => !skip.has(r.slug));
+  if (!mine.length) return { rows: [], read: true };
+  const last = await lastPrintedOf(q, { repos, slugs: mine.map((r) => r.slug) });
+  if (!last) return { rows: [], read: false, why: "the last printout could not be read, so the marks printed unregistered were not looked for; they wait" };
+  const once = mine.filter((r) => last.filed.has(r.slug) || last.listed.has(r.slug));
+  // and main still files it now: a file taken off main since that printout is left as it is, never registered with nothing to list
+  const tip = once.length ? filedOnMainOf(main, once.map((r) => r.slug)) : { filed: new Set() };
+  if (!tip) return { rows: [], read: false, why: "main as this clearing sees it could not be read, so whether the marks printed unregistered are still filed was not known; they wait" };
+  const printed = once.filter((r) => tip.filed.has(r.slug));
+  // each window's sealed version of each slug, and the one sealed before it: asked once per window
+  const byWindow = new Map();
+  for (const r of printed) for (const w of r.windows.map(Number)) byWindow.set(w, [...(byWindow.get(w) ?? []), r.slug]);
+  const sealedAt = new Map();
+  for (const [w, slugs] of byWindow) sealedAt.set(w, { before: await previousVersions(q, w, slugs), then: await previousVersions(q, w + 1, slugs) });
+  const out = [];
+  for (const r of printed) {
+    const first = r.windows.map(Number).find((w) => {
+      const { before, then } = sealedAt.get(w);
+      const now = then.get(r.slug), prior = before.get(r.slug);
+      return now && (!prior || !rules.holdOnlyChange(recordOf(prior), recordOf(now)));
+    });
+    if (first !== undefined) out.push({ slug: r.slug, tier: r.tier, locked_window: first });
+  }
+  return { rows: out, read: true };
+}
+
 /** The registry as it stands now (its live rows), by slug. */
 async function liveRegistry(q) {
   const { rows } = await q("SELECT slug, class, stale, ord, from_window FROM settlement_publications WHERE to_window IS NULL");
@@ -345,6 +400,11 @@ export async function takeawaysBeforeSeal(q, t, { unread = null } = {}) {
  * obstruction must not require resubmission"). No list of them is kept, so none can fall off one: each settlement finds them afresh (§ stillHeld),
  * judges each by the commons rule like any mark, and asks its filing again. What still waits is in this seal's held list, with its reason.
  *
+ * AND THE MARKS A SETTLEMENT PRINTED WHILE IT COULDN'T READ THE RULES (POS-2003; Bevel, 2026-12-30: catch up when the pinned rules can be read,
+ * never stop the settlement): locked and printed there, never registered (§ printedUnregistered). With the rules read, each is asked the commons
+ * rule like any mark, and one still standing is admitted here, at this window and at the end of the order, named in `registry.caught_up` with
+ * the window that locked it. Its file is on main already, so nothing is planned for it.
+ *
  * @returns `log` (the clearing takes it off), and the window receipt's `settlement` account: `{ withdrawn, unpublished, drafts, deferred,
  *   unchecked, rules, registry: { admitted, reclassed, closed, unchanged }, restanding, taken_away?, town_returns? }`
  */
@@ -393,13 +453,18 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   const heldYet = await stillHeld(q, { windowId, before, repos: [worldRepo, worldHistory], skip: new Set([...locked, ...gone, ...now, ...waiting.map((w) => w.slug)]) });
   for (const slug of heldYet.leftOut) { await q("UPDATE settlement_publications SET to_window = $2 WHERE slug = $1 AND to_window IS NULL", [slug, windowId]); before.delete(slug); }
 
+  // ── the marks a settlement printed while it couldn't read the rules, and never registered (POS-2003) ──
+  // Asked only with the rules read: they are judged by the commons rule first, like every mark here, and admitted only if they still stand.
+  const caughtUp = rules ? await printedUnregistered(q, { windowId, repos: [worldRepo, worldHistory], main: worldRepo, rules,
+    skip: new Set([...locked, ...gone, ...now, ...waiting.map((w) => w.slug), ...heldYet.rows.map((w) => w.slug)]) }) : { rows: [], read: true };
+
   // ── the commons unpublish: the world's rule, at the pinned law ──
   const unchecked = [];
   const unpublishSlugs = [];
   // POS-1293: the World's own candidate list (commons and home, WLD-51 G2), so a home row now walking market is asked the walk too;
   // its standing, held state, backing and path still decide. Unread rules keep the commons-only list the receipt always named.
   const isCandidate = rules?.isCandidateRow ?? ((e) => e.class === "commons");
-  const candidates = [...before.values(), ...[...waiting, ...heldYet.rows].filter((w) => !before.has(w.slug)).map((w) => ({ slug: w.slug, class: rules ? rules.rowClassOf(w.tier) : "commons", stale: false }))].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const candidates = [...before.values(), ...[...waiting, ...heldYet.rows, ...caughtUp.rows].filter((w) => !before.has(w.slug)).map((w) => ({ slug: w.slug, class: rules ? rules.rowClassOf(w.tier) : "commons", stale: false }))].filter((e) => isCandidate(e) && !gone.has(e.slug)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
   const escrow = candidates.length ? await escrowPresenceAt(q, { townSha }) : new Map();
   if (candidates.length) {
     const { rows: standingRows } = await q(
@@ -434,7 +499,10 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   const taken = takeAway ? await takeAway() : { held: new Map(), townReturns: [], account: null };
 
   // ── the registry, kept as the sweep kept the file ──
-  const registry = { admitted: [], reclassed: [], closed: [], unchanged: 0, hand_offs: [], unchecked: rules ? null : reason };
+  const registry = { admitted: [], reclassed: [], closed: [], unchanged: 0, hand_offs: [], unchecked: rules ? null : reason,
+    // POS-2003: the marks admitted here that a settlement printed while it couldn't read the rules, each with the window that locked it
+    ...(caughtUp.rows.length ? { caught_up: [] } : {}),
+    ...(caughtUp.read ? {} : { caught_up_unchecked: caughtUp.why }) };
   let filing = { held: new Map(), against: null, unchecked: null };
   const closeRow = async (slug) => {
     const { rowCount } = await q("UPDATE settlement_publications SET to_window = $2 WHERE slug = $1 AND to_window IS NULL", [slug, windowId]);
@@ -443,15 +511,17 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
   for (const slug of [...gone].sort()) if (await closeRow(slug)) registry.closed.push(slug);
   const back = new Set([...now, ...waiting.map((w) => w.slug)].filter((slug) => !gone.has(slug)));
   const again = new Set(heldYet.rows.map((w) => w.slug).filter((slug) => !gone.has(slug)));
-  const published = new Set([...locked, ...back, ...again]);
+  const caught = new Map(caughtUp.rows.filter((w) => !gone.has(w.slug)).map((w) => [w.slug, w]));
+  const published = new Set([...locked, ...back, ...again, ...caught.keys()]);
   if (rules && published.size) {
     const slugs = [...published].filter((s) => !gone.has(s) && !taken.held.has(s)).sort();
     const { rows: nowRows } = await q(
       "SELECT slug, kind, owner, household, body, geometry, data FROM marks WHERE status = 'standing' AND slug = ANY($1::text[])", [slugs]);
     const prev = await previousVersions(q, windowId, slugs);
     // WLD-230, before the seal: the window's marks planned as one batch (a dependent files under its batch parent), against the
-    // printout's main; a held mark is never admitted as sealed-published (§ filingHoldsBeforeSeal)
-    filing = await filingHoldsBeforeSeal(q, { worldRepo, worldHistory, windowId, restored, back, again, rows: nowRows });
+    // printout's main; a held mark is never admitted as sealed-published (§ filingHoldsBeforeSeal). A mark caught up (POS-2003) is on main
+    // already, filed where the printout put it: nothing is planned for it
+    filing = await filingHoldsBeforeSeal(q, { worldRepo, worldHistory, windowId, restored, back, again, rows: nowRows.filter((r) => !caught.has(r.slug)) });
     const { rows: [{ top }] } = await q("SELECT coalesce(max(ord), -1) AS top FROM settlement_publications");
     let nextOrd = Number(top) + 1;
     for (const row of nowRows.sort((a, b) => (a.slug < b.slug ? -1 : 1))) {
@@ -461,7 +531,8 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
       if (!cls) continue;
       const was = before.get(row.slug) ?? null;
       const prior = prev.get(row.slug) ?? null;
-      const handOff = prior ? rules.holdOnlyChange(recordOf(prior), recordOf(row)) : false;
+      // a mark caught up was judged a publication at the window that locked it (§ printedUnregistered), not against the last seal
+      const handOff = prior && !caught.has(row.slug) ? rules.holdOnlyChange(recordOf(prior), recordOf(row)) : false;
       if (handOff) {
         // A HAND-OFF IS NOT A PUBLICATION (POS-688): the row stays what it was, and founding estate stays out
         // of it. A DROP onto ground takes the class its new place walks (D4 step 3). A drop is a hand-off that ends unheld: from
@@ -477,9 +548,11 @@ export async function settlementDecides(q, { windowId, townSha, lawSha, worldRep
           [row.slug, cls, was.ord, windowId]);
         registry.reclassed.push({ slug: row.slug, from: was.class, to: cls, ...(was.stale ? { was_stale: true } : {}) });
       } else {
+        // admitted at THIS window, at the end of the order: the registry says when it took the mark in, never when the mark printed
         await q("INSERT INTO settlement_publications (slug, class, stale, ord, from_window) VALUES ($1, $2, false, $3, $4)",
           [row.slug, cls, nextOrd++, windowId]);
         registry.admitted.push({ slug: row.slug, class: cls });
+        if (caught.has(row.slug)) registry.caught_up.push({ slug: row.slug, class: cls, locked_window: caught.get(row.slug).locked_window });
       }
     }
   }

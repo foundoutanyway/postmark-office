@@ -44,7 +44,9 @@
 // and WRITES `ROOT/WORLD/…`, and `snapshotFor` compares WORLD_SNAPSHOT_ROOT with
 // it. A pinned copy's ROOT is src/world-pins, so the pinned copy is imported
 // for its functions, or run as a child only with every path named and
-// `--no-write` (world-branches.mjs § foldedStateAtRef). Nothing in the office
+// `--no-write` (world-branches.mjs § foldedStateAtRef; for a World carrying
+// its ground welcomes, the clone and commit its printed frame is read at too,
+// `--welcomes-repo`/`--welcomes-at`, POS-2039). Nothing in the office
 // sets WORLD_SNAPSHOT_ROOT (POS-1078's lane read src/, world2/, tools/, deploy/).
 //
 // ── WHAT A STOP SAYS, AND WHERE ─────────────────────────────────────────────

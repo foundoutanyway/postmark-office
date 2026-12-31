@@ -84,7 +84,9 @@ import { carryPlan, carrySentence } from "./carry.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
+// WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
+import { PLACE_FROM, placeActOf } from "../../src/held.mjs";
 import { OVERLAP } from "./overlap.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -666,6 +668,23 @@ try {
   //     `_origin`) is dropped, as any claim-made row's is: the numbers are world
   //     numbers now, and the write-down frames them (store-writedown.mjs).
   //
+  //     THE CARRY GIVES THE RIDER ITS PLACE, so the claim names the mover's act
+  //     as the act that gave it (`_place_from`, held.mjs § placeActOf; POS-1929).
+  //     Step 6.2 prints a set-down only when its act is later than that one
+  //     (hold-through.mjs), so a thing set down and printed before the move stays
+  //     where the move carried it, at this settlement and every one after, and a
+  //     set-down made after the move still prints. Without it the rider kept the
+  //     act of its last version, older than its set-down, and 6.2 printed the old
+  //     set-down over the carry. A mover with no act on record names none, and the
+  //     rider keeps what it had.
+  //
+  //     ONLY WHERE IT RODE. The riders are chosen from the rows as they stand, and a
+  //     row's place can be older than a set-down that is waiting to be printed: the
+  //     thing was set down elsewhere before the crate laid around its old place
+  //     moved, so the crate never held it. Such a rider (hold-through.mjs §
+  //     setDownsWaiting, the same reading 6.2 makes) is filed as before, naming no
+  //     act, and 6.2 prints its set-down.
+  //
   //     ONE MOVE, ONE UNIT (POS-356, ruled by Darko 2026-10-08). The mover's
   //     filing, its riders' claim rows and their filing share one savepoint. If
   //     any of it is refused (a constraint, a cycle, a revive no longer retired),
@@ -674,6 +693,8 @@ try {
   //     naming the rider and the constraint. Any other error refuses the window.
   //     The savepoint's name is its own, because the per-claim one nests inside.
   const carriedMoves = [];
+  // asked only when some move carries something: a move with no riders has nobody to ask about
+  const leftBefore = [...carries.values()].some((p) => p.riders.length) ? await setDownsWaiting(q, { windowId }) : new Set();
   for (const c of materialize) {
     const plan = carries.get(String(c.id));
     if (!plan) continue;
@@ -682,6 +703,7 @@ try {
     await q("SAVEPOINT file_one_move");
     await materializeClaims(q, { claims: [c], amends, revives, windowId, label: `window ${windowId}`, refuseEach: fail });
     const riderClaims = [], riderAmends = new Map();
+    const carryAct = placeActOf(c.data);
     for (const r of failed ? [] : plan.riders) {
       const { _fileAt, _origin, ...data } = r.row.data ?? {};
       // The rider's house, resolved BEFORE the insert's try: a NO_SUCH_HOUSE
@@ -698,7 +720,7 @@ try {
            RETURNING *`,
           [windowId, r.slug, r.row.kind, r.row.owner, house.household, r.row.body ?? null, JSON.stringify(r.geometry),
             r.geometry.extent ? boxOf(r.geometry.at, r.geometry.extent) : null,
-            JSON.stringify({ ...data, _carried_by: String(c.id) }), r.row.parent ?? null, r.row.id]);
+            JSON.stringify({ ...data, _carried_by: String(c.id), ...(carryAct == null || leftBefore.has(r.slug) ? {} : { [PLACE_FROM]: { act: String(carryAct) } }) }), r.row.parent ?? null, r.row.id]);
         riderClaims.push(rc);
         riderAmends.set(String(rc.id), { id: r.row.id });
       } catch (err) {
@@ -854,6 +876,9 @@ try {
   for (const s of decided.withdrawn) console.log(`  ⚑ settlement: ${s} withdrawn by its owner — retired (${WITHDRAW_CAUSE})${(decided.over_hold_printout ?? []).includes(s) ? ", over this window's hold printout (WLD-179: withdrawal wins)" : ""}`);
   for (const s of decided.unpublished) console.log(`  ⚑ settlement: ${s} a commons mark with no stamps behind it — retired (${UNPUBLISH_CAUSE}), back to its household's drafts`);
   for (const u of decided.unchecked ?? []) console.log(`  ⚑ settlement: ${u.slug} UNCHECKED for the commons rule (kept) — ${u.why}`);
+  // POS-2003: what a settlement printed while it couldn't read the World's rules, registered at this one
+  for (const c of decided.registry?.caught_up ?? []) console.log(`  ⚑ settlement: ${c.slug} printed at window ${c.locked_window} while the World's rules couldn't be read — registered now (${c.class})`);
+  if (decided.registry?.caught_up_unchecked) console.log(`  ⚑ settlement: ${decided.registry.caught_up_unchecked}`);
   if (decided.restanding) console.log(`  ⚑ settlement: the standing walked again after ${decided.withdrawn.length + decided.unpublished.length} retirement(s): ${decided.restanding.moved} moved`);
 
   // 8 · THE SEAL — the World this window leaves, copied into the store's

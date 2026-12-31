@@ -46,13 +46,14 @@ test("THE ORDER: most severe first, then the newest since, then the mark", () =>
   assert.deepEqual(sorted.map((a) => a.about.mark), ["a/new", "a/old", "a/a", "a/z"]);
 });
 
-test("mark-taken: the settlement that took it, named in the town's time, never the window's ISO opening; until is 14 settlements on", () => {
+test("mark-taken: the settlement that took it, named in the town's time, never the window's ISO edge; until is 14 settlements on", () => {
   assert.equal(MARK_TAKEN_SETTLEMENTS, 14);
   assert.equal(settlementOfWindow("2026-10-15T17:45:40Z"), "2026-10-15T18:00:00.000Z");
   assert.equal(settlementOfWindow("2026-10-16T05:45:40Z"), "2026-10-16T06:00:00.000Z");
   assert.equal(townWhen("2026-10-15T18:00:00.000Z"), "Oct 15, 2:00 pm EDT");
   assert.equal(townWhen("2026-12-01T18:00:00.000Z"), "Dec 1, 1:00 pm EST");
-  const row = { slug: "lupi/rootwood-bookend", owner: "lupi", body: "A bookend of rootwood.", opens_at: new Date("2026-10-15T17:45:40Z") };
+  // the window that took it closed (was cleared) at 17:45:40Z: the 18:00 settlement took it
+  const row = { slug: "lupi/rootwood-bookend", owner: "lupi", body: "A bookend of rootwood.", closes_at: new Date("2026-10-15T17:45:40Z") };
   const [a] = markTakenAlerts([row], new Date("2026-10-16T00:00:00Z"));
   assert.deepEqual(a, {
     kind: "mark-taken", severity: "act",
@@ -64,6 +65,20 @@ test("mark-taken: the settlement that took it, named in the town's time, never t
   assert.equal(a.message, "lupi/rootwood-bookend had no stamps behind it, so it left the world at the Oct 15, 2:00 pm EDT settlement. It's back in your household's drafts, and its author, lupi, can stake it, or leave it again with a stamp, to bring it back.");
   assert.doesNotMatch(a.message, /\d{4}-\d{2}-\d{2}T/, "no ISO instant reaches the words");
   assert.deepEqual(markTakenAlerts([row], new Date("2026-10-22T18:00:00Z")), [], "expired at its until");
+});
+
+test("mark-taken (POS-2000): a window opened at the 06:00 settlement and cleared at the 18:00 one names 18:00, and stays its fourteen settlements from there", () => {
+  // the 05:45:40Z window: opened just before the morning settlement, cleared at its 17:45:40Z close, where the evening settlement took the mark
+  const row = { slug: "lupi/rootwood-bookend", owner: "lupi", body: "b", opens_at: new Date("2026-10-15T05:45:40Z"), closes_at: new Date("2026-10-15T17:45:40Z") };
+  const [a] = markTakenAlerts([row], new Date("2026-10-15T19:00:00Z"));
+  assert.equal(a.since, "2026-10-15T18:00:00.000Z", "the settlement that took it, not the 06:00 one before it");
+  assert.equal(a.until, "2026-10-22T18:00:00.000Z");
+  assert.match(a.message, /left the world at the Oct 15, 2:00 pm EDT settlement/);
+  // the half day the opening's reading dropped early: still said through it, gone at the fourteenth settlement from the take
+  assert.equal(markTakenAlerts([row], new Date("2026-10-22T12:00:00Z")).length, 1, "after the opening's 14 settlements (06:00 Oct 22), still there");
+  assert.equal(markTakenAlerts([row], new Date("2026-10-22T17:59:59Z")).length, 1);
+  assert.deepEqual(markTakenAlerts([row], new Date("2026-10-22T18:00:00Z")), [], "gone at the fourteenth settlement from the take");
+  assert.deepEqual(markTakenAlerts([{ ...row, closes_at: null }], new Date("2026-10-15T19:00:00Z")), [], "a window with no close to date it by says nothing, never a guess");
 });
 
 test("escrow-on-missing-mark: the message and the act that resolves it; a mark on world main is never missing", () => {
@@ -95,7 +110,7 @@ test("alertsFor: no handle asks nothing; no store answers none; an unreadable ki
 
 test("EVERY ACT RUNS AS GIVEN on a key that holds more than one resident (review-583-584 F1): the door-qualified verb is a world tool, its args fit that tool's schema, and the handle answers the 422", async () => {
   const { WORLD_STAKE_TOOLS, actingAs } = await import("../src/world-stake.mjs");
-  const taken = markTakenAlerts([{ slug: "lupi/rootwood-bookend", owner: "lupi", body: "b", opens_at: new Date("2026-10-15T17:45:40Z") }], new Date("2026-10-16T00:00:00Z"));
+  const taken = markTakenAlerts([{ slug: "lupi/rootwood-bookend", owner: "lupi", body: "b", closes_at: new Date("2026-10-15T17:45:40Z") }], new Date("2026-10-16T00:00:00Z"));
   const missing = escrowOnMissingAlerts([{ mark: "vireo/the-understory", holder: "vireo", n: 2, body: null }]);
   const house = { household: "hh:a-house", handles: new Set(["lupi", "vireo", "someone-else"]) };
   assert.equal(actingAs(undefined, house).bounce?.defect, "which resident is staking?", "the control: a bare act on this key bounces 422");

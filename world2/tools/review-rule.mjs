@@ -133,6 +133,7 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia } from "./materialize.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
+import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // The #2594 predicate, for NAMING only — this door is deliberately not gated by
 // it. See § THE SECOND DOOR below.
 import { canonRegisterAt } from "./canon-register.mjs";
@@ -308,6 +309,14 @@ async function main() {
   let out = null;
   try {
     await q("BEGIN");
+
+    // THE CANDLE'S LOCK, EXCLUSIVE, BEFORE ANY ROW LOCK (candle-lock.mjs, POS-404; Rivet's FIX on office#1840). A ruling locks and
+    // files as the clearing does, so it takes its turn the same way. Without it, a door already filing (an adoption at a joining
+    // holds the lock SHARED, then its marks' locks) could read the bench before this ruling carries it, wait on the window row, and
+    // file its copy of the old place after this commits; the next settlement would then put the bench back. Taken first, the door
+    // finishes before this reads anything, so the re-check below sees its copy and the carry's pin refuses the run; and a door that
+    // arrives later waits for this COMMIT and reads the bench where the ruling put it.
+    await q(CLEARING_TAKES_THE_CANDLE);
 
     const { rows: [claim] } = await q("SELECT * FROM claims WHERE id = $1 FOR UPDATE", [claimId]);
     if (!claim) throw new Error(`no claim ${claimId}`);

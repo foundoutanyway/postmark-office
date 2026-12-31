@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
@@ -205,4 +205,46 @@ run("R3 the bench is adopted while its land's move is held: the ruling is refuse
   assert.deepEqual((await markOf(M.bench)).at, BENCH_MOVED, "and the bench went with it");
   settled(clear(WIN + 2));
   assert.deepEqual((await markOf(M.bench)).at, BENCH_MOVED, "and the next settlement keeps it there");
+});
+run("R4 an adoption already filing when the ruling starts: the ruling waits for it, sees its copy and is refused, and the bench is never put back", async () => {
+  const held = await contested({ benchSolo: true });
+  // a stamp on the bench, so a copy of its old place is not refused for want of one (it would be a commons mark there) and the harm can show
+  await owner((c) => c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1,$2,'sbx-ann','hh:sbx-ann','hh:sbx-ann',1,1)", [TOWN_SHA, M.bench.id]));
+  const { DOOR_SHARES_THE_CANDLE } = await import("../world2/tools/candle-lock.mjs");
+  const { ADOPTED_KEY } = await import("../src/solo-adoption.mjs");
+  // THE DOOR, BY HAND, as the joining's adoption files (solo-adoption.mjs § adoptAtCeremony): the candle shared, then its reading of
+  // the bench, then the copy. It holds still between the reading and the copy, which is the moment Rivet named.
+  const door = await store.connect("world2_owner");
+  await door.query("BEGIN");
+  await door.query(DOOR_SHARES_THE_CANDLE);
+  const { rows: [b] } = await door.query("SELECT id, kind, owner, body, geometry, bbox, parent, data, slug FROM marks WHERE slug = $1", [M.bench.id]);
+  const child = spawn(process.execPath, [join(ROOT, "world2", "tools", "review-rule.mjs"), "--claim", held, "--rule", "grant", "--by", "a-mind", "--because", "hers"],
+    { cwd: ROOT, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"), WORLD2_OFFICE_URL: store.url("office_api") } });
+  let out = ""; child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => { out += d; });
+  const done = new Promise((res) => child.on("exit", (code) => res(code)));
+  let exited = null; done.then((c) => { exited = c; });
+  // until the ruling is either queued behind the door's lock or finished: read from Postgres, not guessed from a sleep
+  let queued = false;
+  for (let i = 0; i < 150 && exited === null && !queued; i += 1) {
+    queued = (await read("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0].n > 0;
+    if (!queued) await new Promise((r) => setTimeout(r, 100));
+  }
+  await door.query(`INSERT INTO claims (window_id, class, claimant, household, body, geometry, bbox, stake, supersedes, parent, data, slug, status)
+    VALUES ((SELECT id FROM windows WHERE status = 'open' ORDER BY id DESC LIMIT 1), $1, $2, $3, $4, $5, $6, 0, $7, $8,
+            COALESCE($9::jsonb, '{}'::jsonb) || jsonb_build_object('${ADOPTED_KEY}', jsonb_build_object('from', 'solo:sbx-ann', 'to', $3::text, 'at', 'ceremony')), $10, 'pending')`,
+    [b.kind, b.owner, CY, b.body, b.geometry, b.bbox, b.id, b.parent, b.data, b.slug]);
+  await door.query("COMMIT"); await door.end();
+  const first = await done;
+  let next = WIN + 1;   // the window open now; the settlement after a refusal opens the one after it
+  if (first !== 0) {
+    assert.match(out, /a-bench/, "refused, naming the bench");
+    assert.deepEqual((await markOf(M.home)).at, HOME, "nothing was written");
+    settled(clear(next)); next += 1;
+    const again = rule(held); assert.equal(again.status, 0, (again.stdout + again.stderr).slice(-1500));
+  }
+  settled(clear(next));
+  assert.deepEqual((await markOf(M.home)).at, MOVED, "the land moved");
+  assert.deepEqual((await markOf(M.bench)).at, BENCH_MOVED, "and after the settlement the bench is still with its land");
+  assert.ok(queued, "the ruling waited for the door's lock before it read anything");
+  assert.notEqual(first, 0, "and the first ruling was refused, since it saw the copy");
 });

@@ -475,7 +475,7 @@ const BOUND = {
   "src/household-posts.mjs": "householdPosts", "src/household-stakes.mjs": "householdStakes", "src/idea-store.mjs": "ideas", "src/invite-hold-store.mjs": "inviteHold",
   "src/last-active.mjs": "lastActive", "src/letter-notes.mjs": "letterNotes", "src/mail-blocks.mjs": "mailBlocks", "src/month-close.mjs": "monthClose",
   "src/note-store.mjs": "notes", "src/parcel-room.mjs": "parcelRoom", "src/post-stake.mjs": "postStake", "src/refusal-log.mjs": "refusalLog",
-  "src/report-store.mjs": "reports", "src/save-emissions.mjs": "saveEmissions", "src/set-pieces.mjs": "setPieces", "src/stamp-lines.mjs": "stampLines",
+  "src/report-store.mjs": "reports", "src/save-emissions.mjs": "saveEmissions", "src/set-pieces.mjs": "setPieces", "src/solo-adoption.mjs": "soloAdoption", "src/stamp-lines.mjs": "stampLines",
   "src/town-index-store.mjs": "townIndex", "src/town-posts.mjs": "townPosts", "src/unread-store.mjs": "unread", "src/world-hold.mjs": "worldHold",
   "src/world-stake.mjs": "worldStake", "src/world-units.mjs": "worldUnits", "src/world.mjs": "world", "src/world2-guards.mjs": "guards",
   "deploy/welcome-pass.mjs": "welcomePass", "deploy/event-sparks-pass.mjs": "eventSparksPass",

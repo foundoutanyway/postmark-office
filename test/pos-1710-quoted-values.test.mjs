@@ -144,6 +144,42 @@ test("the numeric, type and structure refusals stay, each with its reason, and t
   }
 });
 
+// ── A STRUCTURE HOLDING U+2028 OR U+2029 (POS-1713; the review of #1543, F1) ──
+// The guard accepts a list or object holding either line separator; the writer's two JSON arms wrote it raw, and the pinned reader's
+// bare field matcher could not read across it, so the whole field was dropped with no refusal. Written as JSON's own escape, it
+// reads back whole. (The two characters are built from their codes, LS and PS above, never typed into this file.)
+const ESCAPE = String.fromCharCode(92) + "u202";   // the start of either escape as the writer spells it
+
+test("POS-1713: a list and an object holding U+2028 or U+2029 are accepted, written on one matchable line, and read back whole, as the same type", () => {
+  const cases = [
+    ["a list holding U+2028", "rooms", ["room" + LS + "one", "room two"]],
+    ["a list holding U+2029", "rooms", ["room" + PS + "one"]],
+    ["an object holding U+2028", "acts", { toast: "first" + LS + "second", n: 2 }],
+    ["an object holding U+2029", "acts", { toast: "first" + PS + "second", nested: ["deep" + PS + "er"] }],
+  ];
+  for (const [what, k, v] of cases) {
+    const { carried, text, back } = roundTrip(k, v);
+    assert.equal(carried.refused, undefined, `${what}: the guard accepts it, no new refusal`);
+    const line = lineOf(text, k);
+    assert.ok(line, `${what}: the writer writes the field`);
+    assert.ok(!line.includes(LS) && !line.includes(PS), `${what}: no raw line separator on the written line`);
+    assert.ok(line.includes(ESCAPE), `${what}: spelled as JSON's own escape`);
+    assert.ok(Object.hasOwn(back, k), `${what}: the pinned reader keeps the field`);
+    assert.equal(Array.isArray(back[k]), Array.isArray(v), `${what}: the same type`);
+    assert.deepEqual(back[k], v, `${what}: the complete value, exactly`);
+    assert.deepEqual(fold.lossyValues(text), [], `${what}: the World's lint names no loss`);
+  }
+});
+
+test("POS-1713 controls: an ordinary structure, a numeric pair and a text with a separator are written as before; the # refusal stands", () => {
+  assert.equal(lineOf(markRecord({ kind: "spark", by: "a", rooms: ["one", "two"] }, "b"), "rooms"), 'rooms: ["one","two"]', "an ordinary list, byte for byte");
+  assert.equal(lineOf(markRecord({ kind: "spark", by: "a", acts: { toast: "x", n: 1 } }, "b"), "acts"), 'acts: {"toast":"x","n":1}', "an ordinary object, byte for byte");
+  assert.equal(lineOf(markRecord({ kind: "sited", by: "a", at: { x: 1.5, y: -2 } }, "b"), "at"), "at: { x: 1.5, y: -2 }", "a numeric pair keeps its bare spelling");
+  // a text holding a separator keeps its own quoted-text rule and reads back whole, as before
+  assert.equal(roundTrip("recounting", "one" + LS + "two").back.recounting, "one" + LS + "two");
+  assert.match(S.carriedProperties("spark", { rooms: ["pica" + LS + "#2"] }, SPARK_PROPS).refused?.defect ?? "", /a # inside it/, "a # inside a structure is still refused");
+});
+
 // ── THE GUARD ACCEPTS EXACTLY WHAT ROUND-TRIPS: a seeded grid over the characters the rule turns on ──
 
 function mulberry32(a) { return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }

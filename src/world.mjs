@@ -1427,6 +1427,19 @@ export async function roomOfNowStrict(handle) {
   return [...(occ.get(String(handle ?? "")) ?? [])].reverse().find((m) => interior.has(m)) ?? null;
 }
 /**
+ * IS THIS POINT SURELY ON NO ROOM'S GROUND (POS-2231)? For a say while the enter ledger cannot be read: one occupies a mark only while standing in it
+ * (DEC-5), so a speaker outside every dungeon, and every mark inside one, is in no room. Geometry alone. False wherever it cannot be told. Known and
+ * accepted: one who entered, and whose landing was never written, still stands outside by the record of where they are.
+ */
+export async function outsideEveryRoom(at) {
+  try {
+    const interior = await interiorIdsNow();
+    const { verbs } = await mods();
+    if (interior === null || typeof verbs?.isDungeon !== "function" || typeof verbs.pointWithinMark !== "function" || !Number.isFinite(at?.x) || !Number.isFinite(at?.y)) return false;
+    return !((await world()).marks ?? []).some((m) => m.at && m.extent && (interior.has(m.id) || verbs.isDungeon(m)) && verbs.pointWithinMark(at, m));
+  } catch { return false; }
+}
+/**
  * HEARING STOPS AT A DUNGEON ROOM'S WALLS, BOTH WAYS (WLD-74): who is NOT within earshot of a voice spoken in `room` (null: the open) — every
  * resident not in that same room. A predicate over a handle, or null when the world has no dungeon (nobody is left out). It REJECTS when the
  * enter ledger cannot be read (POS-2231): the voice's listeners and an act's witnesses are then said to be unread, never guessed.
@@ -2248,6 +2261,7 @@ export const settlementsRecorded = () => hearing.recorded();
 const voices = createVoices({
   roomOf: roomOfNow, // WLD-74: the dungeon room a speaker or an ear is entered in
   roomOfStrict: roomOfNowStrict, // POS-887: the same, rejecting where it cannot tell (the long listeners ask this one)
+  outsideEveryRoom, // POS-2231: the open's own speakers, when it cannot tell
   // the record sentence rides the conversation only while the office keeps
   // the record — the say card's own rule (dial 6, SAY_RECORD_DISCLOSURE)
   recordKept: emissionsEnabled,

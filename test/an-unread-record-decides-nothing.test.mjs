@@ -124,6 +124,8 @@ test("while the store is down, whoever decides by the record waits or stops, and
   assert.ok((await ask(() => world.hearersHiddenFrom(null))).refused, "who hears a voice is unread, never everybody");
   const spoken = await ask(() => world.worldSay({ text: "said while nobody can tell where" }, CY));
   assert.deepEqual([spoken.refused?.code, spoken.refused?.defect, spoken.refused?.hint], [503, "the room you stand in could not be read just now", "this passes in a moment: nothing was said, so say the same again"]);
+  assert.deepEqual([await world.outsideEveryRoom({ x: 1000, y: 1000 }), await world.outsideEveryRoom({ x: 2000, y: 2000 }), await world.outsideEveryRoom({ x: 2150, y: 2150 }), await world.outsideEveryRoom({})], [true, false, false, false],
+    "the lodge in the open; the hall; the keep's own ground outside the hall; nowhere");
   const arrived = await arrivals.enterAtArrival(row, {}, { worldClone: repo, base: noPen(dry) }).then((answer) => ({ answer }), (error) => ({ error }));
   assert.equal(arrivals.arrivalOutcome(arrived.answer ?? arrived).held, PASSES.defect, "an entry due on arrival is kept and tried again");
   const planned = await arrivals.entryAtTheWalk(walkTo, { enter: (p, k, d) => doors.enterViaOffice(repo, p, k, d), crossingDeps: () => apex.crossingDeps(), queue: async () => assert.fail("queued") });
@@ -149,6 +151,21 @@ test("a landing after an exit is made all the same when only this read fails", {
     assert.deepEqual([r.recorded, r.exited], [true, undefined]);
   } finally { acts.__setPoolForTest(pool); }
   assert.equal(await landings(), 1, "never an exit to nowhere (POS-943)");
+});
+
+// Jetto, 1 January 2027, after it was measured that the store can still take a say while only this read fails (a busy moment, as at a gathering).
+test("when only this read fails, a say out in the open goes through, and one on a dungeon's ground waits", { skip }, async () => {
+  const c = await store.connect("world2_owner"), says = async () => (await c.query("SELECT actor, payload->>'room' AS room FROM acts WHERE action = 'say' AND payload->>'text' LIKE 'busy%' ORDER BY id")).rows;
+  const clock = Date.now; Date.now = () => clock() + 60_000; // past the pause between two says
+  acts.__setPoolForTest({ connect: () => pool.connect(), query: (sql, ...rest) => (/_ledger/.test(String(sql?.text ?? sql)) ? Promise.reject(new Error("timeout exceeded when trying to connect")) : pool.query(sql, ...rest)) });
+  try {
+    const open = await ask(() => world.worldSay({ text: "busy, in the open" }, BO));
+    assert.equal(open.answer?.spoke, true, JSON.stringify(open).slice(0, 300));
+    assert.equal(open.answer.where?.place != null, true, "and it is told where it was said");
+    const hall = await ask(() => world.worldSay({ text: "busy, in the hall" }, CY));
+    assert.deepEqual([hall.refused?.code, hall.refused?.hint], [503, "this passes in a moment: nothing was said, so say the same again"]);
+    assert.deepEqual(await says(), [{ actor: "sbx-bo", room: null }]);
+  } finally { Date.now = clock; acts.__setPoolForTest(pool); await c.end(); }
 });
 
 // Found by an independent reviewer (truey-1533, 1 January 2027): an act that leaves two places reads the record before each exit, so the read can

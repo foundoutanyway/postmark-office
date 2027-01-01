@@ -1255,7 +1255,8 @@ async function completeFreeEvent(row, { env, now, edges, planLeave, roomsPlace, 
   for (let i = 0; i < k; i++) {
     const { room, ...d } = decl.sparks[i];
     const which = room ? `its draft for room ${room}` : "its draft";
-    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d, stamps: 0 });
+    // stamps omitted, never 0 (the new-draft contract; an explicit 0 puts a spark on its host's own parcel forward: POS-1808 FIX 1)
+    const leave = await planner({ by, household: row.household, slug: slugs[i], body: String(row.title), ...d });
     if (leave?.refused) return held(`${which} would not be made: ${leave.refused.defect}`, { hint: leave.refused.hint });
     if (!leave?.planned || leave.put_forward === true) return held(`${which} would not stay a draft`);
     const p = await journal.prepareActFlipped(leave.entry);

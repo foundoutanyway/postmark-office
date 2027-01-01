@@ -1440,11 +1440,11 @@ async function dungeonIdsNow() {
 }
 
 /** The dungeon room a resident is entered in now (the innermost interior mark of their stack), or null; null for every resident when the world has no dungeon. */
-async function dungeonRoomOf() {
+async function dungeonRoomOf({ strict = false } = {}) {
   const interior = await interiorIdsNow();
   if (!interior?.size) return null;
-  const { occupancyAll } = await import("./creature-sight.mjs");
-  const occ = await occupancyAll();
+  const { occupancyAll, occupancyAllStrict } = await import("./creature-sight.mjs");
+  const occ = await (strict ? occupancyAllStrict() : occupancyAll());
   return (handle) => [...(occ.get(String(handle ?? "")) ?? [])].reverse().find((m) => interior.has(m)) ?? null;
 }
 export async function roomOfNow(handle) { const of = await dungeonRoomOf(); return of ? of(handle) : null; }
@@ -1464,11 +1464,25 @@ export async function roomOfNowStrict(handle) {
   return [...(occ.get(String(handle ?? "")) ?? [])].reverse().find((m) => interior.has(m)) ?? null;
 }
 /**
+ * IS THIS POINT SURELY ON NO ROOM'S GROUND (POS-2231)? For a say while the enter ledger cannot be read: one occupies a mark only while standing in it
+ * (DEC-5), so a speaker outside every dungeon, and every mark inside one, is in no room. Geometry alone. False wherever it cannot be told. Known and
+ * accepted: one who entered, and whose landing was never written, still stands outside by the record of where they are.
+ */
+export async function outsideEveryRoom(at) {
+  try {
+    const interior = await interiorIdsNow();
+    const { verbs } = await mods();
+    if (interior === null || typeof verbs?.isDungeon !== "function" || typeof verbs.pointWithinMark !== "function" || !Number.isFinite(at?.x) || !Number.isFinite(at?.y)) return false;
+    return !((await world()).marks ?? []).some((m) => m.at && m.extent && (interior.has(m.id) || verbs.isDungeon(m)) && verbs.pointWithinMark(at, m));
+  } catch { return false; }
+}
+/**
  * HEARING STOPS AT A DUNGEON ROOM'S WALLS, BOTH WAYS (WLD-74): who is NOT within earshot of a voice spoken in `room` (null: the open) — every
- * resident not in that same room. A predicate over a handle, or null when the world has no dungeon (nobody is left out).
+ * resident not in that same room. A predicate over a handle, or null when the world has no dungeon (nobody is left out). It REJECTS when the
+ * enter ledger cannot be read (POS-2231): the voice's listeners and an act's witnesses are then said to be unread, never guessed.
  */
 export async function hearersHiddenFrom(room) {
-  const of = await dungeonRoomOf();
+  const of = await dungeonRoomOf({ strict: true });
   return of ? (handle) => of(handle) !== (room ?? null) : null;
 }
 /**
@@ -1476,14 +1490,21 @@ export async function hearersHiddenFrom(room) {
  * in a room inside a dungeon is seen only by a reader entered in the same room. Dungeons only: a house and any other interior is untouched.
  * `reader` is whose standpoint it is (null for a keyless read, who has entered nothing). The set of handles to leave out; empty when the world
  * has no dungeon, and the ledger is read only when it has one.
+ * A PAGE GOES ON WITH THE LAST ANSWER THAT CAME BACK (POS-2231): while the ledger cannot be read, whoever it had in a room stays hidden, from
+ * everybody, since the reader's own stack is no longer known. Only before the first good read is nobody hidden.
  */
+let _insideLast = null;
 export async function insidersHiddenFrom(reader) {
   const interior = await interiorIdsNow();
   if (!interior?.size) return new Set();
   // entered a dungeon is inside it: the dungeon is the room when it is the innermost entry on a stack (WLD-74)
   const inside = new Set([...interior, ...(await dungeonIdsNow())]);
-  const { occupancyAll } = await import("./creature-sight.mjs");
-  return hiddenInsiders(await occupancyAll(), inside, reader);
+  const { occupancyAllStrict } = await import("./creature-sight.mjs");
+  const now = await occupancyAllStrict().catch(() => null);
+  if (now) return hiddenInsiders((_insideLast = now), inside, reader);
+  const hide = hiddenInsiders(_insideLast ?? new Map(), inside, null);
+  hide.delete(reader);
+  return hide;
 }
 /** The pure half: every handle in `occupancy` (Map handle → stack) whose innermost interior mark is not in `reader`'s stack. */
 export function hiddenInsiders(occupancy, interior, reader) {
@@ -2298,18 +2319,28 @@ async function exitWhatThisPointLeaves(worldClone, who, point, key) {
   const law = await crossingLaw(worldClone).catch(() => null);
   if (!law?.thresholds || typeof law.verbs?.pointWithinMark !== "function") return [];
   const deps = crossingDeps();
-  const stack = await occupiedNowBy(who, law.thresholds, deps);
+  // NEVER AN EXIT TO NOWHERE (POS-943): this is asked after the exit that sets them down is written, so a record that cannot be read now
+  // leaves the rooms around it as they are, and the landing is still made (POS-2231)
+  const stack = await occupiedNowBy(who, law.thresholds, deps).catch((e) => { faultLogged(`what ${who}'s landing leaves could not be read, so only the landing is written`, e); return []; });
   if (!stack.length) return [];
   const byId = new Map(((await deps.world())?.marks ?? []).map((m) => [m.id, m]));
   const leaving = leavingWhileOccupying(stack, point, (pt, id) => { const m = byId.get(id); return m ? law.verbs.pointWithinMark(pt, m) : null; });
+  const exited = [];
   for (const markId of leaving) {
-    const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, deps);
+    let stepped;
+    try { stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, deps); }
+    catch (e) {
+      if (!e?.passagesUnread) throw e;
+      faultLogged(`${who}'s landing could not leave ${markId}, so it is made with that place not left`, e); // each exit reads the record again, and the landing is made all the same
+      break;
+    }
     if (stepped?.error) {
       const defect = `could not exit ${markId} before landing: ${stepped.error.defect ?? stepped.error}`;
       throw Object.assign(new Error(defect), { code: stepped.error.code ?? 409, defect, hint: stepped.error.hint ?? "exit first" });
     }
+    exited.push(markId);
   }
-  return leaving;
+  return exited;
 }
 
 /**
@@ -2534,6 +2565,7 @@ export const settlementsRecorded = () => hearing.recorded();
 const voices = createVoices({
   roomOf: roomOfNow, // WLD-74: the dungeon room a speaker or an ear is entered in
   roomOfStrict: roomOfNowStrict, // POS-887: the same, rejecting where it cannot tell (the long listeners ask this one)
+  outsideEveryRoom, // POS-2231: the open's own speakers, when it cannot tell
   // the record sentence rides the conversation only while the office keeps
   // the record — the say card's own rule (dial 6, SAY_RECORD_DISCLOSURE)
   recordKept: emissionsEnabled,
@@ -2640,7 +2672,8 @@ async function projectedNearbyMany(ears, atMs = Date.now()) {
   if (!presenceEnabled()) return ears.map(() => null);
   const { rowsFor } = await projectedPresenceRows(atMs);
   const rows = await rowsFor(null, atMs);
-  const of = await dungeonRoomOf();
+  let of;
+  try { of = await dungeonRoomOf({ strict: true }); } catch { return ears.map(() => null); } // who is in which room is unread: no list, never everybody (POS-2231)
   return ears.map(({ at, room = null }) => rows
     .filter((r) => !of || of(r.handle) === (room ?? null)) // WLD-74: hearing stops at a dungeon room's walls
     .map((r) => ({ handle: r.handle, d: Math.round(Math.hypot(r.x - at.x, r.y - at.y)), exact: Math.hypot(r.x - at.x, r.y - at.y) }))
@@ -8420,13 +8453,19 @@ async function walkAct(worldClone, payload = {}, key = null, { approach = null }
   // stands on the record (`exited_first` says so). § roadFromTheDeposit holds the order.
   const shelter = occupying ? roadShelter(law.verbs, occupying.w, occupying.stack, occupying.leaving) : null;
   const aboardNow = occupying ? occupying.stack.some((id) => markClassOf(occupying.byId.get(id)) === "vehicle") : false;
+  const stepsMade = []; // the exits this walk has written so far
   const roadRead = await roadFromTheDeposit({
     from, leaving: occupying?.leaving ?? [], byId: occupying?.byId ?? new Map(), exit: payload.exit === true,
     afterDeposit: (pt) => aimAt(pt),
     readRoad: (pt) => mistsOnTheRoad(worldClone, skeleton, pt, toward, at, { shelter }),
     exitOne: async (markId) => {
-      const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, occupying.deps);
+      const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, occupying.deps).catch((e) => {
+        if (!e?.passagesUnread || !stepsMade.length) throw e;
+        // an exit before this one stands on the record, so it can't say that nothing was changed (POS-2231)
+        throw bounce(503, e.defect, `you have already stepped out of ${stepsMade.join(" and ")}, and that is recorded. The walk isn't. This passes in a moment: ask for the same walk again`, { exited_first: [...stepsMade] });
+      });
       if (stepped?.error) throw bounce(stepped.error.code ?? 409, `could not exit ${markId} before walking: ${stepped.error.defect ?? stepped.error}`, stepped.error.hint ?? "exit first, then walk");
+      stepsMade.push(markId);
       return stepped;
     },
   });

@@ -430,8 +430,10 @@ export function createVoices({
   // is heard only by an ear in the room it was spoken in (null is the open), and its record is shown only to readers in that room.
   roomOf = null,
   // `roomOfStrict(handle)` (POS-887): the same answer, but it REJECTS where it cannot tell (an unreadable world or enter ledger) instead of reading the failure as the open.
-  // Only the long listeners ask it, through `standing(handle, { strict: true })`; every other caller keeps `roomOf`, which must never stop a read.
+  // The long listeners and a say ask it, through `standing(handle, { strict: true })`; every other caller keeps `roomOf`, which must never stop a read.
   roomOfStrict = null,
+  // `outsideEveryRoom(at)` (POS-2231): is this point surely on no room's ground? Asked only of a say whose room could not be told.
+  outsideEveryRoom = null,
   vesselAt = null,
   heardFrom = null,
   structuralHearing = () => Boolean(heardFrom),
@@ -977,8 +979,8 @@ export function createVoices({
   );
 
   // A room that cannot be told is a refusal in its own words, never a place and never the open. It names nothing about the room or why.
-  const roomUnavailable = () => ({ ...bounce("the room you stand in could not be read just now",
-    "listen again in a moment — nothing was served from a room this office could not confirm you are in"), code: 503 });
+  const roomUnavailable = (hint = "listen again in a moment — nothing was served from a room this office could not confirm you are in") => ({
+    ...bounce("the room you stand in could not be read just now", hint), code: 503 });
 
   async function standing(handle, { strict = false } = {}) {
     const here = await standpoint(handle);
@@ -987,7 +989,7 @@ export function createVoices({
     let inRoom = null; // WLD-74: the dungeon room they are entered in, if any
     if (strict) {
       const ask = roomOfStrict ?? roomOf;
-      if (ask) { try { inRoom = await ask(handle); } catch { return { bounce: roomUnavailable(), unavailable: true }; } }
+      if (ask) { try { inRoom = await ask(handle); } catch { return { bounce: roomUnavailable(), unavailable: true, at: { x: here.x, y: here.y }, aboard: Boolean(here.aboard), place: words ?? null }; } }
     } else inRoom = roomOf ? await Promise.resolve(roomOf(handle)).catch(() => null) : null;
     return { at: { x: here.x, y: here.y }, aboard: Boolean(here.aboard), place: words ?? null, ...(inRoom ? { room: inRoom } : {}) };
   }
@@ -1454,8 +1456,11 @@ export function createVoices({
       const wait = Math.ceil((speakEveryMs - (t - last.at)) / 1000);
       return refused("you just spoke", `a voice every ${Math.round(speakEveryMs / 1000)} seconds — try again in ${wait}s (listening is free: call with no arguments)`);
     }
-    const here = await standing(standAs);
-    if (here.bounce) return here.bounce;
+    // a voice is kept in the room it was spoken in, for good, so one whose room cannot be told waits, unless they stand where no room is: then it is the
+    // open's whatever the record says, and a gathering out there goes on talking (POS-2231)
+    const here = await standing(standAs, { strict: true });
+    if (here.unavailable && (await outsideEveryRoom?.(here.at)) !== true) return roomUnavailable("this passes in a moment: nothing was said, so say the same again");
+    if (here.bounce && !here.unavailable) return here.bounce;
     const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with
     // THE PARENT, RESOLVED BEFORE THE PEN WRITES (POS-1035, calls 3, 21, 25). An explicit `reply_to` (an id, or a handle plus a

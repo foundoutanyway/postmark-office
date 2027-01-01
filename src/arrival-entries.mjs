@@ -167,7 +167,8 @@ export async function entryAtTheWalk({ who, key, mark, accept = false, into = nu
   catch (e) {
     // WHICH REFUSAL: a reach refusal carries the walk to the threshold (`walk`) and
     // says nothing about the mark's law; anything else is the law, or the office.
-    const why = e?.walk
+    const why = e?.code === 503 ? "the office could not ask the mark just now. Walk there and enter by hand" // POS-2231: nobody refused, a read did not come back
+      : e?.walk
       ? "the walk will not end within the mark's own ground, so it could not be entered from where you will stand: walk to it and enter by hand"
       : precheckVerdict({ refused: refusalOf(e).refused }).why;
     return { entry: refusalOf(e), queued: false, why };

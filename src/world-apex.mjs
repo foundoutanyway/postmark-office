@@ -508,7 +508,8 @@ export function crossingDeps() {
     // folding occupancy out of a fossil — so a resident who entered a room and
     // entered again was adjudicated as though he had never been inside.
     // src/enter-exit-ledger.mjs is the one deriver; this is one of its readers.
-    ledger: async () => { try { return (await servedLedgerNow()).ledger; } catch { return ""; } },
+    // One that can't be read in full is refused, never answered with its old part (POS-2231).
+    ledger: async () => (await import("./enter-exit-ledger.mjs")).passagesToDecideBy(servedLedgerNow),
     standpointOf: async (who) => standpointForCrossing(await residentStandpoint(who).catch(() => null), who),
     // ENTERING ENDS THE WALK (Keemin-ruled 2026-09-12; postmark-town/postmark #2685).
     // `walking` is the ONE reader of "where is this resident" (residentStandpoint:

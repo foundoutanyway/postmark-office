@@ -1936,7 +1936,7 @@ export function stampsRosterPage({ minted, accounts, n, start }, balances) {
     ...(complete ? {} : { next_offset: next,
       more_note: MORE_NOTES.stamps(accounts - next, next) }),
     balances,
-    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — you can't forge a stamp without forging the mail",
+    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — every stamp is a signed line that names the act it came from",
   };
 }
 

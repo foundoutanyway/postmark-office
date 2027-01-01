@@ -512,7 +512,7 @@ function atomicWrite(path, text) {
  * (what was already crystallized, what is being crystallized now) — which is
  * what makes an interrupted run converge to the same bytes.
  */
-export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null } = {}) {
+export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null, wordsLeftOut = false } = {}) {
   const logPath = join(stateDir, "log", `${crossing}.journal.jsonl`);
   const metaPath = join(stateDir, "log", `${crossing}.journal.meta.json`);
 
@@ -537,6 +537,7 @@ export function writeJournalWindow(stateDir, crossing, lines, { asOfWorld = null
     last_seq: merged.length ? merged.at(-1).seq : null,
     event_count: merged.length,
     counts,
+    ...(wordsLeftOut ? { words_left_out: true } : {}), // POS-2087: written with no list of covered words to go by; the next run with one writes the lines again
   };
 
   const wrote = [];
@@ -777,6 +778,12 @@ export async function fileFramer(repo) {
   const moved = new Map();
   // A record the batch writes with no place (a thing taken up) has none now, wherever the last fold had it (POS-2044).
   const centreOf = (id) => (moved.has(id) ? moved.get(id).at : centre.get(id)) ?? null;
+  const batchFiles = new Map();   // the file each record of the batch is written at → its id: an ancestor main doesn't file yet
+  // THE TREE ITSELF, WHEN THE CALLER HAS IT (POS-2044): `{ files, leaving }`, each mark file as the World's own loader reads it (path →
+  // `{ id, at }`, `at` its composed centre or null) and the files this same crossing takes away. A folder keeps its name when its mark has
+  // left it, and the manifest and the fold still know that mark, so neither can say what a file will be framed on. The files can.
+  let tree = null;
+  const thereAfter = (file) => (tree.leaving.has(file) ? null : tree.files.get(file) ?? null);
 
   // DIRECTORY → the mark that owns it. The fossil manifest first: it is keyed
   // id → directory and never regenerated, so it is exact for every mark alive on
@@ -806,12 +813,14 @@ export async function fileFramer(repo) {
    * is the world root (which is the frame, so subtracting it is identity) and
    * under the id-keyed layout it is a household namespace with no mark.md in it.
    */
-  const originForPath = (path) => {
+  const above = function* (path) {
     const parts = String(path).replace(/\\/g, "/").split("/");
-    for (let depth = parts.length - 2; depth > 3; depth--) {
-      const ancestor = `${parts.slice(0, depth).join("/")}/mark.md`;
-      const id = idOfMarkFile.get(ancestor);
-      const at = id ? centreOf(id) : null;
+    for (let depth = parts.length - 2; depth > 3; depth--) yield `${parts.slice(0, depth).join("/")}/mark.md`;
+  };
+  const originForPath = (path) => {
+    for (const ancestor of above(path)) {
+      const id = batchFiles.get(ancestor) ?? (tree ? null : idOfMarkFile.get(ancestor));
+      const at = id ? centreOf(id) : tree ? thereAfter(ancestor)?.at ?? null : null;
       if (at) return at;
     }
     return null;
@@ -820,22 +829,15 @@ export async function fileFramer(repo) {
   const toFileFrame = ({ at, points, parent_id, path = null }) => {
     // THE PATH FIRST. It is where the record is actually going, so it is what
     // the fold will compose it against; `parent_id` is a claim the payload makes
-    // and only predicated/naming marks make it at all.
-    const origin = (path ? originForPath(path) : null) ?? (parent_id ? centreOf(parent_id) : null);
+    // and only predicated/naming marks make it at all. The loader never reads a
+    // file's numbers by it, so with the tree in hand the folders are the whole answer.
+    const origin = (path ? originForPath(path) : null) ?? (parent_id && !tree ? centreOf(parent_id) : null);
     if (!origin) return {};
     return {
       ...(at ? { at: fold.worldToFile(at, origin) } : {}),
       ...(points && fold.ringToFile ? { points: fold.ringToFile(points, origin) } : {}),
     };
   };
-
-  // NOTHING ABOVE IT HAS A PLACE (POS-2044): the loader steps past every mark that has none and, when none is left, reads the numbers from the
-  // root's own centre (marks-fold.mjs § frameOriginOf). The caller asks for this by name, having looked: `{}` above still means "not known".
-  const rootCentre = fold.worldRootOf?.(state?.marks ?? [])?.at ?? { x: 0, y: 0 };
-  toFileFrame.fromRoot = ({ at, points }) => ({
-    ...(at ? { at: fold.worldToFile(at, rootCentre) } : {}),
-    ...(points && fold.ringToFile ? { points: fold.ringToFile(points, rootCentre) } : {}),
-  });
 
   // ── THE DECLARED PARENT, RIDING THE SAME FRAMER (postmark#3020) ────────────
   //
@@ -855,7 +857,10 @@ export async function fileFramer(repo) {
   // the guard admits — the office does not grow a local definition of "inside".
   const markOfId = new Map((state?.marks ?? []).filter((m) => m?.id).map((m) => [m.id, m]));
   toFileFrame.declaredParentOf = (path) => {
-    const parentId = declaredParentIdOf(path, idOfMarkFile);
+    // The nearest mark main files above it, as the amend door asks (§ declaredParentGuard). One that leaves in this crossing has no ground to be
+    // outside of, and the next one up is not asked in its place: nobody said the mark is in that one.
+    const nearest = tree ? [...above(path)].find((f) => batchFiles.has(f) || tree.files.has(f)) : null;
+    const parentId = tree ? nearest && (batchFiles.get(nearest) ?? thereAfter(nearest)?.id) : declaredParentIdOf(path, idOfMarkFile);
     if (!parentId) return null;
     const prior = markOfId.get(parentId) ?? null;
     // The parent where it stands after THIS crossing (the batch), and where it
@@ -864,12 +869,17 @@ export async function fileFramer(repo) {
     const now = moved.has(parentId) ? { ...(prior ?? {}), ...moved.get(parentId) } : prior;
     return { parentId, parent: now, parentPrior: prior };
   };
-  toFileFrame.batch = (records = []) => {
+  toFileFrame.batch = (records = [], { tree: given = null } = {}) => {
+    tree = given;
     moved.clear();
+    batchFiles.clear();
     for (const r of records) {
       if (!r?.id) continue;
-      if (!r.at) { moved.set(String(r.id), { at: null, points: null }); continue; }   // written with no place
-      moved.set(String(r.id), { at: r.at, ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}) });
+      // `household`: the batch's own spelling, the one the write-down asks with (POS-2044 § movedAwayUnder), never the last fold's, which
+      // can spell the same house differently; null when the caller gives none, so the fold's is never read in its place
+      moved.set(String(r.id), { at: r.at ?? null, ...(r.at ? {} : { points: null }), ...(r.extent ? { extent: r.extent } : {}), ...(Array.isArray(r.points) ? { points: r.points } : {}),
+        household: r.household ?? null });
+      if (r.path) batchFiles.set(r.path, String(r.id));
     }
     return moved.size;
   };

@@ -405,4 +405,10 @@ const isMain = (() => {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return pathToFileURL(process.argv[1]).href === import.meta.url; }
 })();
-if (isMain) process.exitCode = await main();
+// POS-1784: run as a command, the pen's pool is ended once main has answered, so the process exits on its own when its work is done
+// instead of waiting out pg's idle timeout. The exit code is main's, whatever the ending does; imported, nothing here runs.
+if (isMain) {
+  process.exitCode = await main();
+  try { await (await import("../../src/world2-pen.mjs")).endPen(); }
+  catch (e) { console.error(`[stamp-mint-run] the pen's pool did not end cleanly: ${e?.message ?? e}`); }
+}

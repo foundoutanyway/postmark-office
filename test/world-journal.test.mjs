@@ -188,6 +188,13 @@ put("WORLD/marks/let-there-be-light/the-neighbour-parcel/mark.md", ["---", "kind
 put("WORLD/skeleton.json", JSON.stringify({ features: [], physics_registry: {} }));
 put("WORLD/world-state.json", JSON.stringify({ tick: 0, dials: {}, marks: PUBLISHED, parcels: [{ id: "alpha/alpha-parcel", household: "alpha", at: { x: 110, y: 105 }, extent: { w: 25, h: 25 } }, { id: "neighbour/the-neighbour-parcel", household: "neighbour", at: { x: -300, y: 300 }, extent: { w: 25, h: 25 } }], determined: {}, vague: [], rivalries: [], portfolios: {}, terrain_weight: {}, errors: [] }));
 
+// THE GROUND THE LEAVE DOOR'S WALK READS (POS-625): the door's minimum stake is the settlement's standing walk over the store, so the
+// canon above stands in a real store of its own for it, the roll holding alpha's house as the guard store below does (alpha and
+// alphamate one house, POS-545). The guard store stays this suite's record; nothing stubs the walk (test/helpers/walk-store.mjs).
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "world_journal_walk",
+  houses: { "alpha-house": ["alpha", "alphamate"], "beta-house": ["beta"] }, marks: PUBLISHED });
+after(() => walk.stop());
+
 // THE FROZEN FILING MANIFEST (the freeze, 2026-08-25) — seeded on MAIN, before
 // any sketchbook branch exists, because that is where the real one lives and
 // every draft branch has to inherit it. It names the two pre-freeze filings this
@@ -786,7 +793,7 @@ test("THE DOOR, flag on — a key labelled by its LOGIN: the draft is filed unde
 // published mark. Rather than refusing at the door, the door can SAY where a
 // mark would nest before anything is written. These pin the preview on both
 // pens: the journal (prod) and the git executor.
-test("PREVIEW, flag on — says where the mark would nest and writes no row, no branch, no stake", async () => {
+test("PREVIEW, flag on — says where the mark would nest and writes no row, no branch, no stake", async (t) => {
   process.env.WORLD_SINGLE_LOG = "1";
   const { leaveMarkViaOffice } = await import("../src/world.mjs");
   const before = git("rev-parse", "draft/alpha").trim();
@@ -803,7 +810,7 @@ test("PREVIEW, flag on — says where the mark would nest and writes no row, no 
     "the one fact no door said before the write: where it would NEST, by the engine's own containment rule");
   assert.equal(seen.would, "leave");
   assert.ok(seen.nothing_written, "and it says in words that nothing was written");
-  assert.ok(seen.publishing?.heads_up, "the publish note rides the preview: the square is the town's ground, so this would be commons-class");
+  assert.ok(seen.publishing?.heads_up || seen.publishing?.note, "the publish note rides the preview: the square is the town's ground, so this would be commons-class");
   assert.equal(seen.overhang, undefined, "nested where alpha stands — no overhang to disclose");
   assert.equal(seen.staked, undefined, "stamps: 1 on a preview stakes nothing");
   assert.equal(seen.stake_bounce, undefined);
@@ -816,6 +823,13 @@ test("PREVIEW, flag on — says where the mark would nest and writes no row, no 
     "one grammar on every door — the same four keys the stake door answers with");
   assert.equal(seen.stamps.this_act.law, "the-town/stake-mark");
   assert.match(seen.stamps.to_confirm, /without preview: true/);
+  // POS-1947/1: with a stamp that the block says this act would move, the preview's note is the docket's, conditional and
+  // writing nothing; with none moved (clipped to the balance), the draft heads-up stays, since that act would not publish
+  t.diagnostic(`this_act ✦${seen.stamps.this_act.stamps} · publishing ${JSON.stringify(seen.publishing).slice(0, 160)}`);
+  if (Number(seen.stamps.this_act.stamps) >= 1) {
+    assert.equal(seen.publishing.heads_up, undefined, "no draft-only heads-up beside an act that would publish");
+    assert.match(seen.publishing.note, /^with ✦\d+ this act would stand in escrow behind the mark and its claim would go on the public docket: when its candle closes, the candle's clearing locks it, refuses it by name, or holds it for a mind's review, and only a locked mark reaches the world, at the settlement that carries that candle\. This is a preview: no mark is written and no stamps move/);
+  } else assert.ok(seen.publishing.heads_up);
   assert.equal(store.acts.length, 0, "NO ROW IN THE RECORD — a preview is not a declaration");
   assert.equal(store.claims.length, 0, "and no docket row either");
   assert.equal(git("rev-parse", "draft/alpha").trim(), before, "and the sketchbook did not move");
@@ -1151,7 +1165,7 @@ const guardStore = ({ claims = [], identities = { alpha: "hh:alpha-house", beta:
         }
         // The docket half a mark-class row reaches on the same client.
         // The candle's lock (POS-404), shared before the window read; no clearing runs here.
-        if (/^SELECT pg_advisory_xact_lock_shared\(/i.test(sql.trim())) return { rows: [{}] };
+        if (/^SELECT pg_advisory_xact_lock(_shared)?\(/i.test(sql.trim())) return { rows: [{}] };
         if (/FROM windows/i.test(sql)) return { rows: [{ id: 1 }] };
         // THE DOCKET RECEIVES THE ROW, it does not swallow it. A stub that
         // acknowledged the INSERT and kept nothing would let "the door filed a

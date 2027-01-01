@@ -27,8 +27,9 @@ import { tempDir } from "./helpers/temp-dir.mjs";
 
 import {
   updateAddressFields, updateAddressBody, updateProfile,
-  ADDRESS_EDITABLE, ADDRESS_FENCED,
+  ADDRESS_EDITABLE, ADDRESS_FENCED, HOUSEHOLD_LINE_REFUSALS,
 } from "../src/edit.mjs";
+import { withRecordFrom } from "./registry-pool-stub.mjs";
 import { conformance, ownHandle, OWN_HANDLE_HINT } from "../src/declare.mjs";
 import { buildJoinCard } from "../src/residency.mjs";
 import { fixtureTown } from "./fixture.mjs";
@@ -88,10 +89,11 @@ test("THE JOIN MINUTE: an empty optional household writes the placeholder, not a
     "the join flow's own default — this is the state the instance was reported in");
 });
 
-test("THE ROAD EXISTS: the resident can set it himself, and lands the founder's own edit", () => {
+test("THE ROAD EXISTS: the resident can set it himself, and lands the founder's own edit", async () => {
   const dir = joinerClone();
   assert.equal(householdLine(dir), "(unstated — ask them)");
-  const out = updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Ackermans" }, JOINER(), null, dir);
+  // the line reads the town's record since CORE-299; this joiner holds no row in it, so the card takes the line alone
+  const out = await withRecordFrom(dir, () => updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Ackermans" }, JOINER(), null, dir));
   assert.equal(householdLine(dir), "The Ackermans",
     "the same line town 84b1631a changed by hand, changed by the resident's own key");
   assert.deepEqual(out.set, [{ field: "household", value: "The Ackermans" }]);
@@ -211,19 +213,25 @@ test("the own-handle predicate is asked in one place, so the two refusals cannot
 
 // ── the boundary the fix must not cross ─────────────────────────────────────
 
-test("THE TWO HOUSEHOLDS STAY TWO: setting the card line writes no registry row", () => {
+// CORE-299 (Darko, 2026-12-17: "Amend the record") made the line the house's
+// NAME, whose record follows it. It did not make it membership: a resident with
+// no house is not given one by naming it, and nobody joins a house by its name.
+test("THE TWO HOUSEHOLDS STAY TWO: setting the card line founds no house and joins none", async () => {
   const dir = joinerClone();
   mkdirSync(join(dir, "tools"), { recursive: true });
   const REG = JSON.stringify({ schema_version: 1, households: {} }, null, 2) + "\n";
   writeFileSync(join(dir, "tools", "households.json"), REG);
-  updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Ackermans" }, JOINER(), null, dir);
+  const { out, pool } = await withRecordFrom(dir, async (pool) => ({
+    out: await updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Ackermans" }, JOINER(), null, dir), pool }));
   assert.equal(readFileSync(join(dir, "tools", "households.json"), "utf8"), REG,
-    "membership lives in the registry and this door does not reach it — a display edit that " +
-    "quietly became a registry act is exactly the confusion the door's description warns against");
+    "membership lives in the registry and this door does not reach it — naming a house is not founding one");
+  assert.equal(pool.state.households.length, 0, "the record holds no new house");
+  assert.equal(pool.state.writes.households + pool.state.writes.pins, 0, "and was not written");
+  assert.equal(out.household_record.key, null, "the receipt says the line had no record to follow");
   assert.equal(householdLine(dir), "The Ackermans", "…while the card did change");
 });
 
-test("…and naming a house that already stands is a CARD edit, never a joining", () => {
+test("…and naming a house that already stands is REFUSED whole, never a joining (Jetto, 2026-12-23)", async () => {
   const dir = joinerClone();
   mkdirSync(join(dir, "tools"), { recursive: true });
   // a house that exists, belonging to somebody else
@@ -231,10 +239,14 @@ test("…and naming a house that already stands is a CARD edit, never a joining"
     "the-trueing-house": { name: "The Trueing House", accounts: [{ login: "keeminlee", id: 999 }], residents: ["wright"] },
   } }, null, 2) + "\n";
   writeFileSync(join(dir, "tools", "households.json"), REG);
-  // The door allows this — it is prose, and a card may say what a resident says.
-  updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Trueing House" }, JOINER(), null, dir);
+  // Before CORE-299 the door wrote this as prose. Now a house names only itself.
+  const { err, pool } = await withRecordFrom(dir, async (pool) => ({ pool,
+    err: await updateAddressFields({ handle: "levi-kieran-ackerman", household: "The Trueing House" }, JOINER(), null, dir).then(() => null, (e) => e) }));
+  assert.equal(err?.refusal, HOUSEHOLD_LINE_REFUSALS.OTHER_HOUSE, "a line naming another household is refused");
   assert.equal(readFileSync(join(dir, "tools", "households.json"), "utf8"), REG,
     "NOBODY WAS ADDED TO ANYONE'S HOUSE. The registry is byte-identical: joining an existing " +
     "household is not something this door can do, which is why self-service on it is safe.");
-  assert.deepEqual(JSON.parse(REG).households["the-trueing-house"].residents, ["wright"]);
+  assert.deepEqual(pool.state.households.find((r) => r.slug === "the-trueing-house").residents, ["wright"]);
+  assert.equal(pool.state.writes.households + pool.state.writes.pins, 0);
+  assert.equal(cardOf(dir), AT_JOIN, "and the card was not written either");
 });

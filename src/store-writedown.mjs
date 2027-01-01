@@ -69,7 +69,7 @@ import { resolve } from "node:path";
 
 import { sketchbookNameForKey } from "./household-logins.mjs";
 import { markRecord } from "./mark-record.mjs";
-import { isNestedFiling, pathFor } from "./world-journal.mjs";
+import { isNestedFiling, makerFolderRule, pathFor, takesNoteBranch } from "./world-journal.mjs";
 // The declared-parent law (postmark#3020) — the word, the predicate and the
 // sentence, minted once and shared with the amend door.
 import { OUTSIDE_DECLARED_PARENT, declaredParentRefusal, outsideParentDetail } from "./mark-declared-parent.mjs";
@@ -516,8 +516,18 @@ export function normalizeFoldInput(input) {
 /** A record's frontmatter block (between its opening `---` line and the next one), or null when it has none. The same fence the writer emits. */
 const frontmatterOf = (bytes) => String(bytes ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? null;
 
-/** Does this mark's file say a place of its own (`at`)? Read off the record, or off the bytes when they are all there is. */
-const hasPlace = (m) => (m.fileRec ? !!m.fileRec.at : /^at:/m.test(frontmatterOf(m.bytes) ?? ""));
+/**
+ * Where this write-down puts a mark, in the World's numbers: a point; null for a mark written with no place (a thing taken up); undefined when
+ * what is written can't say (a file's own numbers, in a folder). A town mark handed on is bytes alone (§ handOffPrint): outside a folder its
+ * numbers are the World's.
+ */
+function placeWritten(m, path) {
+  if (m.fileRec) return !m.fileRec.at ? null : m.at_frame === "world" ? m.fileRec.at : undefined;
+  const line = frontmatterOf(m.bytes)?.match(/^at:(.*)$/m);
+  if (!line) return null;
+  const [, x, y] = line[1].match(/^\s*\{\s*x:\s*(-?[\d.]+),\s*y:\s*(-?[\d.]+)\s*\}\s*$/) ?? [];
+  return x === undefined || isNestedFiling(path) ? undefined : { x: Number(x), y: Number(y) };
+}
 
 /** The id a published file stands for: its `by:` plus its directory leaf, as the loader derives it. Null when the file names no author. */
 export function filingOccupantId(path, bytes) {
@@ -529,11 +539,12 @@ export function filingOccupantId(path, bytes) {
 /**
  * Why `m` may not be written at `path`, or null. Held when `m` is neither sited nor a parcel (the two kinds `pathFor` files at the
  * author's own root, where a collision cannot arise), `path` is not `m`'s OWN published filing, and canon's file at `path` stands for
- * another id. A file that names no author, or no file at all, is no occupant: the plan is as it was.
+ * another id. A file that names no author, or no file at all, is no occupant: the plan is as it was. `returning` (POS-1776): `path` is
+ * the place `m` was last saved at, which may be inside another mark's folder whatever its kind, so every kind is asked.
  */
-export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = null } = {}) {
+export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = null, returning = false } = {}) {
   const kind = m.fileRec?.kind ?? m.kind ?? null;
-  if (kind === "sited" || kind === "parcel") return null;
+  if (!returning && (kind === "sited" || kind === "parcel")) return null;
   if (typeof canonBytesAt !== "function" || !path) return null;
   if (typeof publishedPathOf === "function" && publishedPathOf(m.id) === path) return null; // an amend of its own filing
   const occupant = filingOccupantId(path, canonBytesAt(path));
@@ -548,8 +559,20 @@ export function pathCollision(m, path, { publishedPathOf = null, canonBytesAt = 
  * check belongs to settlement-decides") asks exactly what the printout's planner (§ planStoreWriteDown) will: `planPath(m)` (Gate
  * A/B; a nested mark under its parent, canon's filing or this batch's own plan for it) and `holds`, `Map(id → hold)`, for every mark
  * whose filing is another id's published file and every mark whose actual filing was planned under one (§ A FILING IS ONE IDENTITY'S).
+ *
+ * `savedPlaces` (POS-1776; Bevel, 2026-12-29: "keep a restored note's previous saved location"): Map(id → `{ path, filedBeneath }`), the
+ * marks of this batch a late stamp brought back, each with the place the World last kept its file (world2/tools/settlement-printout.mjs §
+ * savedPlacesOf). It is the same mark and not a new one, so it keeps that place, whatever today's rule would name. A mark that main
+ * files is never in it: Gate A has answered. What the place must still be is what every filing must: under the parent the mark
+ * declares, no record between the two, nothing filed beneath it since, and nobody else's file. A place that couldn't be read
+ * (`{ unread }`) is a hold too ("saved-place-unread"), never a guess; and so is a parent filed in another folder since
+ * ("parent-filed-elsewhere"; Bevel: "Do not follow the parent into a different folder automatically"). `{ path, cannot }` is a place the
+ * printout found it can't write the mark at; `cannot` is the hold's name.
+ *
+ * `turn` (POS-2025): Map(id → number), whose turn it is when two marks of the batch would be filed at one place (§ TWO MARKS, ONE PLACE);
+ * `noPlace`: those of the batch that can't be filed at all, so they take nobody's.
  */
-export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null } = {}) {
+export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null, houseOf = null, marksBeneathOnMain = null, savedPlaces = null, turn = null, noPlace = new Set() } = {}) {
   // ── A NESTED MARK FILES UNDER ITS PARENT (S93, 2026-10-03) ──────────────────
   //
   // `pathFor` files a mark that is neither sited nor a parcel (a naming mark, a
@@ -569,24 +592,82 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
   // (a frozen filing), never ask. So this records the real dependency, not every raw `parent_id`: child id -> the batch parent whose
   // planned path its own path was built from. A parent that is canon's (not in this batch) is no edge.
   const filedUnder = new Map();
+  // ── A NOTE ON ANOTHER HOUSEHOLD'S MARK FILES UNDER ITS MAKER'S NAME (POS-1874; Darko, 2026-12-26: "yeah always") ────────────────
+  // The rule is world-journal.mjs § makerFolderRule, asked here with ONE register's facts: `houseOf(handle)` (households.mjs §
+  // noteHouseIn over the register the seal saves, or S's sealed register at the printout), asked of the note's maker and of its
+  // parent's maker (the batch parent's `by`, else the parent id's own `<by>`), so a house that changes between the seal and the print
+  // moves no folder. A maker folder is a record when main or this batch files a mark at `<parent dir>/<maker>/mark.md`; a plain note's
+  // folder holds marks when main (`marksBeneathOnMain`) or this batch files one beneath it. A caller that supplies no `houseOf` plans as
+  // before (the title path).
+  //
+  // ONE MAKER FOLDER, TWO CHECKS, EITHER ORDER: a batch with pili's nested note under the book and a housemate's plain note titled
+  // `pili` on the same book meets the folder from both sides. The housemate's plain note is the one held ("title-is-a-maker-folder");
+  // so the forward check (`isRecordDir`) never counts a batch note that takes the plain branch, and the reverse check plans only pili's
+  // own nested notes on the same parent, never the note it is judging. Neither check recurses into the other's subject, so the answer
+  // does not depend on which is planned first.
+  const holdWhy = new Map();
+  const movedFrom = new Map();   // POS-1776: a returning note whose parent is filed in another folder now: its old place, and that folder
+  const ruleOn = typeof houseOf === "function";
+  const makerOfParent = (pid) => byId.get(pid)?.by ?? (String(pid ?? "").split("/")[0] || null);
+  const parentIdOf = (o) => o.fileRec?.parent_id ?? o.parent_id ?? null;
+  const savedOf = (o) => (o.plannedPath ? null : savedPlaces?.get(o.id) ?? null);
+  const notePlain = (o) => {
+    if (savedOf(o)) return false;   // its place is already its own, so the maker folder it would stand on is the one that yields
+    const rec = { ...(o.fileRec ?? {}), kind: o.fileRec?.kind ?? o.kind ?? null, id: o.id, by: o.by, slug: o.slug };
+    if (!takesNoteBranch(rec)) return false;
+    const mine = houseOf(o.by), theirs = houseOf(makerOfParent(parentIdOf(o)));
+    return Boolean(mine && theirs && mine === theirs);
+  };
+  const isRecordDirFor = (m, seen) => (dir) => {
+    const path = `${dir}/mark.md`;
+    if (typeof canonBytesAt !== "function") return null;
+    if (canonBytesAt(path) != null) return true;
+    const maker = dir.slice(dir.lastIndexOf("/") + 1);
+    return marks.some((o) => o !== m && o.slug === maker && !seen.has(o.id) && !notePlain(o) && planPath(o, new Set([...seen, m.id])) === path);
+  };
+  const noteRuleFor = (m, seen) => (!ruleOn ? null : makerFolderRule({
+    householdOf: (by) => houseOf(by),
+    parentHouseholdOf: (pid) => houseOf(makerOfParent(pid)),
+    isRecordDir: isRecordDirFor(m, seen),
+    hasMarksBeneath: (dir) => {
+      if (typeof marksBeneathOnMain === "function" && marksBeneathOnMain(dir)) return true;
+      const maker = dir.slice(dir.lastIndexOf("/") + 1);
+      const pid = parentIdOf(m);
+      return marks.some((o) => o !== m && o.by === maker && parentIdOf(o) === pid && !seen.has(o.id)
+        && String(planPath(o, new Set([...seen, m.id])) ?? "").startsWith(`${dir}/`));
+    },
+    onHold: (_r, why) => holdWhy.set(m.id, why),
+  }));
+  /** The place a returning mark goes back to (`savedPlaces`), or null when the mark can't stand there: held, with why. */
+  const savedPath = (m, rec, seen, parentPathOf) => {
+    const { path, filedBeneath, unread, cannot } = savedOf(m);
+    if (unread || cannot) { holdWhy.set(m.id, unread ? "saved-place-unread" : cannot); return null; }
+    const dir = path.replace(/\/mark\.md$/, "");
+    if (takesNoteBranch(rec)) {   // its folder is the only thing that says whose note it is
+      const parentDir = parentPathOf(rec.parent_id);
+      if (!parentDir) return null;
+      if (!dir.startsWith(`${parentDir}/`)) { holdWhy.set(m.id, "parent-filed-elsewhere"); movedFrom.set(m.id, { path, parent_dir: parentDir }); return null; }
+      for (let d = dir.slice(0, dir.lastIndexOf("/")); d !== parentDir; d = d.slice(0, d.lastIndexOf("/")))
+        if (isRecordDirFor(m, seen)(d) !== false) { holdWhy.set(m.id, "maker-folder-is-a-record"); return null; }
+    }
+    if (filedBeneath) { holdWhy.set(m.id, "title-is-a-maker-folder"); return null; }
+    return path;
+  };
   const planPath = (m, seen) => {
     if (plannedPathOf.has(m.id)) return plannedPathOf.get(m.id);
     const kind = m.fileRec?.kind ?? m.kind ?? null;
-    const path = m.plannedPath ?? (kind ? pathFor(
-      { ...(m.fileRec ?? {}), kind, id: m.id, by: m.by, slug: m.slug },
-      {
-        publishedPathOf,
-        parentPathOf: (pid) => {
-          // a cycle in parent_id answers the root fallback rather than looping
-          if (seen.has(pid)) return null;
-          const parent = byId.get(pid);
-          const pp = parent ? planPath(parent, new Set([...seen, m.id]))
-            : (typeof publishedPathOf === "function" ? publishedPathOf(pid) : null);
-          if (parent && pp) filedUnder.set(m.id, pid);
-          return pp ? pp.replace(/\/mark\.md$/, "") : null;
-        },
-      },
-    ) : null);
+    const rec = { ...(m.fileRec ?? {}), kind, id: m.id, by: m.by, slug: m.slug };
+    const parentPathOf = (pid) => {
+      // a cycle in parent_id answers the root fallback rather than looping
+      if (seen.has(pid)) return null;
+      const parent = byId.get(pid);
+      const pp = parent ? planPath(parent, new Set([...seen, m.id]))
+        : (typeof publishedPathOf === "function" ? publishedPathOf(pid) : null);
+      if (parent && pp) filedUnder.set(m.id, pid);
+      return pp ? pp.replace(/\/mark\.md$/, "") : null;
+    };
+    const path = m.plannedPath ?? (!kind ? null : savedOf(m) ? savedPath(m, rec, seen, parentPathOf)
+      : pathFor(rec, { publishedPathOf, notePlace: noteRuleFor(m, seen), parentPathOf }));
     plannedPathOf.set(m.id, path);
     return path;
   };
@@ -607,11 +688,30 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     if (!p && !m.plannedPath && (m.fileRec?.kind ?? m.kind ?? null)) {
       const declared = m.fileRec?.parent_id ?? null;
       rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
-        path: null, held_by_filing_of: null, declared_parent: declared, crossing_output: declared ? "parent-unresolved" : "no-maker" });
+        path: null, held_by_filing_of: null, declared_parent: declared,
+        // POS-1874: a note the maker-folder rule held says why ("household-unresolved" | "maker-folder-is-a-record")
+        crossing_output: holdWhy.get(m.id) ?? (declared ? "parent-unresolved" : "no-maker"), ...(movedFrom.get(m.id) ?? {}) });
       continue;
     }
-    const c = p ? pathCollision(m, p, { publishedPathOf, canonBytesAt }) : null;
+    const c = p ? pathCollision(m, p, { publishedPathOf, canonBytesAt, returning: Boolean(savedOf(m)) }) : null;
     if (c) rootHolds.set(m.id, c);
+  }
+  // ── AND THE PLACE A MARK IS RETURNING TO IS ITS OWN FILING (POS-1776; Bevel, 2026-12-29: "hold the new note") ───────────────
+  // Another mark of this same batch planned at it (a housemate of the parent's left a note of the same title while the mark was out)
+  // meets that filing as it would have met the file: it is the one held, naming the mark that returned. Neither is on main yet, so
+  // `pathCollision` can't see it, and written, one file would be over the other. Every return is placed before any mark is judged, so
+  // the order of the batch decides nothing.
+  const turnOf = (m) => turn?.get(m.id) ?? Infinity;
+  const inTurn = (list) => [...list].sort((a, b) => (turnOf(a) === turnOf(b) ? (a.id < b.id ? -1 : 1) : turnOf(a) - turnOf(b)));
+  const returningTo = new Map();
+  for (const m of inTurn(marks)) {
+    const p = savedOf(m) ? planPath(m, new Set()) : null;
+    if (p && !returningTo.has(p)) returningTo.set(p, m.id);
+  }
+  if (returningTo.size) for (const m of marks) {
+    const p = rootHolds.has(m.id) ? null : planPath(m, new Set()), whose = p ? returningTo.get(p) : null;
+    if (whose && whose !== m.id) rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null,
+      locked_window: m.locked_window ?? null, path: p, held_by_filing_of: whose, crossing_output: "path-held-by-another-id" });
   }
   const heldBy = new Map(); // id -> the colliding mark's hold it is held under (itself when it IS the collision)
   const rootOf = (id, seen = new Set()) => {
@@ -621,6 +721,18 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     if (!parent || seen.has(id)) return null;
     return rootOf(parent, new Set([...seen, id]));
   };
+  // ── TWO MARKS, ONE PLACE (POS-2025) ─────────────────────────────────────────────────────────────────────────────────────────
+  // Two marks of this batch planned at one place that main files nobody at. A place holds one file, and both are kept: one gets the
+  // place, the others are held by name against it, as they'd be held against its file. The one whose turn it is:
+  // the first of them that locked (`turn`), then by id, so a rerun answers the same. The outer folders first: what is planned under a
+  // mark that is held is held with it, and takes nobody's place.
+  const planned = new Map();
+  for (const m of marks) { const p = noPlace.has(m.id) ? null : planPath(m, new Set()); if (p) planned.set(p, [...(planned.get(p) ?? []), m]); }
+  for (const [p, all] of [...planned].filter(([, l]) => l.length > 1).sort(([a], [b]) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1))) {
+    const [first, ...others] = inTurn(all.filter((m) => !rootOf(m.id)));
+    for (const m of others) rootHolds.set(m.id, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null,
+      locked_window: m.locked_window ?? null, path: p, held_by_filing_of: first.id, crossing_output: "path-held-by-another-id", same_batch: true });
+  }
   for (const m of marks) { const r = rootOf(m.id); if (r) heldBy.set(m.id, r); }
   for (const m of marks) {
     const r = heldBy.get(m.id);
@@ -629,7 +741,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
     heldBy.set(m.id, r);
     rootHolds.set(`dependent:${m.id}`, { id: m.id, by: m.by ?? null, slug: m.slug ?? null, household: m.household ?? null, locked_window: m.locked_window ?? null,
       path: plannedPathOf.get(m.id) ?? null, held_by_filing_of: root.held_by_filing_of, depends_on: filedUnder.get(m.id), held_under: r,
-      crossing_output: "parent-held" });
+      crossing_output: "parent-held", ...(root.same_batch ? { same_batch: true } : {}) });
   }
   const holds = new Map();
   for (const m of marks) {
@@ -648,7 +760,7 @@ export function filingHolds(marks, { publishedPathOf = null, canonBytesAt = null
  * rather than read, so the pure half stays pure. GATE A before GATE B, exactly
  * as `planDrain` does it.
  */
-export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], leaving = [] } = {}) {
+export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt = null, toFileFrame = null, withdrawals = [], houseOf = null, marksBeneathOnMain = null, savedPlaces = null, tree = null, turn = null } = {}) {
   const byHousehold = new Map();
   const bucket = (h) => {
     if (!byHousehold.has(h)) byHousehold.set(h, { household: h, upserts: [], removals: [] });
@@ -656,38 +768,27 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
   };
 
   // Where each mark files, and which are HELD (WLD-230): § filingHolds, the one answer the settlement's pre-seal decision asks too.
-  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt });
+  const { planPath, holds } = filingHolds(marks, { publishedPathOf, canonBytesAt, houseOf, marksBeneathOnMain, savedPlaces, turn });
 
   // THE BATCH'S OWN PLACES, handed to the framer before anything is framed
   // (POS-441, the carry): a mark written this crossing at a new world position
   // frames its nested children, and is the parent their declared-parent check
   // reads, where it stands NOW — not where the last fold left it. Only the
   // world-framed records say a world place; a file-framed one is its file's own
-  // numbers and did not move. A record written with NO place (a thing taken up) is
-  // handed in as that: nothing is measured from where it was (POS-2044). So is a
-  // mark that leaves the World in this write-down (`leaving`, ids).
+  // numbers and did not move. Each written one says its path too: a frame and a
+  // mark filed inside it can both come back in one crossing (POS-1776), and main
+  // files neither. A held one is not written, so it frames nothing. One written with
+  // NO place (a thing taken up) is handed in as that: nothing is measured from where
+  // it was (POS-2044).
   if (typeof toFileFrame?.batch === "function")
-    toFileFrame.batch(marks.filter((m) => !hasPlace(m) || (m.at_frame === "world" && m.fileRec?.at))
-      .map((m) => ({ id: m.id, at: m.fileRec?.at ?? null, extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null }))
-      .concat(leaving.map((id) => ({ id, at: null }))));
-  const emptied = new Set(leaving.map((id) => publishedPathOf?.(id)).filter(Boolean));
+    toFileFrame.batch(marks.filter((m) => !holds.has(m.id)).map((m) => ({ m, path: planPath(m) })).map(({ m, path }) => ({ id: m.id, at: placeWritten(m, path),
+      extent: m.fileRec?.extent ?? null, points: m.fileRec?.points ?? null, path, household: m.household ?? null })).filter((r) => r.at !== undefined), { tree });
 
-  // Does NO mark whose folder encloses `path` have a place, as this write-down leaves them? The World's loader steps past a folder whose mark has
-  // left, and so does this: always for one leaving now, and for a thing set down also for one that left before. For anything else a folder that
-  // holds no mark is not known, and is no yes. The floor is the framer's (world-drain.mjs § originForPath).
-  const writtenAt = new Map(marks.filter((m) => !holds.has(m.id)).map((m) => [planPath(m), m]));
-  const noPlaceAbove = (path, setDown) => {
-    const parts = path.split("/");
-    for (let depth = parts.length - 2; depth > 3; depth--) {
-      const above = `${parts.slice(0, depth).join("/")}/mark.md`;
-      if (emptied.has(above)) continue;
-      const m = writtenAt.get(above) ?? { bytes: canonBytesAt?.(above) ?? null };
-      if (!(m.fileRec || m.bytes)) { if (setDown && canonBytesAt) continue; return false; }
-      if (hasPlace(m)) return false;
-    }
-    return true;
-  };
-
+  // A RETURNING MARK NEVER STOPS THE SETTLEMENT (POS-1776): what refuses the crossing for any other mark holds this one, by name, and the
+  // rest is planned again without it.
+  const without = (m) => planStoreWriteDown(marks, { publishedPathOf, canonBytesAt, toFileFrame, withdrawals, houseOf, marksBeneathOnMain, tree, turn,
+    savedPlaces: new Map([...savedPlaces, [m.id, { ...savedPlaces.get(m.id), cannot: "saved-place-unframed" }]]) });
+  const isReturning = (m) => Boolean(savedPlaces?.get(m.id)?.path);
   const unchanged = [];
   const framed = [];
   const held = [];
@@ -778,6 +879,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
         );
       }
       if (typeof toFileFrame !== "function") {
+        if (isReturning(m)) return without(m);
         throw new FoldInputRefusal(
           "mark-frame-unavailable",
           `${m.id} lands at the nested filing ${path} with world-framed \`at\`/\`points\` and no framer was available `
@@ -830,15 +932,17 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       // Nobody declared it inside, so there is nothing to disagree with: it is filed where it is, at the place it was set down.
       const outside = declared && !m.set_down && declaredParentRefusal({
         id: m.id, prior: standing, next: rec,
-        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
+        parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null, household: m.household ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
       });
+      if (outside && isReturning(m)) return without(m);
       if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
-      // Every mark above it is in somebody's hands, or gone: the World reads its numbers from its own centre, so they are written from there (POS-2044).
-      if (shifted && !Object.keys(shifted).length && typeof toFileFrame.fromRoot === "function" && noPlaceAbove(path, m.set_down))
-        shifted = toFileFrame.fromRoot({ at: rec.at ?? null, points: rec.points ?? null });
+      // NOTHING PLACED STANDS ABOVE IT (POS-2044): the framer has read the tree this printout leaves and found none: each mark whose folder it is
+      // in has left the World, or is in somebody's hands. The loader then reads the file from the World's own centre, as it reads a mark filed at
+      // its id, so the world number IS the file number. Without the tree that can't be told from a frame the framer couldn't read, and it refuses.
+      if (tree && !Object.keys(shifted ?? {}).length) shifted = { ...(rec.at ? { at: rec.at } : {}), ...(rec.points ? { points: rec.points } : {}) };
       if (!shifted || !Object.keys(shifted).length) {
         throw new FoldInputRefusal(
           "mark-frame-unresolved",

@@ -109,7 +109,7 @@ export async function replayCheck({ stateDir = STATE_DIR, crossing = null, repo 
         id: ev.id, class: ev.payload.class, source: ev.actor,
         x: ev.payload.x, y: ev.payload.y,
         born_at: ev.at, ttl_expires_at: ev.payload.ttl_expires_at,
-        spoken_by: ev.payload.spoken_by, text: ev.payload.text, aboard: Boolean(ev.payload.aboard),
+        spoken_by: ev.payload.spoken_by, text: ev.payload.text, words_note: ev.payload.words_note ?? null, aboard: Boolean(ev.payload.aboard),
       });
       applied.emission++;
     } else if (CREATURE_LINE_TYPES.includes(ev.type)) {
@@ -156,7 +156,7 @@ export async function replayCheck({ stateDir = STATE_DIR, crossing = null, repo 
   const liveAttachments = await attachmentsForSave({ fixture });
   const liveEmissions = await emissionsForSave({ fromIso: logMeta.covers_from, toIso: logMeta.covers_to, fixture });
 
-  const problems = [];
+  const problems = [], coveredSince = [];
 
   if (liveAsOf !== logMeta.covers_to)
     problems.push(`CLOCK MISMATCH: the store was derived at ${liveAsOf}, the save runs to ${logMeta.covers_to} — the comparison would be between two different worlds`);
@@ -197,7 +197,10 @@ export async function replayCheck({ stateDir = STATE_DIR, crossing = null, repo 
     const r = emissions.get(e.id);
     if (!r) { problems.push(`EMISSION MISSING FROM REPLAY: ${e.id} (${e.source} at ${e.born_at})`); continue; }
     if (Math.abs(r.x - e.x) > EPS || Math.abs(r.y - e.y) > EPS) problems.push(`EMISSION POSITION ${e.id}: replay ${r.x},${r.y} vs store ${e.x},${e.y}`);
-    if (r.text !== (e.props.text ?? "")) problems.push(`EMISSION TEXT ${e.id}: the log and the store hold different words`);
+    // POS-2087: the list of covered words may change after a save, and a saved file is not written over for it: covered on either side is a
+    // difference that explains itself, counted beside the verdict and never one of its problems
+    if (r.text !== (e.props.text ?? "") && (r.words_note || e.props.words_note)) coveredSince.push(e.id);
+    else if (r.text !== (e.props.text ?? "")) problems.push(`EMISSION TEXT ${e.id}: the log and the store hold different words`);
     if ((r.spoken_by ?? null) !== (e.props.spoken_by ?? e.source)) problems.push(`EMISSION SPOKEN_BY ${e.id}: replay ${r.spoken_by} vs store ${e.props.spoken_by}`);
     if (r.aboard !== Boolean(e.props.aboard)) problems.push(`EMISSION ABOARD ${e.id}: replay ${r.aboard} vs store ${e.props.aboard} — the deck rule rides this flag`);
     if (r.ttl_expires_at !== e.ttl_expires_at) problems.push(`EMISSION TTL ${e.id}: replay ${r.ttl_expires_at} vs store ${e.ttl_expires_at}`);
@@ -247,6 +250,7 @@ export async function replayCheck({ stateDir = STATE_DIR, crossing = null, repo 
       compared_attachments: liveAttachments.filter((x) => Date.parse(x.born_at) <= asOfMs).length,
       compared_emissions: liveEmissions.length,
       compared_creatures: comparedCreatures,
+      covered_since: coveredSince.length, // lines covered in only one of the two, or differently: the list changed after the save
     },
     // Recovered from the log rather than dropped — a later stage that
     // crystallizes derived mobility reads it from exactly here.
@@ -281,6 +285,7 @@ if (process.argv[1]?.endsWith("crossing-replay-check.mjs")) {
     console.log(`  log        ${r.counts.log_events} events → ${r.covers.to}  (${r.counts.applied.departure}d ${r.counts.applied.attachment}a ${r.counts.applied.emission}e${r.counts.applied.vessel ? ` +${r.counts.applied.vessel} vessel` : ""}${r.counts.applied.unknown ? `, ${r.counts.applied.unknown} UNKNOWN` : ""})`);
     console.log(`  compared   ${r.counts.compared_entities} entities · ${r.counts.compared_attachments} attachments · ${r.counts.compared_emissions} emissions · ${r.counts.compared_creatures} creatures`
       + "\n");
+    if (r.counts.covered_since) console.log(`  covered    ${r.counts.covered_since} spoken line(s) are covered differently in the file and now: the list changed after the save, which is no difference between the records\n`);
     if (r.equal) {
       console.log(`VERDICT: EQUAL — the world rebuilt from STATE/ alone matches the store (positions within ${EPS}).`);
       process.exit(0);

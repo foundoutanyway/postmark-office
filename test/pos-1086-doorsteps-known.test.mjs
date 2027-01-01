@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { fixtureTown } from "./fixture.mjs";
 import { indexStore } from "./helpers/office-under-test.mjs";
-import { bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 import { seedStaticKeys } from "./helpers/static-keys.mjs";
 import { REV_RE, revOf, splitGlobal, GLOBAL_LEAVES, GLOBAL_VERSION, TOWN_WIDE_BLOCKS } from "../src/doorstep-rev.mjs";
 
@@ -40,7 +40,7 @@ before(async () => {
   ], {
     env: { ...process.env, WORLD_GRAPH_NONE: "1", ...IX_ENV, TOWN_CLONE: join(tmp, "no-clone-here"), OFFICE_BOX_PORT: String(box) },
     stdio: ["ignore", "pipe", "pipe"],
-  })));
+  }), { probe: portOtherThan(box) })); // POS-1872: the OS may hand the box door's port back as the office's own
   BASE = `http://127.0.0.1:${box}`;
 });
 

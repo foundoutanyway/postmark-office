@@ -51,6 +51,20 @@ const pointOf = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Num
 // a hold row's act id; a frozen-era row has none (its `seq` is the old log's, not an act's), so it is the oldest
 export const actIdOf = (r) => { const n = r?.act_id == null ? NaN : Number(r.act_id); return Number.isFinite(n) ? n : -Infinity; };
 
+/**
+ * WHICH ACT GAVE A MARK THE PLACE IT HAS (POS-1798), in its store row's `data` and never printed: `{ act }`, that act's id (null: none on
+ * record), or `{ draft }`, a private draft's place, given when the date says and by no act until the draft is put forward (by the act that
+ * does). Written by a change that did not send a place, which copies it from the version it keeps from, and by the stake that puts a
+ * draft forward. Absent, the row's own act gave it.
+ */
+export const PLACE_FROM = "_place_from";
+
+/** The id of the act that gave a row's place, off its `data`: what the settlement orders a set-down against (hold-through.mjs). */
+export function placeActOf(data) {
+  const from = data?.[PLACE_FROM];
+  return from && "act" in from ? from.act ?? null : data?._act_id ?? null;
+}
+
 /** The latest hold row per thing (the record's own order is the replay order: last wins). */
 export function latestRows(attachments = []) {
   const last = new Map();
@@ -99,7 +113,8 @@ export function placeOf(id, view, mark = null) {
   // printed: canon has it where it was set down. Unless canon still names a holder: then the
   // settlement could not print the drop (its notes say why), and the record's place stands
   if (!legacy && act <= view.through && !heldBy(mark)) return null;
-  const at = pointOf(view.places?.get?.(key));
+  // let go, not set down (POS-1805): the act names no place, and while canon still prints it held it stands where its maker's word last put it
+  const at = pointOf(view.places?.get?.(key)) ?? (heldBy(mark) ? pointOf(view.placed?.get?.(key)?.at) : null);
   if (!at) return null;
   const extent = mark?.extent ?? view.placed?.get?.(key)?.extent ?? null;
   return { at, ...(extent ? { extent } : {}), source: "set-down", ...(legacy ? { before_printout: true } : {}) };
@@ -180,6 +195,97 @@ export function heldMadeMarks(view, marks = []) {
   }
   return out;
 }
+
+/**
+ * HAS A HELD THING LEFT THE WORLD (town #5753, POS-1805)? ONE QUESTION, in every state and for every holder: WAS THIS HOLD
+ * ALREADY ON IT WHEN THE WORLD LAST HAD IT (`kept`, § keptHolds)? If it was, and the World doesn't have it now, its holder has
+ * the thing that left, a stranger, a housemate or its maker alike, until they let it go or the World has it again. Its
+ * maker's new version waiting on the docket, held for review, or locked by a clearing and not printed, changes nothing:
+ * the store's row moves at the clearing, and the World only at the settlement. PURE. True only when
+ *   · the World has no mark by this id (`standing`), and
+ *   · it was not made in hand (`made`: such a thing is in no settlement until it is set down), and
+ *   · this hold was on it when it left, or its holder is not of its maker's household (`sameHouse`), the one house that may
+ *     hold what the World never had, or has not had since: their own draft or claim (world-hold.mjs § refuseOutOfReach,
+ *     clause 4). For everybody else, only what was published ever changed hands.
+ */
+export const leftTheWorld = (id, holder, { standing, made, kept = null, sameHouse }) =>
+  String(id).includes("/") && !standing.has(String(id)) && !made.has(String(id))
+    && (kept?.has(String(id)) === true || !sameHouse(String(id).split("/")[0], String(holder)));
+
+/** Of the things the World has had (§ LAST_WORLD_SQL's rows), the ones whose hold now was on them when it last did. PURE. `last` is § latestRows. */
+export const keptHolds = (rows, last) => new Set(rows.filter((r) => {
+  const since = Date.parse(last.get(String(r.slug))?.born_at);
+  return r.left_at == null || !(since > new Date(r.left_at).getTime());
+}).map((r) => String(r.slug)));
+
+/**
+ * THE LAST WORLD THAT HAD EACH OF THESE (`$1`): `{ slug, body, names, retired_cause, left_at }`, one row for each the World ever
+ * had. The World is the published settlements, and it has a thing FROM THE SETTLEMENT THAT PRINTS IT (its seal lists it, 054, and
+ * doesn't hold it back, 095 `held`) TO THE FIRST AFTER THAT WHOSE SEAL NO LONGER LISTS IT. One that holds a new version back does
+ * neither: what stood there stays (settlement-printout.mjs § printedDelta). So the words and the names are the last that were
+ * printed, whatever has been locked since, and `left_at` is when the settlement that took it down was published: null while none
+ * has been. The walk back starts at the window the store let it go in, or locked it again in: no later World can have had it.
+ *
+ * WHAT IT COSTS (measured on Postgres 16, 20,000 versions and 800,000 list rows): the versions are read only for what was locked over and never
+ * printed, in one pass for all of them, and the seals asked are those made since the lock. Everything else is found by key.
+ *
+ * WHAT LEFT BY THE FIRST SEAL (POS-357) no seal lists. Its row is what the store has, while it is retired as it was then. Once its maker's new
+ * version is locked over it, the row the lock kept is (world-snapshot-seal.mjs § KEEP_UNSEALED_SQL: the one version of it on no list), and
+ * the window it left in is on the clearing's receipt (clearing-job.mjs § revived). A mark none of this finds was never in the World.
+ */
+export const LAST_WORLD_SQL = `WITH asked AS MATERIALIZED (
+  SELECT i.slug, m.id, m.status, m.retired_window, m.retired_cause, m.body, m.data, had.number, had.marks_digest, had.row
+    FROM unnest($1::text[]) AS i(slug)
+    LEFT JOIN marks m ON m.slug = i.slug
+    LEFT JOIN LATERAL (
+      SELECT s.number, ws.marks_digest, v.row FROM settlements s JOIN world_snapshots ws ON ws.window_id = s.window_id
+        JOIN world_snapshot_marks sm ON sm.marks_digest = ws.marks_digest AND sm.slug = i.slug JOIN mark_versions v ON v.digest = sm.digest
+       WHERE s.window_id <= coalesce(m.retired_window, m.locked_window) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(ws.held) h WHERE h->>'slug' = i.slug)
+       ORDER BY s.number DESC LIMIT 1) had ON true),
+unsealed AS MATERIALIZED ( -- those no seal has, and their naming marks: is each row still as it left? If not: the window it left in, and the one that locked over it
+  SELECT x.*, CASE WHEN x.as_it_left THEN x.retired_window ELSE o.left_in END AS left_in, o.locked_over
+    FROM (SELECT y.*, f.first_seal, y.status = 'retired' AND y.retired_window <= f.first_seal AS as_it_left
+            FROM (SELECT slug AS thing, slug, status, retired_window, body, data FROM asked WHERE number IS NULL AND id IS NOT NULL
+                  UNION ALL SELECT q.slug, n.slug, n.status, n.retired_window, n.body, n.data FROM asked q JOIN marks n ON n.parent = q.id AND n.kind = 'naming' WHERE q.number IS NULL) y,
+                 (SELECT coalesce(min(window_id), 2147483647) AS first_seal FROM world_snapshots) f) x
+    LEFT JOIN LATERAL (
+      SELECT (e->>'retired_window')::int AS left_in, r.id AS locked_over FROM claims c JOIN windows r ON r.id = c.window_id, jsonb_array_elements(r.receipts->'revived') e
+       WHERE x.as_it_left IS NOT TRUE AND c.slug = x.slug AND c.status = 'locked' AND e->>'slug' = x.slug AND (e->>'retired_window')::int <= x.first_seal
+       ORDER BY 1 DESC, 2 LIMIT 1) o ON true),
+over AS MATERIALIZED (SELECT DISTINCT slug, locked_over FROM unsealed WHERE locked_over IS NOT NULL),
+named AS MATERIALIZED ( -- every version of those. The pass hangs on the one row of names (LATERAL, OFFSET 0), so it is one however many they are, none when there
+  -- are none, and never handed to parallel workers, whose start alone cost more than the whole read
+  SELECT v.* FROM (SELECT array_agg(slug) AS slugs, array_agg(substr(to_jsonb(slug)::text, 2, length(to_jsonb(slug)::text) - 2)) AS spelled FROM over HAVING count(*) > 0) n CROSS JOIN LATERAL (
+      -- Is this version one of them? Its own name is cut out of its text where that is certain, and the row is parsed everywhere else, since parsing
+      -- them all is most of the cost. The text is jsonb's: a row's own keys come in one order, slug then owner, and a quote inside any string has a
+      -- backslash before it, so the mark it is cut at is only ever a real owner after a real text. Not twice, in a row with an owner, it is the row's
+      -- own, and its name stands before it, as the text spells it (spelled). What the cut finds is parsed before it is believed.
+      SELECT m.row::jsonb->>'slug' AS slug, m.digest, m.row FROM mark_versions m
+       WHERE CASE WHEN split_part(m.row, '", "owner": "', 3) = '' AND strpos(m.row, '"owner": null') = 0
+                  THEN split_part(split_part(m.row, '", "owner": "', 1), '"slug": "', -1) = ANY (n.spelled) AND m.row::jsonb->>'slug' = ANY (n.slugs)
+                  ELSE m.row::jsonb->>'slug' = ANY (n.slugs) END OFFSET 0) v),
+kept AS MATERIALIZED ( -- the row each lock kept: the one on no list. Only a seal made since that lock, or a decision saved since, can list the others
+  SELECT DISTINCT ON (o.slug) o.slug, v.row::jsonb AS row FROM over o JOIN named v ON v.slug = o.slug
+   WHERE NOT EXISTS (SELECT 1 FROM world_snapshots t JOIN world_snapshot_marks l ON l.marks_digest = t.marks_digest AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest)
+     AND NOT EXISTS (SELECT 1 FROM settlement_decisions t JOIN world_snapshot_marks l ON l.marks_digest = t.header->>'marks_digest' AND l.slug = o.slug WHERE t.window_id >= o.locked_over AND l.digest = v.digest))
+SELECT a.slug, a.retired_cause, next.at AS left_at,
+    CASE WHEN a.number IS NOT NULL THEN a.row::jsonb->>'body' WHEN u.as_it_left THEN u.body ELSE k.row->>'body' END AS body,
+    CASE WHEN a.number IS NULL
+      THEN (SELECT array_agg(DISTINCT CASE WHEN n.as_it_left THEN n.data->>'value' ELSE nk.row->'data'->>'value' END)
+              FROM unsealed n LEFT JOIN kept nk ON nk.slug = n.slug WHERE n.thing = a.slug AND n.slug <> a.slug AND n.left_in = u.left_in)
+      ELSE (SELECT array_agg(DISTINCT nv.row::jsonb->'data'->>'value') FROM marks n
+              JOIN world_snapshot_marks ns ON ns.marks_digest = a.marks_digest AND ns.slug = n.slug JOIN mark_versions nv ON nv.digest = ns.digest
+             WHERE n.kind = 'naming' AND n.parent = a.id) END AS names
+  FROM asked a
+  LEFT JOIN unsealed u ON u.thing = a.slug AND u.slug = a.slug
+  LEFT JOIN kept k ON k.slug = a.slug
+  LEFT JOIN LATERAL (
+    SELECT coalesce(s.blessed_at, s.published_at) AS at FROM settlements s LEFT JOIN world_snapshots ws ON ws.window_id = s.window_id
+     WHERE CASE WHEN a.number IS NULL THEN s.window_id >= u.left_in
+       ELSE s.number > a.number AND ws.id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM world_snapshot_marks sm WHERE sm.marks_digest = ws.marks_digest AND sm.slug = a.slug) END
+     ORDER BY s.number LIMIT 1) next ON true
+ WHERE a.number IS NOT NULL OR u.left_in IS NOT NULL`;
 
 /**
  * Is this mark a thing (its class, or a class it extends, is `thing`)? `classOf`

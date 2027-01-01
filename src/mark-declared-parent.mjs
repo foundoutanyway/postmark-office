@@ -288,14 +288,35 @@ function ringChanged(a, b) {
  * either, because Gate B files it root-framed at its own id and geometry places
  * it — the ruling's second sentence, untouched.
  */
-export function declaredParentRefusal({ id, prior, next, parentId, parent, parentPrior = null, pointWithinMark }) {
+export function declaredParentRefusal({ id, prior, next, parentId, parent, parentPrior = null, household = null, pointWithinMark }) {
   const moved = amendMovedGround(prior, next);
   if (!moved) return null;                       // words only — always free
   if (carriedTogether(prior, next, parentPrior, parent)) return null;   // the carry: no displacement introduced or moved
   const finding = outsideDeclaredParent({
     id, at: next?.at ?? null, points: next?.points ?? null, parentId, parent, pointWithinMark,
   });
-  return finding ? { ...finding, moved } : null;
+  if (!finding) return null;
+  if (movedAwayUnder({ id, next, parentId, parent, parentPrior, household, pointWithinMark })) return null;
+  return { ...finding, moved };
+}
+
+/**
+ * ANOTHER HOUSEHOLD'S FRAME MOVED AWAY UNDER IT, IN THIS SAME CROSSING (POS-2044). The door asked the amend about the ground its parent
+ * stood on, and admitted it there; in the same crossing the parent's own household moved the parent, which carries no other household's
+ * mark (POS-441, carry.mjs). So the amend introduced no displacement of its own: it stands where it was admitted, and the parent left.
+ * Asked only by the write-down, which knows the parent's prior place (the door passes none), and only when all of these hold: the parent
+ * moved in this crossing, it is another household's, and the amended place is inside the parent's PRIOR ground. A place outside that
+ * too is the owner's own displacement and is refused as before; an unmoved parent, the same household's parent, and a parent named by
+ * no household are each asked exactly as before. PURE.
+ */
+export function movedAwayUnder({ id, next, parentId, parent, parentPrior, household, pointWithinMark }) {
+  const at = (p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y));
+  if (!at(parentPrior?.at) || !at(parent?.at)) return false;
+  if (Number(parentPrior.at.x) === Number(parent.at.x) && Number(parentPrior.at.y) === Number(parent.at.y)) return false;
+  // the parent's household as THIS crossing spells it (the write-down's batch, world-drain § toFileFrame.batch), the mark's likewise
+  const theirs = parent?.household ?? null;
+  if (!household || !theirs || household === theirs) return false;
+  return !outsideDeclaredParent({ id, at: next?.at ?? null, points: next?.points ?? null, parentId, parent: parentPrior, pointWithinMark });
 }
 
 /**

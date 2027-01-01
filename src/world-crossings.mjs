@@ -40,6 +40,7 @@ import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reas
 import { classNodeNameOf, kindFieldOf, markClassOf } from "./world-grants.mjs"; // the kind rung: a mark's class in both forms (LOGOS v2, O1)
 import { importEngineAt } from "./world-branches.mjs"; // the doors' engine, at the newest blessing
 import { visitorBody } from "./harbor-gate.mjs"; // POS-739: a visitor enters, exits and rides as its berth body
+import { residentLens, actorsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's passages, read under the name they hold now
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -491,7 +492,9 @@ async function enterAct(worldClone, payload = {}, key = null, deps = {}) {
   const { service } = await actSpan("vessel_service", () => serviceFor(worldClone, w, deps));
   // The clock is read here, after every read above (POS-618): see passageInstant.
   const { at, iso, judgedMs } = passageInstant(thresholds, deps);
-  const acts = thresholds.parseEnterExitLedger(ledger).acts;
+  // POS-1908: the passages folded with each actor read through the rename relationship (a copy; the ledger is untouched), so a
+  // resident who entered under a name since renamed is inside it under the name they act with now
+  const acts = actorsThrough(thresholds.parseEnterExitLedger(ledger).acts, await residentLens());
   const occupancy = thresholds.occupancyAt(acts, at);
 
   // ── THE PORTAL BRANCH ─────────────────────────────────────────────────────
@@ -735,7 +738,8 @@ async function enterAct(worldClone, payload = {}, key = null, deps = {}) {
     // standing on a clone that predates the rename.
     chain: answer.chain, adjudications: answer.adjudications ?? answer.crossings,
     entered: answer.entered,
-    within: written.within ?? [],
+    // the verb's own answer, over the whole record this door read; the pen says it only on the git lane (crossing-exec.mjs)
+    within: written.within ?? answer.within ?? [],
     ...(bundledWalk ? { walk_bundled: bundledWalk } : {}),
     ...(walkEnded ? { walk_ended: walkEnded } : {}),
     ...(answer.refused ? { refused: answer.refused, stranded_at: answer.stranded } : {}),
@@ -950,9 +954,11 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
   // The clock is read here, after the reads above (POS-618): see passageInstant.
   // Inside a dungeon two more reads follow it, because they need `held` first.
   const { at, iso } = passageInstant(thresholds, deps);
-  const acts = thresholds.parseEnterExitLedger(ledger).acts;
+  // POS-1908: as enterAct — a room entered under an old name is left under the new one
+  const lens = await residentLens();
+  const acts = actorsThrough(thresholds.parseEnterExitLedger(ledger).acts, lens);
   const occupancy = thresholds.occupancyAt(acts, at);
-  const held = occupancy.get(who) ?? [];
+  const held = occupancy.get(lens.current(who)) ?? [];
   // A bare call steps out of the innermost thing you are in, which is what
   // "leave" means when you are standing in one room of one boat.
   if (deps.flee === true && !held.length) return { handle: who, fled: false, note: "not within a dungeon: nothing to flee through" };
@@ -1041,7 +1047,7 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
   // than swallowed — the ghost-occupancy discipline from the entry side, read
   // from the other end: a resident who is out of the hull but still standing
   // where the hull was is a resident standing on open water.
-  let setDown = null;
+  let setDown = null, landingLeft = [];
   if (deposit?.anchor && deps.land) {
     try {
       // THE ORIGIN IS THE DEPOSIT POINT, said out loud. Without it the walk act
@@ -1070,8 +1076,8 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
       // left to leave at all. A rider who boarded through a distant stop crossed
       // ONE row and remains within nothing, so their deposit is unchanged.
       const stillWithin = held.filter((id) => !(answer.left ?? []).includes(id));
-      await deps.land(who, { x: deposit.anchor.x, y: deposit.anchor.y }, key,
-        { via: deposit.stop, why: "deposit", ...(stillWithin.length ? { exit: true } : {}) });
+      landingLeft = (await deps.land(who, { x: deposit.anchor.x, y: deposit.anchor.y }, key,
+        { via: deposit.stop, why: "deposit", ...(stillWithin.length ? { exit: true } : {}) }))?.exited ?? [];
       setDown = { at: deposit.stop, x: deposit.anchor.x, y: deposit.anchor.y, arrived: deposit.arrived, recorded: true };
     } catch (e) {
       setDown = { at: deposit.stop, x: deposit.anchor.x, y: deposit.anchor.y, arrived: deposit.arrived, recorded: false,
@@ -1080,9 +1086,17 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
     }
   }
 
+  // WHERE YOU ARE WHEN THIS ANSWER REACHES YOU (postmark#5160). The verb answered
+  // for the hull alone, before the landing. A set-down kilometres off then exits
+  // the rooms you boarded from (world.mjs § landAt says which), so the chain is cut
+  // where the record cut it: at the outermost of them, with everything it held.
+  let within = written.within ?? answer.within ?? [], into = answer.into;
+  const cut = within.findIndex((id) => landingLeft.includes(id));
+  if (cut >= 0) { within = within.slice(0, cut); into = within.at(-1) ?? null; }
+
   return {
     handle: who, target: markId,
-    left: answer.left, within: written.within ?? [], into: answer.into,
+    left: answer.left, within, into,
     ...(setDown ? { set_down: setDown } : {}),
     ...(deposit?.ride && !deposit.arrived
       ? { ride_abandoned: { ...deposit.ride, note: `the timer had not come due, so it set you down at ${deposit.stop} — the stop you came in through. Nothing was owed and nothing was lost but the wait.` } }
@@ -1101,7 +1115,8 @@ export async function occupancyViaOffice(worldClone, payload = {}, deps = {}) {
   const { thresholds } = await crossingLaw(worldClone);
   const at = Number.isFinite(payload.at) ? thresholds.stampAt(payload.at) : passageInstant(thresholds, deps).at;
   const { acts, unrecognized } = thresholds.parseEnterExitLedger(await deps.ledger());
-  const occupancy = thresholds.occupancyAt(acts, at);
+  // POS-1908: one stack, and one manifest entry, per resident behind a renamed handle's two names; `acts` below is the record's own count
+  const occupancy = thresholds.occupancyAt(actorsThrough(acts, await residentLens()), at);
   return {
     at,
     within: Object.fromEntries(occupancy),

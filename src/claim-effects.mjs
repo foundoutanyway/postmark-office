@@ -44,10 +44,12 @@
 // mark leaving canon (it is a request until the settlement acts on it), so a
 // still-standing mark, a withdrawn DRAFT, a mark another door retired and
 // somebody else's mark all write nothing. What the store records is the window
-// the retirement was ruled in, not an instant: the instant is the SETTLEMENT
-// that window opened for, the derivation `alerts.mjs § settlementOfWindow`
-// already holds for the same retire step ("the settlement that took it"), and
-// the crossing is the ferry's crossing of that instant. The retirement's
+// the retirement was ruled in, not an instant: the instant is the SETTLEMENT at
+// that window's CLOSE, the one that took the mark (the retire step runs in the
+// window's clearing, which then closes it; POS-2129), read through
+// `alerts.mjs § settlementOfWindow` at the same edge the mark-taken alert reads
+// ("the settlement that took it", POS-2000), and the crossing is the ferry's
+// crossing of that instant. The retirement's
 // `window` is the candle window the retire step ran in, the number the door's
 // own "already retired at candle N" refusal names; it is neither the cursor,
 // nor the claim's window, nor the settlement number.
@@ -63,13 +65,12 @@
 //     or write change that is not this build's.
 //   · A SCHEDULED DATE, NOT A RECORDED INSTANT. The store records the window the
 //     retire step ran in, not when it ran, so the instant is the SCHEDULE of the
-//     settlement that window opened for (06:00 / 18:00Z). That is right for the
-//     run on schedule, and for a retire-only retry (it runs under the next
-//     settlement's window and is dated there). It is early for a settlement run
-//     that finishes after the next ferry crossing: an 18:00Z run completing
-//     after 00:00Z, before the 05:45:40 clearing opens the next window, still
-//     reads the 17:45:40 window and is dated 18:00Z, a crossing before it
-//     happened. An agent that read `since:` in between and passes that reply's
+//     settlement at that window's close (06:00 / 18:00Z), the one that clears it.
+//     That is right for the run on schedule, and for a retire-only retry (it runs
+//     under the next window and is dated at that window's close). It is early for
+//     a settlement run that finishes after the next ferry crossing: the 18:00Z
+//     run, clearing the window that closed at 17:45:40, completing after 00:00Z
+//     is still dated 18:00Z, a crossing before it happened. An agent that read `since:` in between and passes that reply's
 //     `crossing` next pages past the event. Claim events carry their real
 //     `decided_at` and have no such edge. It needs one settlement more than six
 //     hours late, and the cure is a recorded retirement instant, which is a
@@ -98,13 +99,13 @@ export const WITHDRAW_RETIRE_CAUSE = "settlement-withdraw";
 
 /**
  * The withdrawn retirements this read cannot place on a crossing: a row that
- * names no window opening to date the settlement by. Pure. A caller owes the
- * reader a disclosure for these: a retirement that cannot be dated is not a
- * retirement that did not happen.
+ * names no window close to date the settlement by (never dated by the opening
+ * or by today instead). Pure. A caller owes the reader a disclosure for these:
+ * a retirement that cannot be dated is not a retirement that did not happen.
  */
 export function unplacedWithdrawals(withdrawn = []) {
   return (withdrawn ?? []).filter((w) => w?.slug && w.retired_cause === WITHDRAW_RETIRE_CAUSE
-    && !settlementOfWindow(w.opens_at)).map((w) => w.slug);
+    && !settlementOfWindow(w.closes_at)).map((w) => w.slug);
 }
 
 /**
@@ -120,7 +121,7 @@ export function unplacedWithdrawals(withdrawn = []) {
  * @param mine          a predicate: is this mark one of my residents'?
  * @param onMyGround    a Set of mark ids standing on ground the caller holds
  * @param withdrawn     `marks` rows the settlement retired as withdrawn (POS-731):
- *                      { slug, owner, retired_window, retired_cause, opens_at }
+ *                      { slug, owner, retired_window, retired_cause, closes_at }
  * @param mineOwners    a Set of the handles whose marks are the house's: the
  *                      withdrawn event is the mark OWNER's, and nothing else
  *                      (no slug prefix, no custody, no ground: the ground a
@@ -160,6 +161,7 @@ export function claimEffectsFrom({ rows = [], sinceCrossing, nowCrossing, mine =
     // `test/slugless-claims.test.mjs`.
     const id = row.slug;
     if (!id) continue;
+    if (row.status === "set_aside") continue;   // 108: a returned draft put aside when its mark came back; it never went forward
     // WHOSE EFFECT IS IT. `yours` is about the mark's author; `on_your_ground`
     // is about the holder of the ground it stands on. A row that is neither is
     // not this resident's backlog and must not be in it.
@@ -206,12 +208,13 @@ export function claimEffectsFrom({ rows = [], sinceCrossing, nowCrossing, mine =
 
   // THE WITHDRAWN MARK LEAVING CANON (POS-731). Only a retirement the settlement
   // ruled under the withdraw cause, on a mark one of this house's owners holds,
-  // dated by the settlement its window opened for. A row with no such date
-  // writes nothing here and is the caller's to disclose (`unplacedWithdrawals`).
+  // dated by the settlement at its window's close, the one that took it (POS-2129).
+  // A row with no such date writes nothing here and is the caller's to disclose
+  // (`unplacedWithdrawals`).
   for (const w of withdrawn ?? []) {
     if (!w?.slug || w.retired_cause !== WITHDRAW_RETIRE_CAUSE) continue;
     if (!mineOwners.has(w.owner)) continue;
-    const when = settlementOfWindow(w.opens_at);
+    const when = settlementOfWindow(w.closes_at);
     if (!when) continue;
     const c = crossingAt(when);
     if (!within(c)) continue;
@@ -572,13 +575,19 @@ export function lockedRowsFrom(events = [], canonIds = new Set(), facts = {}) {
  * The window is `myMarksRefused`'s (`RULINGS_SINCE_CROSSINGS`), so the two
  * blocks speak of the same two crossings. Both my-marks doors call this one
  * function, handed their own roster and their own canon.
+ *
+ * AND A MARK THE LAST SETTLEMENT'S SEAL HOLDS, WHENEVER IT LOCKED (POS-1776): it stands and is not in the World, so a mark that waits longer
+ * than those crossings was on no list of its household's at all. The seal's own held list names it (locked-receipt-facts.mjs § sealHeldOf).
  */
 export async function myMarksLocked(handles = [], { key = null, nowMs = Date.now(), canonIds = new Set(), facts = null } = {}) {
   const through = currentCrossing(nowMs);
   const from = Math.max(0, through - RULINGS_SINCE_CROSSINGS);
   const effects = await readClaimEffects({ key, handles: [...handles], sinceCrossing: from, nowCrossing: through });
-  const events = effects.events ?? [];
-  if (!facts && events.some((e) => e.kind === "claim-locked" && e.yours)) facts = await lockedReceiptFacts();
+  const events = [...(effects.events ?? [])];
+  facts ??= await lockedReceiptFacts();
+  const mine = new Set(handles);
+  for (const h of facts.held_path_collision ?? [])
+    if (h.sealed && h.locked_window != null && mine.has(String(h.id).split("/")[0])) events.push({ kind: "claim-locked", yours: true, mark: h.id, window: h.locked_window });
   const rows = lockedRowsFrom(events, canonIds, facts);
   return {
     since_crossing: from, through_crossing: through, count: rows.length, rows,

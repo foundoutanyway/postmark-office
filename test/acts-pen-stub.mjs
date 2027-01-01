@@ -329,7 +329,7 @@ export function makeActsPen({ households = [], pins = [], meta = [], claims = []
     if (/^UPDATE claims/i.test(q)) return { rows: [], rowCount: 0 };
     // The candle's lock (POS-404): the door shares it before it reads the open
     // window. No clearing runs against a stub, so it is granted at once.
-    if (/^SELECT pg_advisory_xact_lock_shared\(/i.test(q)) return { rows: [{}], rowCount: 1 };
+    if (/^SELECT pg_advisory_xact_lock(_shared)?\(/i.test(q)) return { rows: [{}], rowCount: 1 };
 
     // `identities`, the registry's VIEW (055, POS-350), over the same seeded
     // rows: every listed resident and every pinned handle, housed by the office's

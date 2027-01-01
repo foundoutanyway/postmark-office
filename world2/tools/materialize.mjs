@@ -23,6 +23,8 @@
 import { computeStanding, admissionNotes, gistContainment, classLayerVia } from "./standing.mjs";
 import { houseKeyOfVia, houseRowsVia, liveHouseOfVia as liveHouseOfStore, sessionKeysVia } from "../../src/household-deriver.mjs";
 import { REFUSALS, refuse } from "../../src/ceremony.mjs";
+import { escrowReadingAt } from "./escrow-presence.mjs";
+import { KEEP_UNSEALED_SQL } from "./world-snapshot-seal.mjs";
 
 /**
  * The identity a claim will materialize under.
@@ -249,6 +251,30 @@ export async function liveHouseOfVia(q) {
 }
 
 /**
+ * THE RECORDED OWNER'S HOUSE, for every owner the rows name (POS-1297): handle → live house key, the
+ * standing walk's `ownerHouseOf` (standing.mjs § computeStanding). Null when no row names an owner, and
+ * then the walk is the maker's, as it always was.
+ *
+ * The same rule `recomputeStanding` writes step 7's tiers with (POS-1293): the town's handle is
+ * `solo:the-town` (the named exception above), any other handle goes through the resolver that wrote
+ * every claimant's household, and a handle no house holds is `solo:<handle>`, the World fold's own
+ * `credHh` fallback. That is an in-memory standing credential only: nothing is written with it.
+ * `recomputeStanding` still builds the same map inline; it calls this once Office #1296, which rewrites
+ * the line beside that loop, has landed.
+ */
+export async function ownerKeysVia(q, rows) {
+  const ownerKeys = new Map();
+  for (const m of rows ?? []) {
+    const owned = m?.data?.owned_by;
+    const handle = typeof owned === "string" ? owned.trim() : "";
+    if (!handle || ownerKeys.has(handle)) continue;
+    ownerKeys.set(handle, handle === TOWN_CLAIMANT ? TOWN_HOUSEHOLD_BY_NAME
+      : ((await houseKeyOfVia(queryableFor(q), handle)) ?? `solo:${handle}`));
+  }
+  return ownerKeys.size ? (h) => ownerKeys.get(h) : null;
+}
+
+/**
  * ── ONE BAD CLAIM REFUSES ONLY ITSELF (POS-356, ruling R5) ──────────────────
  *
  * THE INSTANCE. At 06:00Z on 2026-10-04 one claimant in window 228 (gabo) stood
@@ -375,6 +401,7 @@ async function fileOne(q, c, { grain, amends, revives, windowId, where }) {
   const amended = amends.get(String(c.id));
   const revived = revives.get(String(c.id));
   if (revived) {
+    await q(KEEP_UNSEALED_SQL, [revived.id]);   // the last words of a thing no seal has, before they are written over
     const { rowCount } = await q(
       `UPDATE marks SET status = 'standing', retired_window = NULL, kind = $2, owner = $3, household = $4,
                         body = $5, geometry = $6, bbox = $7, data = $8, parent = $9, locked_window = $10
@@ -648,6 +675,152 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
   return { retired, already_retired: alreadyRetired, absent, window: windowId, cause };
 }
 
+export const SET_ASIDE_CAUSE = "set-aside: the mark this copy was returned for stands again";
+
+/** A settlement's own copy of `m`, set aside (108's trigger judges which that is): "set_aside", "kept" (a draft of it is still there), or null (there is none). */
+async function setReturnedDraftAside(q, m) {
+  const keys = await sessionKeysVia(queryableFor(q), m.household);
+  if (!keys.includes(m.household)) keys.unshift(m.household);
+  await q("SELECT set_config('app.household_keys', $1, true)", [keys.join(",")]);
+  try {
+    await q("SAVEPOINT set_one_draft_aside");
+    try {
+      const { rowCount } = await q(
+        `UPDATE claims SET status = 'set_aside', refusal_check = $4, decided_at = now()
+          WHERE status = 'draft' AND slug = $1 AND claimant = $2 AND data->'_returned'->>'mark' = $3`,
+        [m.slug, m.owner, m.id, SET_ASIDE_CAUSE]);
+      await q("RELEASE SAVEPOINT set_one_draft_aside");
+      if (rowCount) return "set_aside";
+    } catch (err) {
+      await q("ROLLBACK TO SAVEPOINT set_one_draft_aside");
+      await q("RELEASE SAVEPOINT set_one_draft_aside");
+      if (!["P0001", "42501", "23514"].includes(err?.code)) throw err;   // the trigger's no, the row policy's, the status check's: this draft stays
+    }
+    const { rows: [theirs] } = await q("SELECT 1 FROM claims WHERE status = 'draft' AND slug = $1 AND claimant = $2 AND household = ANY($3) LIMIT 1", [m.slug, m.owner, keys]);
+    return theirs ? "kept" : null;
+  } finally {
+    await q("SELECT set_config('app.household_keys', '', true)");
+  }
+}
+
+/**
+ * A LATE STAMP BRINGS A STANDING MARK BACK AT THE NEXT SETTLEMENT (POS-1776).
+ *
+ * RULED (Darko, 2026-12-22, POS-1776/a): "yes, at the next settlement". "If the
+ * stamp is still behind the mark by then, the mark goes back where it stood, with
+ * nothing more asked."
+ *
+ * THE RACE. A clearing pins the town's ledger in its first step and decides what
+ * leaves about a minute later. A stamp signed in between is on the ledger and in no
+ * pin that clearing can read, so the mark leaves with a stamp behind it. A new
+ * claim in that gap is carried (escrow-presence.mjs § carriedPastTheClose,
+ * postmark#5406); this is the standing mark's half. The clearing that took the mark
+ * is never reopened: its outcome stays reproducible from its own pin, and the next
+ * clearing counts the stamps at its own.
+ *
+ * WHICH REMOVAL IT UNDOES, AND NO OTHER. The row left by the commons rule
+ * (`retired_cause`), listed as unpublished on the receipt of the window that took it
+ * (`retired_window`). The commons rule takes a mark only at zero stamps on that
+ * window's pin, so any stamp counted here landed after it was read. A withdrawal, a
+ * town's return and a take already judged are not read.
+ *
+ * ONE HEARING, AT THE FIRST SETTLEMENT THAT CAN READ THE LEDGER (Wright, 2026-12-28:
+ * "A settlement that couldn't read the ledger hasn't answered it"). That is the next
+ * one, or, when it can't read the stamps, the first after it that can. A window that
+ * can't names every mark still waiting in its receipt's `unchecked`, those carried to
+ * it included, so the last window's list is the whole unbroken line back to each take.
+ * A real reading ends it either way: with no stamp there, the mark is out for good. A
+ * ledger with no open stake anywhere is a real reading too (§ escrowReadingAt).
+ * A window pinned at the very commit the mark left on has read nothing new (a late run
+ * clears several windows on one refresh of the town), so there the mark waits too.
+ *
+ * THE DOCKET DECIDES FIRST. Called after the window's claims have filed, so a mark its
+ * author put forward again and that locked is standing already, as its author left it.
+ *
+ * THE SAME ROW STANDS UP: its id, words, place, house and `locked_window` are as they
+ * were. No claim, act or stamp is written. Its file goes back where it was last saved
+ * (settlement-printout.mjs § savedPlacesOf, asked here as `placesOf`). When that can't be
+ * read the mark waits, exactly as when the ledger can't: it is never brought back to a
+ * place nobody could name, and the settlement goes on without it. The two file numbers a seeded row carries
+ * (`_fileAt`, `_origin`) are dropped, as the carry and the hold printout drop them: the
+ * printout writes that folder's numbers from the mark's world place, so if the folder's
+ * centre has moved since, the mark still stands where it stood.
+ *
+ * A mark that IS its parent continued (a predicate, a name) has nowhere to stand
+ * while that parent is out, so it stays out, its draft untouched, and the receipt names
+ * the parent (Bevel, 2026-12-28). A parent brought back in this same step counts,
+ * whichever of the two comes first. One of the old filing knows its parent by its
+ * folder alone (`_parentMarkId`); its file left that folder, so the parent it had is
+ * named on the row (`parent_id`, never a line of the file), and it files under it again.
+ *
+ * THE DRAFT THE TAKE WROTE BACK (WLD-51 G1) is set aside with it: status `set_aside`,
+ * the row left where it is and still private (108). Only the settlement's own copy,
+ * exactly as it was written; 108's trigger is the judge of that. A draft its author
+ * has edited, or one the store can't prove, stays as it is, and so does every draft
+ * on a store without 108: the mark is back either way. What became of the draft is
+ * answered beside the receipt (`drafts`), for the clearing's own log, never on it.
+ *
+ * NOTHING TWICE: the UPDATE carries the whole condition, so a row already standing,
+ * or retired by anything else, is not touched.
+ *
+ * @returns `{ late, drafts }`. `late` is the receipt's: `{ town_sha, restored,
+ *   not_restored, unchecked }`, with `restored` `{ slug, id, left_window,
+ *   left_town_sha, stamps }`, `not_restored` `{ slug, stamps, why }`, `unchecked`
+ *   `{ slug, why }` (no new reading of its stamps here, or of its place: the mark waits). `drafts` is
+ *   Map slug → "set_aside", or "kept" when the household still holds a draft of it.
+ */
+export async function restoreLateBacked(q, { windowId, townSha, placesOf = null, cause = "settlement-unpublish" }) {
+  const out = { town_sha: townSha ?? null, restored: [], not_restored: [], unchecked: [] }, drafts = new Map();
+  const { rows: left } = await q(
+    `WITH last AS MATERIALIZED (
+       SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS unchecked FROM windows WHERE id < $1 ORDER BY id DESC LIMIT 1)
+     SELECT m.id::text, m.slug, m.kind, m.owner, m.household, m.parent::text AS parent, m.data, w.id AS left_window, w.town_sha AS left_town_sha
+       FROM marks m JOIN windows w ON w.id = m.retired_window CROSS JOIN last
+      WHERE m.status = 'retired' AND m.retired_cause = $2
+        AND (w.id = last.id OR last.unchecked @> jsonb_build_array(jsonb_build_object('slug', m.slug)))
+        AND w.receipts->'settlement'->'unpublished' ? m.slug
+      ORDER BY m.slug`, [windowId, cause]);
+  if (!left.length) return { late: out, drafts };
+  const escrow = townSha ? await escrowReadingAt(q, { townSha }) : null, here = String(townSha ?? "?").slice(0, 8);
+  const unread = (m) => (escrow === null ? `the stamps at town ${here} could not be read`
+    : m.left_town_sha === townSha ? `the ledger was read at town ${here}, the commit it was read at when the mark left: nothing newer to count` : null);
+  out.unchecked = left.filter(unread).map((m) => ({ slug: m.slug, why: unread(m) }));
+  /** The mark `m` continues: `{ slug, out }`, or null for a mark that stands on its own. */
+  const parentOf = async (m) => {
+    if (!["predicated", "predicate", "naming"].includes(m.kind)) return null;
+    const { rows: [p] } = await q(
+      "SELECT slug, status FROM marks WHERE id = $1::uuid OR ($1::uuid IS NULL AND slug = $2) LIMIT 1",
+      [m.parent, m.data?.parent_id ?? m.data?._parentMarkId ?? null]);
+    return { slug: p?.slug ?? m.data?._parent_is_law ?? m.data?._explicitParent ?? m.data?._parentMarkId ?? null, out: !!p && p.status !== "standing" };
+  };
+  let waiting = left.filter((m) => !unread(m)).map((m) => ({ ...m, stamps: Number(escrow.get(m.slug) ?? 0) })).filter((m) => m.stamps > 0);
+  if (placesOf && waiting.length) {
+    const places = await placesOf(waiting.map((m) => ({ slug: m.slug, left_window: Number(m.left_window) })));
+    out.unchecked.push(...waiting.filter((m) => places.get(m.slug)?.unread).map((m) => ({ slug: m.slug, why: places.get(m.slug).unread })));
+    waiting = waiting.filter((m) => !places.get(m.slug)?.unread);
+  }
+  for (let went = true; went && waiting.length;) {   // a parent restored in this step frees the marks that continue it
+    went = false;
+    const still = [];
+    for (const m of waiting) {
+      const parent = await parentOf(m);
+      if (parent?.out) { still.push({ ...m, gone: parent.slug }); continue; }
+      went = true;
+      const { rowCount } = await q(
+        `UPDATE marks SET status = 'standing', retired_window = NULL, data = data - '_fileAt' - '_origin'
+          WHERE id = $1 AND status = 'retired' AND retired_cause = $2 AND retired_window = $3`, [m.id, cause, m.left_window]);
+      if (!rowCount) continue;
+      const draft = m.household ? await setReturnedDraftAside(q, m) : null;   // before the standing is walked again: the row is still the one that was copied
+      if (parent?.slug && !m.data?.parent_id) await q("UPDATE marks SET data = data || jsonb_build_object('parent_id', $2::text) WHERE id = $1", [m.id, parent.slug]);
+      if (draft) drafts.set(m.slug, draft);
+      out.restored.push({ slug: m.slug, id: m.id, left_window: Number(m.left_window), left_town_sha: m.left_town_sha, stamps: m.stamps });
+    }
+    waiting = still;
+  }
+  for (const m of waiting) out.not_restored.push({ slug: m.slug, stamps: m.stamps, why: `it continues ${m.gone}, which isn't in the World` });
+  return { late: out, drafts };
+}
+
 /**
  * A MARK THE SETTLEMENT TAKES GOES BACK TO ITS HOUSEHOLD'S DRAFTS (WLD-51 G1,
  * ruled by Darko 2026-10-15 13:00).
@@ -681,7 +854,8 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * THE PLUMBING STAYS BEHIND. A mark's `data` carries the docket's and the
  * file's bookkeeping beside what its author declared. `_act_id` and
  * `_journal_seq` pair a claim with the ACT that filed it (the closure
- * falsifier counts exactly one claim per act), `_deferred_act` is a draft's
+ * falsifier counts exactly one claim per act), `_place_from` names the act
+ * that gave the mark its place (POS-1798), `_deferred_act` is a draft's
  * held deed, `_carried_by` and `_ingested_from` name how a version arrived, and
  * `_fileAt`/`_origin` are file numbers (068 drops them for the same reason).
  * None is true of a draft nobody has filed yet.
@@ -689,7 +863,7 @@ export async function retireMarks(q, { slugs, windowId, cause = "settlement-unpu
  * @returns `{ returned, kept, unreturned }`: `returned` `{ slug, household }`,
  *          `kept` `{ slug }`, `unreturned` `{ slug, why }`.
  */
-export const RETURN_DROPS = Object.freeze(["_act_id", "_journal_seq", "_deferred_act", "_carried_by", "_ingested_from", "_fileAt", "_origin", "_returned"]);
+export const RETURN_DROPS = Object.freeze(["_act_id", "_place_from", "_journal_seq", "_deferred_act", "_carried_by", "_ingested_from", "_fileAt", "_origin", "_returned"]);
 
 export async function returnToDrafts(q, { slugs, windowId, cause = "settlement-unpublish" }) {
   if (!Number.isInteger(windowId)) throw new Error(`returnToDrafts needs the window the drafts are written in; got ${JSON.stringify(windowId)}`);

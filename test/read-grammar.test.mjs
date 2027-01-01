@@ -15,9 +15,11 @@ import assert from "node:assert/strict";
 process.env.WORLD_APEX = "1";
 const { EXPLAIN, EXPLAIN_DOORS, TUTORIAL, explainAnswer, explainRow, explainPath, keyPaths, unexplained, encodeCursor, decodeCursor, CURSOR_RE } = await import("../src/read-grammar.mjs");
 const { liveLines, LIVE_KINDS, LIVE_SCAN, LIVE_HW_SQL, LIVE_AFTER_SQL, LIVE_NEWEST_SQL } = await import("../src/world-happened.mjs");
-const { shapeV2 } = await import("../src/world-read-v2.mjs");
+const { shapeV2, BLOCK_READS } = await import("../src/world-read-v2.mjs");
 const { worldApex } = await import("../src/world-apex.mjs");
-const { townApex } = await import("../src/town-apex.mjs");
+const { townApex, TOWN_DISPATCHABLE, TOWN_READABLE, TOWN_READS, TOWN_READ_NEEDS } = await import("../src/town-apex.mjs");
+const { householdApex, HOUSEHOLD_DISPATCHABLE, HOUSEHOLD_OFFERED, HOUSEHOLD_READABLE, HOUSEHOLD_READ_FIELDS, HOUSEHOLD_READ_NEEDS } = await import("../src/household-apex.mjs");
+const { TOOLS } = await import("../src/mcp.mjs");
 
 const NOW = Date.parse("2026-10-15T00:08:00Z");
 
@@ -52,6 +54,7 @@ test("explain answers docs in one shape, a wildcard covers data-named keys, and 
   const t = explainAnswer("town", "");
   assert.equal(t.tutorial, TUTORIAL);
   assert.match(TUTORIAL, /explain: "<path>"/);
+  assert.match(TUTORIAL, /explain: "<act>" .*world \{ explain: "walk" \}/, "the tutorial a refusal sends you to says an act can be asked about");
   const bad = explainAnswer("world", "nope.nothing");
   assert.equal(bad.code, 422);
   assert.ok(bad.explainable.includes("who"));
@@ -170,6 +173,13 @@ test("the doors answer explain: before anything is read, and never beside an act
   assert.equal((await townApex({ explain: "who" }, null, {})).code, 422, "a world path is not a town path");
 });
 
+test("POS-2124 · world { explain: \"event\" } answers in the town's words (Wright, POS-2041), from the table and before anything is read", async () => {
+  const e = await worldApex({ explain: "event" }, null, {});
+  assert.deepEqual(e, { explains: "event", what: "Something that happens at a place, from a start to an end, and stands on the town's calendar.",
+    deeper: 'town { read: "calendar" }', changes: "weekly" });
+  assert.equal((await worldApex({ explain: "event", read: "view" }, null, {})).code, 422, "and never beside a read");
+});
+
 test("POS-697 G3a: a live walk carries its destination (the act row's object), and around_you rows say where and how far", async () => {
   const { aroundYou } = await import("../src/world-happened.mjs");
   const at = new Date("2026-10-15T00:01:00Z");
@@ -200,4 +210,124 @@ test("POS-778: explain: \"posts\" names state as the canonical word, stage as it
   assert.ok(p.detail.includes(`bug: ${BUG_STATES.join(", ")}`.replace(", duplicate, not-a-bug", ", duplicate, not-a-bug")), "the explain's bug states are the ladder's");
   assert.match(explainAnswer("town", "posts.stage").what, /alias of state/);
   assert.ok(explainAnswer("town", "posts.counts_by_state").what);
+});
+
+// ── an act, asked by its name, at the two doors whose acts are the office's own (postmark#5776) ──
+// The household door had a row for four of its acts and refused the rest; the town door had none.
+// The world's acts are the law's: test/class-read.test.mjs § C10.
+const schemas = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.properties ?? {}]));
+const schemaRequired = Object.fromEntries(TOOLS.map((t) => [t.name, t.inputSchema?.required ?? []]));
+const DOORS = {
+  town: { ask: townApex, acts: TOWN_DISPATCHABLE },
+  household: { ask: householdApex, acts: [...HOUSEHOLD_DISPATCHABLE, ...HOUSEHOLD_OFFERED] },
+};
+
+test("postmark#5776: every act the town and household doors offer is explained by its name, in the one shape", async () => {
+  for (const [door, { ask, acts }] of Object.entries(DOORS)) {
+    assert.ok(acts.length >= 7, `${door}: the door's own list of acts (${acts.length})`);
+    for (const act of acts) {
+      const r = await ask({ explain: act }, null, {});
+      assert.ok(!r.error, `${door} ${act}: ${r.defect ?? ""}`);
+      assert.equal(r.explains, act);
+      assert.ok(typeof r.what === "string" && r.what.length > 0, `${door} ${act} says what it does`);
+      assert.ok(["live", "settled", "weekly"].includes(r.changes));
+      if (r.act) assert.equal(r.deeper, `${door} { read: "${act}" } is its card, every field it takes`);
+    }
+  }
+  assert.equal((await householdApex({ explain: "block" }, null, {})).act, undefined, "a row written for an act still answers, unchanged");
+  assert.equal((await townApex({ explain: "send" }, null, {})).code, 422, "a household act is not a town act");
+});
+
+test("postmark#5776: every read a door offers by name is explained by that name", async () => {
+  const doors = { town: [townApex, TOWN_READABLE], household: [householdApex, HOUSEHOLD_READABLE], world: [worldApex, Object.keys(BLOCK_READS)] };
+  for (const [door, [ask, reads]] of Object.entries(doors)) {
+    assert.ok(reads.length >= 5, `${door}: the door's own list of reads (${reads.length})`);
+    for (const read of reads) {
+      const r = await ask({ explain: read }, null, {});
+      assert.ok(!r.error, `${door} ${read}: ${r.defect ?? ""}`);
+      assert.equal(r.explains, read);
+      assert.ok(typeof r.what === "string" && r.what.length > 0, `${door} ${read} says what it answers`);
+      const needs = { town: TOWN_READ_NEEDS, household: HOUSEHOLD_READ_NEEDS }[door]?.[read];
+      if (r.read) assert.equal(r.deeper, `${door} { read: "${read}"${needs ? `, args: { ${[needs].flat().join(" } or { ")} }` : ""} } answers it`);
+    }
+  }
+  const standing = await householdApex({ explain: "standing" }, null, {});
+  assert.equal(standing.read, true, "the read everyone has is explained");
+  assert.doesNotMatch(JSON.stringify(standing), /quarantine|revoke/, "and the operator act of the same name is not");
+  assert.equal((await townApex({ explain: "posts" }, null, {})).read, undefined, "a row written for a part of the read still answers first");
+});
+
+test("postmark#5776: the call each act's explanation names is made, and it answers with that act's card", async () => {
+  const call = async () => ({ stakes: [] });
+  for (const act of TOWN_DISPATCHABLE) {
+    const named = /^town \{ read: "([^"]+)" \}/.exec((await townApex({ explain: act }, null, {})).deeper)[1];
+    assert.equal((await townApex({ read: named }, null, { schemas, schemaRequired, call })).card?.act, act, `town ${act}`);
+  }
+});
+
+test("postmark#5776: an operator act is not told to anyone who asks: it answers as a name the door has never heard", async () => {
+  const never = await householdApex({ explain: "never-heard-of-it" }, null, {});
+  for (const act of ["settle-join", "gangway"]) {
+    const r = await householdApex({ explain: act }, null, {});
+    assert.deepEqual(r, JSON.parse(JSON.stringify(never).replaceAll("never-heard-of-it", act)), act);
+  }
+  // `standing` is an operator act and also everyone's read: never the act
+  assert.ok(!("act" in await householdApex({ explain: "standing" }, null, {})));
+});
+
+test("a name every object has (constructor, toString) is no part of a read, and no town read or act: refused in words, never answered empty", async () => {
+  for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"]) {
+    for (const door of EXPLAIN_DOORS) {
+      const r = explainAnswer(door, name);
+      assert.equal(r.code, 422, `${door} explain ${name}`);
+      assert.match(r.defect, /nothing here is called/);
+    }
+    assert.equal(explainRow("world", `${name}.x`), null);
+    const called = [];
+    const ctx = { schemas, schemaRequired, call: async (tool) => { called.push(tool); return {}; } };
+    assert.match((await townApex({ read: name }, null, ctx)).defect, /is not a town read/, `town read ${name}`);
+    const refused = await townApex({ do: name }, null, ctx);
+    assert.match(refused.defect, /is not a town act/, `town do ${name}`);
+    assert.equal(refused.hint, refused.the_register_law, `town do ${name}: the hint is the door's law and nothing else`);
+    // no answer of any door carries what the name itself holds on every object
+    for (const a of [refused, await townApex({ read: name }, null, ctx), await townApex({ explain: name }, null, ctx),
+      await householdApex({ do: name }, null, {}), await householdApex({ read: name }, null, {}), await householdApex({ explain: name }, null, {})])
+      assert.ok(a.error && !/native code|\[object/.test(JSON.stringify(a)), `${name}: ${JSON.stringify(a).slice(0, 160)}`);
+    assert.deepEqual(called, [], "and nothing was dispatched");
+  }
+});
+
+test("the refusal lists every path, act and read the door explains, and each one on the list is answered", async () => {
+  for (const [door, ask, act, read] of [
+    ["town", (explain) => townApex({ explain }, null, { schemas, schemaRequired }), "post", "letters"],
+    ["household", (explain) => householdApex({ explain }, null, {}), "send", "mail"],
+  ]) {
+    const r = await ask("never-heard-of-it");
+    assert.equal(r.code, 422);
+    assert.match(r.hint, new RegExp(`or the name of an act or a read this door offers, like "`), door);
+    for (const name of [act, read]) assert.ok(r.explainable.includes(name), `${door}: ${name}`);
+    assert.equal(new Set(r.explainable).size, r.explainable.length, "each name once");
+    for (const name of r.explainable) assert.ok(!(await ask(name)).error, `${door} { explain: "${name}" }`);
+    if (door === "household") for (const op of ["settle-join", "gangway"]) assert.ok(!r.explainable.includes(op), `${op} is never named`);
+  }
+  assert.deepEqual(explainAnswer("world", "never-heard-of-it").explainable, Object.keys(EXPLAIN.world), "a door that offers no names says paths alone");
+});
+
+test("a read that needs a subject is explained with the fields it needs; one with a default is not", async () => {
+  const town = async (explain) => (await townApex({ explain }, null, { schemas, schemaRequired })).deeper;
+  const house = async (explain) => (await householdApex({ explain }, null, {})).deeper;
+  assert.equal(await town("letter"), 'town { read: "letter", args: { id } } answers it');
+  assert.equal(await town("pair"), 'town { read: "pair", args: { a, b } } answers it');
+  assert.equal(await town("marks"), 'town { read: "marks", args: { handle } or { sort: "stamps" } } answers it', "bare it asks whose, though its tool requires nothing: one resident's, or the whole town's");
+  assert.ok(schemas.read_marks.sort.enum.includes("stamps"), "and that is a ranking the read takes");
+  assert.equal(await town("quests"), 'town { read: "quests" } answers it', "bare, it is the town's own board");
+  assert.equal(await house("earpiece"), 'household { read: "earpiece", args: { event } } answers it');
+  assert.equal(await house("hearth"), 'household { read: "hearth", args: { household } } answers it');
+  for (const read of ["house", "day", "posts"]) assert.doesNotMatch(await house(read), /args:/, `${read} has a default, so it asks for nothing`);
+  // held to the tools' own law: a town read whose tool requires a field names it (quests answers bare, § town-apex.mjs)
+  for (const [read, spec] of Object.entries(TOWN_READS)) for (const field of read === "quests" ? [] : schemaRequired[spec.tool] ?? [])
+    assert.ok((TOWN_READ_NEEDS[read] ?? "").includes(field), `${read} needs ${field}`);
+  for (const [needs, takes] of [[TOWN_READ_NEEDS, (r) => schemas[TOWN_READS[r].tool]], [HOUSEHOLD_READ_NEEDS, (r) => HOUSEHOLD_READ_FIELDS[r]]])
+    for (const [read, words] of Object.entries(needs)) for (const field of [words].flat().flatMap((w) => w.replace(/: "[^"]*"/g, "").split(", ")))
+      assert.ok(Object.hasOwn(takes(read) ?? {}, field), `${read} takes ${field}`);
 });

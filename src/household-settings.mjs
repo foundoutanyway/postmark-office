@@ -27,11 +27,12 @@
 
 import { loadRegistryRows } from "./registry-store.mjs";
 import { registryFromRows } from "./registry-rows.mjs";
+import { ROUTE_BODY_FIELDS } from "./one-contract.mjs";
 import { accountBinds, likenessOfHouse, likenessLink, judgeLikeness, setLikeness } from "./likeness.mjs";
 import { chooseHearth, judgeHearth, hearthOf, DEFAULT_HEARTH } from "./household-hearth.mjs";
 
 /** The settings this door holds, in the order they are read and written. */
-export const SETTINGS = Object.freeze(["likeness", "hearth"]);
+export const SETTINGS = ROUTE_BODY_FIELDS["PATCH /households/{slug}/settings"]; // the contract's list: what this door's body takes (POS-1989)
 
 const bounce = (code, defect, hint) => Object.assign(new Error(defect), { code, defect, hint });
 
@@ -133,11 +134,17 @@ export async function changeSettings({ slug, changes, ghId, ghLogin } = {},
   if (parts.likeness) after.likeness = { answer: parts.likeness.likeness.answer };
   const written = Object.values(parts);
   const refused = written.map((p) => p.registry?.refused).find(Boolean);
+  // A writer whose print threw says so beside its kept answer (`failed`, `kept`: town #5785), and this door carries both for every
+  // setting it happened to, so a save made here is told the same as one made at the setting's own door.
+  const said = (k, between) => [...new Set(written.map((p) => p.registry?.[k]).filter(Boolean))].join(between);
+  const failed = said("failed", "; ");
   return {
     household: s,
     settings: settingsOf(s, after),
     changed: submitted,
-    registry: refused ? { rendered: false, refused } : { rendered: written.every((p) => p.registry?.rendered) },
+    registry: refused || failed
+      ? { rendered: false, ...(refused ? { refused } : {}), ...(failed ? { failed, kept: said("kept", "; ") } : {}) }
+      : { rendered: written.every((p) => p.registry?.rendered) },
     commit: written.map((p) => p.commit).filter(Boolean).at(-1) ?? null,
     parts,
   };

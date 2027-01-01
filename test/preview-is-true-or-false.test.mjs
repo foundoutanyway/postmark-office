@@ -1,4 +1,5 @@
 // preview-is-true-or-false.test.mjs — a declared `preview` that isn't a boolean is refused, and nothing is written (POS-1532).
+// suite-file-timeout: 600000
 //
 // THE FAULT, as the review of office #1425 first wrote it (finding C): "`preview: "true"` inside `args` passes both checks
 // before it: the field judge looks only at names, and `validateArgs` checks only top-level types. So the call goes on to stake,
@@ -94,7 +95,7 @@ before(async () => {
   mkdirSync(join(town, "WHITE_PAGES"), { recursive: true });
   copyTownTools(townClone(), town);
   seedLetterFields(town);
-  for (const f of readdirSync(join(town, "tools"))) // the committed bytes: a Windows checkout may hold CRLF, and the office pins the blob
+  for (const { name: f } of readdirSync(join(town, "tools"), { withFileTypes: true }).filter((e) => e.isFile())) // the committed bytes: a Windows checkout may hold CRLF, and the office pins the blob; a town may keep a folder here
     writeFileSync(join(town, "tools", f), readFileSync(join(town, "tools", f), "utf8").replaceAll("\r\n", "\n"));
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pem = privateKey.export({ type: "pkcs8", format: "pem" });

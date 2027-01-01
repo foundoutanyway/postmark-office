@@ -373,3 +373,25 @@ test("the units: the ferry starts the save, the save skips a saved crossing, and
   assert.match(section(timer, "Timer"), /^OnCalendar=\*-\*-\* 00,12:30:00 UTC$/m, "the timer is the late fallback");
   assert.doesNotMatch(timer, /^OnCalendar=.*:02:00/m, "the :02 race with the ferry is gone");
 });
+
+// ── the World's live line (src/clone-line.mjs) ───────────────────────────────
+
+test("a save pushed from a clone that follows the live line lands there, and comes back into main beside what was merged", () => {
+  const git = (d, ...a) => execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_AUTHOR_NAME: "f", GIT_AUTHOR_EMAIL: "f@t.invalid", GIT_COMMITTER_NAME: "f", GIT_COMMITTER_EMAIL: "f@t.invalid" } }).trim();
+  const origin = join(scratch, "line.git"), receipts = scratchDir("line-receipts"), at = git(repo, "rev-parse", "HEAD");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+  const work = git(repo, "commit-tree", `${at}^{tree}`, "-p", at, "-m", "merged, not shipped");
+  git(repo, "push", "-q", origin, `${work}:refs/heads/main`, `${at}:refs/heads/live`);
+  git(repo, "remote", "add", "origin", origin);
+  try {
+    execFileSync("sh", [join("deploy", "world-line.sh"), repo, "live"], { stdio: "ignore" });
+    const r = spawnSync(process.execPath, [join("tools", "crossing-save.mjs"), "--world", repo, "--record-fixture", FIX, "--at", new Date(MID).toISOString(), "--state", STATE, "--json"],
+      { encoding: "utf8", env: { ...env(), TOWN_PUSH: "1", OFFICE_ROOT: receipts } });
+    assert.equal(r.status, 0, r.stderr);
+    const saved = git(repo, "rev-parse", "HEAD"), log = `STATE/log/${N}.jsonl`;
+    assert.notEqual(saved, at); assert.equal(git(origin, "rev-parse", "live"), saved);
+    assert.deepEqual(git(origin, "log", "-1", "--format=%P", "main").split(" "), [work, saved]);
+    assert.equal(git(origin, "rev-parse", `main:${log}`), git(origin, "rev-parse", `live:${log}`));
+    assert.equal(JSON.parse(readFileSync(join(receipts, "world-bring-back.json"), "utf8")).status, "brought");
+  } finally { git(repo, "remote", "remove", "origin"); sweep(receipts); }
+});

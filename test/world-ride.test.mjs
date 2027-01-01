@@ -44,6 +44,11 @@
 // ruling, the world's own tools/vessel.test.mjs:76 records it: the story starts
 // on the jetty); the mooring was the stop from 09-19. These thirteen tests kept
 // the mooring and were the known reds since w41c (test/known-failures.json).
+//
+// ⚑ AND THERE ARE FIVE SINCE POS-1600 (World 130c8fcc, 2026-12-14). The wheelhouse's timetable
+// calls at glyph's Delta jetty (`glyph/the-jetty`, departs 04:40Z and 16:40Z), between the wharf
+// and the Snug. Until 2026-12-23 these tests counted four, at World S214 (9ae5cf39); the suite's
+// pin moved to World #527's merge (9c7be1ce, CORE-311), which holds the fifth.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -77,7 +82,8 @@ const SHIP = "the-town/the-post-office";
 const WHEELHOUSE = "the-town/the-wheelhouse";
 const PANDO = "the-town/the-pando-landing";
 const WHARF = "sol-of-garrison/grove-wharf";
-const SNUG = "current-the-reader/the-snug-jetty"; // the timetable's fourth stop since 2026-09-24
+const SNUG = "current-the-reader/the-snug-jetty"; // the timetable's fourth stop since 2026-09-24, its fifth since POS-1600
+const DELTA = "glyph/the-jetty"; // POS-1600 (World 130c8fcc, 2026-12-14): the wheelhouse's line {"mark": "glyph/the-jetty", "departs": ["04:40Z", "16:40Z"]}, between the wharf and the Snug
 
 const key = (...handles) => ({ handles: new Set(handles) });
 
@@ -280,7 +286,7 @@ test("the Snug leg is the arithmetic over a PINNED pair of anchors, not whatever
 test("the stop set is the timetable's, and it names the vessel's own berth", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   const w = vehicleWorld();
   const service = await serviceOf(w);
-  assert.deepEqual(stopsOfService(service).map((s) => s.markId), [SHIP, PANDO, WHARF, SNUG]);
+  assert.deepEqual(stopsOfService(service).map((s) => s.markId), [SHIP, PANDO, WHARF, DELTA, SNUG]);
   assert.equal(vesselIdOf(service), SHIP);
   assert.ok(isVehicleStop(WHARF, service));
   assert.ok(isVehicleStop(SHIP, service), "her own berth IS on the published word; what it is not is a destination");
@@ -632,6 +638,71 @@ test("#3019: a boarding from open ground carries NO `exit` — the flag is the r
   assert.deepEqual(o.within("rider"), [], "nothing remains, so there is nothing to declare");
   assert.equal(Object.prototype.hasOwnProperty.call(o.stops.at(-1), "exit"), false,
     "no `exit` key at all on the stop call — a deposit from open ground is unchanged by this fix");
+});
+
+// == postmark#5160 . THE ANSWER IS WHERE YOU STAND, NOT WHERE THE HULL STOOD ==
+//
+// tidemark (2026-12-02) boarded her from the quay's rooms, rode to the Snug and got off: set down at the jetty, and told
+// `into: the-town/the-quay-reach`, 4.9 km away. The verb answers for the hull; the landing comes after it and exits the
+// rooms the rider boarded from, each as its own act, and the exit's answer never heard.
+
+/** The office with its two pens as they answer on the live lane: the crossing pen says nothing of `within`
+ *  (crossing-exec.mjs), and the land pen exits what its point leaves and names it (world.mjs § landAt). */
+async function officeWithLivePens(opts) {
+  const o = await officeWith(opts);
+  const law = await crossingLaw(CLONE);
+  const byId = new Map((o.worldState.marks ?? []).map((m) => [m.id, m]));
+  const { record, land } = o.deps;
+  o.deps.record = async (entry) => { const { within: _w, ...answer } = await record(entry); return answer; };
+  o.deps.land = async (who, pt, k, opts2 = {}) => {
+    await land(who, pt, k, opts2);
+    const exited = opts2.exit === true
+      ? leavingWhileOccupying(o.within(who), pt, (p, id) => { const m = byId.get(id); return m ? law.verbs.pointWithinMark(p, m) : null; }) : [];
+    for (const mark of exited)
+      await o.deps.record({ handle: who, act: "exit", mark, lines: [law.thresholds.formatEnterExit({ handle: who, act: "exits", mark, at: 200, iso: "2026-09-19T20:00:00.000Z" })] });
+    return { recorded: true, ...(exited.length ? { exited } : {}) };
+  };
+  return o;
+}
+const TOWN_CENTRE = "the-town/the-town-centre", QUAY_REACH = "the-town/the-quay-reach";
+
+test("#5160: a set-down that leaves the rooms you boarded from is answered from where you landed", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  const went = await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  assert.deepEqual(went.within, [TOWN_CENTRE, QUAY_REACH, SHIP], "boarded through the whole chain");
+  const r = await rideViaOffice(CLONE, { to: SNUG, handle: "dom" }, key("dom"), o.deps);
+  o.setClock(Date.parse(r.ride.arrives_at));
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+
+  assert.equal(out.set_down.at, SNUG);
+  assert.deepEqual(o.within("dom"), [], "control: the record has him in none of them");
+  assert.deepEqual(out.within, [], "and so does the answer");
+  assert.equal(out.into, null, "he is not in the Quay Reach, 4.9 km behind him");
+  assert.deepEqual(out.left, [SHIP], "what this exit left is still the hull alone");
+  assert.deepEqual(o.journal.filter((j) => j.action === "exit").map((j) => j.object), [SHIP, QUAY_REACH, TOWN_CENTRE],
+    "control: the landing's two exits are acts of their own, after the hull's");
+});
+
+test("#5160, the control: set down ashore at her own berth, you are still in the quay's rooms and the answer says so", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+  assert.equal(out.set_down.at, SHIP);
+  assert.deepEqual(o.within("dom"), [TOWN_CENTRE, QUAY_REACH], "control: the record");
+  assert.deepEqual(out.within, [TOWN_CENTRE, QUAY_REACH]);
+  assert.equal(out.into, QUAY_REACH, "a landing that left nothing cuts nothing");
+});
+
+test("#5160: a landing that leaves only the inner room leaves you in the outer one", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  o.deps.land = async () => ({ recorded: true, exited: [QUAY_REACH] });
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+  assert.deepEqual(out.within, [TOWN_CENTRE]);
+  assert.equal(out.into, TOWN_CENTRE);
 });
 
 test("the exit's journal row carries set_down_at and arrived as FIELDS", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
@@ -1000,7 +1071,7 @@ test("the doorstep's standing line names her, her stops, and the nearest one to 
   const service = await serviceOf(w);
   const d = doorstepTransport(service, { x: -1380, y: -2500 }, w);
   assert.equal(d.vehicle, SHIP);
-  assert.equal(d.stops, 4, "all four, her own berth included: it is a door you can stand at AND a place you can ride to, so counting three would be the doorstep disagreeing with the door");
+  assert.equal(d.stops, 5, "all five, her own berth included: it is a door you can stand at AND a place you can ride to, so counting four would be the doorstep disagreeing with the door");
   assert.equal(d.nearest.mark, WHARF);
   // POS-483: an enter from off the stop is refused (R15), so the line names
   // the composed walk to the nearest stop, never "Enter a stop to board".
@@ -1044,7 +1115,7 @@ test("with NO origin the block measures from the stop being knocked at, and name
   assert.equal(g.your_origin, null, "an origin is a RIDE's concept, and nobody has entered");
   assert.equal(g.measured_from, WHARF, "an instrument must say which thing it measured");
   const stopAt = Object.fromEntries(stopsOfService(service).map((s) => [s.markId, s.at]));
-  for (const to of [SHIP, PANDO, SNUG]) {
+  for (const to of [SHIP, PANDO, DELTA, SNUG]) {
     const row = g.stops.find((s) => s.mark === to);
     const d = Math.round(Math.hypot(stopAt[to].x - stopAt[WHARF].x, stopAt[to].y - stopAt[WHARF].y));
     assert.ok(d > 0, `the fixture's premise: ${to} and the wharf are two different places`);
@@ -1053,7 +1124,7 @@ test("with NO origin the block measures from the stop being knocked at, and name
       `${to} is offered with ${row.ride_minutes} min, not a null a rider cannot decide on`);
   }
   assert.equal(g.stops.some((s) => s.mark === WHARF), false, "you cannot ride to the stop you are knocking at");
-  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, SNUG].slice().sort(),
+  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, DELTA, SNUG].slice().sort(),
     "and every OTHER stop is still offered");
 });
 
@@ -1067,7 +1138,7 @@ test("a mark that is not a stop measures nothing — the nulls stay, and measure
   const g = vehicleGroundExtras({ service, entryStop: null, standingRide: null, knockedAt: WHEELHOUSE });
   assert.equal(g.measured_from, null, "nothing was measured, so the field names nothing");
   assert.equal(g.your_origin, null);
-  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, WHARF, SNUG].slice().sort(),
+  assert.deepEqual(g.stops.map((s) => s.mark).slice().sort(), [SHIP, PANDO, WHARF, DELTA, SNUG].slice().sort(),
     "every stop is still listed — a mark that measures nothing filters nothing out");
   for (const s of g.stops) assert.equal(s.distance_m, null, `${s.mark} has no distance to give`);
   for (const s of g.stops) assert.equal(s.ride_minutes, null, `${s.mark} has no minutes to give`);
@@ -1081,11 +1152,11 @@ test("a mark that is not a stop measures nothing — the nulls stay, and measure
 
 test("can_ride_to lists the quay from every stop but the quay itself", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   // Wright's review, verbatim: the ground block's `can_ride_to` must list the
-  // quay "from every stop but the quay itself". Driven over all four stops
+  // quay "from every stop but the quay itself". Driven over every stop (five since POS-1600)
   // rather than one, because a filter that happened to be right at the wharf and
   // wrong at the Snug would pass a single-origin check.
   const service = await serviceOf(vehicleWorld());
-  const all = [SHIP, PANDO, WHARF, SNUG];
+  const all = [SHIP, PANDO, WHARF, DELTA, SNUG];
   for (const origin of all) {
     const listed = vehicleGroundExtras({ service, entryStop: origin }).stops.map((x) => x.mark);
     assert.deepEqual(listed.slice().sort(), all.filter((x) => x !== origin).sort(),

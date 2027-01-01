@@ -38,9 +38,9 @@
 
 import { validateArgs } from "./validate-args.mjs";
 import { postAtTown, amendAtTown, closeAtTown, advanceAtTown, revealAtTown } from "./events-store.mjs";
-import { EVENT_CLASS, TITLE_MAX, INVITATION_MAX, EVENT_MAX_DAYS } from "./events.mjs";
+import { EVENT_CLASS, TITLE_MAX, INVITATION_MAX, EVENT_MAX_DAYS, KEEP_ALL_SPARKS_HINT } from "./events.mjs";
 import { QUEST_CLASS, QUEST_AUTHOR, QUEST_HANDS } from "./quests.mjs";
-import { BUG_CLASS, BUG_HANDS, BUG_STAGES, BUG_SIDE_EXITS, BUG_SIZES, BUG_GRADES, CRITTER_MAX, BODY_MAX, BUG_NO_STAKE, REVEAL_CANDIDATES, LINK_WHAT, LINK_MAX, OWN_POST_LINK, PAID_STAGES, SKIP_STAGES, SKIP_REASON_MAX } from "./bugs.mjs";
+import { BUG_CLASS, BUG_HANDS, BUG_STAGES, SIDE_EXIT_FROM, STATE_DUPLICATE, STATE_NOT_A_BUG, orList, BUG_SIZES, BUG_GRADES, CRITTER_MAX, BODY_MAX, BUG_NO_STAKE, REVEAL_CANDIDATES, LINK_WHAT, LINK_MAX, OWN_POST_LINK, PAID_STAGES, SKIP_STAGES, SKIP_REASON_MAX } from "./bugs.mjs";
 import {
   IDEA_CLASS, IDEA_STAGES, IDEA_FINISHED, IDEA_HANDS, AWARD_HANDS, AWARD_MAX, NOTE_MAX, PIECE_MAX, SIGN_UP_ANSWERS, ideaPostsOn,
   BODY_MAX as IDEA_BODY_MAX,
@@ -60,6 +60,8 @@ export const EVENT_POST_PROPERTIES = Object.freeze({
   ends: { type: "string", description: `class "event": an ISO instant after starts, at most ${EVENT_MAX_DAYS} days later` },
   doors_open: { type: "string", description: "class \"event\": optional — when the doors open, at or before starts; leave it off and it is the start" },
   handle: { type: "string", description: "class \"event\", \"quest\" or \"bug\": which of your residents acts (omit if your key holds one)" },
+  // POS-1808 (Darko, 2026-12-23: the host picks): the one switch, on post and on amend alike
+  keep_all_sparks: { type: "boolean", description: `class "event": optional, off unless switched on — ${KEEP_ALL_SPARKS_HINT}. Amend it before the event ends; an amendment that leaves it out keeps the choice standing` },
 });
 
 /** The quest's one field at the town door (POS-294): which registry quest the town puts up. */
@@ -86,7 +88,7 @@ export const BALLOT_POST_PROPERTIES = Object.freeze({
 
 // Each lane's own fields, so the other lane's can be refused by name.
 const IDEA_ONLY = ["slug", "at", "on", "stamps", "by", "image"];
-const EVENT_ONLY = ["title", "invitation", "place", "starts", "ends", "doors_open", "handle"];
+const EVENT_ONLY = ["title", "invitation", "place", "starts", "ends", "doors_open", "handle", "keep_all_sparks"];
 const QUEST_ONLY = ["quest"];
 const BUG_ONLY = ["issue", "steps", "record", "for", "fix_myself"];
 const BALLOT_ONLY = ["topic", "window", "choices"];
@@ -168,14 +170,14 @@ export async function townPostEvent(args = {}, key = null, { roll = null, env = 
     return answer(() => postAtTown(args, key));
   }
   if (c !== EVENT_CLASS) return null;
-  const stray = strays(args, [...IDEA_ONLY, ...QUEST_ONLY, ...BUG_ONLY, ...BALLOT_ONLY], "an event", "an event takes title, body (or invitation), place, starts, ends, doors_open and handle — slug, at, on and stamps are an idea's, quest a quest's, issue, steps, record, fix_myself and for a bug's, topic, window and choices a ballot's");
+  const stray = strays(args, [...IDEA_ONLY, ...QUEST_ONLY, ...BUG_ONLY, ...BALLOT_ONLY], "an event", "an event takes title, body (or invitation), place, starts, ends, doors_open, keep_all_sparks and handle — slug, at, on and stamps are an idea's, quest a quest's, issue, steps, record, fix_myself and for a bug's, topic, window and choices a ballot's");
   if (stray) return stray;
   return answer(() => postAtTown(args, key));
 }
 
 /** The idea lane's own judgement, unchanged: its required fields, and no event field. */
 export function ideaPrecheck(args = {}, tool) {
-  const stray = strays(args, [...EVENT_ONLY, ...QUEST_ONLY, ...BUG_ONLY], `class "${String(args.class ?? "").trim() || "idea"}"`, "title, place, starts, ends and doors_open are an event's (class: \"event\"), quest a quest's (class: \"quest\"), issue, steps, record, fix_myself and for a bug's (class: \"bug\"); an idea takes slug and body");
+  const stray = strays(args, [...EVENT_ONLY, ...QUEST_ONLY, ...BUG_ONLY], `class "${String(args.class ?? "").trim() || "idea"}"`, "title, place, starts, ends, doors_open and keep_all_sparks are an event's (class: \"event\"), quest a quest's (class: \"quest\"), issue, steps, record, fix_myself and for a bug's (class: \"bug\"); an idea takes slug and body");
   if (stray) return stray;
   return validateArgs({ ...tool, inputSchema: { ...tool.inputSchema, required: IDEA_REQUIRED } }, { ...args });
 }
@@ -197,7 +199,7 @@ const BALLOT_CARD = `A BALLOT is the town's vote, carried only by the town's han
 
 export const TOWN_POST_TOOLS = [
   { name: "town_amend",
-    description: `Amend a post you (or your household) put up — town { do: "amend" }'s flat charge name. Send ONLY the fields that change: the act records those and nothing else, and the post keeps every revision in the act log. Today it answers class "event": title, body (or invitation, at most ${INVITATION_MAX} characters), place, starts, ends, doors_open. Moving starts keeps doors_open where it stands; if that would open the doors after the new start, the amendment is refused and asks for doors_open too. A quest is not amended: its terms are the town's quest registry. A BUG: title, body (at most ${BODY_MAX} characters), issue, steps and record — its reporter amends it until it is confirmed, the town's hands (${BUG_HANDS.join(", ")}) after.${ifIdeas(` An IDEA: title and body (at most ${IDEA_BODY_MAX} characters) — its author amends it, or the town's hands (${IDEA_HANDS.join(", ")}), until it is finished.`)} ${BALLOT_CARD} Its amend takes title, body (what is being decided, how and when, with links), window and choices: a new choice joins at the end, in submissions or while staking runs; a choice named again has its words replaced; nothing is taken off once staking opens, and a closed ballot is not amended.`,
+    description: `Amend a post you (or your household) put up — town { do: "amend" }'s flat charge name. Send ONLY the fields that change: the act records those and nothing else, and the post keeps every revision in the act log. Today it answers class "event": title, body (or invitation, at most ${INVITATION_MAX} characters), place, starts, ends, doors_open, keep_all_sparks (true or false, until the event ends; left out, the host's choice stands). Moving starts keeps doors_open where it stands; if that would open the doors after the new start, the amendment is refused and asks for doors_open too. A quest is not amended: its terms are the town's quest registry. A BUG: title, body (at most ${BODY_MAX} characters), issue, steps and record — its reporter amends it until it is confirmed, the town's hands (${BUG_HANDS.join(", ")}) after.${ifIdeas(` An IDEA: title and body (at most ${IDEA_BODY_MAX} characters) — its author amends it, or the town's hands (${IDEA_HANDS.join(", ")}), until it is finished.`)} ${BALLOT_CARD} Its amend takes title, body (what is being decided, how and when, with links), window and choices: a new choice joins at the end, in submissions or while staking runs; a choice named again has its words replaced; nothing is taken off once staking opens, and a closed ballot is not amended.`,
     inputSchema: { type: "object", properties: {
       post: POST_REF, class: CLASS_REF,
       body: { type: "string", description: `the post's text (an event's invitation), at most ${INVITATION_MAX} characters` },
@@ -211,7 +213,7 @@ export const TOWN_POST_TOOLS = [
       post: POST_REF, class: CLASS_REF, handle: ACTING_HANDLE,
     }, required: ["post"], additionalProperties: false } },
   { name: "town_advance",
-    description: `Move a post along its class's lifecycle — town { do: "advance" }'s flat charge name. THE WORD IS STATE: "to" names the state the post moves to, and the answer carries both "state" and "stage" — stage is a permanent alias of state, never removed. An EVENT has no advance: its phases (announced, doors-open, underway, ended) are read from its times, so amend the times to move it and close it to cancel it. A QUEST has none either: it is open until the town closes it. A BUG advances, by the town's hands only (${BUG_HANDS.join(", ")}): ${BUG_STAGES.join(" → ")}, or from reported or confirmed to ${BUG_SIDE_EXITS.join(" or ")}. Every rung is recorded, in order: an advance moves one stage on, and a stage no one earned is skipped, { post, skip: "<state>", reason }, one per call, crediting no one and paying nothing; a jump is refused and names the stage to record or skip first. Each paid state names whom it credits (credit; at confirmed it defaults to the reporter), briefed takes a grade and fixed a size plus a critter (the name the fixer chose for the bug's critter: the resident who fixes a bug names it), diagnosed, briefed and fixed each need link, and their credit must be its author (${LINK_WHAT}, or, at diagnosed or briefed, a letter's id or the resident's own PR (never a founder's), or, ${OWN_POST_LINK}; the post keeps one per stage in fields.links), and the stamps are paid by a reviewed pass, never by the advance itself. fixed waits for its PR to merge, and shipped waits for a tag, commit or settlement that holds that merge (link it); a refusal names what is missing. A stage paid to the wrong resident is re-credited by wright or keemin (recredit: true, below), never re-advanced.${ifIdeas(` An IDEA moves by the town's hands (${IDEA_HANDS.join(", ")}) to any named stage, in any order: ${IDEA_STAGES.join(", ")}. Each move may carry credit (the resident it credits), link and note; duplicate names of. Nothing gates a stage and nothing mints: stamps on an idea are awarded by hand (town { do: "award" }). A finished idea (${IDEA_FINISHED.join(", ")}) moves no further.`)} ${BALLOT_CARD} Its one advance is to: "staking", which opens it to stakes; close ends it. Each class's lifecycle is law, declared class by class.`,
+    description: `Move a post along its class's lifecycle — town { do: "advance" }'s flat charge name. THE WORD IS STATE: "to" names the state the post moves to, and the answer carries both "state" and "stage" — stage is a permanent alias of state, never removed. An EVENT has no advance: its phases (announced, doors-open, underway, ended) are read from its times, so amend the times to move it and close it to cancel it. A QUEST has none either: it is open until the town closes it. A BUG advances, by the town's hands only (${BUG_HANDS.join(", ")}): ${BUG_STAGES.join(" → ")}, or to ${STATE_DUPLICATE} from ${orList(SIDE_EXIT_FROM[STATE_DUPLICATE])}, and to ${STATE_NOT_A_BUG} from ${orList(SIDE_EXIT_FROM[STATE_NOT_A_BUG])}. Every rung is recorded, in order: an advance moves one stage on, and a stage no one earned is skipped, { post, skip: "<state>", reason }, one per call, crediting no one and paying nothing; a jump is refused and names the stage to record or skip first. Each paid state names whom it credits (credit; at confirmed it defaults to the reporter), briefed takes a grade and fixed a size plus a critter (the name the fixer chose for the bug's critter: the resident who fixes a bug names it), diagnosed, briefed and fixed each need link, and their credit must be its author (${LINK_WHAT}, or, at diagnosed or briefed, a letter's id or the resident's own PR (never a founder's), or, ${OWN_POST_LINK}; the post keeps one per stage in fields.links), and the stamps are paid by a reviewed pass, never by the advance itself. fixed waits for its PR to merge, and shipped waits for a tag, commit or settlement that holds that merge (link it); a refusal names what is missing. A stage paid to the wrong resident is re-credited by wright or keemin (recredit: true, below), never re-advanced.${ifIdeas(` An IDEA moves by the town's hands (${IDEA_HANDS.join(", ")}) to any named stage, in any order: ${IDEA_STAGES.join(", ")}. Each move may carry credit (the resident it credits), link and note; duplicate names of. Nothing gates a stage and nothing mints: stamps on an idea are awarded by hand (town { do: "award" }). A finished idea (${IDEA_FINISHED.join(", ")}) moves no further.`)} ${BALLOT_CARD} Its one advance is to: "staking", which opens it to stakes; close ends it. Each class's lifecycle is law, declared class by class.`,
     inputSchema: { type: "object", properties: {
       post: POST_REF, class: CLASS_REF, handle: ACTING_HANDLE,
       to: { type: "string", description: "the state to move it to, as its class's law names it" },

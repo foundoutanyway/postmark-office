@@ -505,6 +505,23 @@ by `workflow_dispatch` with `target: prod` and that tag's name.
 sudo mkdir -p /srv/postmark-office && sudo chown $USER /srv/postmark-office
 git clone https://github.com/postmark-town/postmark-office.git /srv/postmark-office
 git clone https://github.com/postmark-town/postmark.git /srv/postmark-office/town-clone
+git clone https://github.com/postmark-town/postmark-world.git /srv/postmark-office/world-clone
+
+# 1b. WHICH LINE OF THE WORLD IS LIVE, on every World clone, before the first
+#     settlement here. GitHub says it: if the World has a branch `live`, that is
+#     the one. (Without that branch there is nothing to do.) On a new server
+#     every clone follows main, so they all agree, nothing rings, and what is
+#     only merged would go live.
+git ls-remote --heads https://github.com/postmark-town/postmark-world.git live
+sudo -u meepo sh /srv/postmark-office/deploy/world-line.sh /srv/postmark-office/world-clone live
+#     As the account the clone belongs to, meepo on ours: anybody else is
+#     refused ("dubious ownership"), and nothing is changed.
+#     The settlement and its shadow make a clone of their own at their first
+#     run, settlement-clone and shadow-clone, and a new clone follows main. The
+#     settlement then stops and rings ("the settlement's clone follows main"):
+#     set the line there the same way, and start it again by hand. The shadow
+#     doesn't ring, so set it too.
+#     /srv/world2-lab/ingest-clones/world needs nothing: it asks world-clone.
 
 # 2. secrets — NEVER in either repo
 #    QUOTE ANY VALUE THAT HOLDS A SPACE OR A SHELL CHARACTER (; & | # $ ` ( ) < >),
@@ -536,7 +553,8 @@ sudo chmod 600 /etc/postmark-office.env
 
 # 2b. pen credentials + identity on the town clone (the pen = the machine
 #     GitHub account, e.g. postmark-pen: classic PAT, public_repo scope only,
-#     write access to postmark-town/postmark and NOTHING else; token custody =
+#     write access to postmark-town/postmark and postmark-town/postmark-world,
+#     because this server pushes both with it; token custody =
 #     this box + the principal's password manager, never either repo)
 git -C /srv/postmark-office/town-clone config credential.helper \
   "store --file /srv/postmark-office/.git-credentials"
@@ -544,6 +562,18 @@ printf 'https://postmark-pen:<TOKEN>@github.com\n' > /srv/postmark-office/.git-c
 chmod 600 /srv/postmark-office/.git-credentials
 git -C /srv/postmark-office/town-clone config user.name  "Postmark Pen"
 git -C /srv/postmark-office/town-clone config user.email "<pen-noreply-email>"
+
+# 2c. the same store for the World's clone, as the account it belongs to. The
+#     crossing save, a withdrawal and a boarding commit there and push.
+sudo -u meepo git -C /srv/postmark-office/world-clone config credential.helper \
+  "store --file /srv/postmark-office/.git-credentials"
+#     It needs no name of its own: each commit brings one (BOT_NAME, BOT_EMAIL).
+#     Only when somebody else pushed first, and the pen rebases, git takes the
+#     account's, from meepo's ~/.gitconfig. That one has to be there.
+#     TO MAKE THIS CLONE AGAIN, when its .git is damaged: as meepo, move it
+#     aside, clone it from the address in step 1, run this, and set its
+#     line (1b) if the old one followed one. The settlement's own clone is only
+#     moved aside: its next start makes it, name and credentials with it.
 
 # 3. units (office + the keeping tick + the ferry at the published crossings).
 #    No rehydrate: office.db is retired (POS-268 part 5b) and the office reads
@@ -931,7 +961,7 @@ idle_in_transaction_session_timeout;`.
 (src/store-txn-watch.mjs): `calm_at` is the last minute no `office_api` session
 had been idle inside a transaction for 5 s or more. The roll-call's
 "the office's store transactions" row alarms at 5 minutes. Live:
-`curl -s https://postmark.town/api/ops/store-txn | jq '{calm_at, last_minute}'`.
+`curl -s http://127.0.0.1:4380/ops/store-txn | jq '{calm_at, last_minute}'`, on the box.
 By hand, as any role that may read pg_stat_activity in full:
 
     sudo -u postgres psql -c "SELECT pid, application_name, state, now() - state_change AS idle, now() - xact_start AS in_txn, left(query, 120) AS query FROM pg_stat_activity WHERE usename = 'office_api' AND state LIKE 'idle in transaction%' ORDER BY state_change;"
@@ -1441,7 +1471,9 @@ barks only on DOWN or STALE. The meeps that moved to town-rig are probe
 `meeps_town_rig`: it reads `/srv/postmark-sentinel/meeps-town-rig.json`, landed
 by the watcher on town-rig, with the same classifier and the same 15 minutes
 (CORE-72). It ships only once that watcher is landing the file; before that it
-would read STALE. The one alarm outside the sentinel is the
+would read STALE. Probe `second_machine` reads `/srv/postmark-sentinel/second-machine.json`
+the same way: town-rig looks at another machine of ours and lands the verdict (POS-2183).
+Until a first record has arrived it is INFO, "not set up", and rings nobody. The one alarm outside the sentinel is the
 watchman's watchman: the town repo's `.github/workflows/offbox-watch.yml` runs
 off the box and alarms when the front door or the sentinel itself is dead or
 stale, which the sentinel cannot report about itself. It reads this same
@@ -1555,6 +1587,15 @@ instead. That journal is meepo's (the office runs as meepo). A 502 or 504 that
 nginx answers for an office that is down or slow never reaches the office's
 access log, and nginx's log is adm's too. The doors probes catch an office that
 is down, and a slow one is not counted.
+
+**A full disk never stops the alarm** (POS-1924). A write that fails is said in the
+alarm itself, and the last good board and state stay as they were. While the disk
+refuses the state, it is kept in `/run/postmark-sentinel/state.json`, in memory, so
+an outage is still announced once. That folder is the unit's `RuntimeDirectory`,
+and a deploy does not install units: until the new unit is copied in and
+`daemon-reload` is run, a watch that can't save its state says every DOWN and STALE
+again on every board, one it had already announced included, for as long as the disk
+is full. Only an acknowledged one stays quiet.
 
 **The change log.** Every tick appends one line to
 `/srv/postmark-sentinel/history.jsonl` for each probe whose verdict changed or
@@ -1741,6 +1782,28 @@ name:
      curl -s -o /dev/null -w "%{http_code} /ops/$p\n" "https://postmark.town/ops/$p"; done
    curl -s -o /dev/null -w "%{http_code}\n" -u darko https://postmark.town/ops/traffic/   # B: 200
    ```
+
+**The three operations reads (POS-429)** stand behind the same gate, in `nginx-api.conf`, for every address that includes that file.
+Installing: keep the old file (`sudo cp -p /etc/nginx/snippets/postmark-api.conf /root/postmark-api.conf.before-pos-429`), then
+`sudo install -m 644 deploy/nginx-api.conf /etc/nginx/snippets/postmark-api.conf`, `sudo nginx -t && sudo systemctl reload nginx`. From off the
+box each of the three must answer 401, with a slash at the end too, and `/api/release` 200:
+
+```
+for h in postmark.town starforge-atelier.online; do for p in ops/loop-lag ops/store-txn ops/heard ops/heard/ release; do
+  curl -s -o /dev/null -w "%{http_code} $h/api/$p\n" "https://$h/api/$p"; done; done
+```
+
+And on the box, exactly one server answers for the town on port 443 (two mean that a copy of its file lies in `sites-enabled`, where nginx
+reads every file):
+
+```
+sudo nginx -T 2>/dev/null | grep -cE '^\s*server_name postmark\.town;'   # 1
+```
+
+The way back: put the old file back, `sudo nginx -t`, reload.
+
+The Testing site has a settings file of its own, `deploy/nginx-postmark-dev.conf` (on the box `/etc/nginx/sites-enabled/postmark-dev`), with the same two
+sign-in lines. Its old file is kept in `/root`, never beside it: nginx reads every file in `sites-enabled`.
 
 **Undoing it:** empty the snippet (`sudo truncate -s 0
 /etc/nginx/snippets/postmark-ops-gate.conf`), then `nginx -t` and reload. Do not
@@ -2336,10 +2399,16 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   `sudo systemctl daemon-reload`. It sets the one path the sandbox accepts and
   binds the file and `src/stamp-trust.mjs` read-only. A missing file stops the
   instance; an unusable one refuses the verify.
+- **The crossing's snapshot verify** (POS-1516): the same three lines for
+  `postmark-town-verify-snapshot@.service`, from
+  `deploy/uat/postmark-town-verify-snapshot-stamp-trust.conf`. This one isn't
+  installed by hand: `deploy/uat/units.sh` does it, and it refuses prod's box.
+  Switching the Testing site's ferry over, and the way back:
+  `deploy/uat/README.md` § Switching the ferry over.
 - **The office's own consumers** read `STAMP_UAT_TRUST` from their own
   environment, with the same path: `postmark-office.service` (the admission
   replay and the store's stamp chain), `postmark-ferry.service` (the store mint
-  pass and the crossing's snapshot verify), `postmark-office-keep.service` (the keep tick's verify),
+  pass and the ballots), `postmark-office-keep.service` (the keep tick's verify),
   `postmark-office-keep-by-hand.service` (the same tick by hand: the same
   `deploy/office-keep.sh` under the same env files), and the dev
   rehearsal's parity gate (`world2/tools/stamp-mint-parity.mjs`) when it runs
@@ -2349,8 +2418,6 @@ operator-owned file, read through `src/stamp-trust.mjs`:
   their contents read on 11 December 2026),
   made by hand on the box: no drop-in for them ships in this tree.** The fifth
   drop-in there is the town-tool sandbox's, the tree's own file above.
-- **A known defect (POS-1546):** with the variable set, the keep tick's
-  two-step mint (prepare, then land) does not pass the key rule and refuses.
 - **Rollback:** remove the drop-ins and `daemon-reload`. With the variable gone,
   every path is production's again.
 
@@ -3293,9 +3360,14 @@ established shape for a fact that changed while a claim was held.
 
 ### Which branch the ingest lane reads (2026-09-05)
 
-`world2-refresh-clone.sh world` defaults to **`main`**. That default is the whole
-of the lane's branch policy — measured on the box on 2026-09-05, nothing else
-sets it:
+`world2-refresh-clone.sh world` defaults to **the line that the office's own World
+clone follows** (`/srv/postmark-office/world-clone`; `sh deploy/world-line.sh
+<clone>` says it). Without a setting there that is `main`. If that clone can't be
+read, the refresh stops and says so; it never falls back to `main`. `WORLD_CLONE`
+names another clone to ask; the World's units don't set it, and the office's own
+environment file names that same path. That default
+is the whole of the lane's branch policy — measured on the box on 2026-09-05,
+nothing else sets it:
 
     /etc/postmark-world2-dev.env   carries no W2_WORLD_BRANCH
     the ingest unit                carries no inline Environment=
@@ -3303,7 +3375,7 @@ sets it:
 
 The default was `world-2` until this change, and `world-2` is the retired tree:
 on 2026-09-05 `main` stood at `a23a8d1` and `world-2` at `cba817d`. Because the
-refresh does `fetch --depth 1 origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
+refresh does `fetch origin "$BRANCH"` then `reset --hard FETCH_HEAD`,
 the old default did not merely name the wrong branch — the next automatic run
 would have pulled the persisted checkout back off the law and gone on reporting a
 sha for it. `test/world2-refresh-clone-branch.test.mjs` holds the default and
@@ -3311,6 +3383,19 @@ executes the shipped dispatch to prove it.
 
 `W2_WORLD_BRANCH` still wins, and should: reading the retired tree by hand (a
 bisect, a comparison) is a legitimate call.
+
+**The world checkout keeps whole history (POS-1875, 2026-12-29); town stays
+`--depth 1`.** The clearing folds at the previous settlement's commit, read from
+`ingest-clones/world`. At depth one that checkout held only main's tip at its
+last refresh, and an evening settlement's commit was never the tip when anything
+refreshed. So every morning clearing from 20 to 25 December fell back: "the
+settlement could not be folded before its seal: Command failed: git -C
+/srv/world2-lab/ingest-clones/world rev-parse 6ec6f64231ca…^{commit}". The world
+arm now takes `world-blessed`'s policy (POS-635): a shallow checkout is
+unshallowed once on its next refresh, and every fetch after that brings only the
+new commits. `test/world2-refresh-clone-history.test.mjs` replays the morning,
+the evening and the crossing on an invented origin, for a fresh and for an
+already-shallow checkout, with town as the control.
 
 **The box's copy of the script is stale until it is carried.** The ops directory
 is a plain file copy of this repo's `deploy/`, exactly like `/srv/postmark-office`,
@@ -3326,6 +3411,12 @@ and, if a copy is not wanted yet, the in-place edit that makes the same change:
 Neither is run by this change. Verify either with:
 
     ssh meepo-ec2 'grep -n W2_WORLD_BRANCH /srv/world2-lab/ops/world2-refresh-clone.sh'
+
+**The copy has to be carried before the World goes live on a line of its own.** An
+older copy doesn't ask the office's clone and goes on reading `main`, and nothing
+rings. This must print 2 or more:
+
+    ssh meepo-ec2 'grep -c line_followed /srv/world2-lab/ops/world2-refresh-clone.sh'
 
 **The branch fix has since been carried.** Verified read-only on the box
 2026-09-19: `/srv/world2-lab/ops/world2-refresh-clone.sh:58` reads
@@ -3845,7 +3936,7 @@ Office #499 built chests and candy on candy LABELS, and it is merged into train/
    sudo -n -u postgres psql -d "$DB" -tAc "SELECT proname, proconfig FROM pg_proc WHERE proname LIKE 'berth_heard%' ORDER BY 1"   # both: {"search_path=public, pg_temp"}
    ```
 2. **An office on the new code before 073** still parks every declaration and admits every co-sign: the park and the landing are best-effort, and each miss logs one `[arrival-heard] … not parked` or `… not kept` line. Answers given in that window are not kept.
-3. **To read it later:** the counts arrive through `GET /api/ops/heard` as before, now including berth arrivals. An operator reads a parked answer, or a kept note, at psql as the owner, and nowhere else.
+3. **To read it later:** the counts arrive through `GET /ops/heard` on the office's own port, on the box, as before, now including berth arrivals (from outside it asks for the operators' password since POS-429). An operator reads a parked answer, or a kept note, at psql as the owner, and nowhere else.
 
 ## 074: a walk's "enter on arrival" waits in a queue until the walker arrives (WLD-5, POS-618, the w43 ship)
 
@@ -4114,7 +4205,7 @@ Darko, 2026-11-13: "Printout only", and three answers the same evening: **/a "Ev
    `SELECT max(number) FROM settlements` equals the newest `settlement/S<n>` on the world's origin. If the keeper blesses between this step and step 5, run it again.
 3. **Seed the registry once,** from world main as it stands at the cutover (dry first; a re-run with the same rows is `already-seeded`, a different registry in the store is refused):
    ```sh
-   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse origin/main)
+   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse HEAD)
    . /srv/world2-lab/ops/world2-lib.sh && w2_pgenv world2_owner PG_WORLD2_OWNER_PASSWORD
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA" --dry-run
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA"
@@ -4265,12 +4356,51 @@ Box steps (Jetto's hand, never a lane's):
 
 **Where it stands:** the Testing site's store (`world2_uat`) had 105 applied on 10 December 2026. Prod's (`world2_dev`) and dev's (`w2_devsandbox_20260925`) had not, read on 11 December 2026. Darko gave the go for prod's at the ship on 11 December (POS-1383/a), on the condition that a new-house co-sign is walked on the Testing site first; that walk had not happened when this was written.
 
+## 108: the draft a settlement wrote back is set aside once its mark stands again (POS-1776)
+
+A stamp that lands just after a settlement has read the ledger counts at the next settlement that can read it, and the mark goes back where it stood (Darko, 2026-12-22, POS-1776/a). The settlement that took the mark had also written it back to its household as a private draft (076). **108** lets the clearing that brings the mark back set that copy aside: a new status, `set_aside`, as private as a draft, with a cause and a date. The row stays where it is. The trigger lets the clearing do it only to the copy a settlement wrote itself, named on that window's receipt and exactly as it was written; a draft its author has edited stays. It also keeps every other pen from writing the marker (`data._returned`) such a copy carries. No grant changes, no row changes when it is applied, and it is idempotent.
+
+Box steps (Jetto's hand, never a lane's):
+
+1. **Apply and prove 108 BEFORE the code, on every store that runs it:** prod's (`world2_dev`) before the ship, the Testing site's (`world2_uat`) before a carry to it, and the dev office's store before the open train carries the code to dev. Not in the minutes around a clearing (05:45:40 / 17:45:40Z) or its settlement (06:00 / 18:00Z).
+   - **Why the order.** Code first is safe and incomplete: a late-stamped mark still comes back, but its draft stays in the household's drafts. Only a clearing that brings a mark back looks at its draft, so that copy stays until the same mark leaves and comes back again.
+   - **It waits at most 5 s for its locks,** in its own transaction. A blocked apply fails whole and is run again.
+   - The pipe is 105's above, with `108_returned_draft_set_aside.sql` and the reviewed commit as `REF`.
+
+   Proof, on the box (the probe `world2/tools/migrations-landed.mjs` holds for 108 asks these and the insert trigger's older arms):
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT pg_get_constraintdef(oid) LIKE '%set_aside%' FROM pg_constraint WHERE conname = 'claims_status_check'"   # t
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_policies WHERE tablename = 'claims' AND concat(qual, with_check) LIKE '%set_aside%'"   # 4
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT count(*) FROM pg_proc WHERE proname IN ('claims_update_guard', 'claims_insert_carry_only') AND prosrc LIKE '%set_aside%'"   # 2
+   sudo -n -u postgres psql -d "$DB" -tAc "SELECT has_table_privilege('clearing_job', 'claims', 'DELETE')"   # f
+   ```
+2. **Deploy the code only once step 1's proof reads as above, and carry the clearing's script with it.** The clearing runs from the hand copy in `/srv/world2-lab/ops/`, which a tag deploy doesn't touch:
+   ```sh
+   scp deploy/world2-clearing.sh meepo-ec2:/srv/world2-lab/ops/
+   ssh meepo-ec2 'chmod +x /srv/world2-lab/ops/world2-clearing.sh; grep -c -- --world-history /srv/world2-lab/ops/world2-clearing.sh; test -d /srv/world2-lab/ingest-clones/world-blessed/.git && echo history'   # 1, then history
+   ```
+   - **What it adds:** the clearing is handed `/srv/world2-lab/ingest-clones/world-blessed`, the only World checkout there with its history, to read where a returning mark was last saved. The law pen (`world2-ingest.sh law`) owns and writes that checkout. The clearing only reads objects in it.
+   - **Either half without the other is safe.** The new script with the old code: the old code ignores the argument. The new code with the old script: a returning mark waits, settlement after settlement, and the clearing's log says `UNCHECKED` with why. Carry the script and the next settlement brings it back.
+3. **After the first late stamp,** the window's receipt says so: `receipts.late_stamp.restored` names the mark, the window that took it, both ledger commits, and the stamps counted. `unchecked` names a mark still waiting, because that settlement couldn't read the stamps, read the ledger at the same commit as the one that took it, or couldn't read where the mark was last saved. The clearing's own log says what became of the draft and where the file goes back to.
+4. **Rolling the code back** once a copy has been set aside takes one statement first. The rows stay private, but older code doesn't know the status: it would tell the owner's own house that the copy "went forward onto the docket". So, before the older code serves, hide those rows from every reader. Nothing else on the store changes:
+   ```sh
+   DB=$(sudo sed -n 's|^WORLD2_PG_URL=.*/\([^/?"]*\).*|\1|p' /etc/postmark-office.env)
+   sudo -n -u postgres psql -q -v ON_ERROR_STOP=1 -d "$DB" -c "SET ROLE world2_owner;" -c "SET lock_timeout = 5000;" -c "ALTER POLICY claims_read ON claims USING (status <> 'set_aside' AND (status <> 'draft' OR household = ANY(string_to_array(NULLIF(current_setting('app.household_keys', true), ''), ','))));"
+   ```
+   Before the newer code serves again, run 108 again: it puts the rule back. If no copy has been set aside yet, a rollback needs no store step.
+
 ## A word in a spoken line that a household asks us to hide: the list
 
 The privacy page says we can hide something from the site and the town's current reads when somebody asks. The Office shows a listed part of a spoken line covered, wherever it shows the line's words (`src/covered-words.mjs`). The record, the voices log and the World's files are not changed by it.
 
 - **The list lies only on the server.** `COVERED_WORDS_FILE` in the office's settings names it, and is read at a start; the list itself is read again whenever it changes. Its folder must be one the office's service may write (it keeps a copy of the last good list beside it), that nobody but the office's user reads, and that no backup and no public place carries. **Write `[]` into the list before the setting is added:** a named list that isn't there covers every spoken line.
 - **An entry is made with `tools/cover-word.mjs`,** run as the office's own user, never by hand: `--act <n>` shows the line, every word as its place and its length; `--word <k> --instead "<words>"` shows what readers would see; `--write` writes it; `--remove --write` takes it out, and the old line shows again. It prints no word of the line.
+- **After every write, two things.** The tool says both when it has written.
+  1. **Rely on the list only when it and its last good copy are the same.** While they differ, a list that broke would give way to the older one, at the Office and on the website. The tool compares them and says "same" or "NOT YET". By hand: `cmp -s "$COVERED_WORDS_FILE" "$COVERED_WORDS_FILE.last-good" && echo same || echo "not yet"`. The Office makes the copy when it next reads a spoken line, so open the conversations page once if it says not yet. If it stays so, the journal's `[covered-words]` lines say why.
+  2. **Replacing an entry whose line is already saved in the World's log takes a different `--instead`.** The website knows a saved cover by the words that stand there. With the same words, it takes the new entry for the old one, and whatever only the new one covers would show; with other words, it covers the whole line.
 - **To clear the list, write `[]` into it.** Deleting the file does not clear it: the last good list stands, as it does while the file is broken. Broken or gone at a start with no copy beside it, every spoken line reads `[covered]`, and the journal says so. `journalctl` lines marked `[covered-words]` name act numbers, never words.
 - **nginx can still hand out an old page, once per address,** for up to 15 minutes after that address was last asked for (`nginx-worldcache.conf`). After an entry, empty `/var/cache/nginx/pmworld` (it fills again by itself), or open the line's own room and circle links twice.
-- **What it does not reach:** the World's public log (`STATE/log`), what the crossing save writes there, and anything built from those files. An office on another store or voices log needs its own list.
+- **The World's public log (`STATE/log`) follows the list:** a line covered before it is saved is written there as readers see it, by the crossing save and by the settlement's journal, and the Worldkeeper's source read shows the same line. A file already written is not changed for a later entry.
+- **With neither the list nor its copy to be read, nothing is held up:** the save and the journal write every spoken line covered for now, their metas say `words_left_out`, and the sentinel rings (the save's unit ends as failed; the settlement's reading is DOWN). What rings says which of two it is: the list could not be read, or the list reads and the store has no act for a line. For the first, mend the list. The next save and the next settlement put the lines in by themselves; for the save, `sudo systemctl start postmark-crossing-save` does it at once.
+- **What it does not reach:** files already published, and an office on another store or voices log, which needs its own list.

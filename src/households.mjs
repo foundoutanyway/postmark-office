@@ -64,7 +64,7 @@
 import { loadRegistryRows, registryRowsVia } from "./registry-store.mjs";
 import { registryFromRows, pinsFromRows } from "./registry-rows.mjs";
 import { isResidentHandle } from "./residency.mjs"; // one definition of what a handle is
-import { resolveHouse, keyOfSlug } from "./household-deriver.mjs";
+import { resolveHouse, keyOfSlug, houseRows } from "./household-deriver.mjs";
 
 /**
  * The synchronous `(handle) => block` over one registry read. PURE.
@@ -90,6 +90,32 @@ export function householdLookupOf(registry, pins = {}) {
     memo.set(h, block);
     return block;
   };
+}
+
+/**
+ * THE HOUSE A NOTE'S FOLDER IS DECIDED BY (POS-1874; world-journal.mjs § makerFolderRule): handle → house key, over ONE register.
+ * `householdLookupOf`'s answer (`hh:<slug>`, or `solo:<handle>` for a handle no house holds), with the town by name as
+ * materialize.mjs § ownerHouseholdFor names it (`solo:the-town`; maker-title-notes.test.mjs holds the two spellings equal).
+ * Every road asks it of its own register and nothing else: the seal of the register it saves (world-snapshot.mjs §
+ * registerRowsNow), the printout and the snapshot's filing forecast of S's sealed register, the door and the drafts view of
+ * the registry they read. So a house that changes after the seal moves no folder the seal decided. PURE.
+ */
+const NOTE_TOWN_HANDLE = "the-town";
+export function noteHouseIn(registry, pins = {}) {
+  const lookup = householdLookupOf(registry, pins);
+  return (handle) => {
+    const h = String(handle ?? "").trim();
+    if (!h) return null;
+    return h === NOTE_TOWN_HANDLE ? `solo:${NOTE_TOWN_HANDLE}` : (lookup(h)?.key ?? null);
+  };
+}
+
+/** `noteHouseIn` over the registry this process reads (`householdLookup`'s rows), or null when it cannot be read: the door's and drafts' answer. */
+export async function noteHouseLookup(env = process.env) {
+  let rows;
+  try { rows = await loadRegistryRows(env); } catch (e) { warnOnce(e); return null; }
+  if (rows === null) return null;
+  return noteHouseIn(registryFromRows(rows), pinsFromRows(rows));
 }
 
 // ── WHO GAVE: A GIFT SHOWS ITS HOUSEHOLD (POS-550, Darko 2026-10-09) ────────
@@ -128,6 +154,36 @@ export async function giverLookup(env = process.env) {
   let rows;
   try { rows = await loadRegistryRows(env); } catch (e) { warnOnce(e); return null; }
   return rows === null ? null : giversOf(rows);
+}
+
+// ── WHOSE PLACE IT IS, BY ITS PUBLIC NAME (POS-1839) ────────────────────────
+//
+// Erin Donovan, 23 December 2026: "Say whose hall it is, for example "The Hall, Castle Solange"." A place mark's household is the
+// town's one rule for it (household-activity.mjs § houseKeyOf): its own `declared_household` (the fold's key, `hh:<slug>`) where the
+// registry holds that house, else its author's (`by`) house in the registry. Its name is the registry row's own `name`, else its
+// slug (the one office rule for a household's name, § giversOf). Never a parsed id prefix, a speaker, or a private human name; a
+// house the registry does not hold has no name here, and is never guessed.
+
+/** The synchronous `(mark) => household name | null` over one registry read. PURE. */
+export function placeHouseholdNameOf(registry, pins = {}) {
+  const houses = registry?.households ?? {};
+  const lookup = householdLookupOf(registry, pins);
+  const nameOf = (slug) => (slug && Object.hasOwn(houses, slug) ? String(houses[slug]?.name ?? slug) : null);
+  return (mark) => {
+    if (!mark) return null;
+    const declared = mark.declared_household == null ? null : String(mark.declared_household);
+    const declaredSlug = declared && declared.startsWith("hh:") ? declared.slice(3) : null;
+    if (declaredSlug && keyOfSlug(declaredSlug) === declared && Object.hasOwn(houses, declaredSlug)) return nameOf(declaredSlug);
+    const owner = mark.by ?? mark.household ?? null;
+    return owner == null || owner === "" ? null : nameOf(lookup(String(owner))?.slug ?? null);
+  };
+}
+
+/** The registry the office already holds (household-deriver.mjs § houseRows, read once per time-to-live) → `placeHouseholdNameOf`, or null when it cannot be read. */
+export async function placeHouseholdNames(env = process.env) {
+  let rows;
+  try { rows = await houseRows(env); } catch (e) { warnOnce(e); return null; }
+  return rows ? placeHouseholdNameOf(rows.registry, rows.pins) : null;
 }
 
 /** One registry read -> the synchronous lookup, or null when the store could not be asked. */

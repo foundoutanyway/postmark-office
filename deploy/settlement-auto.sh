@@ -140,8 +140,9 @@ withheld() {
 }
 
 # One-time: a dedicated settlement clone — never the write pen's checkout.
-if [ ! -d "$CLONE/.git" ]; then
-  ORIGIN="$(git -C "${WORLD_CLONE:-$OFFICE/world-clone}" remote get-url origin)"
+# Its address comes from the office's World clone, its own .git named (world-line.sh § g): with a damaged one `git -C` would name the
+# repository around it. Then none is made, and § WHICH LINE below stops the run.
+if [ ! -d "$CLONE/.git" ] && ORIGIN="$(git --git-dir="${WORLD_CLONE:-$OFFICE/world-clone}/.git" remote get-url origin)"; then
   git clone -q "$ORIGIN" "$CLONE"
   git -C "$CLONE" config user.name  "the settlement (box)"
   git -C "$CLONE" config user.email "postmark-settlement@users.noreply.github.com"
@@ -149,6 +150,14 @@ if [ ! -d "$CLONE/.git" ]; then
     git -C "$CLONE" config credential.helper "store --file $OFFICE/.git-credentials"
   fi
 fi
+
+# WHICH LINE THIS CROSSING PRINTS ON. The clone says it (src/clone-line.mjs): GitHub's `main`, or a line of the World's own
+# that is live. Below, `main` and `origin/main` are this clone's names for it. The office's World clone must follow the same
+# one, or the doors would read what this never printed: a clone made anew, for one, follows `main` until it is told.
+# One that can't be read is never taken for `main`: then nothing starts.
+line_of() { sh "$(dirname "$0")/world-line.sh" --say "$1" || echo "(can't be read)"; }
+LINE="$(line_of "$CLONE")"
+OFFICE_LINE="$(line_of "${WORLD_CLONE:-$OFFICE/world-clone}")"
 
 # A tool's own "refused — detail" from its JSON answer, else the head of its stderr.
 refusal_of() { # json-file err-file
@@ -235,6 +244,12 @@ recurring_check() {
 # ONE EVENT, EVERY ATTEMPT (POS-907): set before the wrapper re-execs.
 : "${SETTLEMENT_EVENT:=$STAMP}"
 export SETTLEMENT_EVENT
+if [ "$LINE" != "$OFFICE_LINE" ] || [ "$LINE" = "(can't be read)" ]; then # § WHICH LINE THIS CROSSING PRINTS ON: no settlement may fail to happen without a word
+  report refused "the settlement's clone follows $LINE and the office's World clone $OFFICE_LINE, so nothing was read; deploy/world-line.sh sets both"
+  echo "[settlement-auto] REFUSED: $LAST_DETAIL" >&2
+  escalate --class lines --receipt "$OUT"
+  exit 1
+fi
 if [ -z "${SETTLEMENT_ATTEMPT:-}" ]; then
   sh "$OFFICE/deploy/settlement-retry.sh" "$SETTLEMENT_RACE_ATTEMPTS" sh "$0" "$@" && exit 0
   rc=$?
@@ -270,7 +285,7 @@ git -C "$WORK/town" checkout -qf "$TOWN_SHA"
 
 # World: main only. The clone's git-era sketchbook refs are inert now (nothing
 # reads them), and nothing fetches new ones.
-git -C "$CLONE" fetch -qp origin '+refs/heads/main:refs/remotes/origin/main'
+git -C "$CLONE" fetch -qp origin "+refs/heads/$LINE:refs/remotes/origin/main"
 WORLD_FROM="$(git -C "$CLONE" rev-parse origin/main)"
 git -C "$CLONE" checkout -qf -B main origin/main
 git -C "$CLONE" clean -fdq  # a killed run leaves untracked debris; the clone is disposable
@@ -559,7 +574,7 @@ publish_main() {
     return 0
   fi
   [ "$(git -C "$CLONE" rev-parse main)" = "$WORLD_FROM" ] && return 0
-  git -C "$CLONE" push -q origin main:main || {
+  git -C "$CLONE" push -q origin "main:refs/heads/$LINE" || {
     report race "world main moved underneath the printout — rerun"
     # the seal step has paid and sealed by now: the rerun never asks those decisions again and overwrites this receipt, so their
     # preflight warnings are filed here or nowhere (POS-1292 review)
@@ -627,6 +642,15 @@ if [ "$PRINT_STATUS" != "already-printed" ] && [ -n "$SETTLEMENT_N" ]; then
   fi
 fi
 
+# ── WHAT IS LIVE COMES BACK INTO MAIN ────────────────────────────────────────
+#
+# Only when this prints on a line of the World's own. It holds nothing up: the settlement is published, tagged and recorded by
+# now, and a conflict leaves both sides as they are and tells a person (deploy/world-bring-back.mjs).
+if [ "$LINE" != "main" ]; then
+  if [ "$DRY" = "1" ]; then withheld "bringing $LINE back into the World's main"
+  else node "$OFFICE/deploy/world-bring-back.mjs" --world "$CLONE" || true; fi
+fi
+
 # ── THE GRAMMAR SUITE, AFTER THE PUSH, AS A CHECKER (founder-ruled 2026-09-16) ─
 #
 # Everything the harm gate does not ask still runs here, over the tree that just
@@ -636,7 +660,28 @@ fi
 SUITE_TMP="$WORK/tmp"; mkdir -p "$SUITE_TMP"
 SUITE_JSON="$WORK/suite.json"
 SUITE_WORD="suite not run"
-if [ "$PRINT_KIND" = "printed" ]; then
+# OFF THE BOX FIRST, WHEN SWITCHED ON (POS-1732; Darko 2026-12-22, "1 and 2 are yeses"). With SETTLEMENT_CANDLE_REMOTE=1 the
+# same candle runs on a GitHub runner, started by the push above on exactly $WORLD_TO, and its PUBLIC result is read back by
+# deploy/settlement-candle-remote.mjs: green only for the intended workflow, push event, this repository, this commit, its
+# newest run and attempt, the named job, and its profile and candle steps both run and passed. Anything else, a red included
+# (its log needs a signed-in read), falls through to the local candle below, unchanged, which keeps its own log. A dry run and
+# an unpublished frame never ask: they stay on the local road. Unset, this block does nothing and the suite is today's.
+SUITE_REMOTE_JSON=""
+SUITE_REMOTE_OK=0
+if [ "$PRINT_KIND" = "printed" ] && [ "$DRY" != "1" ] && [ "${SETTLEMENT_CANDLE_REMOTE:-0}" = "1" ]; then
+  SUITE_REMOTE_JSON="$WORK/suite-remote.json"
+  if node "$OFFICE/deploy/settlement-candle-remote.mjs" --repo "${SETTLEMENT_CANDLE_REPO:-postmark-town/postmark-world}" --sha "$WORLD_TO" \
+       --api "${SETTLEMENT_CANDLE_API:-https://api.github.com}" --wait-min "${SETTLEMENT_CANDLE_WAIT_MIN:-45}" \
+       --poll-s "${SETTLEMENT_CANDLE_POLL_S:-120}" > "$SUITE_REMOTE_JSON" 2>"$WORK/suite-remote.err"; then
+    SUITE_REMOTE_OK=1
+  else
+    echo "[settlement-auto] the candle's Actions result did not come back right ($(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.reason))' "$SUITE_REMOTE_JSON" 2>/dev/null || echo 'no verdict')) — the box runs the whole candle itself" >&2
+  fi
+fi
+if [ "$PRINT_KIND" = "printed" ] && [ "$SUITE_REMOTE_OK" = "1" ]; then
+  node -e 'const fs=require("node:fs");const v=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null,where:"actions",remote:v},null,1)+"\n")' "$SUITE_JSON" "$SUITE_REMOTE_JSON" 2>/dev/null || SUITE_JSON=""
+  SUITE_WORD="suite green (on Actions, $(node -e 'const r=require(process.argv[1]);process.stdout.write("run "+String(r.run&&r.run.id)+" attempt "+String(r.run&&r.run.attempt)+" "+String(r.run&&r.run.html_url))' "$SUITE_REMOTE_JSON" 2>/dev/null))"
+elif [ "$PRINT_KIND" = "printed" ]; then
   if (cd "$CLONE" && TMPDIR="$SUITE_TMP" TMP="$SUITE_TMP" TEMP="$SUITE_TMP" npm run test:candle --silent) > "$WORK/suite.log" 2>&1; then
     node -e 'const fs=require("node:fs");fs.writeFileSync(process.argv[1],JSON.stringify({ran:true,red:false,reds:[],reds_total:0,log:null},null,1)+"\n")' "$SUITE_JSON" 2>/dev/null || SUITE_JSON=""
     SUITE_WORD="suite green"
@@ -651,6 +696,15 @@ if [ "$PRINT_KIND" = "printed" ]; then
   fi
 else
   SUITE_JSON=""
+fi
+# WHY THE BOX RAN IT (POS-1732, Bevel 12-22: provenance in suite.json and the journal line, the receipt's shape unchanged):
+# when the Actions result was asked for and did not come back right, the local candle's suite.json and the closing line say
+# so, with the reader's reason and whatever run it saw, whether the box's own run then went green or red.
+if [ "$PRINT_KIND" = "printed" ] && [ -n "$SUITE_REMOTE_JSON" ] && [ "$SUITE_REMOTE_OK" != "1" ]; then
+  if [ -n "$SUITE_JSON" ]; then
+    node -e 'const fs=require("node:fs");const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));let v=null;try{v=JSON.parse(fs.readFileSync(process.argv[2],"utf8"))}catch{v={verdict:"fallback",reason:"no verdict"}}fs.writeFileSync(process.argv[1],JSON.stringify({...s,where:"box",remote:v},null,1)+"\n")' "$SUITE_JSON" "$SUITE_REMOTE_JSON" 2>/dev/null || true
+  fi
+  SUITE_WORD="$SUITE_WORD; run on the box because the Actions result $(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.reason)+(r.run?" (run "+r.run.id+" attempt "+r.run.attempt+")":""))' "$SUITE_REMOTE_JSON" 2>/dev/null || echo 'gave no verdict')"
 fi
 
 # ── THE OUTCOME ──────────────────────────────────────────────────────────────

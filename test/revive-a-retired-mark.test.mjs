@@ -173,8 +173,9 @@ test("the withdraw door asks the store before it says 'no mark in your world'", 
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(join(ROOT, "src", "world.mjs"), "utf8");
   const arm = src.slice(src.indexOf("async function journalWithdraw"), src.indexOf("no mark \"${id}\" in your world"));
-  assert.match(arm, /withdrawRetiredRefusal\(id, await markStandingStatus\(\{ slug: id \}\)/,
-    "the 404 arm consults the retired-mark refusal first");
+  // POS-2054: the one store answer is read once and asked twice, retired first, then whether it is its owner's waiting mark
+  assert.match(arm, /const standing = await markStandingStatus\(\{ slug: id \}\)/, "the 404 arm asks the store");
+  assert.match(arm, /withdrawRetiredRefusal\(id, standing\)/, "the 404 arm consults the retired-mark refusal first");
   assert.match(arm, /if \(retired\) throw bounce\(retired\.code, retired\.defect, retired\.hint\)/);
 });
 

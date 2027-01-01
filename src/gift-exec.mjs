@@ -27,6 +27,7 @@ import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's li
 import { lastLedgerLine } from "./stamp-tail.mjs";
 import { heldFor } from "./stamps-preview.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { hinted, residentStampsRead, stampsHint } from "./unconfirmed.mjs"; // POS-2046: where a gift shows
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -41,7 +42,7 @@ const err = (code, defect, hint) => answer(refusal(code, defect, hint));
 function classifyFatal(stderr) {
   const s = String(stderr);
   if (/no WHITE_PAGES room/.test(s)) return { code: 422, defect: "no such resident", hint: "a gift needs a resident to receive it — pick a handle that has a page in town" };
-  if (/is a meep at/.test(s)) return { code: 422, defect: "meeps stay outside the currency", hint: "that handle is a town office / meep — gifts go to residents" };
+  if (/is a meep at/.test(s)) return { code: 422, defect: "meeps earn no stamps, and none are given to them", hint: "that handle is a town office / meep — gifts go to residents" };
   if (/--slug must be kebab/.test(s)) return { code: 422, defect: "slug must be kebab-case", hint: "lowercase letters, digits, and single hyphens" };
   if (/--amount must be/.test(s)) return { code: 422, defect: "amount must be a whole number ≥ 1", hint: "" };
   if (/ledger is behind the mail/.test(s)) return { code: 409, defect: "the ledger is catching up", hint: "the town is mid-crossing — try again in a moment" };
@@ -89,7 +90,7 @@ async function main() {
     // (a retried gift would mint again): stamp-lines.mjs § landStampedTold.
     const landing = await landStampedTold(CLONE, [join(CLONE, "WHITE_PAGES", "stamp-ledger.md")],
       `gift: ${by} → ${handle} · ${amount} · gift:${slug} (via postmark-office ops desk)`);
-    if (landing?.error) return landing;
+    if (landing?.error) return { error: hinted(landing.error, stampsHint(residentStampsRead(handle))) };
     const unrecorded = landing?.unrecorded ?? null;
     const commit = unrecorded ? unrecorded.commit : landing;
 

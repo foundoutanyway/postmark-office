@@ -32,8 +32,8 @@
 #
 # So the checkout PERSISTS and is re-derived from origin on every run that
 # reads it (a `--sha-only` call, below, reads nothing and leaves it alone):
-# fetch --depth 1 (world-blessed: whole history, POS-635 below), hard reset to
-# FETCH_HEAD, clean -fdx. What the stateless
+# fetch (town: --depth 1; world and world-blessed: whole history, POS-635 and
+# POS-1875 below), hard reset to FETCH_HEAD, clean -fdx. What the stateless
 # contract is protecting — that no run can inherit state from the last one, and
 # that the sha a pen reports is origin's and not a local edit's — is preserved
 # exactly, because reset+clean leaves nothing of the previous run behind. What
@@ -60,6 +60,16 @@
 # The env var still wins, unchanged, and that is deliberate: reading an OLD
 # branch is a legitimate hand-run (a bisect, a comparison against the retired
 # tree), and this line is a default, not a lock.
+#
+# ── THE DEFAULT IS THE LINE THE OFFICE'S OWN WORLD CLONE FOLLOWS ────────────
+# The World may be live on a line of its own, apart from the `main` its work is
+# merged into. Which one is said in ONE place, the office's World clone
+# (deploy/world-line.sh sets it, src/clone-line.mjs reads it), and the `world`
+# checkout asks there: it is read by the clearing, and every night the notary
+# runs the World's own fold out of it, so it must never hold work that nobody
+# shipped. A clone without the setting follows `main`, as before. A clone that
+# can't be read, or says something this doesn't know, stops the refresh: a
+# guess would be `main`, and that is the one wrong answer.
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,8 +86,23 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOWN_URL="${W2_TOWN_URL:-https://github.com/postmark-town/postmark.git}"
 WORLD_URL="${W2_WORLD_URL:-https://github.com/postmark-town/postmark-world.git}"
 
+line_followed() {
+  local clone="${WORLD_CLONE:-$WORLD2_OFFICE/world-clone}" set rc
+  # its own .git, named: with a missing or damaged one `git -C` climbs up and answers from whatever repository the folder lies in.
+  # A real clone has an origin; an empty config is no answer
+  if ! git --git-dir="$clone/.git" config --get remote.origin.url >/dev/null; then
+    echo "world2-refresh-clone: the office's World clone at $clone can't be read, so nobody can say which line is live; nothing was refreshed" >&2; return 2
+  fi
+  set="$(git --git-dir="$clone/.git" config --get-all remote.origin.push)"; rc=$?
+  if [ "$rc" = 1 ]; then echo main; return 0; fi # 1: there is no such setting
+  if [ "$rc" != 0 ] || ! [[ "$set" =~ ^refs/heads/main:refs/heads/([a-z][a-z0-9-]*)$ ]]; then
+    echo "world2-refresh-clone: $clone follows something this doesn't know (${set:0:120}); nothing was refreshed" >&2; return 2
+  fi
+  echo "${BASH_REMATCH[1]}"
+}
+
 case "${1:-}" in
-  world) URL="$WORLD_URL"; BRANCH="${W2_WORLD_BRANCH:-main}" ;;
+  world) URL="$WORLD_URL"; BRANCH="${W2_WORLD_BRANCH:-$(line_followed)}" || exit 2 ;;
   town)  URL="$TOWN_URL";  BRANCH="${W2_TOWN_BRANCH:-main}" ;;
   world-blessed)
     URL="$WORLD_URL"
@@ -125,18 +150,34 @@ mkdir -p "$(dirname "$DIR")"
 # at b0db90f from 2026-10-11 15:04Z while S103..S109 were blessed on top of it
 # (328 PIN HELD runs; seven snapshots sealed on the 10-11 law). So world-blessed
 # fetches whole history: a shallow checkout is unshallowed once, then every
-# fetch after it brings only the new commits. world and town stay --depth 1;
-# no pen asks ancestry there.
-if [ "$1" = world-blessed ]; then DEPTH=(--single-branch); else DEPTH=(--depth 1); fi
+# fetch after it brings only the new commits.
+#
+# ── SO DOES THE CLEARING'S WORLD CHECKOUT (POS-1875, 2026-12-29) ───────────
+# The clearing folds the World at the law in force, the previous settlement's
+# commit, and reads it from `world` (world2-clearing.sh's --world-repo, then
+# world-branches.mjs § materializeAtRef, which asks `rev-parse <law>^{commit}`).
+# At --depth 1 the checkout held only main's tip when it was last refreshed. A
+# morning settlement's commit got in, because the notary refreshes while it is
+# still the tip. An evening one never did: nothing refreshed until the next
+# morning's clearing, and by then the midnight crossing had saved on top. So
+# every morning clearing from 20 to 25 December could not fold before its seal
+# and fell back ("Command failed: git -C …/ingest-clones/world rev-parse
+# 6ec6f64231ca…^{commit}"), leaving parcel limits, the commons rule and town
+# returns unread. Whole history holds every law main ever carried, and it lets
+# the World pins' ancestry question (world-tool.mjs § ancestorOfWorldPin) answer
+# 0 or 1 here rather than 128. Town stays --depth 1, unchanged: the clearing
+# refreshes it just before it pins the window's town sha (world2-clearing.sh),
+# and world-settlement.mjs § townAtSha has its own route for a shallow town.
+if [ "$1" = town ]; then DEPTH=(--depth 1); else DEPTH=(--single-branch); fi
 
 if [ ! -d "$DIR/.git" ]; then
   echo "[refresh-clone] first clone of $1 ($URL @ $BRANCH)"
   rm -rf "$DIR"
   git clone --quiet "${DEPTH[@]}" --branch "$BRANCH" "$URL" "$DIR" || exit 2
 else
-  if [ "$1" = world-blessed ] && [ -f "$DIR/.git/shallow" ]; then
+  if [ "$1" != town ] && [ -f "$DIR/.git/shallow" ]; then
     git -C "$DIR" fetch --quiet --unshallow origin "$BRANCH" || exit 2
-  elif [ "$1" = world-blessed ]; then
+  elif [ "$1" != town ]; then
     git -C "$DIR" fetch --quiet origin "$BRANCH" || exit 2
   else
     git -C "$DIR" fetch --quiet --depth 1 origin "$BRANCH" || exit 2

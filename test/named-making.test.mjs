@@ -208,22 +208,84 @@ test("consume { thing } refuses what was not made in hand, what is not a consuma
   assert.equal(o.acts.filter((a) => a.action === CONSUME_FACE).length, 0);
 });
 
-test("consume { kind } draws pot luck over the counted and the named alike: with only named ones in hand, a named one is eaten", async () => {
+// A KIND EATS A COUNTED ONE, NEVER A NAMED THING BY CHANCE. Before this change consume { kind } drew pot luck over the
+// counted and the named alike (POS-766/f), so eating a nameless unit could use up a named thing being kept, for good
+// (postmark#5495: Berthillon's named cone; Hartfield's prize bottle). A counted mark has no other handle than its kind;
+// a named one has its name. So a kind now eats counted ones, and a named one only by its name.
+const countIn = (o, kind, n) => o.deps.append({ cls: "holding", action: UNIT_ACTION.make, object: LB, actor: LB,
+  payload: { units: true, kinds: true, moves: [{ from: null, to: LB, kind, n }] } });
+const stillHeld = (o, id) => o.world().marks.some((m) => m.id === id && m[HELD_BY] === LB);
+
+test("consume { kind } with counted and named of the kind in hand eats the counted ones and never a named one", async () => {
   const o = office();
   await make(o, LB, LB, "comet-a", "Mine, A.", { kind: "pocket-comet" });
   await make(o, LB, LB, "comet-b", "Mine, B.", { kind: "pocket-comet" });
-  const r = await callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps);
-  assert.match(r.thing, /^little-bird\/comet-[ab]$/);
-  assert.equal(r.draw, "pot luck within pocket-comet");
-  // with counted ones beside them, every draw eats exactly one mark of the kind, counted or named
-  await o.deps.append({ cls: "holding", action: UNIT_ACTION.make, object: LB, actor: LB, payload: { units: true, kinds: true, moves: [{ from: null, to: LB, kind: "pocket-comet", n: 3 }] } });
+  await countIn(o, "pocket-comet", 3);
   const before = o.acts.length;
-  for (let i = 0; i < 4; i++) await callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps);
+  for (let i = 0; i < 3; i++) {
+    const r = await callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps);
+    assert.equal(r.thing, undefined, `eat ${i + 1}: a counted one, no named thing`);
+    assert.equal(r.draw, undefined, "no draw is made");
+  }
   const eats = o.acts.slice(before);
-  assert.equal(eats.length, 4);
-  assert.equal(eats.filter((a) => a.action === CONSUME_FACE).length, 1, "the one named left is eaten exactly once");
-  assert.equal(eats.filter((a) => a.action === UNIT_ACTION.consume).length, 3);
-  await assert.rejects(callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps), (e) => e.code === 409);
+  assert.deepEqual(eats.map((a) => a.action), [UNIT_ACTION.consume, UNIT_ACTION.consume, UNIT_ACTION.consume]);
+  assert.equal(eats.some((a) => a.action === CONSUME_FACE), false, "no named thing was eaten");
+  assert.ok(stillHeld(o, `${LB}/comet-a`) && stillHeld(o, `${LB}/comet-b`), "both named ones are still in hand");
+});
+
+test("consume { kind } with only named ones of the kind in hand is refused, naming them, and nothing is eaten", async () => {
+  const o = office();
+  await make(o, LB, LB, "comet-b", "Mine, B.", { kind: "pocket-comet" });
+  await make(o, LB, LB, "comet-a", "Mine, A.", { kind: "pocket-comet" });
+  const before = o.acts.length;
+  await assert.rejects(callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps), (e) =>
+    e.code === 409 && /eat which pocket-comet\? the 2 in your hands have names/.test(e.defect)
+    && /never a named thing by chance/.test(e.hint) && /consume \{ thing: "little-bird\/comet-a" \}/.test(e.hint)
+    && /Nothing was changed/.test(e.hint) && JSON.stringify(e.things) === JSON.stringify([`${LB}/comet-a`, `${LB}/comet-b`]));
+  assert.equal(o.acts.length, before, "nothing was written");
+  // by its name, it is eaten as before
+  const r = await callKinds("consume", { thing: `${LB}/comet-a` }, KEY(LB), LB, o.deps);
+  assert.equal(r.thing, `${LB}/comet-a`);
+  assert.ok(stillHeld(o, `${LB}/comet-b`));
+});
+
+test("one named one alone is not eaten by kind either: the refusal says it has a name", async () => {
+  const o = office();
+  await make(o, LB, LB, "prize-bottle", "A prize bottle, kept on purpose.", { kind: "consumable" });
+  await assert.rejects(callKinds("consume", { kind: "consumable" }, KEY(LB), LB, o.deps), (e) =>
+    e.code === 409 && /the one in your hands has a name/.test(e.defect) && /consume \{ thing: "little-bird\/prize-bottle" \}/.test(e.hint));
+  assert.ok(stillHeld(o, `${LB}/prize-bottle`));
+});
+
+test("the prize bottle: one nameless unit and one named bottle, eaten by kind (and with no kind named), never the bottle", async () => {
+  // run the same shape across many draws' worth of ordinals: before, about half of them ate the bottle
+  for (const omit of [false, true]) for (const blankFirst of [false, true]) {
+    for (let round = 0; round < 12; round++) {
+      const o = office();
+      for (let pad = 0; pad < round; pad++) await countIn(o, "thing", 1); // moves the draw's ordinal (its seed), not what is edible
+      if (blankFirst) await countIn(o, "consumable", 1); // both orders: the blank made before the bottle, and after it
+      await make(o, LB, LB, "prize-bottle", "A prize bottle, kept on purpose.", { kind: "consumable" });
+      if (!blankFirst) await countIn(o, "consumable", 1);
+      const r = await callKinds("consume", omit ? {} : { kind: "consumable" }, KEY(LB), LB, o.deps);
+      assert.equal(r.thing, undefined, `round ${round}${omit ? ", no kind named" : ""}: the nameless one is eaten`);
+      assert.equal(r.kind, "consumable");
+      assert.ok(stillHeld(o, `${LB}/prize-bottle`), `round ${round}: the bottle is kept`);
+      await assert.rejects(callKinds("consume", omit ? {} : { kind: "consumable" }, KEY(LB), LB, o.deps), (e) => e.code === 409 && /has a name/.test(e.defect));
+      assert.ok(stillHeld(o, `${LB}/prize-bottle`));
+    }
+  }
+});
+
+test("a kind of candy beside a named thing of another kind: the kind named is eaten, and the named one is untouched", async () => {
+  const o = office();
+  await make(o, LB, LB, "prize-bottle", "A prize bottle, kept on purpose.", { kind: "consumable" });
+  await countIn(o, "pocket-comet", 1);
+  const r = await callKinds("consume", { kind: "pocket-comet" }, KEY(LB), LB, o.deps);
+  assert.deepEqual([r.kind, r.thing], ["pocket-comet", undefined]);
+  // with two kinds in hand and none named, the door still asks which kind, as it did
+  await countIn(o, "pocket-comet", 1);
+  await assert.rejects(callKinds("consume", {}, KEY(LB), LB, o.deps), (e) => e.code === 409 && /consume which kind\?/.test(e.defect));
+  assert.ok(stillHeld(o, `${LB}/prize-bottle`));
 });
 
 // ── THE RECORD THE READERS SHARE ────────────────────────────────────────────

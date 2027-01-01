@@ -19,6 +19,7 @@ import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs";
 import { penTransaction } from "./write.mjs";
 import { landStampedTold } from "./stamp-lines.mjs";
 import { postStakeApply, postUnstakeApply, carryApply, DOOR_VIA, CONVERSION_VIA } from "./post-stake-engine.mjs";
+import { hinted, postStakeRead, takenBackHint } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -59,7 +60,7 @@ async function main() {
           : `stake: ${payload.handle} -> post/${payload.post} · ${out.applied} (via ${payload.via ?? DOOR_VIA})`;
       // POS-1309: landed and not recorded is the act's own answer plus `unrecorded`, never a trip to retry (§ landStampedTold)
       const landing = await landStampedTold(CLONE, [ledgerRel], what);
-      if (landing?.error) return landing;
+      if (landing?.error) return { error: verb === "unstake" ? hinted(landing.error, takenBackHint(postStakeRead(payload.post))) : landing.error };
       if (landing?.unrecorded) out.unrecorded = landing.unrecorded;
       const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
       if (!commit) return { error: { code: 503, defect: "the stake's line did not reach the ledger", hint: "nothing moved and every stamp stands where it was — try again" } };

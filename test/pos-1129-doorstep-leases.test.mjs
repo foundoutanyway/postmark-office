@@ -45,7 +45,7 @@ import { tmpdir } from "node:os";
 import { fixtureTown, put, setMeta } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { townClone, NO_TOWN, OFFICE_ROOT } from "./fixture-paths.mjs";
-import { bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
 process.env.WORLD_GRAPH_NONE = "1";
 
@@ -428,7 +428,7 @@ test("4 · THE LEASES at the real doors: GET /doorstep/<h> and GET /doorsteps ta
   ({ child } = await bootOnFreePort((p) => spawn(process.execPath, [join(OFFICE_ROOT, "src", "server.mjs"), "--port", String(p)], {
     env: { ...process.env, ...IX.env, WORLD_GRAPH_NONE: "1", TOWN_CLONE: TOWN ?? join(tmp, "no-clone-here"), OFFICE_BOX_PORT: String(box), OFFICE_ACCESS_LOG_DIR: tmp },
     stdio: ["ignore", "pipe", "pipe"],
-  })));
+  }), { probe: portOtherThan(box) })); // POS-1872: the OS may hand the box door's port back as the office's own
   BASE = `http://127.0.0.1:${box}`;
 
   const one = await fetch(`${BASE}/doorstep/wright`);

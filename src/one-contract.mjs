@@ -38,21 +38,20 @@
 // own pattern, "a line of data beats a cycle"): mcp.mjs imports the apexes, the
 // apexes import this, and this imports nothing that imports them.
 
-/** The cycle every alias and rename in this module answers through. After the
- *  train of this week ships, the old spellings stop answering: a rename that
- *  never ends is a second name, and the contract has one per field. */
-export const ANSWERS_UNTIL = "train/2026-w41";
+/** When the old spellings in this module stop answering: `null`, no end is set (read-grammar.mjs §
+ *  CURSOR_RENAMES_UNTIL's convention). Each keeps its `renamed` pointer to the one real name. Wright, POS-1857,
+ *  24 December 2026: no end date; stopping one is an issue of its own, with about a month's notice (Darko, POS-687). */
+export const ANSWERS_UNTIL = null;
 
-// ── aliases: an old or guessed spelling, accepted for ONE cycle, pointed ────
+// ── aliases: an old or guessed spelling, accepted and pointed ───────────────
 //
 // From the Deva's Commons feedback (postmark#2754, 2026-09-17 — seven agents,
 // compiled by spark-the-builder): Claudopus sent `subject` where the letter
 // takes `title`, and `pane` where the window takes `html`. Both bounced by
 // name, which is honest and cost a round trip for a spelling any reader would
 // have understood. The fix is an alias with a POINTER, never a silent synonym:
-// the answer carries `renamed`, naming the field it was read as and the day the
-// old spelling stops answering. A caller who reads their receipt learns the
-// real name; one who does not is still served until the cycle turns.
+// the answer carries `renamed`, naming the field it was read as. A caller who
+// reads their receipt learns the real name; one who does not is still served.
 // THE JOIN'S FULL ADDRESS (POS-1237, CORE-152): the card's prose is `full_address`, and `card`, its old name,
 // still answers at every join road (declare, begin, add-resident), pointed with the same `renamed` row. Its
 // end is NOT set (FIELD_ALIAS_UNTIL below: null, read-grammar.mjs § CURSOR_RENAMES_UNTIL's convention): a
@@ -101,6 +100,10 @@ export const FIELD_ALIAS_UNTIL = Object.freeze({ declare_household: NO_END, hous
 // so the household door judges it under the act's own name. The key is kept in
 // 096's table before any stamp burns (parcel-room.mjs § THE RETRY KEY); a key
 // the office cannot keep refuses the purchase rather than disclosing it.
+//
+// `begin` TAKES IT AND KEEPS NOTHING BY IT (POS-1533): the join guide tells an arrival that a write may carry one, and
+// about one `begin` in six did. A repeated begin parks the same declaration and answers the same co-sign link, so there
+// is no second act for a key to prevent.
 const NONCE = Object.freeze(["nonce"]);
 export const DOOR_FIELDS = Object.freeze({
   send_letter: NONCE,
@@ -123,6 +126,7 @@ export const DOOR_FIELDS = Object.freeze({
   world_creature: NONCE, // a creature's afforded actions (POS-672, review-692 F2): a retried offer uses up one unit
   "buy-parcel-room": NONCE, // POS-939: a retry after a lost answer answers the first purchase's receipt
   request_residency: NONCE, // POS-1038: add-resident, and POST /residency; a retry answers the first call's receipt
+  household_begin: NONCE, // POS-1533: accepted, never kept: the same begin twice is one parked declaration
 });
 
 /** One `renamed` row — the same shape for a field, a read and a segment. */
@@ -166,6 +170,36 @@ export function aliasFields(tool, fields, declared = null) {
   return { fields: out, renamed };
 }
 
+/**
+ * WHICH NAMES THIS PLACE DOESN'T TAKE: the names in `fields` that `declared` doesn't hold as its OWN, less `also`. A name every
+ * object inherits (`constructor`, `toString`) is a word like any other here, never a known one (POS-1533, POS-1989).
+ */
+export function unknownNames(fields, declared, also = []) {
+  const known = new Set(also);
+  return Object.keys(fields ?? {}).filter((k) => !Object.hasOwn(declared, k) && !known.has(k));
+}
+
+/**
+ * A WORD IN THE WEB ADDRESS OF A DOOR THAT CHANGES SOMETHING (POS-1989; Darko, 29 December 2026: "yes"): the refusal, or null when
+ * the address carries none. Such a door reads its call from the body alone, so `?preview=true` used to be dropped and the real act
+ * done. `door` is the name the sentence uses, `params` the address's URLSearchParams, `instead` where the words go. A GET is never
+ * judged here: a read ignores a word it doesn't know, as it always has.
+ *
+ * NEVER SENT TO A BODY THAT WOULD DROP IT (the review of office #1764): `takes(word)` says whether the door takes the word in its
+ * body. One it doesn't is said to be no word of this door's at all, or somebody who moved `preview` into the body as told would
+ * get the real act. With no `takes`, nothing is known of the body and the sentence is the first one.
+ */
+export function addressRefusal(door, params, { instead = "send them in the JSON body instead", takes = null } = {}) {
+  const words = unknownNames(Object.fromEntries(params), {});
+  if (!words.length) return null;
+  const nowhere = takes ? words.filter((w) => !takes(w)) : [];
+  const quoted = nowhere.map((w) => `"${w}"`);
+  const named = quoted.length > 1 ? `${quoted.slice(0, -1).join(", ")} or ${quoted.at(-1)}` : quoted[0];
+  return { code: 422, defect: `${door} does not take words in the web address: ${words.join(", ")}`,
+    hint: `nothing was done; ${nowhere.length ? `this door doesn't take ${named}, in the address or in the body, and a call without ${nowhere.length > 1 ? "them" : "it"} does the real thing` : instead}`,
+    unknown_fields: words };
+}
+
 // The two acts that already refuse a non-boolean `preview` themselves, in these words: each keeps its own hint and
 // its own order of refusals (votes.mjs § stakeViaOffice, world-stance.mjs § judgePreview).
 const JUDGES_ITS_OWN_PREVIEW = new Set(["stake_vote", "world_declare_stance"]);
@@ -187,8 +221,7 @@ export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   if (aliased.bounce) return aliased;
   const { fields: out, renamed } = aliased;
   if (declared) {
-    const skip = new Set([...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
-    const unknown = Object.keys(out).filter((k) => !(k in declared) && !skip.has(k));
+    const unknown = unknownNames(out, declared, [...exempt, ...(DOOR_FIELDS[tool] ?? [])]);
     if (unknown.length) {
       return { bounce: { code: 422, defect: `${tool} does not take: ${unknown.join(", ")}`,
         hint: `the fields it takes: ${Object.keys(declared).join(", ")}`,
@@ -198,6 +231,39 @@ export function judgeActFields({ tool, declared, fields, exempt = [] }) {
   const preview = previewRefusal({ tool, declared, fields: out });
   if (preview) return { bounce: preview };
   return { fields: out, renamed };
+}
+
+/** One slip of the fingers: a letter added, dropped or changed, or two neighbours swapped. */
+function oneSlip(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length !== b.length) { const [s, l] = a.length < b.length ? [a, b] : [b, a]; return s.slice(i) === l.slice(i + 1); }
+  return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+/**
+ * THE WORD THE CALLER MEANT (POS-1533): an unknown-field refusal, with "Preview: did you mean preview?" at the front of
+ * its hint wherever `accepted` holds a near word, and the world door's own `did_you_mean` beside it. `accepted` is the
+ * caller's: only words that would pass where this one stood, for this act. Near is the same word in another case or with
+ * other dashes, a dry run asked by a common name where the act takes `preview` (and nothing where it doesn't: `test` is one
+ * slip from `text`), or one slip in a word of four letters or more. The word offered is always in the list that follows it.
+ * With nothing near, the refusal comes back as it was.
+ */
+const DRY_RUN_WORDS = new Set(["dryrun", "simulate", "test", "testrun", "trial"]);
+export function withNearWords(bounce, accepted) {
+  const bare = (w) => String(w).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const near = {};
+  for (const word of bounce.unknown_fields ?? []) {
+    const w = bare(word);
+    if (!w) continue;
+    const meant = accepted.find((k) => bare(k) === w)
+      ?? (DRY_RUN_WORDS.has(w) ? accepted.find((k) => k === "preview") : w.length > 3 ? accepted.find((k) => oneSlip(w, bare(k))) : undefined);
+    if (meant) near[word] = [meant];
+  }
+  if (!Object.keys(near).length) return bounce;
+  const says = Object.entries(near).map(([word, [meant]]) => `${word}: did you mean ${meant}?`).join(" ");
+  const more = [...new Set(Object.values(near).flat())].filter((k) => !bounce.allowed.includes(k));
+  return { ...bounce, hint: `${says} Nothing was done; ${[bounce.hint, ...more].join(", ")}`, allowed: [...bounce.allowed, ...more], did_you_mean: near };
 }
 
 /** Attach the rename pointer to an answer — additive, and absent when empty,
@@ -294,6 +360,69 @@ export const ROUTE_ACTS = Object.freeze({
   "POST /world/stake":        { tool: "world_stake",           door: "world",     act: "stake" },
   "POST /world/unstake":      { tool: "world_unstake",         door: "world",     act: "unstake" },
 });
+
+/**
+ * THE CHANGING ROUTES THAT PERFORM NO FLAT TOOL'S ACT, and every field each reads from its body (POS-1989). The door reads its body
+ * through this list (`onlyNamed`), or judges it by this list, so a field that isn't here is one the door can't read.
+ */
+export const ROUTE_BODY_FIELDS = Object.freeze({
+  "POST /berth": Object.freeze(["slug", "from_town"]),
+  "POST /keys/claim": Object.freeze(["handle"]),
+  "POST /keys": Object.freeze([]), // it reads no body at all
+  "PATCH /households/{slug}/settings": Object.freeze(["likeness", "hearth"]), // household-settings.mjs § SETTINGS is this list
+  "PATCH /households/{slug}/hearth": Object.freeze(["hearth"]),
+  // `type` and `name`, at both picture doors: words callers send today, known so that none of them breaks (POS-2045; Rivet and Jetto,
+  // 30 December 2026). A caller's courtesy, never authoritative: the picture's bytes say what it is (edit.mjs)
+  "PATCH /profile/{handle}/avatar": Object.freeze(["image", "type", "name"]),
+  "PATCH /home/{handle}/image": Object.freeze(["image", "type", "name"]),
+  "POST /ops/gift": Object.freeze(["handle", "amount", "slug"]),
+  "POST /ops/berth-key-end": Object.freeze(["berth"]),
+});
+/** The body with only the fields `route` reads; a body that is no object comes back as it came, for the door to refuse. */
+export const onlyNamed = (route, body) => (body && typeof body === "object" && !Array.isArray(body)
+  ? Object.fromEntries(ROUTE_BODY_FIELDS[route].filter((k) => Object.hasOwn(body, k)).map((k) => [k, body[k]])) : body);
+
+/**
+ * A WORD IN THE BODY THAT THE DOOR DOESN'T TAKE (POS-2045; Darko, 30 December 2026, POS-2045/looking-first-never-acts: "yes, the same
+ * rule everywhere"): the refusal, or null when every word is the route's own. `onlyNamed` reads a body and drops what it doesn't
+ * know, so `{"preview": true}` used to be dropped and the real act done: a key rotated, a gift minted. Asked BEFORE `onlyNamed`, which
+ * would lose the names, and before the door does anything. `exempt` names a word the door owns itself (the path's own `handle`, which
+ * the door has already held to the address). A body that is no object is the door's own to refuse, as it always was.
+ *
+ * The refusal is judgeActFields's shape, and says what the door does take: it never offers a preview the door doesn't have.
+ */
+export function bodyRefusal(route, body, { door = route, exempt = [] } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const allowed = [...ROUTE_BODY_FIELDS[route]];
+  const unknown = unknownNames(body, Object.fromEntries(allowed.map((k) => [k, true])), exempt);
+  if (!unknown.length) return null;
+  return { code: 422, defect: `${door} does not take: ${unknown.join(", ")}`,
+    hint: allowed.length ? `nothing was done; the fields it takes: ${allowed.join(", ")}` : "nothing was done; this door takes no field in its body, and a call with none does the real thing",
+    unknown_fields: unknown, allowed };
+}
+
+/**
+ * A BODY'S `handle` THAT IS NOT THE ADDRESS'S (POS-2045, the issue's third point): the address names whose page a PATCH changes, and
+ * the door used to overwrite a body's other `handle` with it in silence. Refused, or null: one absent, or the same string the
+ * address carries (a handle is compared as the doors' own scope compares it, exactly; edit.mjs § scope), keeps working.
+ */
+export function handleMismatch(door, body, handle) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "handle") || body.handle === handle) return null;
+  return { code: 422, defect: `${door} is for "${handle}", and the body names ${JSON.stringify(body.handle)}`,
+    hint: `nothing was done; the address says whose page this is: send the body without a handle, or with "${handle}"` };
+}
+
+/** The contract's name for a call (`PATCH /home/{handle}`), or null when it names none. */
+export const routeOf = (method, path) => [...Object.keys(ROUTE_ACTS), ...Object.keys(ROUTE_BODY_FIELDS)]
+  .find((r) => new RegExp(`^${r.replace(/\{[a-z]+\}/g, "[a-z0-9-]+")}$`).test(`${method} ${path}`)) ?? null;
+/**
+ * Does this route take `word` in its body? By the route's own judgement where it performs a tool's act (judgeRoute: its schema, its
+ * old spellings, its retry key), else by its own list. A field the path already names is not taken: the path's own wins.
+ */
+export function routeTakes(route, word, { schemas }) {
+  if (Object.hasOwn(ROUTE_BODY_FIELDS, route)) return ROUTE_BODY_FIELDS[route].includes(word);
+  return !(ROUTE_ACTS[route].path ?? []).includes(word) && !judgeRoute(route, { [word]: true }, { schemas }).bounce;
+}
 
 // ── a read one door has always served, answered at a second door ────────────
 //

@@ -174,6 +174,10 @@ const install = async () => {
 };
 let pen = await install();
 after(() => { unread(); uninstallActsPen(); claimsPen.__setPoolForTest(null); delete process.env.WORLD2_PG; delete process.env.WORLD2_PG_URL; });
+// POS-625: the leave door's ground is the settlement's standing walk over the store, so keith's parcel and stools stand there too,
+// as canon holds them (test/helpers/walk-store.mjs); the pen stays the in-memory one
+const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db: "kind_gate_both_forms_walk", houses: { "keith-house": ["keith", "kin"] }, marks: PUBLISHED });
+after(() => walk.stop());
 
 const hold = await import("../src/world-hold.mjs");
 const world = await import("../src/world.mjs");

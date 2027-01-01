@@ -25,7 +25,8 @@
 // agree, and the clone owns both.
 //
 // Env: WORLD_CLONE, TOWN_PUSH=1 to push, BOT_NAME/BOT_EMAIL (penCommit's).
-// Exit 0 with { lines, at, within, commit, pushed } or { error }.
+// Exit 0 with { lines, at, commit, pushed } or { error }. `within` rides only on
+// the git lane, where the file this pen appends to is the whole record.
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -91,19 +92,21 @@ async function main() {
   //
   // Every crossing used to spend one commit on main. Under the flag the lines go
   // into the journal — VERBATIM, so the save appends exactly what this pen
-  // formatted — and the record receives them at the save. The occupancy answer
-  // is derived from the same ledger text either way; one copy of it simply is
-  // not on disk yet.
+  // formatted — and the record receives them at the save.
+  //
+  // THIS LANE DOES NOT SAY WHO IS WITHIN WHAT. The ledger file in this clone is the
+  // FROZEN era: nothing since 2026-08-24 is in it. Folding that file plus this act's
+  // own lines told a resident who stepped out of a room that they were within
+  // nothing, while the house around it still held them, and one who stepped into a
+  // room that the room was all they were in. The door folded the whole record
+  // before it called this pen, and it answers from that (world-crossings.mjs).
   //
   // AND THE CHECKOUT STAYS WHERE IT IS. The `switch -q main` below exists
   // because this pen writes a file into the working tree and the clone is shared
   // (the 2026-07-30 wandering-pen incident: 17 public ledger lines stranded on
   // draft/jennuhh). Writing nothing, this lane needs no checkout at all — which
   // is the same machinery §2 retires everywhere else, gone from one more door.
-  const prevJ = existsSync(LEDGER) ? readFileSync(LEDGER, "utf8") : LEDGER_HEADER;
   if (singleLogEnabled()) {
-    const sepJ = prevJ.endsWith("\n") ? "" : "\n";
-    const { acts: actsJ, unrecognized: unrecJ } = parseEnterExitLedger(`${prevJ}${sepJ}${p.lines.join("\n")}\n`);
     let seq = null;
     const entry = {
       crossing: p.at, actor: p.handle, action: p.act ?? "enter", object: p.mark ?? null,
@@ -171,10 +174,9 @@ async function main() {
         throw e;
       }
     }
-    return answer({ lines: p.lines, at: p.at, within: occupancyAt(actsJ, p.at).get(p.handle) ?? [],
+    return answer({ lines: p.lines, at: p.at,
                     commit: null, pushed: false, push_error: null, log: "acts", seq,
-                    settles: "at the save — this crossing spends no commit of its own (WORLD_SINGLE_LOG)",
-                    ledger_lines: actsJ.length, ledger_unrecognized: unrecJ.length });
+                    settles: "at the save — this crossing spends no commit of its own (WORLD_SINGLE_LOG)" });
   }
 
   // ── A THIRD PEN, DORMANT — READ THIS BEFORE TURNING THE FLAG OFF (#2152) ──

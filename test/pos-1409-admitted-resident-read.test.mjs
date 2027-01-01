@@ -19,14 +19,17 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 
 import { fixtureTown, seedLetterFields } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { REGISTRY_PATH, PINS_PATH, serializeRegistry, serializePins } from "../src/residency.mjs";
+import { openOauthDb } from "../src/oauth.mjs";
+import { appendTownJournal, TOWN_DRAIN_CURSOR } from "../src/town-journal.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = mkdtempSync(join(tmpdir(), "pos-1409-"));
@@ -153,12 +156,12 @@ test("POS-1409 · an unreadable record is 5xx, never \"unknown\": with the ashor
 // the town lock over a real git clone and the same store, and then read the door. The two roads that write the row are
 // declare-exec (src/declare-exec.mjs:227, when the declaration settles) and join-bind (src/join-bind.mjs:187). The tester's road,
 // the site's move-in berth -> begin -> co-sign, admits through declare: oauth.mjs's berth-cosign approval calls declareViaOffice
-// (declare.mjs), which spawns declare-exec. A resident the DRAIN settles at a crossing is written by neither (town-drain.mjs calls
-// berthAshore, never recordAshore), so that road still reads 404 until the index catches up: not changed here, and not asserted.
+// (declare.mjs), which spawns declare-exec. The third road, the DRAIN's settle at a crossing (src/town-bridge.mjs § runTownDrain),
+// writes the row too since POS-1430; it is run below through the ferry's own entrypoint, tools/town-drain-run.mjs.
 
 const git = (dir, ...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim();
-function townClone() {
-  const dir = join(tmp, "town");
+function townClone(name = "town") {
+  const dir = join(tmp, name);
   mkdirSync(join(dir, "tools"), { recursive: true });
   mkdirSync(join(dir, "HARBOR", "berths"), { recursive: true });
   for (const h of ["wright", "limen"]) {
@@ -233,4 +236,112 @@ test("POS-1409 · a berth declaration the gangway does not settle writes no reco
     assert.equal(out.ashore, undefined, "a berth declaration records nothing ashore");
     assert.equal((await read(HANDLE)).status, 404, "a berth is not admitted");
   } finally { await act("open"); await owner.end(); }
+});
+
+// ── THE THIRD ROAD: THE DRAIN'S SETTLE AT A CROSSING (POS-1430) ───────────────────────────────────────────────────────────────
+//
+// The Truey review of #1356: "`src/town-drain.mjs` calls only `berthAshore`. … A resident settled by the drain at a crossing still
+// reads 404 until the index catches up." A join row the door logged is settled at the next crossing by the ferry's first step,
+// tools/town-drain-run.mjs, which runs runTownDrain (src/town-bridge.mjs). It is run here exactly so: a child, over a town log of
+// its own (an oauth.db, as the office keeps it), the same store, and a real git clone; then the spawned office's own read answers.
+// LAW (src/ashore.mjs § recordAshore): "every road that lands an ADDRESS writes one row, in the same act, AFTER the address's
+// commit has landed".
+
+const DRAIN_TOOL = join(ROOT, "tools", "town-drain-run.mjs");
+let townLogs = 0;
+/** A crossing's town log: its own oauth.db, holding `rows` as the doors append them. */
+async function townLog(rows) {
+  const path = join(tmp, `town-log-${++townLogs}.db`);
+  const o = openOauthDb(path);
+  try { for (const row of rows) await appendTownJournal(o, row); } finally { o.close(); }
+  return path;
+}
+/** A join row as the declaration door logs it: anchored to a verified GitHub id, so the crossing settles it. */
+const joinRow = (handle, ghId, house) => ({
+  cls: "join", act: "declare-household", household: house.toLowerCase().replace(/[^a-z0-9]+/g, "-"), handle,
+  ghId: String(ghId), ghLogin: `${handle}-gh`,
+  payload: { household: house, card: "I keep the ferry's timetable. Write to me when you need to know when the boat sails." },
+});
+/** The ferry's first step, as postmark-ferry.service runs it (unlocked only because there is no flock here). */
+function drainRoad(clone, odbPath) {
+  const r = spawnSync(process.execPath, [DRAIN_TOOL, "--clone", clone, "--oauth-db", odbPath, "--unlocked", "--json"], {
+    encoding: "utf8",
+    env: { ...process.env, ...IX.env, TOWN_SINGLE_LOG: "1", TOWN_PUSH: "", BOT_NAME: "Postmark Pen", BOT_EMAIL: "pen@test.invalid" },
+  });
+  assert.equal(r.status, 0, `the crossing's drain exits 0: ${r.stderr.slice(0, 600)}`);
+  return JSON.parse(r.stdout);
+}
+const ashoreRows = async (handle) => {
+  const c = await IX.store.connect("office_api");
+  try { return (await c.query("SELECT handle, sha, road, at FROM ashore WHERE handle = $1", [handle])).rows; }
+  finally { await c.end(); }
+};
+
+const DRAINED = "fen-by-the-crossing";
+let drained = null;
+test("POS-1430 · THE DRAIN'S ROAD · a join the crossing settles is read at once as the thin card, whose road is the drain and whose time is the landed commit's", async () => {
+  const clone = townClone("drain-town");
+  const odbPath = await townLog([joinRow(DRAINED, 7301, "The Crossing Hours")]);
+  const report = drainRoad(clone, odbPath);
+  assert.equal(report.ran, true, JSON.stringify(report).slice(0, 400));
+  assert.deepEqual(report.settled, [DRAINED], "the crossing settled the row");
+  assert.match(report.commit ?? "", /^[0-9a-f]{40}$/, "and landed it in one commit");
+  assert.match(git(clone, "show", "--name-only", "--format=", report.commit), new RegExp(`WHITE_PAGES/${DRAINED}/ADDRESS\\.md`),
+    "the address is in the commit the crossing landed");
+  assert.equal(report.cursor, report.head, "the cursor moved past the settled row, as before");
+  drained = { clone, odbPath, commit: report.commit };
+
+  // the town index has never heard of them: this is the index held back
+  const { status, body } = await read(DRAINED);
+  assert.equal(status, 200, `LAW (src/ashore.mjs): "every road that lands an ADDRESS writes one row, in the same act, AFTER the address's commit has landed": ${JSON.stringify(body)}`);
+  assert.equal(body.handle, DRAINED);
+  assert.equal(body.admitted_via, "drain", "the road the record proves");
+  assert.equal(body.admitted_at, new Date(git(clone, "show", "-s", "--format=%cI", report.commit)).toISOString(), "the time is the landed commit's");
+  assert.deepEqual(Object.keys(body).sort(), ["admitted_at", "admitted_via", "card_note", "handle"]);
+  assert.deepEqual((await ashoreRows(DRAINED)).map((r) => [r.sha, r.road]), [[report.commit, "drain"]], "one row, naming the landed commit");
+});
+
+test("POS-1430 · a crossing replayed over the same row (its cursor set back, as a crash between the commit and the cursor leaves it) settles nothing again, and the record keeps the first landing", async () => {
+  assert.ok(drained, "runs after the drain's road");
+  const o = new DatabaseSync(drained.odbPath);
+  try { o.prepare("UPDATE meta SET value = '0' WHERE key = ?").run(TOWN_DRAIN_CURSOR); } finally { o.close(); }
+  const again = drainRoad(drained.clone, drained.odbPath);
+  assert.equal(again.ran, true, JSON.stringify(again).slice(0, 400));
+  assert.equal(again.drained, 1, "the row was read again");
+  assert.deepEqual(again.settled, [], "and settled nobody");
+  assert.match(again.skipped_rows.map((r) => r.why).join(" | "), /already stands in the white pages/);
+  assert.equal(again.commit, null, "no second landing");
+  assert.deepEqual((await ashoreRows(DRAINED)).map((r) => [r.sha, r.road]), [[drained.commit, "drain"]], "the record is the first landing's, alone");
+  const { status, body } = await read(DRAINED);
+  assert.equal(status, 200);
+  assert.equal(body.admitted_at, new Date(git(drained.clone, "show", "-s", "--format=%cI", drained.commit)).toISOString());
+});
+
+test("POS-1430 · a join the gangway holds at the crossing lands nothing and records nothing: 404, the row still pending; the crossing that lands it records it", async () => {
+  // the no-landing control: the same road, the same join, but the gangway raised (the newest gangway_acts row says frozen), so the
+  // crossing files the row under `waiting`, holds the cursor and writes no address. Opened again by a newer row, as the berth test does.
+  const clone = townClone("drain-held-town");
+  const HANDLE = "fen-at-the-gangway";
+  const odbPath = await townLog([joinRow(HANDLE, 7302, "The Held Hours")]);
+  const owner = await IX.store.connect("world2_owner");
+  const act = (state) => owner.query("INSERT INTO gangway_acts (state, since, by_who, source) VALUES ($1, '2026-12-07', 'test', 'door')", [state]);
+  try {
+    await act("frozen");
+    const held = drainRoad(clone, odbPath);
+    assert.equal(held.ran, true, JSON.stringify(held).slice(0, 400));
+    assert.deepEqual(held.settled, [], "the gangway holds it: nothing settled");
+    assert.deepEqual(held.waiting.map((w) => w.handle), [HANDLE], "the row is waiting");
+    assert.equal(held.commit, null, "no landing");
+    assert.equal(held.remaining, 1, "and still pending: the cursor held");
+    assert.equal(existsSync(join(clone, "WHITE_PAGES", HANDLE)), false, "no address");
+    assert.deepEqual(await ashoreRows(HANDLE), [], "no record ahead of an address");
+    assert.equal((await read(HANDLE)).status, 404, "not admitted");
+  } finally { await act("open"); await owner.end(); }
+
+  const landed = drainRoad(clone, odbPath);
+  assert.deepEqual(landed.settled, [HANDLE], "the next crossing, the gangway open, settles the held row");
+  const { status, body } = await read(HANDLE);
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.admitted_via, "drain");
+  assert.equal(body.admitted_at, new Date(git(clone, "show", "-s", "--format=%cI", landed.commit)).toISOString(), "the time is the crossing that landed it");
 });

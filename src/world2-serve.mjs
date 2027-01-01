@@ -43,7 +43,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { readDraftClaims, keyHouseholdOf, withHousehold, claimRowsForSlug, lastAmendedRow } from "./world2-claims.mjs";
-import { receiptFrom } from "./mark-receipt.mjs";
+import { receiptFrom, candleOf } from "./mark-receipt.mjs";
 import { sessionKeysVia, resolveHouse, houseRowsVia } from "./household-deriver.mjs";
 
 /**
@@ -118,6 +118,7 @@ import { stopDepartures } from "./world-movement.mjs";
 import { readHouseholdActivity, litOf, lightsUnknownWhy } from "./household-activity.mjs";
 import { faultLogged, plainReason } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
 import { standingOf } from "./speaker-standing.mjs"; // POS-739: every heard say carries its speaker's standing
+import { residentLensVia, actorsThrough, bodyParticipantsThrough } from "./resident-rename.mjs"; // POS-1908: one resident behind a renamed handle's two names
 
 const state = { pool: null };
 
@@ -514,7 +515,7 @@ export const DOCKET_SELECT =
  * The head only moves at the clearing (stamp-ingest is its first step), so the
  * gap can be twelve hours.
  */
-export async function docketEscrow(p) {
+export async function docketEscrow(p, { holders = false } = {}) {
   let townSha = null;
   let ingestedAt = null;
   try {
@@ -528,10 +529,13 @@ export async function docketEscrow(p) {
   if (!townSha) return { townSha: null, byMark: null,
     reason: "no town sha is ingested, so the store cannot say what stands behind these marks — unknown, not zero" };
   try {
-    const byMark = await escrowPresenceAt((sql, params) => p.query(sql, params), { townSha });
+    const q = (sql, params) => p.query(sql, params);
+    // `holders` (POS-1545): each mark's open stamps by holder too, from the same statement, so a share is of the same copy as its total
+    const read = holders ? await escrowHoldersAt(q, { townSha }) : { byMark: await escrowPresenceAt(q, { townSha }) };
+    const byMark = read?.byMark ?? null;
     if (byMark == null) return { townSha, ingestedAt, byMark: null,
       reason: `escrow_projection cannot answer at town ${townSha.slice(0, 8)} (migration 014 not applied, or this sha not ingested) — what stands behind these marks is unknown, not zero` };
-    return { townSha, ingestedAt, byMark, reason: null };
+    return { townSha, ingestedAt, byMark, ...(holders ? { byHolder: read.byHolder } : {}), reason: null };
   } catch (e) {
     return { townSha, ingestedAt, byMark: null,
       reason: `the escrow projection could not be read at town ${townSha.slice(0, 8)} (${plainReason(e, "record", "the escrow projection")}) — unknown, not zero` };
@@ -543,8 +547,30 @@ export async function docketEscrow(p) {
  * of its own (the doorstep's `stakes` segment, postmark#2919). `p` is the test
  * seam, exactly as `docketEscrow`'s is; the office never passes one.
  */
-export async function escrowAtTownHead({ p: injected = null } = {}) {
-  return docketEscrow(injected ?? await pool());
+export async function escrowAtTownHead({ p: injected = null, holders = false } = {}) {
+  return docketEscrow(injected ?? await pool(), { holders });
+}
+
+/**
+ * THE SAME OPEN ESCROW, BY HOLDER (POS-1545): `{ byMark, byHolder }` from ONE statement over `escrow_projection` at `townSha`, or
+ * null exactly when `escrowPresenceAt` is null (no projection, or no row at this sha). `byMark` sums `n` per mark as that reader
+ * does, and `byHolder` is `Map(mark → Map(holder → n))` from the same rows, so a house's share and the mark's total are one copy.
+ */
+export async function escrowHoldersAt(q, { townSha } = {}) {
+  if (!townSha) throw new Error("escrowHoldersAt: no townSha — escrow is as-of a town commit and there is no 'latest'");
+  const { rows: present } = await q("SELECT to_regclass('public.escrow_projection') IS NOT NULL AS ok");
+  if (!present[0]?.ok) return null;
+  const { rows } = await q("SELECT mark, holder, sum(n)::int AS n FROM escrow_projection WHERE town_sha = $1 GROUP BY mark, holder", [townSha]);
+  if (!rows.length) return null;
+  const byMark = new Map(), byHolder = new Map();
+  for (const r of rows) {
+    const n = Number(r.n);
+    byMark.set(r.mark, (byMark.get(r.mark) ?? 0) + n);
+    const h = byHolder.get(r.mark) ?? new Map();
+    h.set(r.holder, (h.get(r.holder) ?? 0) + n);
+    byHolder.set(r.mark, h);
+  }
+  return { byMark, byHolder };
 }
 
 /**
@@ -630,6 +656,8 @@ export async function twinReceipt(p, id, { terrain = false, standing = false } =
   const notYetCarried = lockedNewest && windowKnown && Number(newest.window_id) > settled.settledWindow;
   const carriedUndecidable = standing && lockedNewest && !windowKnown;
   const facts = lockedNewest ? await lockedReceiptFacts(p, settled) : {};
+  // POS-1947/7: a pending claim's candle, from its own windows row, the same read 1.0's receipt makes
+  if (newest?.status === "pending") facts.candle = await candleOf(async (text, params) => (await p.query(text, params)).rows, newest.window_id);
   const held = heldFiling(facts, id, newest?.window_id);
   const published = standing && !held && !notYetCarried && !carriedUndecidable;
   // RULED AND CARRIED, AND NO LONGER STANDING (Wright, on office #539): the
@@ -763,8 +791,11 @@ export async function insiderHandles(p, eng = null, markRows = null, known = nul
   const inside = new Set([...interior, ...dungeons]); // entered a dungeon, or a room inside one
   if (!inside.size) return new Set();
   const { rows } = await p.query(`SELECT id, at, crossing, actor, action, payload FROM acts WHERE action = ANY($1) ${live.PASSAGE_ORDER_SQL}`, [live.PASSAGE_ACTIONS]);
-  const occ = live.occupancyAt(live.passageRecords(rows).passages, live.fractionalCrossing(Date.now()));
-  return new Set([...occ].filter(([, stack]) => stack.some((m) => inside.has(m))).map(([h]) => h));
+  // POS-1908: one stack per resident behind both names; an insider's OLD name is withheld beside the current one, since a keyless
+  // reader holding either would see the same resident
+  const lens = await residentLensVia(p);
+  const occ = live.occupancyAt(actorsThrough(live.passageRecords(rows).passages, lens), live.fractionalCrossing(Date.now()));
+  return new Set([...occ].filter(([, stack]) => stack.some((m) => inside.has(m))).flatMap(([h]) => lens.spellingsOf(h)));
 }
 /** A say act spoken inside a dungeon room (its payload carries the room): shown only to readers in that room, so never on a keyless route (WLD-74). */
 export const spokenInRoom = (row) => {
@@ -1112,7 +1143,7 @@ async function readRooms(p, entries) {
  * to a point needs the anchor mark's centre, retired marks too: a say happened where its anchor stood at the time. A say whose
  * anchor is in no row at all is left out and disclosed by count; it never fails the read (#351).
  */
-async function conversationsFromRecord(p, searchParams, { settlements = settlementsRecorded, hearingWindow = hearingWindowAt } = {}) {
+async function conversationsFromRecord(p, searchParams, { settlements = settlementsRecorded, hearingWindow = hearingWindowAt, latestOut = null } = {}) {
   const at = clockOf(searchParams);
   if (at.error) return at.error;
   const n = (k, d) => { const v = Number(searchParams?.get(k)); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -1178,6 +1209,12 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     if (!e?.unknownVoiceEra) throw e;
     return { code: 500, body: { error: "bounce", defect: "a voice act matches no known era", hint: faultLogged("a voice act matches no known era", e) } };
   }
+  // POS-1839: each room's LATEST voice as this read holds it (`id → { x, y, aboard }`, its own unrounded point), for world.mjs §
+  // withCurrentPlaces, which qualifies only the live ones; a fixed room's recorded places stay history. Never part of the body.
+  if (latestOut && read?.rooms) for (const room of read.rooms.values()) {
+    const last = room.voices[room.voices.length - 1];
+    if (last) latestOut.set(room.root, { x: last.x, y: last.y, aboard: Boolean(last.aboard) });
+  }
   if (body.find?.refused) return { code: 422, body: { error: "bounce", ...body.find.refused } };
   // POS-1035 (CORE-82): a circle read carries the ACCEPTED sparks under it — standing marks only, by the spine (on it / below it)
   if (body.find?.circle_read) {
@@ -1192,12 +1229,14 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
     : null;
   const fellBack = talk.sayDialsDisclosure(dials);
   const unplacedLine = talk.unplacedDisclosure(unplaced);
+  // POS-1908: who took part, one name each — a resident renamed since they spoke is one participant, named as now (the lines keep theirs)
+  const lensedBody = bodyParticipantsThrough(body, await residentLensVia(p));
   return { code: 200, body: {
     what: "every conversation in the world, live ones first — a thread is a derivation over the record, not an object",
     evaluated_at: new Date(at.ms).toISOString(),
     voices, eras: { crystallized: ix.unnamed.eras.crystallized, live: ix.unnamed.eras.live + ix.named },
     dials: Object.fromEntries(Object.entries(dials).map(([k, d]) => [k, { value: d.value, source: d.source }])),
-    ...body,
+    ...lensedBody,
     ...(Object.keys(limits).length ? { limits } : {}), // POS-1185: a read that asked for more than a page holds is told so, here
     ...(unplacedLine ? { unplaced_says: { count: unplaced.length,
       example: { act_id: unplaced[0].act_id, anchor: unplaced[0].anchor } } } : {}),
@@ -1206,7 +1245,7 @@ async function conversationsFromRecord(p, searchParams, { settlements = settleme
   } };
 }
 
-export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null } = {}) {
+export async function world2Serve(path, searchParams, { p: injected = null, hearingWindow = hearingWindowAt, settlements = settlementsKnown, eng: injectedEngine = null, latestOut = null } = {}) {
   if (!world2ServeEnabled()) return null;
   const p = injected ?? await pool();
 
@@ -1267,7 +1306,10 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
   if (path === "/world2/mark") {
     const slug = searchParams?.get("slug");
     if (!slug) return { code: 422, body: { error: "bounce", defect: "which mark?", hint: "?slug=<owner>/<name>" } };
-    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1", [slug]);
+    // STANDING ONLY (POS-2134), the register's own predicate: a mark that has left the World is answered as one that was
+    // never there, the same 404 and the same words. Its row stays in the store, and the holder's last words (POS-1805) keep
+    // their own keyed road (held-view.mjs § goneInHands); this keyless door is not it.
+    const { rows: [mark] } = await p.query("SELECT * FROM marks WHERE slug = $1 AND status = 'standing'", [slug]);
     if (!mark) return { code: 404, body: { error: "bounce", defect: `no mark "${slug}"` } };
     let inside;
     try { inside = await interiorSlugs(p, injectedEngine); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
@@ -1825,7 +1867,7 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
   if (path === "/world2/conversations") { await speakerBook(); /* POS-1132: the book the line shapers read */ 
     // POS-1185: the record reads EVERY published settlement (hearing-window § recorded), so no room is too old to open; hearing's
     // own list (the newest sixty, `settlementsKnown`) is the say read's. A caller that hands in its own list (a test) is heard.
-    return conversationsFromRecord(p, searchParams, { settlements: settlements === settlementsKnown ? settlementsRecorded : settlements, hearingWindow });
+    return conversationsFromRecord(p, searchParams, { settlements: settlements === settlementsKnown ? settlementsRecorded : settlements, hearingWindow, latestOut });
   }
 
   if (path === "/world2/occupancy") {
@@ -1845,13 +1887,17 @@ export async function world2Serve(path, searchParams, { p: injected = null, hear
     // a resident whose stack holds a dungeon or a room inside one has entered it, so is inside and not listed (WLD-74)
     let inside, dungeons;
     try { ({ interior: inside, dungeons } = await sortedMarks(p, injectedEngine)); } catch (e) { return interiorBounce(faultLogged("the interior marks cannot be told from the rest", e)); }
-    const occ = new Map([...live.occupancyAt(derived.passages, fc)].filter(([, s]) => !s.some((m) => inside.has(m) || dungeons.has(m))).filter(([, s]) => s.length));
+    // BOTH NAMES, ONE RESIDENT (POS-1908): the passages are folded with each actor read through the rename relationship, and either
+    // name asks after the stack of the resident it names now. The passage count below is the record's own.
+    const lens = await residentLensVia(p);
+    const occ = new Map([...live.occupancyAt(actorsThrough(derived.passages, lens), fc)].filter(([, s]) => !s.some((m) => inside.has(m) || dungeons.has(m))).filter(([, s]) => s.length));
     const handle = searchParams?.get("handle");
     if (handle) {
+      const who = lens.current(handle);
       return { code: 200, body: {
         what: `where ${handle} stands in the containment tree — root first, innermost last`,
         evaluated_at: new Date(at.ms).toISOString(), crossing: fc,
-        handle, stack: occ.get(handle) ?? [], within: live.withinOf(occ, handle),
+        handle, stack: occ.get(who) ?? [], within: live.withinOf(occ, who),
       } };
     }
     return { code: 200, body: {

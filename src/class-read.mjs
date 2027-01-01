@@ -39,7 +39,7 @@ import { CLASS_ROSTER_GATE_SQL } from "./world-store.mjs";
 import { classRosterGate, classRosterGateValue, jx, registerTwin } from "./world-graph-db.mjs";
 import { blurbOf, openStore, residueOf, requiresOf } from "./world-apex.mjs";
 import { entriesOfClass } from "./world-grants.mjs";
-import { CREATURE_CALLS, WHISPER_WORDS } from "./world-read-shape.mjs";
+import { CREATURE_CALLS, WHISPER_WORDS, paceKmH, saysOf } from "./world-read-shape.mjs";
 
 const parseJson = (s, fallback) => { if (s != null && typeof s === "object") return s; try { return JSON.parse(s ?? ""); } catch { return fallback; } };
 
@@ -84,6 +84,19 @@ registerTwin(CLASS_SHAPE_SQL, (g, id) => {
   return n && n.by === "the-town" && n.tier === "constitution" && jx(n.p, "class") !== null
     ? [{ id: n.id, class: jx(n.p, "class"), extends: jx(n.p, "extends"), actions: jx(n.p, "actions"), affordances: jx(n.p, "affordances") }] : [];
 });
+
+// Every class that declares actions, in the record's order: who grants an act, asked by the act's name (§ explainAct).
+const GRANTING_CLASSES_SQL = `SELECT id,
+         json_extract(props, '$.class')       AS class,
+         json_extract(props, '$.actions')     AS actions,
+         json_extract(props, '$.affordances') AS affordances
+       FROM nodes
+      WHERE ${CLASS_ROSTER_GATE_SQL}
+        AND (json_extract(props, '$.actions') IS NOT NULL OR json_extract(props, '$.affordances') IS NOT NULL)
+      ORDER BY rowid`;
+registerTwin(GRANTING_CLASSES_SQL, (g) => g.nodes
+  .filter((n) => classRosterGate(n) && (jx(n.p, "actions") !== null || jx(n.p, "affordances") !== null))
+  .map((n) => ({ id: n.id, class: jx(n.p, "class"), actions: jx(n.p, "actions"), affordances: jx(n.p, "affordances") })));
 
 // The property rung: the town's nodes standing under a class (or under a
 // property) by `describes`, in the record's order. Both child shapes ride the
@@ -270,7 +283,22 @@ export function classPointer(db, name) {
   if (!id) return null;
   const klass = residueOf(db, id)?.class ?? String(name);
   const above = chainOf(db, id).map((c) => c.class).filter((c) => c !== ROOT).slice(0, 2);
-  return [`kind: ${klass}`, ...above.map((c) => `${article(c)} ${c}`)].join(" · ") + ` — explain: "${klass}"`;
+  return [`kind: ${klass}`, ...above.map((c) => `${article(c)} ${c}`)].join(" · ") + ` — explain: "${classCall(db, klass, id)}"`;
+}
+
+/** Every act the law grants, with the classes it leaves behind: act → Set of ids. One pass, so an answer that names many classes asks once. */
+function actResidues(db) {
+  const acts = new Map();
+  for (const shape of ask(db, GRANTING_CLASSES_SQL))
+    for (const e of entriesOfClass(shape, { channel: "class", parse: (x) => parseJson(x, null) }))
+      if (e.action) acts.set(e.action, (acts.get(e.action) ?? new Set()).add(String(e.residue ?? "").trim()));
+  return acts;
+}
+
+/** The name to hand explain: for a class: its own, or its full id where an act has that name and would answer instead (the candy note-to-self). */
+export function classCall(db, klass, id = classIdOf(db, klass), acts = actResidues(db)) {
+  const left = acts.get(klass);
+  return id && left && !left.has(classIdOf(db, klass)) ? id : klass;
 }
 
 /** Levenshtein, for the nearest names to an unknown class. */
@@ -283,15 +311,29 @@ function distance(a, b) {
   return d[a.length][b.length];
 }
 
-/** Up to five class names nearest `name`: a name containing it (or contained by it), else within a third of its letters in edits. */
+/**
+ * Up to five class names nearest `name`: a name containing it (or contained by it), else within a third of its letters in
+ * edits. Each is the name explain: opens that class by (§ classCall).
+ */
 export function nearestClasses(db, name, n = 5) {
+  const acts = actResidues(db);
+  return nearest(ask(db, CLASS_NAMES_SQL).map((r) => String(r.class)), name, n).map((c) => classCall(db, c, undefined, acts));
+}
+
+/** The same, of the acts: a misspelled act is offered the act, not only a class. */
+export const nearestActs = (db, name, n = 5) => nearest(explainableActs(db), name, n);
+
+function nearest(names, name, n) {
   const s = String(name).toLowerCase().replace(/^the-town\//, "");
-  return ask(db, CLASS_NAMES_SQL).map((r) => String(r.class))
+  return names
     .map((c) => ({ c, d: c.includes(s) || s.includes(c) ? 0 : distance(s, c) }))
     .filter((x) => x.d <= Math.max(1, Math.floor(s.length / 3)))
     .sort((a, b) => a.d - b.d || (a.c < b.c ? -1 : 1))
     .slice(0, n).map((x) => x.c);
 }
+
+/** Every act explain: answers in the World, by the name it is offered under, for the refusal of a name nobody has. */
+export const explainableActs = (db) => [...actResidues(db).keys()];
 
 // ── THE OPEN SLOTS: everything left to the maker (Darko, 2026-10-20 11:22, WLD-83) ──
 //
@@ -361,11 +403,14 @@ export function explainClass(db, name) {
   const klass = own?.class ?? String(name);
   const up = chain[0]?.class ?? null;
   const kinds = ask(db, SUBCLASSES_SQL, klass).map((r) => String(r.class));
+  const acts = actResidues(db);
+  const sharing = kinds.map((k) => ({ kind: k, call: classCall(db, k, undefined, acts) })).filter((k) => k.call !== k.kind)
+    .map(({ kind, call }) => ({ kind, explain: `explain: "${call}"` }));
   return {
     explains: klass,
     class: id,
     what: own?.text ?? "",
-    extends: chain.map((c) => ({ class: c.class, explain: `explain: "${c.class}"` })),
+    extends: extendsRows(db, chain, acts),
     properties,
     // Everything left to the maker: every sovereign property, own and inherited, by
     // path; open_from names the class each inherited one comes from (§ THE OPEN SLOTS).
@@ -374,9 +419,69 @@ export function explainClass(db, name) {
     makers: makers.value === null
       ? { value: null, from: null, note: "not declared on this chain yet (WLD-73 part 2 writes it)" }
       : { value: makers.value, from: makers.from, ...(makers.from !== id ? { inherited: true } : {}) },
-    deeper: up ? `explain: "${up}" — the class above, read the same way; its properties are what it adds, and open is everything left to the maker` : "this is the root: every class climbs to it",
+    deeper: up ? `explain: "${classCall(db, up, chain[0].id, acts)}" — the class above, read the same way; its properties are what it adds, and open is everything left to the maker` : "this is the root: every class climbs to it",
     // the classes under this one, by name (explain: "<kind>" reads one); every class answers the key, so the climb keeps one shape
     kinds,
+    // `kinds` are the names a kind is made by (leave-mark { kind }), so each stays bare; one an act also has is explained by this call
+    ...(sharing.length ? { kinds_by_id: sharing } : {}),
+    changes: "at a settlement that changes the class layer",
+  };
+}
+
+/** The climb, one row a class, each with the call that opens it. */
+const extendsRows = (db, chain, acts) => chain.map((c) => ({ class: c.class, explain: `explain: "${classCall(db, c.class, c.id, acts)}"` }));
+
+// ── AN ACT, ASKED BY THE NAME IT IS OFFERED UNDER (postmark#5776) ───────────
+//
+// The World offers `walk`; the class that act leaves behind is `depart`. The law
+// holds the link on the granting class (`{"action":"walk","residue":"the-town/depart"}`),
+// and explain read only class names, so nine of a resident's fifteen acts, and
+// every creature act, were refused, and `note-to-self` answered with the candy
+// of that name. An act's name is asked of the granting classes FIRST.
+//
+// Where the act and the class it leaves behind share one name (say, stake,
+// leave-mark), that class already explains the act: null here, and explainClass
+// answers it exactly as it always has. A class that only shares an act's name
+// (the candy) is named in `also_a_class`, and its full id still opens it. Its
+// climb rides as `extends`, spelled as a class answers it: the World page asks
+// a kind by its bare name and reads that one field to learn it is a thing.
+
+/** The answer to `explain: "<act>"`, or null when `name` is no act, or is one its own class already explains. */
+export function explainAct(db, name) {
+  const act = String(name ?? "");
+  const grants = [];
+  for (const shape of ask(db, GRANTING_CLASSES_SQL)) {
+    const entry = entriesOfClass(shape, { channel: "class", parse: (x) => parseJson(x, null) }).find((e) => e.action === act);
+    if (entry) grants.push({ shape, residue: String(entry.residue ?? "").trim() || null });
+  }
+  if (!grants.length) return null;
+  // the resident's own grant is the one offered to every reader, so it leads; else the first in the record's order
+  const isResident = (g) => g.shape.class === "resident";
+  grants.sort((a, b) => Number(isResident(b)) - Number(isResident(a)));
+  const same = classIdOf(db, act);
+  if (same && grants.some((g) => g.residue === same)) return null;
+
+  const { shape: first, residue } = grants[0];
+  const acts = actResidues(db);
+  const callFor = (klass) => `explain: "${classCall(db, klass, undefined, acts)}"`;
+  const creature = Object.hasOwn(CREATURE_CALLS, act);
+  const meaning = residue ? residueOf(db, residue) : null;
+  const resident = classIdOf(db, "resident");
+  const pace = act === "walk" && resident ? paceKmH(Object.fromEntries(propertiesOf(db, resident, residueOf(db, resident)?.dials).map((p) => [p.name, p.default]))) : null;
+  // a creature's act says its effect per class; any other's is `law`, said once
+  const granted = grants.flatMap((g) => actionsOf(db, g.shape).filter((a) => a.action === act)
+    .map(({ action, effect, effect_from, residue_unresolved, ...rest }) => ({ class: g.shape.class, ...rest, ...(creature ? { effect } : {}) })));
+  return {
+    explains: act,
+    act: true,
+    what: saysOf({ action: act, blurb: creature ? granted[0].effect : meaning?.text ?? "" }, { pace }),
+    // the law it stands on: the class it leaves behind, quoted whole. A creature's act leaves none: its class says what each does.
+    ...(creature ? {} : meaning ? { law: { class: meaning.from, text: meaning.text } } : residue ? { residue_unresolved: residue } : {}),
+    granted_by: granted,
+    ...(same ? { also_a_class: { class: same, explain: `explain: "${same}"` }, extends: extendsRows(db, chainOf(db, same), acts) } : {}),
+    deeper: creature
+      ? `${callFor(first.class)}, the class that takes it; world { read: "${act}" } is its card where a creature that takes it is in sight`
+      : `world { read: "${act}" } is its card, every field it takes${isResident(grants[0]) ? "" : `, where ${article(first.class)} ${first.class} that grants it is in reach`}${meaning ? `; ${callFor(meaning.class)} is the class it leaves behind` : ""}`,
     changes: "at a settlement that changes the class layer",
   };
 }
@@ -410,7 +515,7 @@ export function markPointer(markId) {
   if (!store?.db) return null;
   const row = ask(store.db, MARK_KIND_SQL, String(markId))[0];
   if (!row) return null;
-  if (row.defines_class === 1 && row.class) return `kind: class — explain: "${row.class}"`;
+  if (row.defines_class === 1 && row.class) return `kind: class — explain: "${classCall(store.db, row.class, String(markId))}"`;
   const named = [row.class, row.kind].find((c) => c && classIdOf(store.db, c));
   return classPointer(store.db, named ?? "mark");
 }
@@ -426,4 +531,4 @@ export const withPointer = (answer, pointer) =>
   answer && !answer.error && pointer ? { ...answer, class_pointer: pointer } : answer;
 
 /** The statements this module asks, each with its twin, for the tests to hold to their SQL. */
-export const CLASS_READ_STATEMENTS = Object.freeze([CLASS_ID_SQL, CLASS_BY_ID_SQL, CLASS_NAMES_SQL, CLASS_SHAPE_SQL, CHILDREN_SQL, MARK_KIND_SQL, SUBCLASSES_SQL]);
+export const CLASS_READ_STATEMENTS = Object.freeze([CLASS_ID_SQL, CLASS_BY_ID_SQL, CLASS_NAMES_SQL, CLASS_SHAPE_SQL, CHILDREN_SQL, MARK_KIND_SQL, SUBCLASSES_SQL, GRANTING_CLASSES_SQL]);

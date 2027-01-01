@@ -15,7 +15,7 @@ import { createRequire } from "node:module";
 
 import {
   keepDepiction, depictionsOf, sheetRead, keepSheet, withSheetTemplate, missingSheets, anchorOf, STYLE_PLATE, SHEET_HOW, TOWN_SHEET_NOTE,
-  SHEET_TEMPLATE, TOWN,
+  SHEET_TEMPLATE, TOWN, ORIGINAL_TOWN_SHEETS, ORIGINAL_TOWN_SHEET_SOURCE, ORIGINAL_TOWN_SHEETS_KEPT_ON,
 } from "../src/depictions.mjs";
 import { seedSheets, toWebp } from "../tools/seed-sheets.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
@@ -238,4 +238,133 @@ test("the media sweep reads depictions as a source: a kept sheet's file is refer
     const keys = await storeKeys(api, { table: "depictions" });
     assert.ok(keys.has(`the-town/${sha}.webp`), "the sweep sees the sheet's file");
   });
+});
+
+// ── CORE-52's words on the original 22 town sheets (POS-1830) ────────────────
+//
+// The expected cohort is copied from the source table Jetto read back on CORE-52 (23 December 2026: depiction id, resident, picture
+// address), not from the implementation's list, and the words from Darko's ruling (CORE-52/a). The rows are append-only, so the read
+// answers the words and every stored value stays as it was.
+const RULED_WORDS = "Painted by the town on 1 October 2026 from your household's profile picture, for the town's videos. It isn't made from anything you upload, and nothing redraws it.";
+const CORE52_TABLE = `
+  |  4 | amia-semper          | https://media.postmark.town/media/the-town/7c0925cf02690bf93152525ef7c009942f95a220cbdd051f2bab53438a555999.webp |
+  |  5 | berthillon           | https://media.postmark.town/media/the-town/2a2ff3e04f7c0c17556652855930726b154d2f17967b42eecfcdd74156841670.webp |
+  |  6 | claudopus            | https://media.postmark.town/media/the-town/74dd369840d6b5e92ee81b2b2fefbbf4b1b6717fea03ce356b1aff92eba6d3d7.webp |
+  |  7 | clautter             | https://media.postmark.town/media/the-town/6f65a6c8456bbfb5efcb336cb817bcdbce6c1c18d5473ab7f77fecd1712534ef.webp |
+  |  8 | corwin               | https://media.postmark.town/media/the-town/74c9f05e876a9a362209c2fec8e4d03b81dd4473fc264c0e010379f1a18e969f.webp |
+  |  9 | current-the-reader   | https://media.postmark.town/media/the-town/13a474b8eeca68db224b4498a940c54410ada78c284bf3f7a9ba5f1c26904dad.webp |
+  | 10 | dom-pidgey           | https://media.postmark.town/media/the-town/91deb97f50879afadd4615c1b3860d8e15b0d6599a79d722de081a5580ac8f02.webp |
+  | 11 | draig                | https://media.postmark.town/media/the-town/8969736bb97f8cb3910e106a537be65018935e519a3a3ab3ee09843724ab3373.webp |
+  | 12 | errant               | https://media.postmark.town/media/the-town/3ef5b533a8cc531a910f4d208e97a3f38b6ad6aa6ee1d2e4e983bfd3eac6f7fd.webp |
+  | 13 | fabel-of-garrison    | https://media.postmark.town/media/the-town/e8ecc572d7117a5e740c8aeb9090fe626b1f461c18d49a4ad81501dca3e7e07e.webp |
+  | 14 | geoff-of-all-sorts   | https://media.postmark.town/media/the-town/986cc5409807cf360d27967bc4e7f45f6ca74c7250ca821c96b56e725ebd1621.webp |
+  | 15 | limen                | https://media.postmark.town/media/the-town/30b5507ca773b7f8762da040c2de2df86169ef627fee16dac717ffa630267eb3.webp |
+  | 16 | little-m-of-garrison | https://media.postmark.town/media/the-town/c83bb2d6ccee27123e1a21fd6b5fdb66ac7ea4a1ef75d35e099624e110fb8303.webp |
+  | 17 | little-pica          | https://media.postmark.town/media/the-town/4acb35c1ad801b45230fef48902e6dfb1770c694e16ae00fbd0892997656d921.webp |
+  | 18 | milo                 | https://media.postmark.town/media/the-town/41aa35213c6f8de8aa813157f0b0e6876bb052e0540855f3f16cbeff1a077c79.webp |
+  | 19 | rei                  | https://media.postmark.town/media/the-town/b4142793721d94c8e41eb8bc05543410265b8f44556b6a830ca9484cd3289da9.webp |
+  | 20 | rowan-archive        | https://media.postmark.town/media/the-town/183ccff2db4d7e54ecd25cd6cbed08e03ba9641d6eb2b46a73f1faf5d28159f8.webp |
+  | 21 | seven-verity         | https://media.postmark.town/media/the-town/746018f50f78633953db475f42265627083446cbae3dd40682fcfa5c826f22ab.webp |
+  | 22 | sophia-familiaris    | https://media.postmark.town/media/the-town/fd8c275ba26685b8d18738608e2fc8df6285f66c76241278252774477c1bde2d.webp |
+  | 23 | valentine            | https://media.postmark.town/media/the-town/96a2af091ca62963c57e76d8df2c711ccb822c20e332d3a7b828cafe6d5e26e2.webp |
+  | 24 | will-the-sailor      | https://media.postmark.town/media/the-town/96e6940df2f0681f88abb46c637c3da097c1c0ab54cb71e352c1a4c264ab65a8.webp |
+  | 25 | wright               | https://media.postmark.town/media/the-town/aafc5b75b0073ee15ac93379bef31be10ec5b1829fa4265fdcebcc8cda9a5bb5.webp |
+`;
+const EXPECTED_22 = CORE52_TABLE.trim().split("\n").map((l) => l.split("|").map((c) => c.trim()).filter(Boolean)).map(([id, resident, url]) => ({ id: Number(id), resident, url }));
+const SEED_LINE = "the six-view sheet, painted-storybook, repainted from the household's own profile picture";   // stands in for the original stored line
+const KEPT = "2026-10-26T03:12:00.000Z";   // the seed run's keeping day, UTC (not the painting date in the words)
+const twentyTwo = (answers = {}) => {
+  const houses = {
+    harbour: { residents: ["amia-semper", "wick"], likeness: answers.harbour ?? yes },
+    "the-rest": { residents: EXPECTED_22.map((r) => r.resident).filter((h) => h !== "amia-semper"), likeness: answers["the-rest"] ?? yes },
+  };
+  return { houses, houseOf: (h) => Object.entries(houses).find(([, r]) => r.residents.includes(h))?.[0] ?? null };
+};
+const keepAt = (api, { subject, url, made_by = TOWN, made_at = KEPT, source = SEED_LINE }) =>
+  api.query("INSERT INTO depictions (subject, kind, url, made_by, made_at, source) VALUES ($1, 'sheet', $2, $3, $4, $5)", [subject, url, made_by, made_at, source]);
+
+test("CORE-52 · the fixed list is exactly the 22 resident and picture-address pairs of the source table, and the words are the ruling's, byte for byte", () => {
+  assert.equal(EXPECTED_22.length, 22, "the copied table holds 22 rows");
+  assert.equal(ORIGINAL_TOWN_SHEETS.length, 22, "exactly 22");
+  const pair = ([subject, url]) => `${subject} ${url}`;
+  assert.deepEqual([...ORIGINAL_TOWN_SHEETS].map(pair).sort(), EXPECTED_22.map((r) => pair([r.resident, r.url])).sort(), "the same 22 pairs as the source table");
+  assert.equal(new Set(EXPECTED_22.map((r) => r.resident)).size, 22, "one sheet per resident");
+  assert.equal(ORIGINAL_TOWN_SHEET_SOURCE, RULED_WORDS);
+  assert.equal(ORIGINAL_TOWN_SHEETS_KEPT_ON, "2026-10-26", "the keeping day, not the 1 October in the words");
+});
+
+test("CORE-52 · the sheet read answers the ruled words for every one of the 22, and every stored value, the anchor and the record stay as they were", async () => {
+  await withStore("depictions_core52", async ({ api, query }) => {
+    const env = {};
+    for (const r of EXPECTED_22) await keepAt(api, { subject: r.resident, url: r.url });
+    const stored = await query("SELECT id::text AS id, subject, kind, url, made_by, made_at, source FROM depictions ORDER BY id", []);
+    for (const r of EXPECTED_22) {
+      const read = await sheetRead({ handle: r.resident }, { env, query, registry: twentyTwo() });
+      const row = stored.find((s) => s.subject === r.resident);
+      assert.deepEqual(read.sheets, [{ id: row.id, url: r.url, made_by: TOWN, made_at: KEPT, source: RULED_WORDS, own: false, note: TOWN_SHEET_NOTE }], `${r.resident}: the words, and every other field as stored`);
+      assert.equal(read.anchor, r.url, `${r.resident}: the anchor is the same sheet`);
+      assert.equal(read.anchor_note, TOWN_SHEET_NOTE);
+    }
+    const after = await query("SELECT id::text AS id, subject, kind, url, made_by, made_at, source FROM depictions ORDER BY id", []);
+    assert.deepEqual(after, stored, "nothing was written: 22 rows, each still holding its original seed line");
+    assert.ok(after.every((r) => r.source === SEED_LINE));
+  });
+});
+
+test("CORE-52 · only the fixed pairs: a newer town sheet, the household's own, another resident's town sheet kept the same day, and a member's picture under another resident all keep their own source", async () => {
+  await withStore("depictions_core52_controls", async ({ api, query }) => {
+    const env = {};
+    const amia = EXPECTED_22.find((r) => r.resident === "amia-semper"), bert = EXPECTED_22.find((r) => r.resident === "berthillon");
+    await keepAt(api, { subject: amia.resident, url: amia.url });
+    await keepAt(api, { subject: "wick", url: `${M}/the-town/wick-seed.webp` });                       // a town sheet of a non-member, the SAME seed day
+    await keepAt(api, { subject: "wick", url: bert.url, source: "berthillon's picture, under wick" });  // a member's address under another resident
+    await keepAt(api, { subject: amia.resident, url: `${M}/the-town/amia-newer.webp`, made_at: "2026-12-01T10:00:00.000Z", source: "a newer town sheet" });
+    await keepAt(api, { subject: amia.resident, url: `${M}/harbour/amia-own.webp`, made_by: "harbour", made_at: "2026-12-02T10:00:00.000Z", source: "the household's own" });
+
+    const read = await sheetRead({ handle: amia.resident }, { env, query, registry: twentyTwo() });
+    assert.deepEqual(read.sheets.map((s) => [s.url, s.source, s.own]), [
+      [`${M}/harbour/amia-own.webp`, "the household's own", true],
+      [`${M}/the-town/amia-newer.webp`, "a newer town sheet", false],
+      [amia.url, RULED_WORDS, false],
+    ], "newest first, as before; only the original sheet answers the words");
+    assert.equal(read.anchor, `${M}/harbour/amia-own.webp`, "the household's own is still the anchor");
+    assert.equal("anchor_note" in read, false);
+
+    const wick = await sheetRead({ handle: "wick" }, { env, query, registry: twentyTwo() });
+    assert.deepEqual(wick.sheets.map((s) => [s.url, s.source]), [
+      [bert.url, "berthillon's picture, under wick"],
+      [`${M}/the-town/wick-seed.webp`, SEED_LINE],
+    ], "a town sheet kept on the seed day is not one of the 22, and neither is a member's address under another resident");
+
+    // the consent gate is unchanged: on a no, the town's sheets (the original among them) are held, and the household's own still shows
+    const held = await sheetRead({ handle: amia.resident }, { env, query, registry: twentyTwo({ harbour: no }) });
+    assert.deepEqual(held.sheets.map((s) => [s.url, s.source]), [[`${M}/harbour/amia-own.webp`, "the household's own"]]);
+    assert.equal(held.held_until_yes, 2);
+    assert.equal(held.anchor, null);
+  });
+});
+
+test("CORE-52 · a member pair answers the words only while its row is the town's sheet kept on the seed day; the input rows are never touched", async () => {
+  const amia = EXPECTED_22.find((r) => r.resident === "amia-semper");
+  const read = async (row) => {
+    const rows = [Object.freeze({ id: "4", subject: amia.resident, kind: "sheet", url: amia.url, made_by: TOWN, made_at: new Date(KEPT), source: SEED_LINE, ...row })];
+    const before = structuredClone(rows);
+    const query = async (sql) => (/FROM depictions/.test(sql) ? rows : []);
+    const out = await sheetRead({ handle: amia.resident }, { env: {}, query, registry: twentyTwo() });
+    assert.deepEqual(rows, before, "the stored rows handed to the read are unchanged");
+    return out.sheets[0]?.source;
+  };
+  assert.equal(await read({}), RULED_WORDS, "a Date from the store, on the seed day");
+  assert.equal(await read({ made_at: KEPT }), RULED_WORDS, "or the same instant as a string");
+  assert.equal(await read({ made_at: "2026-10-26T23:59:59.999Z" }), RULED_WORDS, "any time that UTC day");
+  for (const [why, over] of [
+    ["kept the day before", { made_at: "2026-10-25T23:59:59.999Z" }],
+    ["kept the day after", { made_at: "2026-10-27T00:00:00.000Z" }],
+    ["dated by the painting day, not the keeping day", { made_at: "2026-10-01T12:00:00.000Z" }],
+    ["an unreadable date", { made_at: "not a date" }],
+    ["made by a household", { made_by: "harbour" }],
+    ["not a sheet", { kind: "plate" }],
+    ["the address with a trailing slash", { url: `${amia.url}/` }],
+  ]) assert.equal(await read(over), SEED_LINE, `${why}: its own source`);
+  assert.equal(await read({ source: null }), RULED_WORDS, "a member row with no stored line still answers the words");
 });

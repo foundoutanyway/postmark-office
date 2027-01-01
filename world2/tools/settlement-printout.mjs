@@ -686,11 +686,15 @@ export async function worldVerbsForPrintout(world) {
  * it is meant to, or, meaning nowhere of its own, the mark that frames IT is final. A frame waiting for its own re-framing is not final, so
  * nothing two deep is placed against where it stands for the moment. § keepWorldAcross still runs after this, over the same tree: with every
  * file where it is meant to be it has nothing left to write, and its own proof is the World's word that no frame's leaving moved anything.
- * Only the `at:` and `points:` lines change (the World's own `rewriteNumbers`); the words are never rendered afresh. A place that can't be
- * kept exactly in doubles is the World's own `ReframeRefusal`, as a re-framing already is: nothing is rounded. Rounds until nothing is off;
+ * Only the `at:` and `points:` lines change (the World's own `rewriteNumbers`); the words are never rendered afresh. A place more than
+ * CLOSE metres from where it is meant to be is the World's own `ReframeRefusal`, as a re-framing already is. Rounds until nothing is off;
  * one still off then, whose frame never came to rest, is refused by name rather than printed displaced.
+ * A PLACE IS WRITTEN AS NEARLY AS A NUMBER CAN (POS-2212), one its maker just gave and one a neighbour's mark keeps. 12.3 measured from a mark at
+ * -54 has no exact double, and a settlement is no place to refuse it: the nearest number is written, and the mark stands there. Across the whole
+ * World that is off by less than a ten-billionth of a metre.
  * → the files written, each `{ id, file, frame, at_from, at_to, ring }`.
  */
+const CLOSE = 1e-6;   // metres: nearer than this is a number's own roughness, farther is a fault
 export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNumbers, ReframeRefusal }, marksDir, before, { intended = new Map(), decided = new Set(), maxRounds = 16 } = {}) {
   const fileOf = (rec) => join(rec._dir, "mark.md").replace(/\\/g, "/");
   const decidedFiles = new Set([...decided].map((p) => String(p).replace(/\\/g, "/")));
@@ -708,7 +712,16 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
       if (!was?.at || String(was.file).replace(/\\/g, "/") !== file) return null;
       return { at: was.at, points: was.points ?? null };
     };
-    const off = (rec, want) => !same(rec.at, want.at) || (want.points != null && ringOf(rec.points) !== ringOf(want.points));
+    const isOff = (rec, want) => !same(rec.at, want.at) || (want.points != null && ringOf(rec.points) !== ringOf(want.points));
+    // the nearest a place can stand in this frame: its file's numbers, and where the World's loader puts them (POS-2212)
+    const shifted = (want, o, sign) => { const by = (p) => (Array.isArray(p) ? [p[0] + sign * o.x, p[1] + sign * o.y] : { ...p, x: p.x + sign * o.x, y: p.y + sign * o.y }); return { at: by(want.at), points: want.points ? want.points.map(by) : null }; };
+    // a mark on the line of the one around it is 0 from it: a remainder like 3.6e-15 is no distance, and no file can say it
+    const plain = (n) => (Math.abs(n) < CLOSE ? 0 : n), plainly = (p) => (Array.isArray(p) ? p.map(plain) : { ...p, x: plain(p.x), y: plain(p.y) });
+    const nearest = (rec, want) => { const n = shifted(want, rec._origin ?? { x: 0, y: 0 }, -1); return { at: plainly(n.at), points: n.points ? n.points.map(plainly) : null }; };
+    const standsAt = (rec, want) => shifted(nearest(rec, want), rec._origin ?? { x: 0, y: 0 }, 1);
+    const xy = (p) => (Array.isArray(p) ? p : [p.x, p.y]);
+    const close = (a, b) => [[a.at, b.at], ...(a.points ?? []).map((p, i) => [p, b.points[i]])].every(([p, q]) => Math.hypot(xy(p)[0] - xy(q)[0], xy(p)[1] - xy(q)[1]) < CLOSE);
+    const off = (rec, want) => isOff(rec, want) && (isOff(rec, standsAt(rec, want)) || !close(standsAt(rec, want), want));
     // FINAL: where it stands now is where it ends up. A mark meant somewhere is final there; one meant nowhere of its own (new to the tree, or
     // decided with its file's own numbers) rides the mark that frames it, so it is final when that one is. The World's centre is final.
     const final = (m, seen = new Set()) => {
@@ -734,9 +747,14 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
       throw new ReframeRefusal(`the places did not settle in ${maxRounds} rounds — ${plan.map((p) => p.rec.id).join(", ")} still move`, plan.map((p) => ({ id: p.rec.id, file: fileOf(p.rec) })));
     const refused = [], writes = [];
     for (const { rec, want } of plan) {
-      try { writes.push({ rec, numbers: reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin) }); }
+      try {
+        const exact = reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin);
+        const unsayable = [exact.at, ...(exact.points ?? [])].some((p) => xy(p).some((n) => n !== 0 && Math.abs(n) < CLOSE));
+        writes.push({ rec, numbers: unsayable ? nearest(rec, want) : exact });
+      }
       catch (e) {
         if (!(e instanceof ReframeRefusal) && e?.name !== "ReframeRefusal") throw e;
+        if (close(standsAt(rec, want), want)) { writes.push({ rec, numbers: nearest(rec, want) }); continue; }
         refused.push({ id: rec.id, file: fileOf(rec), frame_from: rec._frameId ?? null, frame_to: rec._frameId ?? null, reason: e.message });
       }
     }
@@ -1048,11 +1066,11 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   try {
     // POS-2044: what this printout decided stands where it was given, in the frame the World reads it in, and another household's mark
     // stands where it stood when the mark around it moves (§ keepPlacesAcrossFrames); then the frames that changed (§ keepWorldAcross)
-    const kept = keepPlacesAcrossFrames(keep, marksDir, worldBefore, { intended: new Map((plan.framed ?? []).map((f) => [f.id, f.from])),
-      decided: new Set([...upserts, ...plan.unchanged].map((u) => join(world, u.path))) });
-    // and the World's own pass, exactly as before (it skips what the write-down wrote): nothing is left for it to write, and its proof reads
+    const decided = new Set([...upserts, ...plan.unchanged].map((u) => join(world, u.path)));
+    const kept = keepPlacesAcrossFrames(keep, marksDir, worldBefore, { intended: new Map((plan.framed ?? []).map((f) => [f.id, f.from])), decided });
+    // and the World's own pass, as before (it skips what this printout decided): nothing is left for it to write, and its proof reads
     // every other file back, the ones just put back among them
-    reframed = [...kept, ...keep.keepWorldAcross(marksDir, worldBefore, { skip: new Set(upserts.map((u) => join(world, u.path))) })];
+    reframed = [...kept, ...keep.keepWorldAcross(marksDir, worldBefore, { skip: decided })];
   } catch (e) {
     if (e instanceof keep.ReframeRefusal || e?.name === "ReframeRefusal")
       throw new PrintoutRefusal("reframe-refused",

@@ -32,7 +32,7 @@ const skip = store.skip ?? (existsSync(join(PINNED, "tools", "marks-fold.mjs")) 
 const git = (repo, ...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
 const as = async (role, fn) => { const c = await store.connect(role); try { return await fn((t, a) => c.query(t, a)); } finally { await c.end(); } };
 const read = (sql, args = []) => as("world2_owner", async (q) => (await q(sql, args)).rows);
-const WIDE = new Set(["sable/the-centre", "sable/the-quay", "sable/the-hall", "sable/the-yard", "sable/the-shed", "sable/the-pier", "sable/the-dock", "sable/the-meadow", "sable/the-lodge", "sable/the-annex"]);
+const WIDE = new Set(["sable/the-centre", "sable/the-shop", "sable/the-quay", "sable/the-hall", "sable/the-yard", "sable/the-shed", "sable/the-pier", "sable/the-dock", "sable/the-meadow", "sable/the-lodge", "sable/the-annex"]);
 const box = (p, e) => `((${p.x - e.w / 2},${p.y - e.h / 2}),(${p.x + e.w / 2},${p.y + e.h / 2}))`;
 
 /** A World of its own: the pinned one's engine and files, its root mark, and no other mark. */
@@ -63,8 +63,9 @@ const MEADOW = mark("sable/the-meadow", { x: 20000, y: 20000 }), LODGE = inside(
 const COT = inside(LODGE, "sable/the-cot", { x: 20090, y: 20000 }), STOOL = inside(ANNEX, "rei/the-stool", { x: 20000, y: 20090 });
 // near the World's centre, where a place measured from the mark around it often has no exact number (POS-2212)
 const CENTRE = mark("sable/the-centre", { x: -54, y: -79.5 }), SHOP = inside(CENTRE, "sable/the-shop", { x: 11, y: 7 }), STALL = inside(CENTRE, "rei/the-stall", { x: 21, y: 9 });
+const PEG = inside(SHOP, "sable/the-peg", { x: 13, y: 9 }), NAIL = inside(SHOP, "rei/the-nail", { x: 11, y: 7 });
 const BENCH = mark("rei/the-bench", { x: 300, y: 300 });
-const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH, CENTRE, SHOP, STALL];
+const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH, CENTRE, SHOP, STALL, PEG, NAIL];
 
 let window = 700;
 /** One settlement: `gone` leave, `moved` ([mark, its new place]) are changed by their owners, and the real seal and printout run. */
@@ -172,6 +173,21 @@ test("A PLACE WITH DECIMALS PRINTS, inside a mark near the World's centre too, a
   writeFileSync(file, was.replace(/^at: .*$/m, "at: { x: 1, y: 1 }"));
   const step = () => keepPlacesAcrossFrames(keep, marksDir, before, { intended: new Map([[SHOP.slug, { at: { x: 0.1, y: 3.3 }, points: null }]]), decided: new Set([file]) });
   assert.deepEqual([step().map((k) => k.id), readFileSync(file, "utf8") === was, step()], [[SHOP.slug], true, []]);
+});
+
+test("A MARK ON THE LINE OF THE MARK AROUND IT, or on its centre, prints there where that one has no exact number itself (POS-2212)", { skip }, async () => {
+  const near = (m, at, what) => assert.ok(beside(m, at) < 1e-6, `${what}: ${JSON.stringify(stands(m)[0])} is not at ${JSON.stringify(at)}`);
+  await settle({ moved: [[CENTRE, { x: -54, y: -79.5 }], [SHOP, { x: 12.3, y: 7.7 }], [PEG, { x: 12.3, y: 9.7 }], [NAIL, { x: 12.3, y: 7.7 }]] });
+  near(PEG, { x: 12.3, y: 9.7 }, "on its line"); near(NAIL, { x: 12.3, y: 7.7 }, "on its centre");
+  assert.doesNotMatch(readFileSync(fileAt(PEG.path), "utf8") + readFileSync(fileAt(NAIL.path), "utf8"), /^at: .*\de/m, "no number a file can't say");
+  // the neighbour's stays there when the shop moves onto its line, and when it leaves it
+  for (const to of [{ x: 12.3, y: -3.1 }, { x: 0.1, y: 7.7 }, { x: 12.3, y: 7.7 }]) { await settle({ moved: [[SHOP, to]] }); near(NAIL, { x: 12.3, y: 7.7 }, "the neighbour's"); near(PEG, { x: 12.3, y: 9.7 }, "and the other"); }
+  // every one of them on a line of its shop, over many places
+  for (let i = 0; i < 40; i++) {
+    const at = { x: Number((Math.sin(i) * 40 - 54).toFixed(1 + i % 3)), y: Number((Math.cos(i * 1.7) * 40 - 79.5).toFixed(1 + i % 2)) };
+    await settle({ moved: [[SHOP, at], [PEG, { x: at.x, y: Number((at.y + i % 7).toFixed(2)) }], [NAIL, i % 2 ? at : { x: Number((at.x - 1.1).toFixed(2)), y: at.y }]] });
+    near(PEG, { x: at.x, y: Number((at.y + i % 7).toFixed(2)) }, i); near(NAIL, i % 2 ? at : { x: Number((at.x - 1.1).toFixed(2)), y: at.y }, i);
+  }
 });
 
 test("HUNDREDS OF PLACES WITH DECIMALS, in marks near the centre and far out, each alone or as its frame moves: every one prints where it was put (POS-2212)", { skip, timeout: 600000 }, async () => {

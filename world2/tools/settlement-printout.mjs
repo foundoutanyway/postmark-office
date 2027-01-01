@@ -715,7 +715,9 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
     const isOff = (rec, want) => !same(rec.at, want.at) || (want.points != null && ringOf(rec.points) !== ringOf(want.points));
     // the nearest a place can stand in this frame: its file's numbers, and where the World's loader puts them (POS-2212)
     const shifted = (want, o, sign) => { const by = (p) => (Array.isArray(p) ? [p[0] + sign * o.x, p[1] + sign * o.y] : { ...p, x: p.x + sign * o.x, y: p.y + sign * o.y }); return { at: by(want.at), points: want.points ? want.points.map(by) : null }; };
-    const nearest = (rec, want) => shifted(want, rec._origin ?? { x: 0, y: 0 }, -1);
+    // a mark on the line of the one around it is 0 from it: a remainder like 3.6e-15 is no distance, and no file can say it
+    const plain = (n) => (Math.abs(n) < CLOSE ? 0 : n), plainly = (p) => (Array.isArray(p) ? p.map(plain) : { ...p, x: plain(p.x), y: plain(p.y) });
+    const nearest = (rec, want) => { const n = shifted(want, rec._origin ?? { x: 0, y: 0 }, -1); return { at: plainly(n.at), points: n.points ? n.points.map(plainly) : null }; };
     const standsAt = (rec, want) => shifted(nearest(rec, want), rec._origin ?? { x: 0, y: 0 }, 1);
     const xy = (p) => (Array.isArray(p) ? p : [p.x, p.y]);
     const close = (a, b) => [[a.at, b.at], ...(a.points ?? []).map((p, i) => [p, b.points[i]])].every(([p, q]) => Math.hypot(xy(p)[0] - xy(q)[0], xy(p)[1] - xy(q)[1]) < CLOSE);
@@ -745,7 +747,11 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
       throw new ReframeRefusal(`the places did not settle in ${maxRounds} rounds — ${plan.map((p) => p.rec.id).join(", ")} still move`, plan.map((p) => ({ id: p.rec.id, file: fileOf(p.rec) })));
     const refused = [], writes = [];
     for (const { rec, want } of plan) {
-      try { writes.push({ rec, numbers: reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin) }); }
+      try {
+        const exact = reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin);
+        const unsayable = [exact.at, ...(exact.points ?? [])].some((p) => xy(p).some((n) => n !== 0 && Math.abs(n) < CLOSE));
+        writes.push({ rec, numbers: unsayable ? nearest(rec, want) : exact });
+      }
       catch (e) {
         if (!(e instanceof ReframeRefusal) && e?.name !== "ReframeRefusal") throw e;
         if (close(standsAt(rec, want), want)) { writes.push({ rec, numbers: nearest(rec, want) }); continue; }

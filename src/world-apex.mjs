@@ -4302,8 +4302,11 @@ async function apexReadAction(args, key, ctx = {}) {
 
   const oriented = await worldOrient(args, key, { roll: ctx.roll ?? [] }); // DEC-11: the town roll rides into `present`
   if (oriented?.error) return oriented;
-  // no porch lights: this answer shows no houses (WLD-29)
-  const seen = await worldEyes(args, key, { lights: false });
+  // A LISTEN TAKES NO LOOK (POS-2222). What is in sight is asked for one thing here: which of it grants the act. Nothing in sight grants `say`:
+  // a resident carries it everywhere (the-town/resident, ambient), and the classes that give it are people's, which no standing mark is. So a
+  // listen gathers from its spine, the ambient law and the hands alone, whatever the answer: a refusal names what those open, and looks no further.
+  // no porch lights: this answer shows no houses (WLD-29). ctx.eyes: a test's count of the looks taken; the door passes none
+  const seen = action === "say" ? { objects: [] } : await (ctx.eyes ?? worldEyes)(args, key, { lights: false });
   if (seen?.error) return seen;
 
   const spine = oriented.you?.within ?? [];

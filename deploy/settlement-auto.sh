@@ -494,8 +494,9 @@ WORLD_BASE="$(git -C "$CLONE" rev-parse main)"
 #                    recorded, and nothing is printed twice under one number
 #   dry              DRY: the files are written and nothing is committed
 #                    (`quiet: true` when it would change nothing)
-#   refused          by name (a frame that cannot keep a nested mark, a stale
-#                    replay, a seal with no number or no base): nothing prints,
+#   (one mark it cannot place is left out and named, `left_out`, and the rest prints)
+#   refused          by name (a stale replay, a seal with no number or no base,
+#                    a World that cannot be read or folded): nothing prints,
 #                    the settlement stays unprinted, and the next crossing's
 #                    delta carries it
 PRINTOUT_JSON="$WORK/printout.json"
@@ -731,6 +732,9 @@ esac
 preflight_escalate
 if [ "$HARM_RED" = "1" ]; then escalate --class harm-warning --receipt "$OUT"; fi
 if [ "$TAG_OK" != "1" ]; then escalate --class tag --receipt "$OUT"; fi
+node -e 'const r=require(process.argv[1]);for(const w of r.ground_welcomes?.omitted||[])console.error("[settlement-auto] WELCOME LEFT OUT — "+w.thing+" on "+w.ground+" (S"+r.settlement+"): "+w.absent.map((a)=>a.id+" is not on the map, "+a.source+" "+a.held).join("; "))' "$PRINTOUT_JSON" || true
+# a mark the printout could not place and printed without, or a welcome that waits with one: the town is published, and a person tells its maker
+if [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String((r.left_out||[]).length>0||((r.ground_welcomes||{}).omitted||[]).some((w)=>w.absent.some((a)=>a.source==="write-down"))))' "$PRINTOUT_JSON" 2>/dev/null)" = "true" ]; then escalate --class left-out --receipt "$OUT"; fi
 if [ -n "$SUITE_JSON" ] && [ "$(node -e 'const r=require(process.argv[1]);process.stdout.write(String(r.red===true))' "$SUITE_JSON" 2>/dev/null)" = "true" ]; then
   escalate --class suite-warning --receipt "$OUT" --suite-log "$WORK/suite.log"
 fi

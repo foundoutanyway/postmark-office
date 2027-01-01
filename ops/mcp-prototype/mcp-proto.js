@@ -38,7 +38,7 @@
   var HISTORY_MAX = 20;
   var LS_ENDPOINT = "pm.mcpproto.endpoint";
   var LS_KEY = "pm.mcpproto.key";        // the credential lives HERE, in this browser, never in the page
-  var LS_HISTORY = "pm.mcpproto.history";
+  var LS_HISTORY = "pm.mcpproto.history"; // an older version wrote every call here; nothing does now, and what it left is removed
   // ONE credential slot (LS_KEY) holds the bearer string whatever shape filled
   // it — a pasted household key or an OAuth access token. The office resolves
   // both through the same resolver, so the Authorization header never varies.
@@ -1047,19 +1047,9 @@
 
   // ── history ───────────────────────────────────────────────────────────────
 
-  function persistHistory() {
-    // Replay parts only. Envelopes stay in memory: a long answer would blow
-    // the quota, and nothing about a stored answer is needed to send it again.
-    store(LS_HISTORY, JSON.stringify(state.history.map(function (h) {
-      return { ts: h.ts, tool: h.tool, args: h.args, ok: h.ok, ms: h.ms, status: h.status };
-    })));
-  }
-  function loadHistory() {
-    try {
-      var v = JSON.parse(recall(LS_HISTORY, "[]"));
-      if (Array.isArray(v)) state.history = v.slice(0, HISTORY_MAX);
-    } catch (e) { state.history = []; }
-  }
+  // THE CALLS LIVE IN THIS PAGE'S MEMORY AND NOWHERE ELSE. Their arguments are what a person typed, so they are never
+  // written to the browser's storage; a reload starts an empty list.
+  function forgetKept() { try { localStorage.removeItem(LS_HISTORY); } catch (e) { /* no storage, nothing kept */ } }
 
   function renderHistory() {
     clear(ui.history);
@@ -1095,7 +1085,6 @@
       var entry = { ts: Date.now(), tool: name, args: args || {}, ok: ok, ms: r.ms, status: r.status, envelope: env, raw: r.raw };
       state.history.unshift(entry);
       state.history = state.history.slice(0, HISTORY_MAX);
-      persistHistory();
       select(0);
       renderResponse(entry);
       return entry;
@@ -1106,7 +1095,8 @@
 
   function connect() {
     store(LS_ENDPOINT, ui.endpoint.value.trim());
-    store(LS_KEY, ui.key.value);
+    // The credential is written down where somebody gives it to THIS page: typed or pasted into the box, or signed in here. One that a page
+    // around this script put into the box is that page's own, and stays in memory.
     state.protocol = null;
     setStatus("wait", "initialize…");
     return rpc("initialize", {
@@ -1229,7 +1219,7 @@
     root.appendChild(mast);
     root.appendChild(el("div", { class: "wrap" }, [left, right]));
 
-    loadHistory();
+    forgetKept();
     renderTools("");
     renderHistory();
     renderCred();

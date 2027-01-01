@@ -126,6 +126,8 @@ if (mode === "print") {
   const receipt = { settlement: ${SETTLEMENT}, window: ${WINDOW}, snapshot, base,
     written: [{ id: "alpha/one", path: "WORLD/marks/alpha/one/mark.md" }], removed: [{ slug: "alpha/old", path: "WORLD/marks/alpha/old/mark.md" }],
     reframed: [], framed: [], registry: { added: [], reclassed: [], removed: ["alpha/old"] },
+    ...(process.env.PRINTOUT_WELCOMES ? { ground_welcomes: { omitted: JSON.parse(process.env.PRINTOUT_WELCOMES) } } : {}),
+    ...(process.env.PRINTOUT_LEFT_OUT ? { left_out: JSON.parse(process.env.PRINTOUT_LEFT_OUT) } : {}),
     summary: { written: 1, unchanged: 0, removed: 1, reframed: 0 } };
   if (flag("--dry-run")) say({ status: "dry", quiet: false, ...receipt });
   git("add", "-A", "--", "WORLD");

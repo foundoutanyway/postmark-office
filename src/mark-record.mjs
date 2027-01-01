@@ -82,9 +82,17 @@ const allNumeric = (v) => Object.values(v).every((n) => typeof n === "number" &&
 const LINE_SEP = String.fromCharCode(0x2028), PARA_SEP = String.fromCharCode(0x2029);
 const structureJson = (v) => JSON.stringify(v).split(LINE_SEP).join("\\u2028").split(PARA_SEP).join("\\u2029");
 
+/** A number in plain digits, the same number: the World's parser reads `-?[\d.]+`, so `1e-7` would come back as 1. */
+export function plain(n) {
+  const [, sign, int, frac = "", exp] = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(String(n)) ?? [];
+  if (exp === undefined) return String(n);
+  const at = int.length + Number(exp), digits = int + frac;
+  return sign + (at <= 0 ? `0.${"0".repeat(-at)}${digits}` : digits.padEnd(at, "0"));
+}
+
 export const fmtVal = (v) => Array.isArray(v) ? structureJson(v)
   : (v && typeof v === "object") ? (allNumeric(v)
-    ? `{ ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")} }`
+    ? `{ ${Object.entries(v).map(([k, n]) => `${k}: ${plain(n)}`).join(", ")} }`
     : structureJson(v))
   : typeof v === "string" && needsQuoting(v) ? JSON.stringify(v)
   : String(v);

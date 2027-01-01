@@ -1403,6 +1403,28 @@ test("read: an action's shadow answers with its domain AND its card — nothing 
   assert.equal(r.did, undefined, "a read must not carry an act's receipt");
 });
 
+test("POS-2222 · a listen takes no look, whoever listens and whatever the answer; every other read still takes its one", async () => {
+  on();
+  const { worldEyes } = await import("../src/world.mjs");
+  let looks = 0;
+  const ctx = { eyes: (...a) => { looks += 1; return worldEyes(...a); } };
+  for (const key of [KEY_ALPHA, KEY_BETA, KEY_GAMMA, KEY_DELTA]) {
+    const r = await worldApex({ read: "say" }, key, ctx);
+    assert.ok(!r.error, JSON.stringify(r).slice(0, 300));
+    assert.ok(r.heard, "it listens");
+    assert.equal(r.card.from, "the-town/sound", "granted by the rig's own law, as with a look");
+  }
+  assert.equal(looks, 0, "no look for a listen");
+  // where no grant reaches the one who asks, the refusal needs no look either
+  const refused = await worldApex({ read: "say", as: "human" }, KEY_ALPHA, ctx);
+  assert.equal(refused.code, 422);
+  assert.match(refused.defect, /"say" is not an action anywhere in your view/);
+  assert.equal(looks, 0, "nor for a refused one");
+  // the control: the count sees a look where one is taken (the rig's law grants no walk here, and the read looked before it said so)
+  await worldApex({ read: "walk" }, KEY_ALPHA, ctx);
+  assert.equal(looks, 1);
+});
+
 test("#5000: the focused drop card explains maker-house eligibility and eligible stake terms", async () => {
   on();
   const law = {

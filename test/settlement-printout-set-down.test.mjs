@@ -435,5 +435,7 @@ test("AN AMENDMENT IS ASKED AS BEFORE: its author's own word can't put a mark ou
   await take(BEETLE); await drop(BEETLE, near(SHOP, 1, 0));
   clean(await settle(), [BEETLE]);
   await amend(BEETLE, { at: near(SHOP, 500, 0) });
-  await assert.rejects(settle(), /mark-outside-declared-parent/);
+  const was = where(BEETLE), p = await settle();
+  clean(p, []);
+  assert.deepEqual([p.left_out.map((m) => [m.id, m.reason]), where(BEETLE)], [[[BEETLE.slug, "mark-outside-declared-parent"]], was], "left out as it was (POS-2199), and the harm gate finds no harm");
 });

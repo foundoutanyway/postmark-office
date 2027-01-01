@@ -263,7 +263,7 @@ test("AN ABSENCE THE SEAL DID NOT DECIDE IS REFUSED BY NAME: the same crate line
   const got = await linesOf(await header());
   const world = printedTree(PRINTED, { households: HOUSES });
   await assert.rejects(writeSealedGroundWelcomes(world, SEAL(), { ...got, held: new Map() }),
-    (e) => e instanceof PrintoutRefusal && e.reason === "ground-welcomes-unbound" && /bo\/crate/.test(e.detail) && /nothing was printed/.test(e.detail));
+    (e) => e instanceof PrintoutRefusal && e.reason === "ground-welcomes-unbound" && !e.each && /bo\/crate/.test(e.detail) && /nothing was printed/.test(e.detail));
   assert.equal(existsSync(join(world, GROUND_WELCOMES_REL)), false, "nothing written for a line that cannot be bound");
 });
 

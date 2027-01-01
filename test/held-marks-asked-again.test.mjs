@@ -275,17 +275,22 @@ test("A THING WHOSE FILE NAMES THE WRONG HOLDER, AND THAT CAN'T BE WRITTEN, what
     { slug: "sable/a-kettle", at, held: "mari" },                                                                             // nothing wrong with it: the rest
     { slug: "pell/a-cane", at, held: "mari" },                                                                                // its maker is on no household's list
     { slug: "sable/a-jug", at, fileHeld: "mari", path: `${shop}/a-jug/mark.md` },                                             // its maker's word sets it down outside the mark whose folder it is in
-    { slug: "sable/a-table", at: { x: 0, y: -1503 }, fileAt: { x: -578, y: 1.5 }, held: "mari", path: `${shop}/a-table/mark.md` },   // what stands on it can't keep its place to the digit
+    { slug: "sable/a-table", at: { x: 0, y: -1503 }, fileAt: { x: -578, y: 1.5 }, held: "mari", path: `${shop}/a-table/mark.md` },   // what stands on it has no exact number without it: it is printed, and that stays where it stood
     { slug: "sable/a-saucer", at: { x: 0.1, y: -1502.5 }, fileAt: { x: 0.1, y: 0.5 }, path: `${shop}/a-table/a-saucer/mark.md` },
+    { slug: "sable/a-tray", at: { x: 0, y: -1503 }, fileAt: { x: -578, y: 1.5 }, held: "mari", path: `${shop}/a-tray/mark.md` },     // the file of what stands on it has two places, so it can't be written again
+    { slug: "sable/a-mug", at: { x: 1, y: -1502 }, fileAt: { x: 1, y: 1 }, path: `${shop}/a-tray/a-mug/mark.md` },
   ]);
-  const files = ["WORLD/marks/pell/a-cane/mark.md", `${shop}/a-jug/mark.md`, `${shop}/a-table/mark.md`, `${shop}/a-table/a-saucer/mark.md`], was = files.map(text);
+  const files = ["WORLD/marks/pell/a-cane/mark.md", `${shop}/a-jug/mark.md`, `${shop}/a-tray/mark.md`, `${shop}/a-tray/a-mug/mark.md`];
+  writeFileSync(fileAt(files[3]), text(files[3]).replace(/^at: /m, "at: { x: 9, y: 9 }\nat: ")); git(WORLD, "commit", "-qam", "two places, by hand");
+  const was = files.map(text), saucer = folded({ slug: "sable/a-saucer" }).at;
   const p = await settle();
-  assert.deepEqual([p.wrote, leftAs(p)], [["sable/a-kettle"], { "pell/a-cane": "no-sealed-household", "sable/a-jug": "mark-outside-declared-parent", "sable/a-table": "reframe-refused" }]);
+  assert.deepEqual([p.wrote, leftAs(p)], [["sable/a-kettle", "sable/a-table"], { "pell/a-cane": "no-sealed-household", "sable/a-jug": "mark-outside-declared-parent", "sable/a-tray": "reframe-refused" }]);
+  const now = folded({ slug: "sable/a-saucer" }).at; assert.ok(Math.hypot(now.x - saucer.x, now.y - saucer.y) < 1e-9, JSON.stringify([saucer, now]));
   assert.deepEqual(files.map(text), was);
   // on a list again: only the other two are left
   await read("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('pells-house', 90, 'Pell', ARRAY['pell'], '2026-08-01', 'pell', '[]')"); await read("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('pell', 'pell', 390, '2026-08-01')");
   const again = await settle();
-  assert.deepEqual([again.wrote, Object.keys(leftAs(again)).sort()], [["pell/a-cane"], ["sable/a-jug", "sable/a-table"]]);
+  assert.deepEqual([again.wrote, Object.keys(leftAs(again)).sort()], [["pell/a-cane"], ["sable/a-jug", "sable/a-tray"]]);
 });
 
 test("AND WHEN THE REFUSAL COMES AFTER THE FILES ARE WRITTEN, and names nobody: the clone is put back, such things are left, and the rest is printed; a refusal that isn't about them is answered as ever", { skip }, async () => {

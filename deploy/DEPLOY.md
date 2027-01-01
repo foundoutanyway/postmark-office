@@ -1772,6 +1772,9 @@ sudo nginx -T 2>/dev/null | grep -cE '^\s*server_name postmark\.town;'   # 1
 
 The way back: put the old file back, `sudo nginx -t`, reload.
 
+The Testing site has a settings file of its own, `deploy/nginx-postmark-dev.conf` (on the box `/etc/nginx/sites-enabled/postmark-dev`), with the same two
+sign-in lines. Its old file is kept in `/root`, never beside it: nginx reads every file in `sites-enabled`.
+
 **Undoing it:** empty the snippet (`sudo truncate -s 0
 /etc/nginx/snippets/postmark-ops-gate.conf`), then `nginx -t` and reload. Do not
 remove the file or the `include` lines: without the file, `nginx -t` refuses the

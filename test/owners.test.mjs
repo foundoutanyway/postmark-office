@@ -25,16 +25,16 @@ const review = (login, state = "APPROVED", at = AFTER, commit_id = HEAD) => ({ u
 const ask = (paths, { author = "stranger", reviews = [], ...more } = {}) => verdict({ paths, list: LIST, author, reviews, headSha: HEAD, arrivedAt: ARRIVED, ...more });
 const missing = (v) => v.sides.filter((s) => !s.yes).map((s) => s.side);
 
-test("whose a file is: its line, then a test by what it tests, then shared", () => {
+test("whose a file is: its line, its folder's, then a test by what it tests, then both", () => {
   const o = (p) => ownerOf(p, LIST);
   assert.deepEqual(o("src/mail.mjs"), { owner: "shared", by: "line" });
   assert.deepEqual(o("src/door.mjs"), { owner: "both", by: "line" });
   assert.deepEqual(o("test/walk.test.mjs"), { owner: "world", by: "test" });
   assert.deepEqual(o("test/deep/walk-in-the-rain.test.mjs"), { owner: "world", by: "test" });
   assert.deepEqual(o("test/mail-late.test.mjs"), { owner: "shared", by: "test" });
-  assert.deepEqual(o("test/walker.test.mjs"), { owner: "shared", by: "none" }, "a longer word is another name");
+  assert.deepEqual(o("test/walker.test.mjs"), { owner: "both", by: "none" }, "a longer word is another name");
   assert.deepEqual(o("test/gift.test.mjs"), { owner: "both", by: "test" }, "two files of that name, with different owners");
-  assert.deepEqual(o("src/new.mjs"), { owner: "shared", by: "none" });
+  assert.deepEqual(o("src/new.mjs"), { owner: "both", by: "none" }, "nobody has named it: the safe name");
   for (const f of GATE_FILES) assert.deepEqual(o(f), { owner: "both", by: "gate" });
 });
 
@@ -49,7 +49,17 @@ test("a list that can't be read whole is refused: a bad line, a file twice, a si
   assert.throws(() => parseList(`${TEXT}@both sam\n`), /line 10 can't be read/);
   assert.throws(() => parseList(`${TEXT}both src/mail.mjs\n`), /names src\/mail\.mjs a second time/);
   assert.throws(() => parseList("@shared sam\n"), /names nobody for world/);
+  for (const bad of ["shared? src/x.mjs", "world? src/x.mjs", "@shared? sam", "both ? src/x.mjs", "both?src/x.mjs"]) assert.throws(() => parseList(`${TEXT}${bad}\n`), /can't be read/, bad);
   assert.equal(parseList(TEXT.replaceAll("\n", "\r\n")).files.get("src/mail.mjs"), "shared", "Windows line endings are read too");
+});
+
+test("a file nobody has read is both, and a folder speaks for what has no line of its own", () => {
+  const list = parseList(`${TEXT}both? src/odd.mjs\nboth? docs/\nworld docs/map/\nshared docs/map/key.md\n`), o = (p) => ownerOf(p, list);
+  assert.deepEqual(o("src/odd.mjs"), { owner: "both", by: "line" });
+  assert.deepEqual([...list.unread], ["src/odd.mjs", "docs/"]);
+  assert.deepEqual([o("docs/a.md"), o("docs/x/b.md"), o("docs/map/c.md"), o("docs/map/key.md")], [{ owner: "both", by: "folder" }, { owner: "both", by: "folder" }, { owner: "world", by: "folder" }, { owner: "shared", by: "line" }]);
+  assert.equal(o("docs.md").by, "none", "a folder's name is not a beginning of letters");
+  assert.equal(o("test/map.test.mjs").by, "none", "and no test is named for a folder");
 });
 
 test("only the sides whose files are touched are asked, and a file that is both asks both", () => {
@@ -116,7 +126,7 @@ test("when GitHub's list may be cut short, both sides are asked, and the words s
 });
 
 test("a file without a line is named, so the list can be kept", () => {
-  assert.match(words(ask(["src/new.mjs"], { author: "sam" })).join("\n"), /Not on the list, so shared: src\/new\.mjs/);
+  assert.match(words(ask(["src/new.mjs"], { author: "sam" })).join("\n"), /Not on the list, so both: src\/new\.mjs/);
   assert.doesNotMatch(words(ask(["src/mail.mjs"], { author: "sam" })).join("\n"), /Not on the list/);
 });
 
@@ -206,7 +216,7 @@ test("the list can be read, in order, and the gate's own files need no line; a l
   const paths = [...own.files.keys()];
   assert.ok(paths.length > 500, `it names ${paths.length} files`);
   // never red: whoever removes or renames a file would otherwise have to change the list, and so ask both sides
-  const gone = paths.filter((p) => !here.has(p));
+  const gone = paths.filter((p) => !here.has(p) && !(p.endsWith("/") && [...here].some((h) => h.startsWith(p))));
   t.diagnostic(gone.length ? `${gone.length} lines name a file that is gone: ${gone.join(", ")}` : "every line names a file that is here");
   assert.deepEqual(paths, [...paths].sort((a, b) => (a < b ? -1 : 1)), "in the order of their paths, so that two changes seldom meet");
   assert.deepEqual(paths.filter((p) => GATE_FILES.has(p)), []);

@@ -8,9 +8,9 @@
 // arrived. "Changes requested" by one of its people holds the pull request until that person approves or the request is
 // withdrawn. Somebody on both sides answers for both.
 //
-// WHOSE IS A FILE: its line in the list. A renamed file counts under both its names. Then two rules for a file that has
-// no line. A test belongs to whoever owns what it tests, by its name (test/crossings-late.test.mjs goes with
-// src/crossings.mjs). Everything else is shared, and the answer names it, so that the list can be kept.
+// WHOSE IS A FILE: its line in the list, or its folder's. A renamed file counts under both its names. Then two rules for a file
+// that has neither. A test belongs to whoever owns what it tests, by its name (test/crossings-late.test.mjs goes with
+// src/crossings.mjs). Everything else is both, the safe name, and the answer names it, so that the list can be kept.
 // The list, this tool and its workflow need both sides, so neither can move a file, or weaken the check, alone.
 //
 // WHERE THE RULE COMES FROM: this tool always runs from main (pull_request_target), and nothing of the pull request is
@@ -41,21 +41,23 @@ const SIDES = ["shared", "world"];
 const SAID = { shared: "the shared files", world: "the World's files" };
 const lower = (s) => String(s ?? "").toLowerCase();
 
-/** The list: `@shared <login>…` and `@world <login>…` say who speaks for a side, `shared|world|both <path>` whose a
- *  file is. A line it can't read, a file named twice or a side nobody speaks for throws: a wrong list is no list. Pure. */
+/** The list: `@shared <login>…` and `@world <login>…` say who speaks for a side, `shared|world|both|both? <path>` whose a
+ *  file is (or a folder, with a slash at its end). `both?` is both as well: nobody has read it, or wasn't sure. A line it can't
+ *  read, a path named twice or a side nobody speaks for throws: a wrong list is no list. Pure. */
 export function parseList(text) {
-  const people = {}, files = new Map();
+  const people = {}, files = new Map(), unread = new Set();
   for (const [i, raw] of String(text).split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
-    const m = /^(@?)(shared|world|both) +(\S.*)$/.exec(line);
-    if (!m || (m[1] && m[2] === "both")) throw new Error(`${LIST} line ${i + 1} can't be read: ${line.slice(0, 80)}`);
-    if (m[1]) { people[m[2]] = [...(people[m[2]] ?? []), ...m[3].split(/\s+/).map(lower)]; continue; }
-    if (files.has(m[3])) throw new Error(`${LIST} line ${i + 1} names ${m[3]} a second time`);
-    files.set(m[3], m[2]);
+    const m = /^(@?)(shared|world|both)(\??) +([^\s?].*)$/.exec(line);
+    if (!m || (m[1] && m[2] === "both") || (m[3] && (m[1] || m[2] !== "both"))) throw new Error(`${LIST} line ${i + 1} can't be read: ${line.slice(0, 80)}`);
+    if (m[1]) { people[m[2]] = [...(people[m[2]] ?? []), ...m[4].split(/\s+/).map(lower)]; continue; }
+    if (files.has(m[4])) throw new Error(`${LIST} line ${i + 1} names ${m[4]} a second time`);
+    files.set(m[4], m[2]);
+    if (m[3]) unread.add(m[4]);
   }
   for (const s of SIDES) if (!people[s]?.length) throw new Error(`${LIST} names nobody for ${s}`);
-  return { people, files, tested: testedBy(files) };
+  return { people, files, unread, tested: testedBy(files) };
 }
 
 /** What a test can be named for: each code file's name without its ending, longest first. Two files of one name and
@@ -70,13 +72,18 @@ function testedBy(files) {
   return [...names].sort((a, b) => b[0].length - a[0].length);
 }
 
-/** { owner: "shared" | "world" | "both", by: "gate" | "line" | "test" | "none" }. Pure. */
+/** { owner: "shared" | "world" | "both", by: "gate" | "line" | "folder" | "test" | "none" }. "none" is a file nobody has named
+ *  yet, and counts as both. Pure. */
 export function ownerOf(path, list) {
   if (GATE_FILES.has(path)) return { owner: "both", by: "gate" };
   if (list.files.has(path)) return { owner: list.files.get(path), by: "line" };
+  for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) {
+    const owner = list.files.get(path.slice(0, i + 1));
+    if (owner) return { owner, by: "folder" };
+  }
   const test = /^test\/(?:.*\/)?([^/]+)\.test\.mjs$/.exec(path)?.[1];
   const hit = test && list.tested.find(([name]) => test === name || test.startsWith(`${name}-`));
-  return hit ? { owner: hit[1], by: "test" } : { owner: "shared", by: "none" };
+  return hit ? { owner: hit[1], by: "test" } : { owner: "both", by: "none" };
 }
 
 /** Every path a pull request changes, a rename under both its names (GitHub's file objects). Pure. */
@@ -124,7 +131,7 @@ const few = (a, n = 4) => a.slice(0, n).join(", ") + (a.length > n ? `, and ${a.
 export function words(v) {
   const out = v.sides.map((s) => `${s.yes ? "yes" : "NO "} ${SAID[s.side]}: ${s.why}${s.files.length ? ` (${few(s.files)})` : ""}`);
   if (!v.whole) out.push("GitHub didn't list every file of this pull request, or not yet of its last commit, so both sides are asked.");
-  if (v.unlisted.length) out.push(`Not on the list, so shared: ${few(v.unlisted, 10)}`);
+  if (v.unlisted.length) out.push(`Not on the list, so both: ${few(v.unlisted, 10)}`);
   if (!v.ok) out.push("Whoever's yes is missing reads the last commit, approves it, and somebody runs this check again.");
   return out;
 }

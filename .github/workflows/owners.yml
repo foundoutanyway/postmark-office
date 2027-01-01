@@ -1,0 +1,64 @@
+# owners.yml — whose yes a pull request still needs. tools/owners.mjs is the rule and says why;
+# tools/owners.txt says whose each file is.
+#
+# IT WATCHES. OWNERS_BLOCK is 0: the check is green whatever it finds, and its log says "would hold" where it would.
+# It is no required check. It starts to block only when it has judged our real merges rightly, and that is a change to
+# this file, reviewed like any other.
+# So that it is green whatever HAPPENS too, each step may fail or run out of time without failing the job. Both go when it blocks.
+#
+# PULL REQUESTS INTO main ONLY. This file is read from main, also for a train. A train that doesn't have it yet would have a check
+# whose file the merge tool can't find, and its pull requests would stop there. The trains are added once each has this file.
+#
+# `closed` runs it once more when a pull request has merged. A review doesn't start it, so that last run is the one that
+# saw every approval, and the one to compare with what really happened.
+#
+# SECURITY. pull_request_target takes this file and the tool from main, never from the pull request, so nobody can judge
+# themselves. Nothing of the pull request is checked out or run: its files, reviews and list are read through the API.
+# The token only reads, and no secret is used.
+
+name: owners
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review, closed]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: owners-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  owners:
+    if: github.repository == 'postmark-town/postmark-office' && (github.event.action != 'closed' || github.event.pull_request.merged)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: main's copy of the rule, and nothing else
+        uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            tools/owners.mjs
+            tools/owners.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          node-version: 22
+      - name: whose yes is still missing
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OWNERS_BLOCK: "0"
+        run: node tools/owners.mjs

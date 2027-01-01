@@ -250,9 +250,12 @@ export const handOffOnlyBytes = (canonBytes, nextBytes, opts) => handOffPrint(ca
 
 /** A refusal that names itself, so the chain can put the reason in the receipt verbatim. */
 export class FoldInputRefusal extends Error {
-  constructor(reason, detail) {
+  /** `mark`: the one mark it is about, when it is about one; `from`: what it comes from, when that isn't the mark itself. */
+  constructor(reason, detail, { mark = null, from = null } = {}) {
     super(`${reason}: ${detail}`);
     this.name = "FoldInputRefusal";
+    this.mark = mark;
+    this.from = from;
     this.reason = reason;
     this.detail = detail;
   }
@@ -712,6 +715,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
         `${m.id} carries no \`kind\`, and \`pathFor\` needs one to take the freeze's Gate A/B `
         + "(world-journal.mjs:795 — the filing branch is `sited` or `parcel` only). Without it the mark files under "
         + "the root prefix instead of at its identity: a plausible path, silently wrong, that the sweep would publish.",
+        { mark: m.id },
       );
     }
     const path = planPath(m);
@@ -724,6 +728,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
       throw new FoldInputRefusal(
         "mark-without-path",
         `${m.id} resolves to no path — neither canon's filing nor its id can place it`,
+        { mark: m.id },
       );
     }
 
@@ -775,6 +780,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
             : "handed bytes with no record to frame (`fileRec`/`body` absent)")
           + ". A world number written raw into a frame-relative file is the 2026-09-18 Berthillon carriage "
           + "(postmark#2865); refusing rather than guessing.",
+          { mark: m.id },
         );
       }
       if (typeof toFileFrame !== "function") {
@@ -833,7 +839,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
         parentId: declared.parentId, parent: declared.parent, parentPrior: declared.parentPrior ?? null,
         pointWithinMark: toFileFrame.pointWithinMark,
       });
-      if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path));
+      if (outside) throw new FoldInputRefusal(OUTSIDE_DECLARED_PARENT, outsideParentDetail(outside, path), { mark: m.id, from: outside.parentId });
 
       let shifted = toFileFrame({ at: rec.at ?? null, points: rec.points ?? null, parent_id: rec.parent_id ?? null, path });
       // Every mark above it is in somebody's hands, or gone: the World reads its numbers from its own centre, so they are written from there (POS-2044).
@@ -845,6 +851,7 @@ export function planStoreWriteDown(marks, { publishedPathOf = null, canonBytesAt
           `${m.id} lands at the nested filing ${path} with world-framed \`at\`/\`points\`, and the framer could not `
           + "resolve a frame for that path (no enclosing mark the fossil manifest names carries a centre in the folded "
           + "state). Null means do not convert, and an unconverted world number at a nested path is a moved mark.",
+          { mark: m.id },
         );
       }
       fileRec = { ...rec, ...shifted };

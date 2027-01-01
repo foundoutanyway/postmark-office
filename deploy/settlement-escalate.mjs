@@ -110,7 +110,7 @@ export function titleFor(klass) {
 }
 
 /** The classes filed as a warning, never a refusal: over a crossing that PUBLISHED, and the settlement preflight's (POS-1292), which refused nothing. */
-export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning"]);
+export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning", "left-out"]);
 
 /** The token out of a git credential store, or null. Never logged, never returned in a body. */
 export function tokenFrom(text) {
@@ -170,6 +170,11 @@ export function isPrintoutRefusal(receipt) {
 }
 export function isHarmWarning(receipt) {
   return LANDED.has(receipt?.status) && receipt?.harm != null && receipt.harm.ok === false;
+}
+/** The ground welcomes the write-down held back with their mark (one the seal itself took away is the settlement's decision, told elsewhere). */
+const welcomesLeftOut = (receipt) => (receipt?.printout?.welcomes_left_out?.pairs ?? []).filter((w) => (w.absent ?? []).some((a) => a.source === "write-down"));
+export function isLeftOut(receipt) {
+  return LANDED.has(receipt?.status) && ((receipt?.printout?.left_out ?? []).length > 0 || welcomesLeftOut(receipt).length > 0);
 }
 export function isTagWarning(receipt) {
   return LANDED.has(receipt?.status) && (receipt?.tag?.status === "refused" || receipt?.record?.status === "refused");
@@ -303,6 +308,12 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "(founder-ruled 2026-09-16: the suite holds no crossing; harm does). Every resident's mark stands where "
       + "the harm gate proved it stands. Read the `not ok` lines below and repair the test or the record by a "
       + "world pull request, whose CI runs the same suite; no crossing waits on it.",
+    "left-out":
+      "THE TOWN IS PUBLISHED, WITHOUT WHAT IS NAMED BELOW. The settlement decided those changes and could not place their marks, so world "
+      + "main keeps each as it was, and everything else is printed. Nothing is lost: every later settlement tries them again until it can. No "
+      + "stamps move for it. Tell each mark's maker that the change waits, and why; for one outside the mark it is filed in, a new place settles "
+      + "it. A mark that was leaving and is left out still holds its ground on the map: a parcel somebody else lays there is not recognised until "
+      + "it has gone.",
     "preflight-warning":
       "THE SETTLEMENT'S PREFLIGHT WARNED, AND REFUSED NOTHING (POS-1292/a: \"Everything else warns, and we fix it\"). Before a saved "
       + "removal paid stamps back, its town returns were checked against the World's own verdict, rebuilt from its frozen header and "
@@ -327,6 +338,7 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     "suite-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and its grammar suite went red afterwards.`,
     "harm-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and the harm gate named harm over its printout.`,
     tag: `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and is not recorded as printed.`,
+    "left-out": `**${klass}** — the settlement${S} PUBLISHED and left out ${[[(receipt?.printout?.left_out ?? []).length, "mark(s) it could not place"], [welcomesLeftOut(receipt).length, "welcome(s) of a mark that is not on the map"]].filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(" and ")}.`,
     printout: `**${klass}** — the settlement${S} is sealed and its printout refused at \`${receipt?.at ?? at}\`.`,
     "seal-blocked": `**${klass}** — S${receipt?.seal?.blocked?.settlement ?? "?"} is BLOCKED at \`${receipt?.at ?? at}\`: its town return is held, so it and every later settlement wait unsealed.`,
     // no clock and no publication claim: the warnings are the settlement's own, whatever the crossing went on to do
@@ -335,6 +347,8 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
   const lines = [
     FIRST[klass] ?? `**${klass}** — the settlement refused at \`${receipt?.at ?? at}\` and cannot clear itself.`,
     "",
+    ...(klass === "left-out" ? [...new Set([...(receipt?.printout?.left_out ?? []).map((m) => m.id), ...welcomesLeftOut(receipt).flatMap((w) => w.absent.filter((a) => a.source === "write-down").map((a) => a.id))])]
+      .map((id) => { const n = receipt?.printout?.waits?.[id] ?? 1; return `- \`${id}\` has waited ${n === 1 ? "since this settlement" : `for ${n} settlements in a row`}`; }).concat("") : []),
     "### What to do",
     "",
     nextStep,
@@ -358,6 +372,12 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     const p = receipt?.printout ?? {};
     lines.push("### The printout's refusal", "", "```", `${p.refused ?? "(no reason carried)"}: ${p.detail ?? ""}`, "```", "");
     if (p.reframe) lines.push("The mark it could not keep:", "", "```json", JSON.stringify(p.reframe, null, 1), "```", "");
+  }
+  if (klass === "left-out") {
+    const marks = receipt?.printout?.left_out ?? [], pairs = welcomesLeftOut(receipt), from = receipt?.printout?.welcomes_left_out?.read_from ?? {};
+    if (marks.length) lines.push("### The marks left out", "", ...marks.map((m) => `- \`${m.id}\` — ${m.reason}: ${m.detail}`), "");
+    if (pairs.length) lines.push(`### The welcomes left out, read from S${from.settlement ?? "?"} (snapshot ${from.id ?? "?"}, ${String(from.digest ?? "?").slice(0, 12)})`, "",
+      ...pairs.map((w) => `- \`${w.thing}\` on \`${w.ground}\` ("${w.word ?? "neutral"}") — ${(w.absent ?? []).map((a) => `\`${a.id}\` is not on the map: ${a.held}`).join("; ")}`), "");
   }
   if (klass === "tag") {
     lines.push("### The tag and the record", "", "```json", JSON.stringify({ tag: receipt?.tag ?? null, record: receipt?.record ?? null }, null, 1), "```", "");
@@ -497,6 +517,7 @@ export async function escalate({
     tag: [isTagWarning, "a published crossing whose tag or record refused"],
     "seal-blocked": [isSealBlocked, "a blocked settlement"],
     "preflight-warning": [isPreflightWarning, "a settlement whose preflight warned"],
+    "left-out": [isLeftOut, "a settlement that left a mark out"],
   };
   if (PRINTOUT_GATES[klass] && !PRINTOUT_GATES[klass][0](receipt)) {
     log(`[settlement-escalate] NOT FILED — \`--class ${klass}\` was asked over a receipt that is not ${PRINTOUT_GATES[klass][1]} `

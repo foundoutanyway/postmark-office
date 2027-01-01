@@ -41,7 +41,7 @@ test("a sealed registry row the planner HELD is refused by name, with whose fili
   assert.equal(held.reason, "filing-held-by-another-id");
   assert.match(held.detail, /the write-down held it \(path-held-by-another-id\)/);
   assert.match(held.detail, /seth\/signed-la-linterna's published file/);
-  assert.match(held.detail, /nothing was printed/);
+  assert.match(held.detail, /was not printed/);
   const dependent = registryRowRefusal({ slug: NOTE, path: null, household: "lyra", held: HELD });
   assert.equal(dependent.reason, "filing-held-by-another-id");
   assert.match(dependent.detail, /files under lyra-of-the-east-tower\/signed-la-linterna/, "a dependent says what it files under");
@@ -81,7 +81,7 @@ test("POS-1212 — a mark held for want of a FILING (a declared parent it cannot
   const r = registryRowRefusal({ slug: "quill/call-it-nowhere", path: null, household: "quill", held: [{ id: "quill/call-it-nowhere", ...hold }] });
   assert.equal(r.reason, "filing-held-unfileable");
   assert.match(r.detail, /the write-down held it \(parent-unresolved\): it declares parent quill\/never-heard-of, which could not be found, so it has no filing/);
-  assert.match(r.detail, /nothing was printed/);
+  assert.match(r.detail, /was not printed/);
   assert.doesNotMatch(r.detail, /published file|null|undefined/, "never a collision's words");
   const noMaker = registryRowRefusal({ slug: "/orphan", path: null, household: null, held: [{ id: "/orphan", crossing_output: "no-maker", path: null, held_by_filing_of: null }] });
   assert.equal(noMaker.reason, "filing-held-unfileable");

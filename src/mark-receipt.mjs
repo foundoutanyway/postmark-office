@@ -1,4 +1,4 @@
-import { heldFiling, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
+import { heldFiling, leftOut, lockedReceiptFacts } from "./locked-receipt-facts.mjs";
 // mark-receipt.mjs — THE CANON RECEIPT: what happened to your mark, and where.
 //
 // THE PROMISE THIS KEEPS, verbatim, from the town's own bulletin entry
@@ -426,7 +426,9 @@ export function receiptFrom(records = {}) {
   // sentence names both and stays short: "published at S65, last amended at
   // S104". The shas, the dates and the candle are in the fields. A mark never
   // amended reads exactly as before.
-  if (canon) {
+  // A change the newest settlement could not place is not on the world, whatever stands there: its row below says it waits.
+  const left = leftOut(records, id, row?.window_id);
+  if (canon && !left) {
     // An amend carried by the first carriage itself (the claim and its amend in
     // one candle) is the version that was first published, not a later one.
     const amended = last_amended && Number.isInteger(Number(last_amended.s))
@@ -480,6 +482,10 @@ export function receiptFrom(records = {}) {
       return { ...base, status: "locked", cause: "held-path-collision",
         cause_row: records.held_from ?? null,
         says: `locked at candle ${row.window_id} and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}` };
+    }
+    if (left) {
+      return { ...base, status: "locked", cause: "left-out", cause_row: "crossing_receipts.receipt.printout.left_out",
+        says: `locked at candle ${row.window_id} and kept for a later settlement: this one could not place it, and each one after tries again${left.reason === "mark-outside-declared-parent" ? ". A new place for the mark settles it" : ""}` };
     }
     if (closed) {
       return {

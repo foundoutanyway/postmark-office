@@ -58,15 +58,13 @@
 // moves the hands prints over the town's own bytes (store-writedown.mjs § handOffPrint). Class and law marks
 // are not in `marks` at all: law-ingest stays their writer.
 //
-// WHAT IT REFUSES, rather than decide after the seal:
-//   · a frame whose leaving cannot keep a nested mark's world position exactly (keepWorldAcross's
-//     ReframeRefusal). The sweep used to keep or hold the frame back, which was a post-seal decision; the
-//     printout names the mark and prints nothing, and the next settlement's delta carries it.
+// ONE MARK IT CANNOT PLACE never stops the rest: it is left out, as it stands on main, and named (§ ONE MARK NEVER STOPS THE TOWN).
+//
+// WHAT IT REFUSES WHOLE, rather than decide after the seal:
 //   · a settlement older than one already printed: a stale replay never moves canon backwards.
 //   · a seal before 095 (no number), or no last printout to measure from (the cutover names one).
-//   · a sealed ground welcome naming a record the printed tree does not hold, when neither S's held list nor this
-//     printout's write-down plan accounts for it (ground-welcomes-unbound), or one that cannot be read off S
-//     (ground-welcomes-unread).
+//   · the seal's ground welcomes, when they cannot be read off S (ground-welcomes-unread), or when one names a mark the printed
+//     tree does not hold and nothing on record says why (ground-welcomes-unbound). One whose mark is held back by name is left out alone.
 //
 // It commits on the clone (`settlement: S<n> printout …`, the subject return-past-takes and POS-614 read)
 // and never pushes: the crossing pushes, then `tag`, then `record`.
@@ -84,10 +82,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { planStoreWriteDown, normalizeMark, handOffPrint, sketchbookNameFor, wallRegistryAt, FoldInputRefusal } from "../../src/store-writedown.mjs";
+import { filingOccupantId, planStoreWriteDown, normalizeMark, handOffPrint, sketchbookNameFor, wallRegistryAt, FoldInputRefusal } from "../../src/store-writedown.mjs";
 import { isNestedFiling } from "../../src/world-journal.mjs";
 import { fileFramer } from "../../src/world-drain.mjs";
 import { renderedMark } from "./mark-render.mjs";
+import { fmtVal, plain } from "../../src/mark-record.mjs";
 import { snapshotHeader, snapshotRows, snapshotRegisterRows, registerOfVersions, firstClaimedBySlug } from "../../src/world-snapshot.mjs";
 import { keyOfSlug, resolveHouse } from "../../src/household-deriver.mjs";
 import { TOWN_CLAIMANT, TOWN_HOUSEHOLD_BY_NAME } from "./materialize.mjs";
@@ -219,13 +218,17 @@ async function sealedHouseOf(q, S) {
     throw new PrintoutRefusal("sealed-register-unreadable",
       `S${S.sealed_settlement}'s sealed register ${rows.length ? `is missing ${lost.length} version(s) (first: ${lost.slice(0, 3).join(", ")})` : "holds no rows"}; nothing was printed`);
   const { registry, pins } = await registerOfVersions(rows);
+  // a register that knows none of its own residents answers for nobody: that is the whole's, never each mark's
+  const residents = Object.values(registry.households ?? {}).flatMap((h) => h?.residents ?? []);
+  if (!residents.some((r) => keyOfSlug(resolveHouse(String(r), registry, pins).slug)))
+    throw new PrintoutRefusal("sealed-register-unreadable", `S${S.sealed_settlement}'s sealed register names no house for any of its own ${residents.length} resident(s); nothing was printed`);
   return (owner) => {
     const handle = String(owner ?? "").trim();
     if (handle === TOWN_CLAIMANT) return TOWN_HOUSEHOLD_BY_NAME;
     const key = keyOfSlug(resolveHouse(handle, registry, pins).slug);
     if (!key)
       throw new PrintoutRefusal("no-sealed-household",
-        `the register sealed with S${S.sealed_settlement} names no house for ${JSON.stringify(handle)}, so its mark has nowhere the seal files it; nothing was printed`);
+        `the register sealed with S${S.sealed_settlement} names no house for ${JSON.stringify(handle)}, so its mark has nowhere the seal files it: it was not printed`);
     return key;
   };
 }
@@ -274,12 +277,129 @@ async function entriesOf(q, S, sRows, changed) {
   const sealedIn = await firstSealedWindows(q, S, versions);
   const first = await firstClaimedBySlug({ query: q }, versions.filter((v) => v.row.kind === "parcel").map((v) => v.slug));
   const setDown = await setDownByHand(q, S, versions.map((v) => v.slug));
-  return versions.map(({ slug, row }) => ({
+  return eachMark(versions, ({ slug }) => slug, ({ slug, row }) => ({
     slug, set_down: setDown.has(slug), kind: row.kind, by: row.owner, household: houseOf(row.owner),
     locked_window: sealedIn.get(slug) ?? null,
     founder_commit: row.data?.founder_commit ?? null,
     ...renderedMark({ ...row, first_claimed: first.get(slug) ?? null, first_claim_submitted_at: null }),
-  }));
+  }), ({ row }) => row.owner);
+}
+
+// ── ONE MARK NEVER STOPS THE TOWN ───────────────────────────────────────────
+//
+// A settlement that is sealed prints. When one mark cannot be placed, that mark is left out, as it stands on main, and the rest is printed.
+// A refusal that one mark causes names it (`each`: its slug, its reason, its cause); printSettlement adds it to those left out and composes the
+// printout again, from a clean tree. A refusal with no `each` is about the whole (no seal, no base, a stale replay, the World's own fold), and still stops it. So does
+// any error that is no refusal, in the steps done mark by mark too: if a fault of ours left every mark out, nobody would notice.
+//
+// A CEILING, BY CAUSES (Wright, 2027-01-01). One cause can hold many marks: a household's name, a mark whose place everything filed in it was
+// measured by. Many causes at once are no longer about marks: with more than MAX_CAUSES new ones the whole stops and says so. What already waited
+// from an earlier settlement doesn't count, or old cases would stop the town one day. Each step names all its refusals at once, so a printout is
+// composed again once for a step, not once for a mark.
+//
+// WHAT WAS LEFT OUT IS NOT LOST, and neither is a mark the write-down held back (`plan.held`). The printout's commit names it (`Left-out: <slug>`), and every later printout asks for it again until one
+// carries it and says so (`Back-in: <slug>`). The record is on main, beside the file that did not change; the seal stays as it was sealed.
+
+/** Runs `fn` for one mark: a refusal in it is that mark's. Any other error is nobody's word about a mark, but a fault of ours, and stops the whole. */
+function oneMarks(slug, fn, from = slug) {
+  try { return fn(); } catch (e) {
+    if (!(e instanceof PrintoutRefusal || e instanceof FoldInputRefusal)) throw e;
+    throw leaveOut([{ id: slug, reason: e.reason, detail: e.detail, cause: `${e.reason}: ${e.from ?? from}` }]);
+  }
+}
+
+/** The refusal of these marks, each with its reason and its cause. */
+const leaveOut = (each) => new PrintoutRefusal(each[0].reason, each[0].detail, { each });
+
+/** `fn` for each of them, and every refusal among them at once. */
+function eachMark(list, idOf, fn, fromOf = idOf) {
+  const done = [], refused = [];
+  for (const x of list) try { done.push(oneMarks(idOf(x), () => fn(x), fromOf(x))); } catch (e) { if (!e.each) throw e; refused.push(...e.each); }
+  if (refused.length) throw leaveOut(refused);
+  return done;
+}
+
+export const MAX_CAUSES = 10;
+
+/** The marks an earlier printout on main left out and no later one carried. Newest word wins. PURE over the log's text. */
+export function leftOutOf(log) {
+  const said = new Map();
+  for (const body of String(log ?? "").split("\0")) {
+    if (!/^\s*settlement: S\d+ printout /.test(body)) continue;
+    for (const m of body.matchAll(/^(Left-out|Back-in): (\S+)$/gm)) if (!said.has(m[2])) said.set(m[2], m[1] === "Left-out");
+  }
+  return [...said].filter(([, out]) => out).map(([slug]) => slug).sort();
+}
+const printoutLog = (world) => git(world, ["log", "-n", "2000", "--format=%B%x00", "HEAD"]);
+const leftOutOnMain = (world) => leftOutOf(printoutLog(world));
+
+/** For how many printouts in a row, up to the newest, each mark has waited. PURE over the log's text. */
+export function waitedOf(log) {
+  const waited = new Map();
+  let still = null;
+  for (const body of String(log ?? "").split("\0")) {
+    if (!/^\s*settlement: S\d+ printout /.test(body)) continue;
+    const here = new Set([...body.matchAll(/^Left-out: (\S+)$/gm)].map((m) => m[1]));
+    still = still === null ? here : new Set([...still].filter((id) => here.has(id)));
+    if (!still.size) break;
+    for (const id of still) waited.set(id, (waited.get(id) ?? 0) + 1);
+  }
+  return waited;
+}
+
+/** The marks left out, for the receipt: each with the window its change was locked at (null for one that was leaving), which its maker's receipt reads. */
+async function leftOutRows(q, S, sRows, leftOut) {
+  const lockedAt = await firstSealedWindows(q, S, sRows.filter((r) => leftOut.has(r.slug)).map((r) => ({ slug: r.slug, digest: r.digest })));
+  return [...leftOut.values()].map(({ cause: _cause, ...m }) => ({ ...m, locked_window: lockedAt.get(m.id) ?? null }));
+}
+
+/**
+ * WHOSE CHANGE MOVED THE FRAME under a kept mark the World cannot write again (reparent-keep-world.mjs § ReframeRefusal): the mark it was
+ * measured from, when this settlement takes its place away; else the mark it would be measured from now. PURE. `[]` when neither changed here.
+ */
+export function framesToLeaveOut(refused, changes) {
+  return [...new Set((refused ?? []).map((r) => [r.frame_from, r.frame_to].find((id) => id && changes.has(id))).filter(Boolean))];
+}
+
+/**
+ * THE FRAMES BEHIND A REFUSAL OF THE WORLD'S VERB, whatever it says: of the marks it names, by their id where it names no frame; and where that leads
+ * to nothing, of every kept mark that isn't where it stood. So a mark that leaves can always be left out, and none stops the whole.
+ */
+export function framesBehind(rows, before, now, changes) {
+  const framed = (id) => ({ id, frame_from: before.get(id)?.frame ?? null, frame_to: now.get(id)?.frame ?? null });
+  const named = framesToLeaveOut(rows.map((r) => (r.frame_from || r.frame_to ? r : framed(r.id))), changes);
+  if (named.length) return named;
+  const moved = [...before.values()].filter((w) => w.at && (now.get(w.id)?.at?.x !== w.at.x || now.get(w.id)?.at?.y !== w.at.y || JSON.stringify(now.get(w.id)?.points) !== JSON.stringify(w.points)));
+  return framesToLeaveOut(moved.map((w) => framed(w.id)), changes);
+}
+
+/**
+ * THE KEPT MARKS THE WORLD'S VERB CANNOT WRITE IN THEIR NEW FRAME, asked one by one. The numbers are the verb's own (reparentKeepWorld, exact or
+ * refused); what it may lack is a spelling: it writes no number as small as `1e-12`, and finds no `at:` line written by hand in another form. Such a
+ * mark is written here with the same numbers in plain digits (mark-record.mjs § plain), and the verb's own proof reads it back. `stuck`: those with no
+ * exact number in the new frame at all, whose frame then waits. → `{ fixed, stuck }`, each `[{ id, file, frame_from, frame_to }]`.
+ */
+export function respell(keep, marksDir, before, { skip = new Set() } = {}) {
+  const norm = (p) => String(p).replace(/\\/g, "/"), skipped = new Set([...skip].map(norm));
+  const now = keep.snapshotWorld(marksDir), fixed = [], stuck = [];
+  const lineOf = (text, key, value) => { if (!new RegExp(`^${key}:.*$`, "m").test(text)) throw new keep.ReframeRefusal(`no ${key}: line`); return text.replace(new RegExp(`^${key}:.*$`, "m"), () => `${key}: ${value}`); };
+  for (const [id, is] of now) {
+    const was = before.get(id);
+    if (!was?.at || !is.fileAt || skipped.has(norm(is.file)) || (was.frame ?? null) === (is.frame ?? null)) continue;
+    if (is.at?.x === was.at.x && is.at?.y === was.at.y && JSON.stringify(is.points) === JSON.stringify(was.points)) continue;
+    const text = readFileSync(is.file, "utf8"), row = { id, file: is.file, frame_from: was.frame ?? null, frame_to: is.frame ?? null };
+    try {
+      const numbers = keep.reparentKeepWorld(was, now.get(is.frame)?.at ?? null);
+      try { keep.rewriteNumbers(text, numbers, id); continue; } catch (e) { if (!(e instanceof keep.ReframeRefusal)) throw e; /* the verb has no spelling for it */ }
+      const [, open, head, rest] = /^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$)[\s\S]*)$/.exec(text) ?? [];
+      if (head === undefined) throw new keep.ReframeRefusal("no frontmatter");
+      let next = lineOf(head, "at", fmtVal({ x: numbers.at.x, y: numbers.at.y }));
+      if (numbers.points) next = lineOf(next, "points", numbers.points.map((p) => (Array.isArray(p) ? p : [p.x, p.y]).map(plain).join(",")).join(" "));
+      writeFileSync(is.file, open + next + rest);
+      fixed.push(row);
+    } catch (e) { if (!(e instanceof keep.ReframeRefusal)) throw e; stuck.push({ ...row, reason: e.message }); }
+  }
+  return { fixed, stuck };
 }
 
 // ── the git half ────────────────────────────────────────────────────────────
@@ -463,7 +583,7 @@ export async function writeSealedGroundWelcomes(world, S, { lines, applies, held
   const kept = welcomeLinesForPrint(lines, { printed, held, planHeld: new Map((planHeld ?? []).filter((h) => h?.id).map((h) => [h.id, h])) });
   if (kept.unbound.length) {
     const u = kept.unbound[0];
-    throw new PrintoutRefusal("ground-welcomes-unbound", `S${S.sealed_settlement} resolved ${u.thing} on ${u.ground}, and the printed tree holds no ${u.unexplained.join(" or ")}, which neither S's held list nor this printout's write-down plan accounts for${kept.unbound.length > 1 ? ` (and ${kept.unbound.length - 1} more)` : ""}: the welcome cannot be carried and is not dropped, so nothing was printed`);
+    throw new PrintoutRefusal("ground-welcomes-unbound", `S${S.sealed_settlement} resolved ${u.thing} on ${u.ground}, and the printed tree holds no ${u.unexplained.join(" or ")}, which neither S's held list nor this printout's write-down plan accounts for${kept.unbound.length > 1 ? ` (and ${kept.unbound.length - 1} more)` : ""}: nothing was printed`);
   }
   const pairs = gw.encodeGroundWelcomes(effectiveWelcomePairs(marks, kept.lines));
   writeFileSync(join(world, gw.GROUND_WELCOMES_REL), gw.serializeGroundWelcomes(pairs));
@@ -477,7 +597,26 @@ const heldEntriesOf = (header) => {
   return new Map((Array.isArray(v) ? v : []).map((e) => [String(e.slug), e]));
 };
 
-export async function printSettlement(q, { world, window, sinceWindow = null, dryRun = false, stakes = null, townRepo = null }) {
+export async function printSettlement(q, args) {
+  const leftOut = new Map();
+  for (;;) {
+    try { return await printWithout(q, args, leftOut); } catch (e) {
+      const more = e instanceof PrintoutRefusal ? (e.each ?? []).filter((m) => !leftOut.has(m.id)) : [];
+      if (!more.length) throw e;
+      for (const m of more) leftOut.set(m.id, m);
+      // whatever this attempt wrote goes, and nothing else: WORLD/ was clean at HEAD when it began (dirty-world)
+      const world = resolve(args.world);
+      git(world, ["checkout", "--quiet", "HEAD", "--", "WORLD"]);
+      git(world, ["clean", "-fdq", "--", "WORLD"]);
+      const waiting = new Set(leftOutOnMain(world)), fresh = [...leftOut.values()].filter((m) => !waiting.has(m.id));
+      const causes = new Map(fresh.map((m) => [m.cause, m]));
+      if (causes.size > MAX_CAUSES)
+        throw new PrintoutRefusal("too-many-left-out", `this settlement would leave out ${fresh.length} mark(s) for ${causes.size} different causes, more than ${MAX_CAUSES}: that is no longer about single marks, so nothing was printed. The first: ${[...causes.values()].slice(0, 3).map((m) => `${m.id} (${m.reason}: ${String(m.detail).slice(0, 160)})`).join("; ")}`);
+    }
+  }
+}
+
+async function printWithout(q, { world, window, sinceWindow = null, dryRun = false, stakes = null, townRepo = null }, leftOut) {
   world = resolve(world);
   const head = git(world, ["rev-parse", "HEAD"]).trim();
   if (git(world, ["status", "--porcelain", "--", "WORLD"]).trim())
@@ -495,11 +634,21 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const { S, P } = await printoutPair(q, { window, sinceWindow, dryRun });
 
   const [sRows, pRows] = await Promise.all([snapshotRows({ query: q }, S.marks_digest), snapshotRows({ query: q }, P.marks_digest)]);
-  const { changed, removed } = printedDelta(pRows, sRows, { sHeld: heldSlugsOf(S), pHeld: heldSlugsOf(P) });
+  const publishedPathOf = publishedPathReader(world, head);
+  const log = printoutLog(world), owed = leftOutOf(log), waited = waitedOf(log);
+  const sHeld = heldSlugsOf(S), inS = new Set(sRows.map((r) => r.slug));
+  // A welcomed mark that stands in S and has no file on main was held back by an earlier write-down: it is asked again, so that this one says why
+  // (Bevel, 2027-01-01: that one welcome may wait, and an absence nobody has classified still stops the whole, below).
+  const welcome = await sealedWelcomeLines(q, S, { world, townRepo });
+  const delta = printedDelta(pRows, sRows, { sHeld, pHeld: new Set([...heldSlugsOf(P), ...owed]) });
+  const known = new Set([...delta.changed, ...sHeld, ...leftOut.keys()]);
+  const askedAgain = [...new Set([...welcome.lines.values()].flatMap((words) => Object.keys(words)))].filter((id) => inS.has(id) && !known.has(id) && !publishedPathOf(id));
+  const changed = [...delta.changed, ...askedAgain].filter((slug) => !leftOut.has(slug)).sort();
+  // a mark left out as it was leaving stands on main still: it leaves now
+  const removed = [...new Set([...delta.removed, ...owed.filter((slug) => !inS.has(slug))])].filter((slug) => !leftOut.has(slug)).sort();
   const entries = await entriesOf(q, S, sRows, changed);
 
   // the write-down's readers of main, and the world's framer over the same clone
-  const publishedPathOf = publishedPathReader(world, head);
   const canonCache = new Map();
   const canonBytesAt = (path) => {
     if (canonCache.has(path)) return canonCache.get(path);
@@ -509,7 +658,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     return b;
   };
   // A town mark whose only change is the hands prints over the town's own bytes (store-writedown § handOffPrint).
-  const marks = entries.map((m) => {
+  const marks = eachMark(entries, (m) => m.slug, (m) => {
     if (!isTheTown(m.household, m.by)) return m;
     for (const p of [publishedPathOf(m.slug), `${MARKS_REL}/${m.slug}/mark.md`]) {
       const canon = p ? canonBytesAt(p) : null;
@@ -521,15 +670,28 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     return m;
   });
 
+  // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner, which names the
+  // first mark it can't file: it is asked again without that one until it has named them all
+  const toPlan = eachMark(marks, (m) => m.slug, normalizeMark), toFileFrame = await fileFramer(world), unplanned = [];
   let plan;
-  try {
-    // the write-down's own normalization (the id, the name, the household, the bytes re-derived from the record), then its planner
-    plan = planStoreWriteDown(marks.map(normalizeMark), { publishedPathOf, canonBytesAt, toFileFrame: await fileFramer(world), leaving: removed });
+  while (!plan) try {
+    plan = planStoreWriteDown(toPlan.filter((m) => !unplanned.some((u) => u.id === m.id)), { publishedPathOf, canonBytesAt, toFileFrame, leaving: removed });
   } catch (e) {
-    if (e instanceof FoldInputRefusal) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
-    throw e;
+    if (!(e instanceof FoldInputRefusal)) throw e;
+    if (!e.mark || unplanned.some((u) => u.id === e.mark)) throw new PrintoutRefusal(e.reason ?? "render-refused", e.detail ?? e.message);
+    unplanned.push({ id: e.mark, reason: e.reason, detail: e.detail, cause: `${e.reason}: ${e.from ?? e.mark}` });
   }
+  if (unplanned.length) throw leaveOut(unplanned);
   const upserts = plan.households.flatMap((h) => h.upserts);
+  const planHeld = new Set(plan.held.map((h) => h.id));
+  // …unless it can be written now and main never had its file: then it was only waiting, and it is printed. A file main once had is lost, and nobody said so.
+  const writes = new Map(upserts.map((u) => [u.id, u.path]));
+  const onceOnMain = (id) => git(world, ["log", "--format=%H", "HEAD", "--", writes.get(id)]).split("\n").filter(Boolean).some((sha) => {
+    try { return filingOccupantId(writes.get(id), git(world, ["show", `${sha}:${writes.get(id)}`])) === id; } catch { return false; /* the commit that took it away */ }
+  });
+  const lost = askedAgain.filter((id) => !leftOut.has(id) && !planHeld.has(id) && !(writes.has(id) && !onceOnMain(id)));
+  if (lost.length) throw new PrintoutRefusal("ground-welcomes-unbound", `S${S.sealed_settlement} holds a ground's welcome of ${lost.join(", ")}, which stands in S and is not on main, and nothing on record says why: nothing was printed`);
+  const backIn = owed.filter((slug) => !leftOut.has(slug) && !sHeld.has(slug) && !planHeld.has(slug));   // one the plan holds is not on main yet
   const printedPath = new Map([...upserts.map((u) => [u.id, u.path]), ...plan.unchanged.map((u) => [u.id, u.path])]);
 
   // the world's own verbs, from this clone (Bevel's seam: they stay in the World), under the World pins (POS-1078 /c)
@@ -558,14 +720,20 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     }
   }
   let reframed;
-  try {
-    reframed = keep.keepWorldAcross(marksDir, worldBefore, { skip: new Set(upserts.map((u) => join(world, u.path))) });
+  const skip = new Set(upserts.map((u) => join(world, u.path))), respelled = [];
+  for (let round = 1; !reframed; round++) try {
+    reframed = [...respelled, ...keep.keepWorldAcross(marksDir, worldBefore, { skip })];
   } catch (e) {
-    if (e instanceof keep.ReframeRefusal || e?.name === "ReframeRefusal")
-      throw new PrintoutRefusal("reframe-refused",
-        `a mark nested in a frame this settlement changed cannot keep its world position exactly (${(e.refused ?? []).map((r) => `${r.id}: ${r.reason}`).join("; ") || e.message}). The sweep would have kept or held the frame back, which is a decision after the seal; the printout prints nothing and names it, and the next settlement's printout carries it`,
-        { refused: e.refused ?? [] });
-    throw e;
+    if (!(e instanceof keep.ReframeRefusal || e?.name === "ReframeRefusal")) throw e;
+    const { fixed, stuck } = respell(keep, marksDir, worldBefore, { skip });
+    respelled.push(...fixed);
+    if (!fixed.length || round > 16)
+      {
+      const detail = `a mark nested in a frame this settlement changed cannot keep its world position exactly (${[e.message, ...[...(e.refused ?? []), ...stuck].filter((r) => r.reason).map((r) => `${r.id}: ${r.reason}`)].join("; ")}). The sweep would have kept or held the frame back, which is a decision after the seal; the change that moved the frame was not printed, and a later settlement tries it again`;
+      const frames = framesBehind([...(e.refused ?? []), ...stuck, ...fixed], worldBefore, keep.snapshotWorld(marksDir), new Set([...changed, ...removed]));
+      if (!frames.length) throw new PrintoutRefusal("reframe-refused", detail, { refused: e.refused ?? [] });
+      throw leaveOut(frames.map((id) => ({ id, reason: "reframe-refused", detail, cause: `reframe-refused: ${id}` })));
+    }
   }
 
   // the registry, as sealed at S's window, over the last printout's file
@@ -575,12 +743,14 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   const wall = wallRegistryAt(world, head);
   const householdOf = new Map(entries.map((m) => [m.slug, m.household]));
   const registryChange = { added: [], removed: [], set: [], reclassed: [] };
-  const published = {};
+  const published = {}, unlisted = [];
+  const named = (slug) => { try { return oneMarks(slug, () => sketchbookNameFor(householdOf.get(slug), wall), householdOf.get(slug)); } catch (e) { if (!e.each) throw e; unlisted.push(...e.each); return null; } };
   for (const [slug, row] of Object.entries(prev.published ?? {})) {
+    if (leftOut.has(slug)) { published[slug] = row; continue; }   // its file did not change, so neither does its row
     const sealed = sealedRegistry.get(slug);
     if (!sealed) { registryChange.removed.push(slug); continue; }
     if (printedPath.has(slug) && changed.includes(slug)) {
-      const next = { household: sketchbookNameFor(householdOf.get(slug), wall), path: printedPath.get(slug), class: sealed.class };
+      const next = { household: named(slug), path: printedPath.get(slug), class: sealed.class };
       if (JSON.stringify(next) !== JSON.stringify(row)) registryChange.set.push(slug);
       published[slug] = next;
     } else if (row.class !== sealed.class) {
@@ -590,18 +760,21 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   }
   const missing = [...sealedRegistry].filter(([slug]) => !Object.hasOwn(prev.published ?? {}, slug)).sort((a, b) => a[1].ord - b[1].ord);
   for (const [slug, sealed] of missing) {
+    if (leftOut.has(slug)) continue;
     const path = printedPath.get(slug) ?? publishedPathOf(slug);
-    const household = householdOf.has(slug) ? sketchbookNameFor(householdOf.get(slug), wall) : null;
+    const household = householdOf.has(slug) ? named(slug) : null;
+    if (unlisted.some((u) => u.id === slug)) continue;
     const refusal = registryRowRefusal({ slug, path, household, held: plan.held });
-    if (refusal) throw new PrintoutRefusal(refusal.reason, refusal.detail);
+    if (refusal) { unlisted.push({ id: slug, ...refusal, cause: `${refusal.reason}: ${slug}` }); continue; }
     published[slug] = { household, path, class: sealed.class };
     registryChange.added.push(slug);
   }
+  if (unlisted.length) throw leaveOut(unlisted);
   const registryText = `${JSON.stringify({ ...prev, published }, null, 2)}\n`;
   if (registryText !== prevText) writeFileSync(join(world, REGISTRY_REL), registryText);
 
   // the printed tree's welcome relation, beside the printed marks and BEFORE the fold that reads them (POS-1629, § writeSealedGroundWelcomes)
-  const groundWelcomes = await writeSealedGroundWelcomes(world, S, { ...(await sealedWelcomeLines(q, S, { world, townRepo })), held: heldEntriesOf(S), planHeld: plan.held });
+  const groundWelcomes = await writeSealedGroundWelcomes(world, S, { ...welcome, held: heldEntriesOf(S), planHeld: [...plan.held, ...[...leftOut.keys()].map((id) => ({ id, crossing_output: "left-out" }))] });
 
   // the derived files: the world's own fold, over the store's stakes at S's town sha. THE FRESH FRAME (Wright, POS-1628, 2026-12-15: "The
   // fresh printout passes its frame explicitly"): this fold runs before the printout's commit exists, so `--printout-frame` (a flag, no
@@ -625,6 +798,11 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
     framed: plan.framed, registry: registryChange,
     // WLD-230: marks the write-down planner held because their filing is another id's published file (and their dependents): not written
     held_path_collision: plan.held, held_path_collision_count: plan.held.length,
+    // the marks this printout could not place, each with why, as they stood on main; and those an earlier one left out that this one carried
+    ...(leftOut.size ? { left_out: await leftOutRows(q, S, sRows, leftOut) } : {}),
+    // for how many settlements in a row, this one counted, each mark has waited, left out here or held by the write-down
+    ...(leftOut.size || planHeld.size ? { waits: Object.fromEntries([...new Set([...leftOut.keys(), ...planHeld])].sort().map((id) => [id, (waited.get(id) ?? 0) + 1])) } : {}),
+    ...(backIn.length ? { back_in: backIn } : {}),
     // THE SEAL'S HELD LIST (095): what the settlement decided before its seal not to publish, each with why; never written here
     sealed_held: (typeof S.held === "string" ? JSON.parse(S.held) : S.held) ?? [],
     // POS-1629: the printed tree's welcome relation (WORLD/ground-welcomes.json): how many pairs, how many of S's lines it merged, and each
@@ -653,7 +831,7 @@ export async function printSettlement(q, { world, window, sinceWindow = null, dr
   // to stand on. A tag on an older commit would date the settlement by that commit (settlements-backfill
   // reads the window and published_at off the tagged commit's date) and stand two numbers on one commit.
   const message = printoutMessage({ settlement: S.sealed_settlement, window, snapshotId: S.id, digest: S.digest, townSha: S.town_sha,
-    written: summary.written, removed: summary.removed, reframed: summary.reframed, from: P, quiet: !marksMoved, carrierOnly: staged && !marksMoved });
+    written: summary.written, removed: summary.removed, reframed: summary.reframed, from: P, quiet: !marksMoved, carrierOnly: staged && !marksMoved, leftOut: [...leftOut.keys(), ...[...planHeld].filter((id) => !leftOut.has(id))], backIn });
   git(world, ["commit", "--quiet", ...(staged ? [] : ["--allow-empty"]), "-F", "-"], { input: message });
   return { status: marksMoved ? "printed" : "quiet", ...receipt, summary, commit: git(world, ["rev-parse", "HEAD"]).trim() };
 }
@@ -703,9 +881,9 @@ export function registryRowRefusal({ slug, path, household, held = [] }) {
   // POS-1212: a mark the planner held for want of a filing (a declared parent it cannot find; no maker) is no collision: say what it is, and still print nothing
   if (h && (h.crossing_output === "parent-unresolved" || h.crossing_output === "no-maker")) return { reason: "filing-held-unfileable",
     detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): ${h.crossing_output === "parent-unresolved"
-      ? `it declares parent ${h.declared_parent ?? "(unnamed)"}, which could not be found, so it has no filing` : "it has no maker, so it has no filing"}. Printing it would file it where nobody said it belongs, so nothing was printed (POS-1212: a named hold, never a guess)` };
+      ? `it declares parent ${h.declared_parent ?? "(unnamed)"}, which could not be found, so it has no filing` : "it has no maker, so it has no filing"}. Printing it would file it where nobody said it belongs, so it was not printed (POS-1212: a named hold, never a guess)` };
   if (h) return { reason: "filing-held-by-another-id",
-    detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): its filing ${h.path ?? "(none)"} is ${h.held_by_filing_of}'s published file${h.depends_on ? `, and it files under ${h.depends_on}` : ""}. Printing it would overwrite that file or hang it under another's mark, so nothing was printed (WLD-230; the filing layout that keeps both is the class fix)` };
+    detail: `the sealed registry holds ${slug}, and the write-down held it (${h.crossing_output}): its filing ${h.path ?? "(none)"} is ${h.held_by_filing_of}'s published file${h.depends_on ? `, and it files under ${h.depends_on}` : ""}. Printing it would overwrite that file or hang it under another's mark, so it was not printed (WLD-230; the filing layout that keeps both is the class fix)` };
   return { reason: "registry-unprintable", detail: `the sealed registry holds ${slug} and neither this printout nor main files it: a row the file cannot say where it stands` };
 }
 
@@ -720,13 +898,13 @@ export function registryRowRefusal({ slug, path, household, held = [] }) {
  * <reframed> re-framed`, em dash, matched whole by the World to locate P, the latest printout, for every committed read of the welcome
  * relation (World tools/ground-welcomes.mjs § PRINTOUT_SUBJECT). Change it on both sides together: each side's test pins it. PURE.
  */
-export function printoutMessage({ settlement, window, snapshotId, digest, townSha, written, removed, reframed, from, quiet, carrierOnly = false }) {
+export function printoutMessage({ settlement, window, snapshotId, digest, townSha, written, removed, reframed, from, quiet, carrierOnly = false, leftOut = [], backIn = [] }) {
   return `settlement: S${settlement} printout — ${written} written, ${removed} removed, ${reframed} re-framed`
     + `\n\nThe settlement's printout of its sealed snapshot (POS-1025): window ${window}, snapshot ${snapshotId} ${digest}, town ${townSha ?? "-"}.`
     + `\nMeasured from S${from?.sealed_settlement ?? "?"} (window ${from?.window_id}). Nothing here was decided after the seal.`
     + (quiet && carrierOnly ? "\nThe settlement changed no mark on main: its printout carries only its ground welcomes (WORLD/ground-welcomes.json, POS-1629), so it is printed and tagged like every other."
       : quiet ? "\nThe settlement changed nothing on main: an empty printout, so it is printed and tagged like every other." : "")
-    + `\n\nWindow: ${window}`;
+    + `\n\n${[...leftOut.map((slug) => `Left-out: ${slug}`), ...backIn.map((slug) => `Back-in: ${slug}`), `Window: ${window}`].join("\n")}`;
 }
 
 /** The annotated tag's message: the pair the notary certifies, and the town line snapshot-backfill reads. PURE. */

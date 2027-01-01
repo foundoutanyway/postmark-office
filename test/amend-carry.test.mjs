@@ -336,3 +336,13 @@ test("POS-1798 keepLeftOut: a parcel's outline moves with it, and its size is ne
   assert.deepEqual(r.fill, { kind: "parcel", points: [[-2.5, -12.5], [22.5, -12.5], [22.5, 12.5], [-2.5, 12.5]] });
   assert.deepEqual([r.kept, r.moved], [["kind"], ["points"]]);
 });
+
+test("CLEAR knows a field by the law and by the record: a class's own, one only this mark carries, and a spark's old picture", () => {
+  const declaredBy = (c, k) => c === "spark" && k === "recounting";
+  const spark = { kind: "spark", by: "umber", body: "b", at: { x: 0, y: 0 }, glow: "low" };
+  const sent = { kind: "spark", by: "umber", body: "b2", at: { x: 0, y: 0 }, amend: true };
+  for (const k of ["recounting", "picture", "points"]) assert.deepEqual(carryAmendment({ sent, earlier: spark, clear: [k], declaredBy }).cleared, [], `${k} is a field, and not on this spark`);
+  assert.deepEqual(carryAmendment({ sent, earlier: spark, clear: ["glow"], declaredBy }).cleared, ["glow"], "its maker's own extra");
+  assert.match(carryAmendment({ sent, earlier: { ...spark, glow: undefined }, clear: ["glow"], declaredBy }).refusal.hint, /nothing clear can take off/);
+  assert.deepEqual(carryAmendment({ sent, earlier: spark, clear: ["recounting"] }).cleared, [], "with no law to ask, no name is called unknown");
+});

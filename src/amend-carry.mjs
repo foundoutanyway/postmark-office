@@ -31,7 +31,7 @@
 
 import { createHash } from "node:crypto";
 import { actIdOf, HELD_BY, heldBy, PLACE_FROM, PLACED, placeActOf, placeOf } from "./held.mjs";
-import { authoredFields } from "./mark-record.mjs";
+import { RECORD_FIELDS, authoredFields } from "./mark-record.mjs";
 import { OWNED_BY } from "./ownership.mjs";
 import { ringBox, ringMovedTo } from "./ring-box.mjs";
 import { PREDICATE_KINDS } from "./world-grants.mjs";
@@ -66,6 +66,12 @@ export const DOOR_PROTECTED = Object.freeze(["entry", "into", "lands_at", "requi
 
 /** Fields `clear` may never name: identity, the body, place and size (Darko's shape, POS-1322). An outline may be (POS-1798). */
 export const UNCLEARABLE = Object.freeze(["slug", "kind", "class", "by", "body", "at", "extent", "date", "tier"]);
+
+/**
+ * Fields a mark can have whether or not this one does: the record's own, a thing's holding words, and a spark's old `picture`,
+ * which the door clears by itself (world.mjs § sparkPictureAsImage). A class's own properties are asked of the law.
+ */
+const MARK_FIELDS = new Set([...RECORD_FIELDS, "portable", "holder", "capacity", "open", "accepts", "picture"]);
 
 const blank = (v) => v === undefined || v === null || (typeof v === "string" && v.trim() === "");
 
@@ -300,6 +306,19 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
         hint: `nothing was written. The mark now stands at version ${now}: read it again and send that as if_version, or leave if_version off to apply your change to what is current` } };
   }
 
+  // A NAME THAT IS NO FIELD is refused, so a slip ("imagee") is never read as done. A real field this mark doesn't have now is
+  // accepted and changes nothing, so a change sent twice, or a clear sent to be sure, still lands. Asked only where the class law
+  // is at hand (`declaredBy`): without it a class's own property would be called no field (leave-exec.mjs hands none).
+  const { named, passed } = authoredFields(earlier);
+  const has = [...named, ...passed];
+  const fieldOf = (k) => MARK_FIELDS.has(k) || [earlier, sent].some((r) => !!declaredBy(classOfRecord(r), k));
+  const unknown = typeof declaredBy === "function" ? asked.names.filter((k) => !has.includes(k) && !fieldOf(k)) : [];
+  if (unknown.length) {
+    const can = has.filter((k) => !k.startsWith("_") && !clearNames([k], { protectedKeys }).refusal).sort();
+    return { refusal: { code: 422, defect: `${unknown.map((k) => `"${k}"`).join(", ")} ${unknown.length === 1 ? "is not a field" : "are not fields"} of this mark`,
+      hint: `nothing was written. ${can.length ? `What clear can take off this mark: ${can.join(", ")}` : "This mark has nothing clear can take off"}` } };
+  }
+
   // A blank sent value is not a deletion (POS-1322): it is dropped here, and the field is kept below like any unsent one.
   for (const k of Object.keys(declaration)) if (!NEVER_CARRIED_SET.has(k) && blank(declaration[k])) delete declaration[k];
 
@@ -310,10 +329,9 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
   const oldClass = classOfRecord(earlier), newClass = classOfRecord(sent);
   const sameClass = oldClass === newClass;
   const oldClassOnly = (k) => typeof declaredBy === "function" && !!declaredBy(oldClass, k) && !declaredBy(newClass, k);
-  const { named, passed } = authoredFields(earlier);
   const kept = [];
   const cleared = [];
-  for (const k of [...named, ...passed]) {
+  for (const k of has) {
     if (asked.names.includes(k)) { cleared.push(k); continue; } // an outline too, which is never carried here (POS-1798)
     if (NEVER_CARRIED_SET.has(k) || k.startsWith("_")) continue;
     if (declaration[k] !== undefined) continue;

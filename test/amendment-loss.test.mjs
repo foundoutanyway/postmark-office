@@ -475,6 +475,23 @@ test("CLEAR is refused by name: a field also sent, identity/body/place/size, a d
   assert.equal(plain.code, 422); assert.match(plain.message, /clear is for an amend/);
 });
 
+test("CLEAR takes only a field's name: a slip is refused and nothing is written, and a real field this mark doesn't have changes nothing", { skip }, async () => {
+  for (const clear of [["imagee"], ["image", "imagee"], ["properties.imagee"]]) {
+    const store = withStanding(guardStore({}), [LANTERN_ROW], {});
+    const e = await refusedBy(amend({ ...LANTERN, clear }, [LANTERN_ROW], {}, store));
+    assert.equal(e.code, 422); assert.match(e.message, /"imagee" is not a field of this mark/);
+    assert.match(e.hint, /nothing was written\. What clear can take off this mark: .*\bimage\b/, "the right name is in the answer");
+    assert.doesNotMatch(e.hint, /\b(entry|into|body)\b/, "and no name clear would refuse");
+    assert.equal(store.acts.length, 0);
+  }
+  const { out } = await amend({ ...LANTERN, clear: ["capacity"] });
+  assert.deepEqual([out.amended, out.fields_dropped], [true, []], "a thing's own field, not on this mark");
+  const bare = { ...LANTERN_ROW, data: { ...LANTERN_ROW.data, image: undefined } };
+  const again = await amend({ ...LANTERN, clear: ["image"] }, [bare]);
+  assert.deepEqual([again.out.amended, again.out.fields_dropped], [true, []], "a picture already gone: clearing it again still lands");
+  assert.match((await refusedBy(amend({ ...LANTERN, clear: ["body"] }))).message, /body cannot be cleared/, "what could never be cleared answers as before");
+});
+
 test("THE CARD NAMES WHAT AN AMEND STILL SENDS AGAIN: the door refuses an amend without each, its words alone, and the card says so", { skip }, async () => {
   // Until 2026-12-27 a mark with a place was asked for its kind, at and extent too (postmark#5743): POS-1798 keeps those, and the card says so.
   const { WORLD_TOOLS } = await import("../src/world.mjs");

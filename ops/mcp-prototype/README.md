@@ -34,7 +34,8 @@ comes back:
   this page gets out of the way and lets the door do the teaching.
 - **the response as a collapsible JSON tree**, with the raw JSON-RPC envelope
   one click away, and the last 20 calls in a history pane — each row refillable
-  into its form or replayable outright.
+  into its form or replayable outright. They are kept while the page is open and
+  never written to the browser's storage.
 
 Because it learned no doors, it needs no update when the doors change. Add a
 tool, rename one, change a schema, delist one: the page renders the new answer.

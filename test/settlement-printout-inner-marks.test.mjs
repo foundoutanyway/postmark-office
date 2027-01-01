@@ -62,9 +62,9 @@ const DOCK = mark("sable/the-dock", { x: -12000, y: 2000 }), ROPE = { ...inside(
 const MEADOW = mark("sable/the-meadow", { x: 20000, y: 20000 }), LODGE = inside(MEADOW, "sable/the-lodge", { x: 20095, y: 20000 }), ANNEX = inside(MEADOW, "sable/the-annex", { x: 20000, y: 20095 });
 const COT = inside(LODGE, "sable/the-cot", { x: 20090, y: 20000 }), STOOL = inside(ANNEX, "rei/the-stool", { x: 20000, y: 20090 });
 // near the World's centre, where a place measured from the mark around it often has no exact number (POS-2212)
-const CENTRE = mark("sable/the-centre", { x: -54, y: -79.5 }), SHOP = inside(CENTRE, "sable/the-shop", { x: 11, y: 7 });
+const CENTRE = mark("sable/the-centre", { x: -54, y: -79.5 }), SHOP = inside(CENTRE, "sable/the-shop", { x: 11, y: 7 }), STALL = inside(CENTRE, "rei/the-stall", { x: 21, y: 9 });
 const BENCH = mark("rei/the-bench", { x: 300, y: 300 });
-const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH, CENTRE, SHOP];
+const ALL = [QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH, CENTRE, SHOP, STALL];
 
 let window = 700;
 /** One settlement: `gone` leave, `moved` ([mark, its new place]) are changed by their owners, and the real seal and printout run. */
@@ -189,6 +189,24 @@ test("HUNDREDS OF PLACES WITH DECIMALS, in marks near the centre and far out, ea
   }
   assert.ok(places > 500 && rounded > 20, `${places} places, ${rounded} without an exact number`);
   assert.ok(worst < 1e-10, `the largest difference is ${worst} m`);
+});
+
+test("A NEIGHBOUR'S MARK STAYS when the mark around it moves far, also where its place has no exact number any more (POS-2212)", { skip, timeout: 600000 }, async () => {
+  let worst = 0, inexact = 0;
+  for (let i = 0; i < 40; i++) {
+    const to = { x: Number((Math.sin(i * 7.3) * 60000).toFixed(1 + i % 3)), y: Number((Math.cos(i * 3.1) * 60000).toFixed(1 + i % 2)) };
+    await settle({ moved: [[CENTRE, { x: -54, y: -79.5 }], [STALL, { x: Number((i * 0.37 - 7).toFixed(2)), y: Number((i * 0.9 - 21).toFixed(1)) }]] });
+    const stays = stands(STALL)[0];
+    await settle({ moved: [[CENTRE, to]] });
+    assert.deepEqual(stands(CENTRE), [to]);
+    const d = beside(STALL, stays); worst = Math.max(worst, d); if (d) inexact++;
+  }
+  assert.ok(inexact > 3, `${inexact} of 40 had no exact number`); assert.ok(worst < 1e-9, `the largest difference is ${worst} m`);
+  // a number that is really off is a fault, and refused by name
+  const keep = { ...await import(pathToFileURL(fileAt("tools/marks-fold.mjs")).href), ...await import(pathToFileURL(fileAt("tools/reparent-keep-world.mjs")).href) };
+  const far = { ...keep, loadMarks: (dir) => keep.loadMarks(dir).map((m) => (m.id === STALL.slug ? Object.assign(m, { _origin: { x: 1e12, y: 1e12 } }) : m)) };
+  const before = keep.snapshotWorld(fileAt("WORLD/marks")); before.get(STALL.slug).at = { x: 0.1, y: 0.2 };
+  assert.throws(() => keepPlacesAcrossFrames(far, fileAt("WORLD/marks"), before), (e) => e.name === "ReframeRefusal" && /cannot keep their place/.test(e.message) && e.refused[0].id === STALL.slug);
 });
 
 test("WHAT IS THERE IS READ FROM THE WORLD'S FILES: a mark put above it by hand, that no fold has placed yet, is what its numbers are from", { skip }, async () => {

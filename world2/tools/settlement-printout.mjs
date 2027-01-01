@@ -686,13 +686,15 @@ export async function worldVerbsForPrintout(world) {
  * it is meant to, or, meaning nowhere of its own, the mark that frames IT is final. A frame waiting for its own re-framing is not final, so
  * nothing two deep is placed against where it stands for the moment. § keepWorldAcross still runs after this, over the same tree: with every
  * file where it is meant to be it has nothing left to write, and its own proof is the World's word that no frame's leaving moved anything.
- * Only the `at:` and `points:` lines change (the World's own `rewriteNumbers`); the words are never rendered afresh. A mark that stays and can't be
- * kept exactly in doubles is the World's own `ReframeRefusal`, as a re-framing already is: nothing of it is rounded. Rounds until nothing is off;
+ * Only the `at:` and `points:` lines change (the World's own `rewriteNumbers`); the words are never rendered afresh. A place more than
+ * CLOSE metres from where it is meant to be is the World's own `ReframeRefusal`, as a re-framing already is. Rounds until nothing is off;
  * one still off then, whose frame never came to rest, is refused by name rather than printed displaced.
- * A PLACE SOMEBODY JUST GAVE IS WRITTEN AS NEARLY AS A NUMBER CAN (POS-2212). 12.3 measured from a mark at -54 has no exact double, and a
- * settlement is no place to refuse it: the nearest number is written, as the write-down has always written it, and the mark stands there.
+ * A PLACE IS WRITTEN AS NEARLY AS A NUMBER CAN (POS-2212), one its maker just gave and one a neighbour's mark keeps. 12.3 measured from a mark at
+ * -54 has no exact double, and a settlement is no place to refuse it: the nearest number is written, and the mark stands there. Across the whole
+ * World that is off by less than a ten-billionth of a metre.
  * → the files written, each `{ id, file, frame, at_from, at_to, ring }`.
  */
+const CLOSE = 1e-6;   // metres: nearer than this is a number's own roughness, farther is a fault
 export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNumbers, ReframeRefusal }, marksDir, before, { intended = new Map(), decided = new Set(), maxRounds = 16 } = {}) {
   const fileOf = (rec) => join(rec._dir, "mark.md").replace(/\\/g, "/");
   const decidedFiles = new Set([...decided].map((p) => String(p).replace(/\\/g, "/")));
@@ -711,11 +713,13 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
       return { at: was.at, points: was.points ?? null };
     };
     const isOff = (rec, want) => !same(rec.at, want.at) || (want.points != null && ringOf(rec.points) !== ringOf(want.points));
-    // the nearest a place somebody gave can stand in this frame: its file's numbers, and where the World's loader puts them (POS-2212)
-    const given = (rec) => decidedFiles.has(fileOf(rec));
+    // the nearest a place can stand in this frame: its file's numbers, and where the World's loader puts them (POS-2212)
     const shifted = (want, o, sign) => { const by = (p) => (Array.isArray(p) ? [p[0] + sign * o.x, p[1] + sign * o.y] : { ...p, x: p.x + sign * o.x, y: p.y + sign * o.y }); return { at: by(want.at), points: want.points ? want.points.map(by) : null }; };
     const nearest = (rec, want) => shifted(want, rec._origin ?? { x: 0, y: 0 }, -1);
-    const off = (rec, want) => isOff(rec, want) && !(given(rec) && !isOff(rec, shifted(nearest(rec, want), rec._origin ?? { x: 0, y: 0 }, 1)));
+    const standsAt = (rec, want) => shifted(nearest(rec, want), rec._origin ?? { x: 0, y: 0 }, 1);
+    const xy = (p) => (Array.isArray(p) ? p : [p.x, p.y]);
+    const close = (a, b) => [[a.at, b.at], ...(a.points ?? []).map((p, i) => [p, b.points[i]])].every(([p, q]) => Math.hypot(xy(p)[0] - xy(q)[0], xy(p)[1] - xy(q)[1]) < CLOSE);
+    const off = (rec, want) => isOff(rec, want) && (isOff(rec, standsAt(rec, want)) || !close(standsAt(rec, want), want));
     // FINAL: where it stands now is where it ends up. A mark meant somewhere is final there; one meant nowhere of its own (new to the tree, or
     // decided with its file's own numbers) rides the mark that frames it, so it is final when that one is. The World's centre is final.
     const final = (m, seen = new Set()) => {
@@ -744,7 +748,7 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
       try { writes.push({ rec, numbers: reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin) }); }
       catch (e) {
         if (!(e instanceof ReframeRefusal) && e?.name !== "ReframeRefusal") throw e;
-        if (given(rec)) { writes.push({ rec, numbers: nearest(rec, want) }); continue; }
+        if (close(standsAt(rec, want), want)) { writes.push({ rec, numbers: nearest(rec, want) }); continue; }
         refused.push({ id: rec.id, file: fileOf(rec), frame_from: rec._frameId ?? null, frame_to: rec._frameId ?? null, reason: e.message });
       }
     }

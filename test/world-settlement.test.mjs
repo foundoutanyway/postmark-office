@@ -19,16 +19,16 @@ import { pinFixtureWorld } from "./helpers/world-pins-fixture.mjs"; // POS-1078:
 import { join } from "node:path";
 import { startStore } from "./helpers/embedded-store.mjs";
 import { foldOfSnapshot, canonicalJson } from "../src/world-snapshot.mjs";
-import { settlementRig, WORLD, LAW_SHA, TOWN_SHA, git } from "./helpers/settlement-seed.mjs";
+import { settlementRig, WORLD, LAW_SHA, TOWN_SHA, MARKS, git } from "./helpers/settlement-seed.mjs";
 import {
   servedSettlement, settlementOrFile, settlementNumberOf, withHolderWords, vetoKey,
-  resetSettlementCaches, foldText, settlementTakesAway,
+  resetSettlementCaches, foldText, settlementTakesAway, settlementFoldInputs, settlementHeader, REFRESH_MS,
 } from "../src/world-settlement.mjs";
 
 const store = await startStore({ db: "world_settlement_test" });
 after(() => store.stop()); // a store never stopped left its server running on every run (POS-479)
 const skip = store.skip ?? false;
-const { owner, asOffice, seed: seedRig, speak } = settlementRig(store);
+const { owner, asOffice, seal, seed: seedRig, speak } = settlementRig(store);
 
 // Stances count from the cutover on (Darko, 2026-10-09), as each seal recorded it (072):
 // these tests seal S10 and S11 under a cutover at S10 unless a test names its own.
@@ -118,6 +118,188 @@ test("a parcel holder's opposed word takes the mark and its subtree away AT ONCE
   // The cache is the settlement's, untouched by the word.
   const [kept] = await owner(async (c) => (await c.query("SELECT state FROM world_snapshot_folds")).rows);
   assert.ok(JSON.parse(kept.state).marks.some((m) => m.id === "bo/shed"), "the kept World is the snapshot's, never the opposed view");
+});
+
+// THE PLAIN WORLD IS KEPT (POS-2196). The read counts its folds here: the inputs a worker keeps for the newest settlement carry the engine's
+// `fold`, and the count wraps it. `later()` is the refresh, without forgetting what the worker keeps.
+const countFolds = async () => {
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const fold = inputs.fold;
+  let n = 0;
+  inputs.fold = (a) => { n += 1; return fold(a); };
+  return () => { const had = n; n = 0; return had; };
+};
+let clock = Date.now();
+const later = () => ({ now: (clock += REFRESH_MS + 1) });
+const fresh = async () => { resetSettlementCaches(); return serve(); };
+const decided = (n) => ({ counted: true, cutover: "S10", settlement_inferred: n, how: "row" });
+const window = (c, id, opens) => c.query("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', 'closed', $2)", [id, opens]);
+const plainly = (state) => canonicalJson({ ...state, meta: { ...state.meta, built: null } });
+
+test("a stance folds the World once, not twice, and the answer is the one a worker that kept nothing gives (POS-2196)", { skip }, async () => {
+  await seed();
+  const folds = await countFolds();
+  assert.ok(ids(await serve(later())).includes("bo/shed"));
+  assert.equal(folds(), 1, "the first look makes the plain World");
+  const said = [];
+  for (const w of [
+    { actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" },
+    { actor: "cy", on: "cy/bench", stance: "opposed", at: "2026-10-04T00:00:01Z" },
+    { actor: "ann", on: "bo/shed", stance: "welcomed", at: "2026-10-04T00:00:02Z" },
+  ]) {
+    await speak(w);
+    const got = await serve(later());
+    assert.equal(folds(), 1, `${w.actor}'s ${w.stance} on ${w.on}: one fold, with the words; the plain World is the kept one`);
+    said.push(plainly(got));
+  }
+  assert.equal(new Set(said).size, 3, "each word moved the World");
+  assert.equal(said[2], plainly(await fresh()), "after three words, still what a worker that kept nothing serves");
+});
+
+test("the plain World is never written on: what was taken away comes back whole when the word is taken back (POS-2196)", { skip }, async () => {
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  const away = await serve(later());
+  assert.ok(!ids(away).includes("bo/shed"));
+  await speak({ actor: "ann", on: "bo/shed", stance: "neutral", at: "2026-10-04T00:00:01Z" });
+  const back = await serve(later());
+  assert.ok(ids(back).includes("bo/shed"));
+  assert.deepEqual(back.meta.opposed, { town: [], holders: [], limits: [] }, "no veto of the earlier view stayed on it");
+  assert.equal(plainly(back), plainly(await fresh()));
+});
+
+test("the plain World itself, when it is what is served, is handed out as a copy: it is frozen here, and a write would throw (POS-2196)", { skip }, async () => {
+  // S12 is sealed with ann's opposition, and she takes it back: what is served is then the plain World, not the store's kept one
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-02T01:00:00Z" });
+  await owner(async (c) => {
+    await window(c, 502, "2026-10-02T06:00:00Z");
+    const through = (await c.query("SELECT max(id)::text AS t FROM acts WHERE class = 'stance'")).rows[0].t;
+    await seal(c, { id: 3, window: 502, number: 12, marks: [MARKS.plot, MARKS.bench, MARKS.shed, MARKS.name], stanceThrough: through, stances: decided(12) });
+  });
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const fold = inputs.fold;
+  const freeze = (x) => { if (x && typeof x === "object" && !Object.isFrozen(x)) { Object.freeze(x); for (const v of Object.values(x)) freeze(v); } return x; };
+  let plain = null;
+  // the first fold is the plain one; a limit's return stands in it, so the read has vetoes to note beside it
+  inputs.fold = (a) => { const made = fold(a); if (plain) return made; return (plain = freeze({ ...made, returned: [...(made.returned ?? []), { mark: "cy/second", state: "returned", law: "the-town/claim-cap" }] })); };
+  assert.ok(!ids(await serve(later())).includes("bo/shed"), "S12 as sealed");
+  await speak({ actor: "ann", on: "bo/shed", stance: "neutral", at: "2026-10-05T00:00:00Z" });
+  const back = await serve(later());
+  assert.ok(ids(back).includes("bo/shed"), "the word is taken back");
+  assert.deepEqual(back.meta.opposed.limits, [{ mark: "cy/second", law: "the-town/claim-cap" }], "noted on the copy");
+  assert.equal(plain.__vetoes, undefined);
+});
+
+test("a new settlement with nobody's word standing is served as itself, and kept in the store as itself (POS-2196)", { skip }, async () => {
+  await seed();
+  assert.equal((await serve(later())).meta.as_of.settlement, "S11");
+  const bench = { ...MARKS.bench, body: "A bench, painted." };
+  await owner(async (c) => { await window(c, 502, "2026-10-02T06:00:00Z"); await seal(c, { id: 3, window: 502, number: 12, marks: [MARKS.plot, bench, MARKS.shed, MARKS.name], stances: decided(12) }); });
+  const s12 = await serve(later());
+  assert.equal(s12.meta.as_of.settlement, "S12");
+  assert.ok(!ids(s12).includes("cy/yard"), "S11's yard is not in S12");
+  assert.equal(markOf(s12, "cy/bench").body, "A bench, painted.");
+  const { rows } = await owner((c) => c.query("SELECT state FROM world_snapshot_folds WHERE digest = $1", [s12.meta.as_of.digest]));
+  assert.ok(!JSON.parse(rows[0].state).marks.some((m) => m.id === "cy/yard"), "nor in what the store keeps for it");
+});
+
+test("two visitors at once in one worker make the World once, and its labels once; a making that failed is tried again (POS-2196)", { skip }, async () => {
+  await seed();
+  const folds = await countFolds();
+  await serve(later());
+  folds();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  const at = later();
+  const [a, b, c] = await Promise.all([serve(at), serve(at), serve(at)]);
+  assert.equal(folds(), 1, "three looks, one fold");
+  assert.equal(plainly(a), plainly(b));
+  assert.equal(plainly(a), plainly(c));
+  assert.equal(a.marks.find((m) => m.id === "cy/bench"), b.marks.find((m) => m.id === "cy/bench"), "the same marks, labelled once");
+
+  // and right after a start, when a worker holds nothing at all
+  resetSettlementCaches();
+  const again = await countFolds();
+  await Promise.all([serve(), serve()]);
+  assert.equal(again(), 2, "the plain World and the one with ann's word, each once for both");
+  await serve();
+  assert.equal(again(), 0, "and the third look finds it under the name the first two kept it under");
+
+  // a fold that throws fails those who waited for it, and is kept by nobody
+  await speak({ actor: "cy", on: "cy/bench", stance: "opposed", at: "2026-10-04T00:00:01Z" });
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const sound = inputs.fold;
+  inputs.fold = () => { throw new Error("the fold broke"); };
+  const broken = later();
+  const both = await Promise.allSettled([serve(broken), serve(broken)]);
+  assert.deepEqual(both.map((r) => r.status), ["rejected", "rejected"]);
+  inputs.fold = sound;
+  assert.deepEqual((await serve(broken)).meta.opposed.holders.map((h) => h.on).sort(), ["bo/shed", "cy/bench"], "the next look makes it");
+});
+
+test("a World kept in the store is still served when its sources can't be read: naming it asks for them, and lives without (POS-2196)", { skip }, async () => {
+  const { s11 } = await seed();
+  const whole = await serve();
+  resetSettlementCaches();                                   // a start: this worker holds nothing, the store holds the World
+  // its law names a commit this World's clone doesn't hold, so there is no engine: no fold could be made now
+  await owner((c) => c.query("UPDATE world_snapshots SET law_sha = repeat('f', 40) WHERE digest = $1", [s11]));
+  await assert.rejects(asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null })), "the sources really can't be read");
+  const got = await serve();
+  assert.equal(got.meta.built, undefined, "read from the store, not made");
+  assert.deepEqual(ids(got), ids(whole));
+  // a word that needs a fold says so, and nothing half made is served
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  await assert.rejects(serve(later()));
+});
+
+test("between two folds the thread lets go: what waited through the first is done before the second (POS-2196)", { skip }, async () => {
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const fold = inputs.fold;
+  const at = [];
+  let waited = 0;
+  inputs.fold = (a) => { at.push(waited); setTimeout(() => { waited += 1; }, 1); return fold(a); };
+  await serve();
+  assert.deepEqual(at, [0, 1], "two folds, and the first one's neighbour went between them");
+});
+
+test("what makes the plain World anew: a new settlement, and the same marks under a new law; never an older one's (POS-2196)", { skip }, async () => {
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  assert.equal((await serve(later())).meta.as_of.settlement, "S11");
+
+  // S12: cy's yard is gone and the bench has other words
+  const bench = { ...MARKS.bench, body: "A bench, painted." };
+  await owner(async (c) => { await window(c, 502, "2026-10-02T06:00:00Z"); await seal(c, { id: 3, window: 502, number: 12, marks: [MARKS.plot, bench, MARKS.shed, MARKS.name], stances: decided(12) }); });
+  const s12 = await serve(later());
+  assert.equal(s12.meta.as_of.settlement, "S12");
+  assert.deepEqual(ids(s12), ["ann/plot", "cy/bench"], "S12's marks, less ann's opposed shed; the yard S11 had is not served");
+  assert.equal(markOf(s12, "cy/bench").body, "A bench, painted.");
+  assert.equal(plainly(s12), plainly(await fresh()));
+
+  // S13: S12's own marks, folded under another law
+  const law = git(WORLD, "rev-parse", `${LAW_SHA}^`);
+  await owner(async (c) => {
+    await window(c, 503, "2026-10-02T18:00:00Z");
+    await c.query("INSERT INTO law_projection (law_sha, kind, path, key, data) SELECT $1, kind, path, key, data FROM law_projection WHERE law_sha = $2", [law, LAW_SHA]);
+    await c.query("UPDATE law_projection SET data = '{\"id\":\"the-town/hall\",\"kind\":\"class\",\"class\":\"hall\",\"body\":\"The hall, by the new law.\"}' WHERE law_sha = $1 AND kind = 'class'", [law]);
+    await seal(c, { id: 4, window: 503, number: 13, marks: [MARKS.plot, bench, MARKS.shed, MARKS.name], lawSha: law, stances: decided(13) });
+  });
+  const s13 = await serve(later());
+  assert.equal(s13.meta.as_of.settlement, "S13");
+  assert.equal(s13.meta.as_of.law_sha, law);
+  assert.equal(markOf(s13, "the-town/hall").body, "The hall, by the new law.", "the class mark is the new law's");
+  assert.equal(plainly(s13), plainly(await fresh()));
+
+  // and an older settlement asked for by name neither reads the newest one's plain World nor takes its place
+  const folds = await countFolds();
+  const s11 = await serve({ settlement: "S11", ...later() });
+  assert.ok(ids(s11).includes("cy/yard"), "S11 by name is S11");
+  folds();
+  await speak({ actor: "ann", on: "bo/shed-name", stance: "opposed", at: "2026-10-04T00:00:01Z" });
+  await serve(later());
+  assert.equal(folds(), 1, "the newest one's plain World was still there");
 });
 
 test("a word on ground the speaker does not hold takes nothing away: the engine asks, not this office", { skip }, async () => {

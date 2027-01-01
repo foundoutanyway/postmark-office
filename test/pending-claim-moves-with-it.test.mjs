@@ -511,9 +511,9 @@ test("E3 · CONTROLS: a published thing's drop files no claim (the printout's), 
 // just then: say so, and say to try again shortly.") ──
 //
 // THE FLIPS (each run, then restored): the hold door's `draftOf` not passed to the terms → E7 and E8 red (the terms read as a
-// published thing's); the draft branch of `dropWords` taken out → E5b, E7 and E8 red; the unread words put back → E8 red; a
+// published thing's); the draft branch of `dropWords` taken out → E5b and E7 red; the wait for an unread ground taken out → E8 red; a
 // re-sited draft never going forward, even with a stamp behind it (`resiting`'s floor at Infinity: review of #1601, flip G) → E9
-// red, alone. With the old words, U4b, E5b, E6, E7 and E8 are red; E9 guards an arm that was already there, so it is green on both.
+// red, alone. With the old words, U4b, E5b, E6 and E7 are red; E9 guards an arm that was already there, so it is green on both.
 
 test("E7 · A DRAFT SET DOWN ON THE COMMONS: the real door's terms say accepting puts it forward and give the free way; accepted, the stake puts it forward and it is re-filed where it was set down", { skip }, async () => {
   await seed();
@@ -560,7 +560,7 @@ test("E5b · ON THE TOWN CENTRE: a resident's draft is asked the stamp and told 
   assert.equal(town, null, "the walk asks no stake of a town mark anywhere");
 });
 
-test("E8 · WHERE THE DROP'S OWN WALK CANNOT BE READ: the real door's terms say so and to try again shortly, and nothing is recorded", { skip }, async () => {
+test("E8 · WHERE THE DROP'S OWN WALK CANNOT BE READ: the real door waits, on her own ground and on the commons, with accept and without; nothing is placed, no stamp is taken", { skip }, async () => {
   await seed();
   const claims = await import("../src/world2-claims.mjs");
   const { leaveMarkViaOffice } = await import("../src/world.mjs");
@@ -569,23 +569,33 @@ test("E8 · WHERE THE DROP'S OWN WALK CANNOT BE READ: the real door's terms say 
   const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-pail", at: { x: 550, y: 10 }, extent: T, body: "A pail." }, key);
   assert.equal(made.error, undefined, JSON.stringify(made));
   await carry(PAIL, "sbx-cy");
-  // she stands on her own parcel (free when the walk answers), and the store blips on the drop's walk
+  const FLAG = "sbx-dee/a-flag", FROM = { x: 2500, y: 10 }, dee = { household: "sbx-dee", handles: new Set(["sbx-dee"]) };
+  const flag = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-dee", slug: "a-flag", at: FROM, extent: T, body: "A flag." }, dee);
+  assert.equal(flag.error, undefined, JSON.stringify(flag));
+  await carry(FLAG, "sbx-dee");
+  // cy stands on her own parcel (free when the walk answers) and dee on the commons, and the store blips on the drop's walk
   let walks = 0;
   const blip = () => { throw Object.assign(new Error("Connection terminated unexpectedly (synthetic blip, POS-1807)"), { code: "57P01" }); };
   claims.__setWalkPoolForTest({ query: (...a) => pool.query(...a), connect: async () => { walks += 1; return blip(); } });
-  let terms;
-  try { terms = await callHoldTool("world_hold", { thing: PAIL }, key, { verb: "drop" }); }
-  finally { claims.__setWalkPoolForTest(null); }
-  assert.ok(walks >= 1, "the drop asked the walk");
-  assert.deepEqual([terms.recorded, terms.stake], [false, 1], JSON.stringify(terms));
-  assert.match(terms.terms, /^setting sbx-cy\/a-pail down here stakes ✦1 from you onto it, and that puts your draft forward: .* The ground here could not be read just now, so this door cannot tell whether it is sbx-cy's and asks the commons stake, where a mark stands only with a stamp behind it\. /,
-    "LAW: \"Where the ground couldn't be read just then: say so\"");
-  assert.ok(terms.terms.endsWith(" Nothing is lost by waiting: try the same call again shortly, and if the ground is sbx-cy's it is free then."),
-    `LAW: "and say to try again shortly": ${terms.terms}`);
-  assert.match(terms.note, /, or try again shortly, once the ground can be read\.$/);
-  assert.doesNotMatch(terms.terms, /not sbx-cy's ground|could not be read \(/, "no ground called anyone's, and one plain sentence");
+  const acts = async () => (await pool.query("SELECT count(*)::int AS n FROM acts")).rows[0].n;
+  const written = await acts();
+  try {
+    for (const [where, thing, who] of [["her own ground", PAIL, key], ["the commons", FLAG, dee]]) {
+      for (const accept of [undefined, true]) {
+        const asked = walks;
+        await assert.rejects(callHoldTool("world_hold", { thing, ...(accept ? { accept } : {}) }, who, { verb: "drop" }), (e) => {
+          assert.deepEqual([e.code, e.defect, e.hint], [503, "whose ground this is could not be read",
+            `the town's record did not answer, so nothing was placed and no stamp was taken. ${thing} is still in your hands; try again shortly.`], where);
+          return true;
+        });
+        assert.ok(walks > asked, "the drop asked the walk");
+      }
+    }
+  } finally { claims.__setWalkPoolForTest(null); }
+  assert.equal(await acts(), written, "no set-down and no stake was written");
+  assert.deepEqual((await claimsOf(FLAG)).map((c) => [c.status, c.geometry.at]), [["draft", FROM]], "nor put forward");
   assert.deepEqual((await claimsOf(PAIL)).map((c) => [c.status, c.geometry.at]), [["draft", { x: 550, y: 10 }]], "nothing was recorded");
-  // read again with the store back: her own parcel, free, and it stays her draft (the free way the terms name)
+  // read again with the store back: her own parcel, free, and it stays her draft
   const free = await callHoldTool("world_hold", { thing: PAIL }, key, { verb: "drop" });
   assert.equal(free.did, "drop", JSON.stringify(free));
   assert.deepEqual((await claimsOf(PAIL)).map((c) => [c.status, c.geometry.at]), [["draft", STANDS["sbx-cy"]]], "free, moved, and still a draft");

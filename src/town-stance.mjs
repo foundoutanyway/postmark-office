@@ -193,6 +193,15 @@ const contentOf = (r) => (r.status !== "locked" || r.data_rest_md5 === undefined
 const ms = (t) => (t == null ? NaN : t instanceof Date ? t.getTime() : Date.parse(String(t)));
 
 /**
+ * THE VERSION A NEIGHBOR ANSWERS, of one mark's unpublished claims, oldest first: the posted one while there is one, since the
+ * settlement rules on it, else the newest draft. A posted mark can have a newer private change beside it (a draft replaces
+ * nothing, POS-241). The stance list (world-stance.mjs § worldForStances) and the version a word is filed on both ask here.
+ */
+export function answeredClaim(claims) {
+  return claims.filter((c) => c.status === "pending").at(-1) ?? claims.at(-1) ?? null;
+}
+
+/**
  * Claim rows → `Map(slug → { current, claims })`. PURE.
  *
  * WHY THE CLAIM AND NOT POS-357'S mark_versions DIGEST (Wright, 2026-10-06).
@@ -244,7 +253,7 @@ export function versionsFromRows(rows, { window = null, at = null } = {}) {
     };
     const locked = claims.filter((c) => c.status === "locked" && lockedAtSeal(c))
       .sort((a, b) => (ms(b.decided_at) || ms(b.submitted_at) || 0) - (ms(a.decided_at) || ms(a.submitted_at) || 0));
-    const current = locked[0] ?? claims[claims.length - 1] ?? null;
+    const current = locked[0] ?? answeredClaim(claims);
     out.set(slug, { current, claims, [LOCKED_CHAIN]: [...locked].reverse() });
   }
   return out;

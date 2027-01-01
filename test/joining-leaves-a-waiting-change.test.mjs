@@ -27,6 +27,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { NO_WORLD, worldClone } from "./fixture-paths.mjs";
 import { startStore } from "./helpers/embedded-store.mjs";
+import { pinTown } from "./helpers/pinned-town.mjs";
 import { markRecord } from "../src/mark-record.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -148,6 +149,25 @@ const carry = (thing, who) => writeThingHolding({
   append: (e, o = {}) => appendActFlipped(null, { ...e, writtenAt: new Date().toISOString() }, o),
 }, { household: who, handles: new Set([who]) }, who, [], { did: "take", thing, holder: who, previous: null, madeBy: thing.split("/")[0] });
 const run = (name, fn) => test(name, { skip }, async () => { await seed(); await fn(); });
+// THE STAND-IN TOWN'S STAKE RECORD: one stamp behind the bench. The door's ground walk judges only for an owner the roll puts in a house,
+// ann has none, and a set-down waits while the ground is unread (POS-1977), unless stamps already stand behind the thing.
+const withStampBehindBench = (name, fn) => run(name, async () => {
+  mkdirSync(join(NO_TOWN, "tools"), { recursive: true });
+  writeFileSync(join(NO_TOWN, "tools", "world-stake.mjs"), [
+    `const BENCH = ${JSON.stringify(M.bench.id)};`,
+    "export function worldStakeState() { return { positions: new Map([[BENCH + '|sbx-ann', 1]]) }; }",
+    "export function deriveWorldMarkWeights() { return { k: null, marks: [] }; }",
+    "export function markEscrow(_clone, mark) { return mark === BENCH ? 1 : 0; }",
+    "export function retirementBlocked() { return null; }",
+    "",
+  ].join("\n"));
+  const before = process.env.TOWN_PINS_DIR;
+  process.env.TOWN_PINS_DIR = pinTown(NO_TOWN);
+  try { await fn(); } finally { // the other cases' town keeps no stake record
+    if (before == null) delete process.env.TOWN_PINS_DIR; else process.env.TOWN_PINS_DIR = before;
+    rmSync(join(NO_TOWN, "tools"), { recursive: true, force: true });
+  }
+});
 const annKey = () => ({ household: "sbx-ann", handles: new Set(["sbx-ann"]) });
 // a maker with no household: her change is kept a draft until a stamp is behind it, so she stakes it, by the stake door's own promotion
 const post = async (m, extra) => { await amend(m, "sbx-ann", extra); const s = await claimsMod.promoteDraftOnStake({ actor: "sbx-ann", householdName: "sbx-ann", key: annKey(), slug: m.id, stamps: 1 }); if (!m.escrow) await owner((c) => c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1,$2,'sbx-ann','solo:sbx-ann','solo:sbx-ann',1,1)", [TOWN_SHA, m.id])); return s; };
@@ -195,7 +215,7 @@ run("C2 land's words, then join", async () => {
   await post(M.home, { body: "NEW WORDS home." }); await joinCy(); settled(clear());
   await expectMark(M.home, { household: CY, body: "NEW WORDS home." }, "the land's waiting words stand, in the house");
 });
-run("E1 set down, then join", async () => {
+withStampBehindBench("E1 set down, then join", async () => {
   await carry(M.bench.id, "sbx-ann");
   const out = await callHoldTool("world_hold", { thing: M.bench.id, accept: true }, keyOf("sbx-ann"), { verb: "drop" });
   assert.deepEqual(out.set_down?.at && { x: out.set_down.at.x, y: out.set_down.at.y }, STANDS["sbx-ann"], `the rig: set down where she stands: ${JSON.stringify(out.set_down)}`);

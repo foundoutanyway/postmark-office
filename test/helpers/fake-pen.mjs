@@ -316,6 +316,14 @@ class FakeClient {
       return { rows: [{ id }], rowCount: 1 };
     }
 
+    // world-stake.mjs § A KEEP LENDS ONCE: the author's own claim on the docket, as it declares itself (POS-1918)
+    if (/^SELECT class, body, geometry, data FROM claims WHERE slug = \$1 AND claimant = \$2 AND status = 'pending'/i.test(t)) {
+      const [slug, claimant] = params;
+      const hit = store.claims.filter((c) => c.status === "pending" && c.slug === slug && c.claimant === claimant).sort((a, b) => b.window_id - a.window_id)[0];
+      const read = (v) => (typeof v === "string" ? JSON.parse(v) : v ?? null);
+      return { rows: hit ? [{ class: hit.class, body: hit.body ?? null, geometry: read(hit.geometry), data: read(hit.data) }] : [], rowCount: hit ? 1 : 0 };
+    }
+
     // the promotion read in promoteDraftOnStake
     if (/SELECT id, data->'_deferred_act' AS held FROM claims/i.test(t)) {
       const [claimant, slug, household] = params;

@@ -13,6 +13,7 @@
 //   review-rule files the granted claim alone, as it did   -> R1, R2 red
 //   a ruling's stuck rider is not a blocker                -> R2 red
 //   an adoption pins nothing in a ruling, as in the candle -> R3 red
+//   the ruling doesn't take the candle's lock              -> R4, R5 red
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -247,4 +248,33 @@ run("R4 an adoption already filing when the ruling starts: the ruling waits for 
   assert.deepEqual((await markOf(M.bench)).at, BENCH_MOVED, "and after the settlement the bench is still with its land");
   assert.ok(queued, "the ruling waited for the door's lock before it read anything");
   assert.notEqual(first, 0, "and the first ruling was refused, since it saw the copy");
+});
+run("R5 the same moment with the real joining, stopped between its reading of the bench and its copy", async () => {
+  const held = await contested({ benchSolo: true });
+  // a stamp on the bench, as in R4, so the harm can show; and ann out of the house, so she can really join it
+  await owner(async (c) => {
+    await c.query("INSERT INTO escrow_projection (town_sha, mark, holder, household, own_household, n, weight_k) VALUES ($1,$2,'sbx-ann','hh:sbx-ann','hh:sbx-ann',1,1)", [TOWN_SHA, M.bench.id]);
+    await c.query("UPDATE households SET residents = ARRAY['sbx-cy'] WHERE slug = 'sbx-cy'");
+  }); __clearHouseCache();
+  const until = async (f) => { for (let i = 0; i < 200; i += 1) { if (await f()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
+  const queued = async (what) => (await read(`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND ${what}`))[0].n > 0;
+  // SHARE on the table lets every read through and stops the joining at its first INSERT: its reading of the bench is done, its copy is not
+  const stop = await store.connect("world2_owner"); await stop.query("BEGIN"); await stop.query("LOCK TABLE claims IN SHARE MODE");
+  const joining = joinCy(), stopped = await until(() => queued("relation = 'claims'::regclass"));
+  const child = spawn(process.execPath, [join(ROOT, "world2", "tools", "review-rule.mjs"), "--claim", held, "--rule", "grant", "--by", "a-mind", "--because", "hers"],
+    { cwd: ROOT, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WORLD2_CLEARING_URL: store.url("clearing_job"), WORLD2_OFFICE_URL: store.url("office_api") } });
+  let out = ""; child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => { out += d; });
+  let over = false; const done = new Promise((res) => child.on("exit", (code) => { over = true; res(code); }));
+  // queued behind the joining's lock; without that lock it reads on and stops at its own first write to claims
+  await until(async () => over || await queued("locktype = 'advisory'") || (await read("SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = 'claims'::regclass"))[0].n > 1);
+  const waited = await queued("locktype = 'advisory'");
+  await stop.query("COMMIT"); await stop.end(); const joined = await joining, first = await done;   // all let go before anything is asserted, so a failure is red and never a hang
+  assert.ok(stopped, "the rig: the joining was stopped at its copy"); assert.deepEqual(joined.adopted?.marks, [M.bench.id], "and it adopts the bench");
+  let next = WIN + 1;
+  if (first !== 0) { settled(clear(next)); next += 1; const again = rule(held); assert.equal(again.status, 0, (again.stdout + again.stderr).slice(-1500)); }
+  settled(clear(next));
+  assert.deepEqual((await markOf(M.home)).at, MOVED, "the land moved");
+  assert.deepEqual((await markOf(M.bench)).at, BENCH_MOVED, "and the bench is still with its land");
+  assert.ok(waited, "the ruling waited for the joining before it read anything");
+  assert.notEqual(first, 0, "and was refused, since it then saw the copy"); assert.match(out, /a-bench/, "naming the bench");
 });

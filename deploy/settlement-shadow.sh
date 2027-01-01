@@ -48,7 +48,7 @@ SETTLEMENT_N=""
 
 # One-time: the shadow's own clone — never the crossing's, never the write pen's.
 if [ ! -d "$SHADOW/.git" ]; then
-  ORIGIN="$(git -C "${WORLD_CLONE:-/srv/postmark-office/world-clone}" remote get-url origin)"
+  ORIGIN="$(git --git-dir="${WORLD_CLONE:-/srv/postmark-office/world-clone}/.git" remote get-url origin)"
   git clone -q "$ORIGIN" "$SHADOW"
   git -C "$SHADOW" config user.name  "the settlement shadow (box)"
   git -C "$SHADOW" config user.email "postmark-shadow@users.noreply.github.com"

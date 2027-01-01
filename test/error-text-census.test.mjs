@@ -54,6 +54,7 @@ const ALLOWED = {
   "clone-fresh.mjs": [1, `${OWN}: a classifier (POS-382): it reads git's own refusal of a pull to tell dirt (the named 503) from any other pull failure, and never says the text`],
   "crossing-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "declare-exec.mjs": [1, `${OWN}: mintRefusal relays a refusal (an HTTP status) by its own defect; any other error, codeless or foreign, is FAULT_LOGGED above it`],
+  "clone-line.mjs": [1, `${OPERATOR} (why a World clone can't be read, thrown to the settlement's and the ship's tools; the pen that asks takes it as it takes git's own errors)`],
   "drop-recovery.mjs": [2, `${OPERATOR} (the drop-recovery pass's report)`],
   "dynamic-store.mjs": [1, `${OWN}: a status field`],
   "earpiece.mjs": [1, `${OWN_URL} (what the household's own webhook answered)`],
@@ -111,7 +112,7 @@ const ALLOWED = {
   "world.mjs": [7, `${OWN}: PenUnreachableError's ruled sentence (x4); and ${OWN_URL} (the media host's answer about a picture's url, x3). A walk's entry refusal moved to arrival-entries.mjs § refusalOf, which relays a refusal by its defect and logs anything else (WLD-5)`],
   "world2-acts.mjs": [1, `${OWN}: a status field`],
   "world2-pen.mjs": [1, `${OWN}: a status field (penWrite's lastError)`],
-  "write.mjs": [2, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922)`],
+  "write.mjs": [3, `${OPERATOR} (the pen batch's held line: a refused landing's defect, else its first line, onto a held act in the drain's report, POS-723); ${OWN}: the ancestry classifier checks whether git's exit 1 carries stderr, never puts that text in an answer (POS-922); a push's own refusal is read for git's "[rejected]" line only, and never answered (POS-2046)`],
 };
 
 const walk = (d) => readdirSync(d).flatMap((n) => {

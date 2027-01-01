@@ -140,8 +140,9 @@ withheld() {
 }
 
 # One-time: a dedicated settlement clone — never the write pen's checkout.
-if [ ! -d "$CLONE/.git" ]; then
-  ORIGIN="$(git -C "${WORLD_CLONE:-$OFFICE/world-clone}" remote get-url origin)"
+# Its address comes from the office's World clone, its own .git named (world-line.sh § g): with a damaged one `git -C` would name the
+# repository around it. Then none is made, and § WHICH LINE below stops the run.
+if [ ! -d "$CLONE/.git" ] && ORIGIN="$(git --git-dir="${WORLD_CLONE:-$OFFICE/world-clone}/.git" remote get-url origin)"; then
   git clone -q "$ORIGIN" "$CLONE"
   git -C "$CLONE" config user.name  "the settlement (box)"
   git -C "$CLONE" config user.email "postmark-settlement@users.noreply.github.com"
@@ -149,6 +150,14 @@ if [ ! -d "$CLONE/.git" ]; then
     git -C "$CLONE" config credential.helper "store --file $OFFICE/.git-credentials"
   fi
 fi
+
+# WHICH LINE THIS CROSSING PRINTS ON. The clone says it (src/clone-line.mjs): GitHub's `main`, or a line of the World's own
+# that is live. Below, `main` and `origin/main` are this clone's names for it. The office's World clone must follow the same
+# one, or the doors would read what this never printed: a clone made anew, for one, follows `main` until it is told.
+# One that can't be read is never taken for `main`: then nothing starts.
+line_of() { sh "$(dirname "$0")/world-line.sh" --say "$1" || echo "(can't be read)"; }
+LINE="$(line_of "$CLONE")"
+OFFICE_LINE="$(line_of "${WORLD_CLONE:-$OFFICE/world-clone}")"
 
 # A tool's own "refused — detail" from its JSON answer, else the head of its stderr.
 refusal_of() { # json-file err-file
@@ -235,6 +244,12 @@ recurring_check() {
 # ONE EVENT, EVERY ATTEMPT (POS-907): set before the wrapper re-execs.
 : "${SETTLEMENT_EVENT:=$STAMP}"
 export SETTLEMENT_EVENT
+if [ "$LINE" != "$OFFICE_LINE" ] || [ "$LINE" = "(can't be read)" ]; then # § WHICH LINE THIS CROSSING PRINTS ON: no settlement may fail to happen without a word
+  report refused "the settlement's clone follows $LINE and the office's World clone $OFFICE_LINE, so nothing was read; deploy/world-line.sh sets both"
+  echo "[settlement-auto] REFUSED: $LAST_DETAIL" >&2
+  escalate --class lines --receipt "$OUT"
+  exit 1
+fi
 if [ -z "${SETTLEMENT_ATTEMPT:-}" ]; then
   sh "$OFFICE/deploy/settlement-retry.sh" "$SETTLEMENT_RACE_ATTEMPTS" sh "$0" "$@" && exit 0
   rc=$?
@@ -270,7 +285,7 @@ git -C "$WORK/town" checkout -qf "$TOWN_SHA"
 
 # World: main only. The clone's git-era sketchbook refs are inert now (nothing
 # reads them), and nothing fetches new ones.
-git -C "$CLONE" fetch -qp origin '+refs/heads/main:refs/remotes/origin/main'
+git -C "$CLONE" fetch -qp origin "+refs/heads/$LINE:refs/remotes/origin/main"
 WORLD_FROM="$(git -C "$CLONE" rev-parse origin/main)"
 git -C "$CLONE" checkout -qf -B main origin/main
 git -C "$CLONE" clean -fdq  # a killed run leaves untracked debris; the clone is disposable
@@ -559,7 +574,7 @@ publish_main() {
     return 0
   fi
   [ "$(git -C "$CLONE" rev-parse main)" = "$WORLD_FROM" ] && return 0
-  git -C "$CLONE" push -q origin main:main || {
+  git -C "$CLONE" push -q origin "main:refs/heads/$LINE" || {
     report race "world main moved underneath the printout — rerun"
     # the seal step has paid and sealed by now: the rerun never asks those decisions again and overwrites this receipt, so their
     # preflight warnings are filed here or nowhere (POS-1292 review)
@@ -625,6 +640,15 @@ if [ "$PRINT_STATUS" != "already-printed" ] && [ -n "$SETTLEMENT_N" ]; then
     cat "$WORK/tag.err" "$WORK/record.err" >&2 2>/dev/null || true
     echo "[settlement-auto] THE TAG OR THE RECORD REFUSED — main is published, S$SETTLEMENT_N is not recorded as printed; reported and escalated after the receipt" >&2
   fi
+fi
+
+# ── WHAT IS LIVE COMES BACK INTO MAIN ────────────────────────────────────────
+#
+# Only when this prints on a line of the World's own. It holds nothing up: the settlement is published, tagged and recorded by
+# now, and a conflict leaves both sides as they are and tells a person (deploy/world-bring-back.mjs).
+if [ "$LINE" != "main" ]; then
+  if [ "$DRY" = "1" ]; then withheld "bringing $LINE back into the World's main"
+  else node "$OFFICE/deploy/world-bring-back.mjs" --world "$CLONE" || true; fi
 fi
 
 # ── THE GRAMMAR SUITE, AFTER THE PUSH, AS A CHECKER (founder-ruled 2026-09-16) ─

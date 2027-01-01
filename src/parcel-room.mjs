@@ -349,7 +349,7 @@ export function parcelRoomQuote({ handle, date, registry, entries, engine, townK
     return refuse(409, "not-yet-open", "the town's ledger does not know a parcel purchase yet, so no room can be bought");
   const cutoff = `households declared on or before ${lastDay} (town time) keep room for three parcels, one per resident; a household declared later holds one and buys room ahead`;
   if (engine.meepChecker(engine.parseLaws(entries).laws)(handle, date))
-    return refuse(403, `meep accounts cannot buy room (${handle})`, "meeps stay outside the currency: a housemate who is not a meep can buy it");
+    return refuse(403, `meep accounts cannot buy room (${handle})`, "meeps earn no stamps: a housemate who is not a meep can buy it");
   const houses = registry?.households ?? {};
   const slug = Object.keys(houses).find((s) => (houses[s]?.residents ?? []).includes(handle)) ?? null;
   if (!slug) return refuse(409, `${handle} is in no declared household`, `parcel room belongs to a household; ${cutoff}`);

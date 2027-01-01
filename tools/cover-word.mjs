@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { coverText, parseCoveredWords } from "../src/covered-words.mjs";
+import { coverText, lastGoodOf, parseCoveredWords } from "../src/covered-words.mjs";
 
 const USAGE = 'usage: node tools/cover-word.mjs --act <n> [--word <k> [--to <m>] [--instead "<words>"] | --remove] [--write]';
 export const SPOKEN_SQL = "SELECT id::text AS id, actor, action, at, payload FROM acts WHERE id = $1::bigint";
@@ -98,6 +98,21 @@ export async function coverWord({ act, word = null, to = null, instead = "covere
   return [`act ${act}, as readers will see it, the other words as their place and length:`, maskOf(line.text, entry), ...now, done];
 }
 
+/**
+ * The two things to know after a write, as lines to print. The first is asked here: does the office's last good copy hold the new list yet? While
+ * it doesn't, a list that broke would give way to an older one, at the office and on the website. The office copies when it next reads a line.
+ */
+export async function afterWrite(file, { tries = 20, every = 250 } = {}) {
+  const read = (f) => { try { return readFileSync(f, "utf8"); } catch { return null; } };
+  const same = () => { const now = read(file); return now != null && now === read(lastGoodOf(file)); };
+  let held = same();
+  for (let i = 1; i < tries && !held; i++) { await new Promise((ok) => setTimeout(ok, every)); held = same(); }
+  return ["",
+    held ? "1. The last good copy: same. This list can be relied on."
+      : `1. The last good copy: NOT YET. Don't rely on this list until they are the same. Open the conversations page once, then ask again:\n   cmp -s ${file} ${lastGoodOf(file)} && echo same || echo "not yet"`,
+    "2. If you ever replace an entry of a line that is already saved in the World's log, give the new one a different --instead. With the same words standing there, the website takes the new entry for the old one, and words only the new one covers would show."];
+}
+
 function isMain() {
   if (!process.argv[1]) return false;
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
@@ -114,6 +129,7 @@ async function main(argv = process.argv.slice(2)) {
   try {
     const out = await coverWord({ act: opt("--act"), word: opt("--word"), to: opt("--to"), instead: opt("--instead"), remove: has("--remove"), write: has("--write"), file: process.env.COVERED_WORDS_FILE, read });
     console.log(out.join("\n"));
+    if (has("--write")) console.log((await afterWrite(process.env.COVERED_WORDS_FILE)).join("\n"));
   } finally { await client.end().catch(() => {}); }
 }
 

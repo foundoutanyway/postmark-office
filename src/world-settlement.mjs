@@ -325,8 +325,9 @@ function makeOnce(name, make) {
   return MAKING.get(name);
 }
 
-/** Lets what waits in this thread go on, between two folds that each hold it for seconds (POS-2196). */
-const breath = () => new Promise((resolve) => setImmediate(resolve));
+/** Lets what waits in this thread go on, between two folds that each hold it for seconds (POS-2196). A moment of the clock and not
+ *  setImmediate, which comes back before the store's answers that arrived meanwhile are read. */
+const breath = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 // ── the opposed, now ────────────────────────────────────────────────────────
 

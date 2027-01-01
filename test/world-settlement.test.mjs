@@ -199,6 +199,18 @@ test("two visitors at once in one worker make the World once, and its labels onc
   assert.deepEqual((await serve(broken)).meta.opposed.holders.map((h) => h.on).sort(), ["bo/shed", "cy/bench"], "the next look makes it");
 });
 
+test("between two folds the thread lets go: what waited through the first is done before the second (POS-2196)", { skip }, async () => {
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const fold = inputs.fold;
+  const at = [];
+  let waited = 0;
+  inputs.fold = (a) => { at.push(waited); setTimeout(() => { waited += 1; }, 1); return fold(a); };
+  await serve();
+  assert.deepEqual(at, [0, 1], "two folds, and the first one's neighbour went between them");
+});
+
 test("what makes the plain World anew: a new settlement, and the same marks under a new law; never an older one's (POS-2196)", { skip }, async () => {
   await seed();
   await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });

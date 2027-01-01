@@ -1216,7 +1216,9 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
   }
   let reframed;
   const decided = new Set([...upserts, ...plan.unchanged].map((u) => join(world, u.path))), respelled = [];
+  let rounds = 1;
   for (let round = 1; !reframed; round++) try {
+    rounds = round;
     // POS-2044: what this printout decided stands where it was given, in the frame the World reads it in, and another household's mark
     // stands where it stood when the mark around it moves (§ keepPlacesAcrossFrames); then the frames that changed (§ keepWorldAcross)
     const kept = keepPlacesAcrossFrames(keep, marksDir, worldBefore, { intended: new Map((plan.framed ?? []).map((f) => [f.id, f.from])), decided });
@@ -1234,6 +1236,13 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
       if (!frames.length) throw new PrintoutRefusal("reframe-refused", detail, { refused: e.refused ?? [] });
       throw leaveOut(frames.map((id) => ({ id, reason: "reframe-refused", detail, cause: `reframe-refused: ${id}` })));
     }
+  }
+
+  // A round that was refused may have written some first, and the next finds those right and names them no more: the tree says which they are, each once
+  if (rounds > 1) {
+    const norm = (p) => String(p).replace(/\\/g, "/"), ours = new Set([...decided].map(norm)), now = keep.snapshotWorld(marksDir);
+    reframed = [...new Map([...[...now].filter(([id, is]) => { const was = worldBefore.get(id); return was && norm(was.file) === norm(is.file) && !ours.has(norm(is.file)) && (was.fileAt?.x !== is.fileAt?.x || was.fileAt?.y !== is.fileAt?.y); })
+      .map(([id, is]) => ({ id, file: is.file, frame_from: worldBefore.get(id).frame ?? null, frame_to: is.frame ?? null })), ...reframed].map((r) => [norm(r.file), r])).values()];
   }
 
   const wall = wallRegistryAt(world, head);

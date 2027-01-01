@@ -56,7 +56,7 @@ const mark = (slug, at, { dir = `WORLD/marks/${slug}`, from = { x: 0, y: 0 } } =
 const inside = (outer, slug, at) => mark(slug, at, { dir: `${dirname(outer.path)}/${slug.split("/")[1]}`, from: outer.at });
 const QUAY = mark("sable/the-quay", { x: -5000, y: -5000 }), LAMP = inside(QUAY, "sable/the-lamp", { x: -4990, y: -4995 });
 const HALL = mark("sable/the-hall", { x: 7000, y: -3000 }), DESK = inside(HALL, "rei/the-desk", { x: 7004, y: -2990 });
-const YARD = mark("sable/the-yard", { x: 2000, y: 6000 }), SHED = inside(YARD, "sable/the-shed", { x: 2020, y: 6030 }), TOOL = inside(SHED, "sable/the-tool", { x: 2021, y: 6033 });
+const YARD = mark("sable/the-yard", { x: 2000, y: 6000 }), SHED = inside(YARD, "sable/the-shed", { x: 2020, y: 6030 }), AWL = inside(SHED, "sable/the-awl", { x: 2022, y: 6034 }), TOOL = inside(SHED, "sable/the-tool", { x: 2021, y: 6033 });
 const PIER = mark("sable/the-pier", { x: -8000, y: 4000 }), BOAT = inside(PIER, "rei/the-boat", { x: -7990, y: 4010 });
 const DOCK = mark("sable/the-dock", { x: -12000, y: 2000 }), ROPE = { ...inside(DOCK, "sable/the-rope", { x: -11995, y: 2005 }), says: "sable/the-dock" };   // its row names its parent too
 // three deep: the lodge and the annex, on the meadow's edge, reach beyond it, and each has a mark inside
@@ -65,7 +65,7 @@ const COT = inside(LODGE, "sable/the-cot", { x: 20090, y: 20000 }), STOOL = insi
 const BENCH = mark("rei/the-bench", { x: 300, y: 300 });
 // twelve in one folder
 const BEADS = Array.from({ length: 12 }, (_, i) => inside(QUAY, `sable/bead-${i}`, { x: -5060 + 10 * i, y: -5050 }));
-const ALL = [...BEADS, QUAY, LAMP, HALL, DESK, YARD, SHED, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH];
+const ALL = [...BEADS, QUAY, LAMP, HALL, DESK, YARD, SHED, AWL, TOOL, PIER, BOAT, DOCK, ROPE, MEADOW, LODGE, COT, ANNEX, STOOL, BENCH];
 
 let window = 700;
 /** One settlement: `gone` leave, `moved` ([mark, its new place]) are changed by their owners, and the real seal and printout run. */
@@ -250,6 +250,14 @@ test("numbers are written in plain digits", { skip }, async () => {
   assert.deepEqual(stands(STOOL, BENCH), [there, { x: 1e-7, y: -300 }]);
   for (const n of [1e-7, -9.094947017729282e-13, 5e-324, 1.5e21, -1e300, 0.1, -3, 0]) assert.ok(Number(plain(n)) === n && /^-?[\d.]+$/.test(plain(n)), String(n));
   assert.equal(fmtVal({ x: 1, y: -2.5 }), "{ x: 1, y: -2.5 }", "every other number as before");
+});
+
+test("the receipt names each file written again, once, also where that took a second round", { skip }, async () => {
+  const file = fileAt(TOOL.path), was = readFileSync(file, "utf8"), next = was.replace(/^at: /m, "at:");
+  assert.notEqual(next, was); writeFileSync(file, next); commit("a place written by hand in another form");
+  const at = stands(AWL, TOOL), p = await settle({ gone: [SHED] });
+  assert.deepEqual([p.left_out, stands(SHED, AWL, TOOL)], [undefined, [null, ...at]]);
+  assert.deepEqual([p.reframed.map((r) => [r.id, r.file]).sort(), p.summary.reframed], [[[AWL.slug, AWL.path], [TOOL.slug, TOOL.path]], 2]);
 });
 
 test("leftOutOf reads the printouts' own words, the newest first; framesToLeaveOut names only what this settlement changed (PURE)", () => {

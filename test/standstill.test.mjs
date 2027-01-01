@@ -6,7 +6,8 @@
 // The last test stands three real workers still for real, side by side, so this file takes some eleven seconds.
 //
 // THE FLIPS: name the reads that are open when the beat comes, instead of those open during the standstill, and the one that
-// blocked is missing while the queued ones are blamed; put a worker's minute into the main thread's `minutes` and its bytes change;
+// blocked is missing while the queued ones are blamed; take `still.end` away from a read that throws or from a call, and the last test's
+// standstill names one that was over long before; put a worker's minute into the main thread's `minutes` and its bytes change;
 // answer a path's own words in `pathName` and the handles show.
 
 import test, { after } from "node:test";
@@ -16,7 +17,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createLoopLag, loopLag } from "../src/loop-lag.mjs";
-import { startReadPool, workerTakes } from "../src/read-workers.mjs";
+import { callOnWorker, startReadPool, workerTakes } from "../src/read-workers.mjs";
 import { createStandstill, createWorkerRecord, namedStall, pathName, readName } from "../src/standstill.mjs";
 
 const SRC = new URL("../src/", import.meta.url);
@@ -164,23 +165,31 @@ after(async () => { await pool?.close(); rmSync(dir, { recursive: true, force: t
 
 test("A WORKER THAT STANDS STILL FOR TEN SECONDS is in the record with its read and its kind: computing, a lock, git", { timeout: 90_000 }, async () => {
   writeFileSync(join(dir, "worker.mjs"), `
-    import { serveReadsInWorker } from ${JSON.stringify(new URL("read-workers.mjs", SRC).href)};
+    import { onCall, serveReadsInWorker } from ${JSON.stringify(new URL("read-workers.mjs", SRC).href)};
     import { execFileSync } from "node:child_process";
     const ways = {
       "/world/state": () => { const end = performance.now() + 10_000; while (performance.now() < end); },
       "/world/walkers": () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000),
       "/doorstep/jane-of-elm-st": () => execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 6000)"]),
     };
-    serveReadsInWorker((req, res) => { ways[req.url.split("?")[0]]?.(); res.writeHead(200); res.end("ok"); });`);
+    onCall("a-look", () => "seen"); onCall("a-trip", () => { throw new Error("planted"); });
+    serveReadsInWorker((req, res) => { if (req.url === "/world/dials") throw new Error("planted"); ways[req.url.split("?")[0]]?.(); res.writeHead(200); res.end("ok"); });`);
   pool = startReadPool({ size: 3, entry: pathToFileURL(join(dir, "worker.mjs")) });
   for (const end = Date.now() + 30_000; pool.disclose().ready < 3; await sleep(50)) assert.ok(Date.now() < end, "the workers never came up");
   const answers = [];
   const ask = (url, asker = {}) => new Promise((ok) => {
-    const res = { writeHead() {}, end() { answers.push(url); ok(); }, ...asker };
+    const res = { writeHead(code) { this.code = code; }, end() { answers.push(url); ok(this.code); }, ...asker };
     assert.ok(pool.forward({ method: "GET", url, headers: {}, socket: {} }, res));
     if (asker.destroyed) ok();
   });
   const before = JSON.stringify({ ...loopLag.read(), read_workers: null });
+  // HOW A THING IN HAND ENDS: a read that throws, a call that answers and one that throws, three of each, so every worker has had them
+  // before it stands still. One that isn't told as ended would be named below, for a standstill it had no part in.
+  const three = (ask) => Promise.all([ask(), ask(), ask()]);
+  assert.deepEqual(await three(() => ask("/world/dials")), [500, 500, 500]);
+  assert.deepEqual(await three(() => callOnWorker("a-look", {})), ["seen", "seen", "seen"]);
+  assert.deepEqual(await three(() => callOnWorker("a-trip", {})), [null, null, null]);
+  assert.deepEqual(pool.called(), [2, 2, 2], "not every worker had its two calls, so this proves less than it says");
   await Promise.all([ask("/world/state?key=secret"), ask("/world/walkers"), ask("/doorstep/jane-of-elm-st", { destroyed: true })]);
   const stalls = () => loopLag.read().read_workers?.stalls ?? [];
   for (const end = Date.now() + 15_000; stalls().length < 3; await sleep(50)) assert.ok(Date.now() < end, `only ${stalls().length} of 3 were told`);

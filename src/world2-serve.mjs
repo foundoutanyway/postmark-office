@@ -108,7 +108,7 @@ import { HEARING_WINDOW } from "./voices.mjs";
 import { backedRow } from "./world-stake.mjs";
 // 1.0's own settlements rules — which tags count, the order, the cap — imported
 // rather than restated; see § THE SETTLEMENTS TWIN below.
-import { storeSettlements, lockedReceiptFacts, heldFiling } from "./locked-receipt-facts.mjs";
+import { storeSettlements, lockedReceiptFacts, heldFiling, leftOut } from "./locked-receipt-facts.mjs";
 import { settlementsFrom } from "./settlements.mjs";
 import { askedCrossing, CROSSING_DERIVATION, currentCrossing } from "./crossings.mjs";
 import { myMarksRefused, myMarksLocked } from "./claim-effects.mjs";
@@ -303,7 +303,7 @@ export async function world2MyMarks(key, { offset = 0, limit = null, p: injected
   const uncarriedIds = new Set(markRows.filter(notYetCarried).map((r) => r.slug));
   const facts = await lockedReceiptFacts(p, settled);
   for (const row of markRows) {
-    if (heldFiling(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
+    if (heldFiling(facts, row.slug, row.locked_window) || leftOut(facts, row.slug, row.locked_window)) uncarriedIds.add(row.slug);
   }
   const carriedRows = canonRows.filter((m) => !uncarriedIds.has(m.id));
 
@@ -630,7 +630,7 @@ export async function twinReceipt(p, id, { terrain = false, standing = false } =
   const notYetCarried = lockedNewest && windowKnown && Number(newest.window_id) > settled.settledWindow;
   const carriedUndecidable = standing && lockedNewest && !windowKnown;
   const facts = lockedNewest ? await lockedReceiptFacts(p, settled) : {};
-  const held = heldFiling(facts, id, newest?.window_id);
+  const held = heldFiling(facts, id, newest?.window_id) ?? leftOut(facts, id, newest?.window_id);
   const published = standing && !held && !notYetCarried && !carriedUndecidable;
   // RULED AND CARRIED, AND NO LONGER STANDING (Wright, on office #539): the
   // newest claim is locked at a candle a settlement has closed, and the mark is

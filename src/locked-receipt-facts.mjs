@@ -45,7 +45,8 @@ export const HELD_FROM = {
 export function heldEvidenceOf(receipt) {
   const printout = receipt?.printout;
   if (printout?.ran === true && PRINTED.has(printout.status))
-    return { held_path_collision: Array.isArray(printout.held_path_collision) ? printout.held_path_collision : [], held_from: HELD_FROM.printout };
+    return { held_path_collision: Array.isArray(printout.held_path_collision) ? printout.held_path_collision : [],
+      ...(Array.isArray(printout.left_out) ? { left_out: printout.left_out } : {}), held_from: HELD_FROM.printout };
   const store = receipt?.store;
   if (store?.ran === true && store.rehearsal === false)
     return { held_path_collision: Array.isArray(store.held_path_collision) ? store.held_path_collision : [], held_from: HELD_FROM.store };
@@ -62,18 +63,18 @@ export async function lockedReceiptFacts(p = null, settled = undefined, publishe
   }
   const settled_window = Number.isFinite(settled?.settledWindow) ? settled.settledWindow : null;
   const sha = settled?.rows[0]?.tag_sha;
-  let held_path_collision = [], held_from = null;
+  let held_path_collision = [], left_out = [], held_from = null;
   if (settled_window != null && sha && (!publishedSha || sha.startsWith(publishedSha))) {
     try {
       const rows = await queryRows(p,
         `SELECT receipt FROM crossing_receipts WHERE status = ANY($2::text[]) AND world_to = $1 ORDER BY id DESC`, [sha, CROSSED]);
       for (const row of rows ?? []) {
         const evidence = heldEvidenceOf(JSON.parse(row.receipt));
-        if (evidence) { ({ held_path_collision, held_from } = evidence); break; }
+        if (evidence) { ({ held_path_collision, left_out = [], held_from } = evidence); break; }
       }
-    } catch { held_path_collision = []; held_from = null; /* The window is independently recorded, even without a readable write-down. */ }
+    } catch { held_path_collision = []; left_out = []; held_from = null; /* The window is independently recorded, even without a readable write-down. */ }
   }
-  return { settled_window, held_path_collision, held_from };
+  return { settled_window, held_path_collision, left_out, held_from };
 }
 
 export function heldFiling(facts, id, window) {
@@ -81,4 +82,10 @@ export function heldFiling(facts, id, window) {
   return facts.held_path_collision?.find((h) => h?.id === id && h.locked_window != null
     && String(h.locked_window) === String(window) && h.crossing_output === "path-held-by-another-id"
     && typeof h.held_by_filing_of === "string" && h.held_by_filing_of.trim() && h.held_by_filing_of !== id) ?? null;
+}
+
+/** The newest settlement printed without this mark's change, locked at `window`: it could not place it, and a later one tries again. */
+export function leftOut(facts, id, window) {
+  if (window == null || facts?.settled_window == null || !(Number(window) <= facts.settled_window)) return null;
+  return facts.left_out?.find((m) => m?.id === id && m.locked_window != null && String(m.locked_window) === String(window)) ?? null;
 }

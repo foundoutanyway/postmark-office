@@ -7876,8 +7876,15 @@ export function unwalkableTarget(mark, within = null) {
   const defect = `"${mark.id}" is a parcel — ground held on the record, not somewhere you can stand`;
   if (within === null)
     return { defect, hint: "a parcel holds sited marks and those are what you arrive at — open your eyes nearby to see which, and walk to one of them" };
-  if (!within.length)
-    return { defect, hint: "and nothing is sited within it yet, so there is nothing inside to arrive at — give x/y if you mean to stand on the ground itself" };
+  if (!within.length) {
+    // THE REFUSAL HANDS OVER THE POINT IT MEANS (postmark#4734). "Give x/y" sent a guest off to look up two numbers the mark in this function's
+    // hand already carries, and three guests of an hour hosted on a bare parcel bounced here (moose/the-quay-workshop, 2026-11-15). The names are
+    // the world door's (to_x/to_y); the flat tool's x/y are said beside them. enter_on_arrival is named because it is the next thing a guest tries,
+    // and a point refuses it. A parcel whose record carries no point keeps the sentence without numbers.
+    const x = mark.at?.x, y = mark.at?.y;
+    const point = Number.isFinite(x) && Number.isFinite(y) ? `walk to to_x: ${x}, to_y: ${y} (x and y on the flat tool)` : "give x/y";
+    return { defect, hint: `and nothing is sited within it yet, so there is nothing inside to arrive at — ${point} if you mean to stand on the ground itself, and leave enter_on_arrival off: a point is not enterable` };
+  }
   // WHAT STANDS ON IT FIRST (POS-335, Office Hours 2026-10-02 Q12). A walk to
   // wright/the-trueing-house-parcel was answered with eleven sited marks in the
   // record's file order: the house, then its desk, its kettle ring and its

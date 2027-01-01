@@ -43,6 +43,7 @@ import { availableParallelism } from "node:os";
 import { Writable } from "node:stream";
 import { workerSafe } from "./role.mjs";
 import { faultLogged } from "./fault-words.mjs"; // the office's own words for its own fault (POS-578)
+import { BEAT_MS, createGone, createStandstill, namedStall } from "./standstill.mjs"; // POS-2195: which read a worker was on when it stood still
 import { nowMs, newTiming, runTiming, currentTiming, workerReport } from "./read-timing.mjs"; // POS-1064/b: measurement only
 
 /** True inside a read worker. Everything that must not run twice keys on this. */
@@ -312,14 +313,29 @@ class CollectedResponse extends Writable {
   headerPairs() { return [...this._headers.values()]; }
 }
 
+let reported = null; // set by loop-lag.mjs on the main thread
+/** Main thread: hear what a worker says about itself, as fn(slot, msg, askerGone). */
+export function onReport(fn) { reported = fn; }
+/** In a worker: tell the main thread about this worker itself (loop-lag.mjs: its minute, its standstill). Inert on the main thread. */
+export const report = (msg) => { if (IN_READ_WORKER) parentPort.postMessage({ type: "report", ...msg }); };
+
 /** Serve the reads the main thread hands over, through `handle(req, res)`. */
 export function serveReadsInWorker(handle) {
+  // POS-2195: what this worker has in hand, and a beat that comes late when it stood still. Its interval holds nothing open.
+  const still = createStandstill();
+  setInterval(() => {
+    const stall = still.beat();
+    if (stall) namedStall(stall).then((s) => report({ stall: s })).catch(() => { /* an instrument never takes a door down */ });
+  }, BEAT_MS).unref();
   parentPort.on("message", (msg) => {
     if (msg?.type === "announce") {
+      const news = Symbol(msg.kind);
+      still.begin(news, { news: msg.kind });
       for (const fn of listeners.get(msg.kind) ?? []) {
         try { fn(msg.payload); }
         catch (e) { console.error(`[read-worker] the ${msg.kind} listener threw (${String(e?.message ?? e).slice(0, 120)})`); }
       }
+      still.end(news);
       return;
     }
     if (msg?.type === "call") { // POS-1219: one named read; the answer is the handler's value, or `failed` (the main thread then reads it itself)
@@ -327,18 +343,20 @@ export function serveReadsInWorker(handle) {
       // POS-1219: the call runs under a timing context of its own, joined to the act's by its rid, as a handed-over read does: the leases and bundles it
       // takes on this thread come back with its answer (workerReport), so the act's line can say where a slow look waited (measurement only)
       const taken = nowMs();
+      still.begin(msg.id, { call: msg.name });
       const tm = msg.timing && typeof msg.timing.rid === "string" ? newTiming(taken, msg.timing.rid.slice(0, 32)) : null;
-      const report = () => (tm ? { timing: workerReport(tm, taken) } : {});
-      const failed = (e) => { faultLogged("a read worker's call tripped (the main thread reads it itself)", e); parentPort.postMessage({ type: "answer", id: msg.id, failed: true, ...report() }); };
+      const timed = () => { still.end(msg.id); return tm ? { timing: workerReport(tm, taken) } : {}; }; // asked once, with the answer
+      const failed = (e) => { faultLogged("a read worker's call tripped (the main thread reads it itself)", e); parentPort.postMessage({ type: "answer", id: msg.id, failed: true, ...timed() }); };
       Promise.resolve()
         .then(() => { if (!fn) throw new Error(`this worker answers no call named ${msg.name}`); return tm ? runTiming(tm, () => fn(msg.payload)) : fn(msg.payload); })
-        .then((value) => { try { parentPort.postMessage({ type: "answer", id: msg.id, value, ...report() }); } catch (e) { failed(e); } }, failed);
+        .then((value) => { try { parentPort.postMessage({ type: "answer", id: msg.id, value, ...timed() }); } catch (e) { failed(e); } }, failed);
       return;
     }
     if (msg?.type !== "read") return;
     const { id, method, url, headers, ip, body = null, mcp = false, earshot = null, worldWrites = null, timing = null } = msg;
     // POS-1064/b: the instant this worker picked the read up, and a context of its own for the leases and bundles it runs (the main thread's rid joins them)
     const taken = nowMs();
+    still.begin(id, { url, body, mcp });
     const tm = timing && typeof timing.rid === "string" ? newTiming(taken, timing.rid.slice(0, 32)) : null;
     // An ended request: a GET's is empty, an agent's MCP read (POS-284) carries
     // the JSON-RPC body the main thread already read, delivered as one chunk
@@ -351,12 +369,14 @@ export function serveReadsInWorker(handle) {
       return on.call(this, ev, fn);
     })(req.on);
     const res = new CollectedResponse((r) => {
+      still.end(id);
       const body = r.body();
       const ab = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
       parentPort.postMessage({ type: "answer", id, status: r.statusCode, statusMessage: r.statusMessage, headers: r.headerPairs(), body: ab, ...(tm ? { timing: workerReport(tm, taken) } : {}) }, [ab]);
     });
     try { if (tm) runTiming(tm, () => handle(req, res)); else handle(req, res); }
     catch (e) {
+      still.end(id);
       parentPort.postMessage({ type: "answer", id, status: 500, headers: [["Content-Type", "application/json"]],
         body: Buffer.from(JSON.stringify({ error: "the read worker tripped", hint: faultLogged("the read worker tripped", e) })).buffer }); // its error goes to the log (POS-578)
     }
@@ -381,6 +401,8 @@ export function startReadPool({ size, entry, argv = [], env = process.env, respa
   const workers = []; // by slot: { w, ready, inflight: Set<id>, slot, served, called, cause }
   const pending = new Map(); // id -> { res, msg, tries }
   const calls = new Map();   // id -> { resolve } (POS-1219: a call held by a worker)
+  const gone = createGone(); // POS-2195: the answered reads whose asker had left by then
+  const askerGone = (id) => (pending.has(id) ? pending.get(id).res.destroyed === true : gone.has(id));
   let nextId = 1;
   const bootFailures = new Array(size).fill(0); // per slot: exits before ready, in a row
   const down = new Array(size).fill(null);      // per slot: why it was given up, once it was
@@ -405,6 +427,7 @@ export function startReadPool({ size, entry, argv = [], env = process.env, respa
     workers[slot] = rec;
     w.on("message", (msg) => {
       if (msg?.type === "ready") { rec.ready = true; bootFailures[slot] = 0; return; }
+      if (msg?.type === "report") { reported?.(slot, msg, askerGone); return; } // POS-2195
       if (msg?.type !== "answer") return;
       const c = calls.get(msg.id);
       if (c) { // POS-1219: a call's answer, or null for the caller to read itself
@@ -420,6 +443,7 @@ export function startReadPool({ size, entry, argv = [], env = process.env, respa
       if (!p) return;
       pending.delete(msg.id);
       rec.served++;
+      if (p.res.destroyed) gone.add(msg.id);
       if (p.tm) { p.tm.answer = msg.timing ?? null; p.tm.answer_at = nowMs(); } // POS-1064/b: the worker's report, and when this thread received it
       write(p.res, msg, slot);
     });

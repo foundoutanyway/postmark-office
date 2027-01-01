@@ -25,6 +25,28 @@ test("its verdicts: well, a warning, down, and nobody looking, each in words of 
   }
 });
 
+test("until its first record has arrived it is 'not set up' and rings nobody; from then on a missing one rings", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "second-machine-"));
+  try {
+    const path = join(dir, "c.json"), ok = join(dir, "ok.json");
+    writeFileSync(ok, rec());
+    const config = { ...CONFIG, meeps: { ...CONFIG.meeps, path: ok }, meepsTownRig: { ...CONFIG.meepsTownRig, path: ok }, secondMachine: { ...CONFIG.secondMachine, path } };
+    let state = {};
+    const look = async () => {
+      const t = await tick({ token: "fixture-token", fetchImpl: async () => ({ ok: false, status: 404, headers: { get: () => null }, text: async () => "", json: async () => null }), exec: () => "", state, nowMs: T0, config, readDisk: () => ({ path: "/", usedPct: 40, freeBytes: 14 * 2 ** 30 }) });
+      state = t.nextState;
+      return { verdict: t.probes.find((p) => p.key === "second_machine").verdict, reason: t.probes.find((p) => p.key === "second_machine").reason, rang: t.alerts.filter((a) => a.key === "second_machine" || a.label === "a second machine").map((a) => a.alert.kind) };
+    };
+    for (let i = 0; i < 2; i++) { const v = await look(); assert.deepEqual([v.verdict, v.rang], ["INFO", []]); assert.match(v.reason, /^not set up/); }
+    writeFileSync(path, rec()); assert.deepEqual([(await look()).verdict], ["OK"]);
+    rmSync(path);
+    const gone = await look(); assert.deepEqual([gone.verdict, gone.rang], ["STALE", ["onset"]]);
+    assert.equal((await look()).verdict, "STALE", "and it stays so: it was there once");
+    state = {}; writeFileSync(path, "{"); assert.equal((await look()).verdict, "STALE", "a first record that can't be read is one that arrived");
+    rmSync(path); assert.equal((await look()).verdict, "STALE");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a tick puts it on the board as a machine, and leaves the meeps' two probes alone", async () => {
   const dir = mkdtempSync(join(tmpdir(), "second-machine-"));
   try {

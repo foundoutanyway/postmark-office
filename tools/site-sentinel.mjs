@@ -408,8 +408,9 @@ export const CONFIG = {
   // never overwrites the desktop's. Same classifier, same 15-minute window. A missing file is STALE and barks.
   meepsTownRig: { key: "meeps_town_rig", label: "the meeps on town-rig", path: "/srv/postmark-sentinel/meeps-town-rig.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's watcher (meep-watch.timer, every 5 min over its write-only feed key)" },
   // §10, a second machine (POS-2183): not the meeps, but the same record, the same classifier and the same window. Town-rig looks at it
-  // and judges it; only its status and one summary line come here, because this board is public.
-  secondMachine: { key: "second_machine", label: "a second machine", kind: "machine", what: "the second machine", path: "/srv/postmark-sentinel/second-machine.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's look at it (every 2 min over its own write-only key)" },
+  // and judges it; only its status and one summary line come here, because this board is public. `quietUntilSeen`: until a first record has arrived it is INFO,
+  // "not set up", and rings nobody; from then on a missing or an old one rings like any other.
+  secondMachine: { key: "second_machine", label: "a second machine", kind: "machine", what: "the second machine", quietUntilSeen: true, path: "/srv/postmark-sentinel/second-machine.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's look at it (every 2 min over its own write-only key)" },
 
   // §11 — the settlement. The receipt is the box's own file (owner meepo, which
   // this runs as); the tags are the world's, read over the wire. `unit` is not
@@ -2954,6 +2955,11 @@ export async function tick({
     if (!mcfg) continue;
     let raw = null, readError = null;
     try { raw = readFileSync(mcfg.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
+    // once a record has been read, this probe's kept verdict is never INFO again, so the last one says whether there ever was one
+    if (mcfg.quietUntilSeen && readError === "ENOENT" && (state.probes?.[mcfg.key]?.verdict ?? "INFO") === "INFO") {
+      probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: "INFO", reason: `not set up: no record has ever arrived at ${mcfg.path}, so there is nothing to watch yet` });
+      continue;
+    }
     const mp = classifyMeeps({ raw, readError, nowMs, staleAfterMs: mcfg.staleAfterMs, path: mcfg.path, watcherName: mcfg.watcherName ?? null, what: mcfg.what ?? null });
     probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: mp.verdict, reason: mp.reason, ...(mp.detail ? { detail: mp.detail } : {}) });
   }

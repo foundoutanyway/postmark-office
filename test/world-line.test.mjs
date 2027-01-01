@@ -236,6 +236,13 @@ test("after a bring-back the clone still calls the live line main, so a law nobo
     follow(clone); g(clone, "checkout", "-q", "-B", "main", "origin/main");
     lands(origin, "main", { "LOGOS/law.md": "a law nobody shipped\n" }); save(1);
     assert.deepEqual([bringBack(clone).status, g(clone, "rev-parse", "origin/main")], ["brought", g(origin, "rev-parse", "live")], "origin/main is the live line, right after the push");
+    // whatever git does on a push to an address it knows: the clone is never the one that pushes, and its credentials go along
+    g(clone, "config", "credential.helper", "!kept"); const seen = join(root, `push-${++n}`), shim = join(root, `shim-${n}`); mkdirSync(shim);
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), path = process.env.PATH;
+    writeFileSync(join(shim, "git"), `#!/bin/sh\ncase " $* " in *" push "*) echo "$*" >> "${seen}";; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    lands(origin, "live", { "settled.txt": "x\n" }); process.env.PATH = `${shim}:${path}`; let r; try { r = bringBack(clone); } finally { process.env.PATH = path; }
+    assert.equal(r.status, "brought"); const pushed = readFileSync(seen, "utf8");
+    assert.ok(!pushed.includes(clone) && pushed.includes("credential.helper=!kept"), pushed); g(clone, "config", "--unset", "credential.helper");
     save(2); bringBack(clone);
     // GitHub can't be reached just when a draft's seat is made ready, and that moves the clone's main to what it calls origin/main
     const url = g(clone, "remote", "get-url", "origin"); g(clone, "remote", "set-url", "origin", `${url}.gone`);

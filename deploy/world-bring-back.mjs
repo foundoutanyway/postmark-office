@@ -18,7 +18,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { lineOf } from "../src/clone-line.mjs";
 
@@ -123,6 +123,22 @@ function remade({ git, said, main, live, dir, index, joined }) {
   return { mode: mine.mode, sha: said(["hash-object", "-w", "--no-filters", "--stdin"], { input: list("joined-marks", joined) }) };
 }
 
+/**
+ * Moves GitHub's `main` to a commit of the clone's, FROM A REPOSITORY WITHOUT REMOTES. After a push git also moves the pushing clone's
+ * own name for the branch, and here that name, origin/main, means the live line: everything that reads it would take work nobody
+ * shipped for live. Pushing to the address isn't enough: a newer git knows the clone's remote by it (2.56 does, 2.43 doesn't).
+ */
+function pushToMain(world, git, to) {
+  const url = git(["remote", "get-url", "--push", "origin"]), objects = resolve(world, git(["rev-parse", "--git-path", "objects"]));
+  const helpers = spawnSync("git", ["-C", world, "config", "--local", "--get-all", "credential.helper"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
+  const dir = mkdtempSync(join(tmpdir(), "world-bring-back-"));
+  try {
+    execFileSync("git", ["init", "-q", "--bare", dir], { stdio: ["ignore", "ignore", "pipe"] });
+    execFileSync("git", ["--git-dir", dir, ...helpers.flatMap((h) => ["-c", `credential.helper=${h}`]), "push", "-q", url, `${to}:refs/heads/main`],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 300_000, env: { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 /** { status: "main" | "held" | "brought" | "would-bring" | "conflict" | "failed", … }. `between` runs before each push (tests). */
 export function bringBack(world, { dryRun = false, tries = 3, between = () => {} } = {}) {
   const line = lineOf(world);
@@ -144,9 +160,7 @@ export function bringBack(world, { dryRun = false, tries = 3, between = () => {}
     }
     if (dryRun) return { status: "would-bring", ...at, to, merged };
     between();
-    // BY ITS ADDRESS, never as `origin`: after a push git also moves the clone's own name for the branch, and here that name,
-    // origin/main, means the live line. Everything that reads it would take work that nobody shipped for live.
-    try { git(["push", "-q", git(["remote", "get-url", "--push", "origin"]), `${to}:refs/heads/main`]); return { status: "brought", ...at, to, merged }; }
+    try { pushToMain(world, git, to); return { status: "brought", ...at, to, merged }; }
     catch (e) { why = String(e.stderr ?? e.message).trim().split("\n").slice(0, 3).join(" "); } // main moved meanwhile: look again
   }
   return { status: "failed", line, detail: `main wasn't moved after ${tries} tries: ${why.slice(0, 300)}` };

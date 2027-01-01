@@ -54,6 +54,7 @@ const ALLOWED = {
   "clone-fresh.mjs": [1, `${OWN}: a classifier (POS-382): it reads git's own refusal of a pull to tell dirt (the named 503) from any other pull failure, and never says the text`],
   "crossing-exec.mjs": [2, `${OWN}: PenUnreachableError's ruled sentence; the push error a receipt discloses`],
   "declare-exec.mjs": [1, `${OWN}: mintRefusal relays a refusal (an HTTP status) by its own defect; any other error, codeless or foreign, is FAULT_LOGGED above it`],
+  "clone-line.mjs": [1, `${OPERATOR} (why a World clone can't be read, thrown to the settlement's and the ship's tools; the pen that asks takes it as it takes git's own errors)`],
   "drop-recovery.mjs": [2, `${OPERATOR} (the drop-recovery pass's report)`],
   "dynamic-store.mjs": [1, `${OWN}: a status field`],
   "earpiece.mjs": [1, `${OWN_URL} (what the household's own webhook answered)`],

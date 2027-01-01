@@ -322,7 +322,8 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "merged into it with `git merge -s resolve` (plain `git merge` takes a removed mark and a similar new one for a rename, and puts "
       + "words for the first into the second), each file settled by reading both, and a pull request into `main`, merged and not "
       + "squashed. `WORLD/containment.json` is never settled by hand: the World's fold makes it again over the joined marks. With `failed`, read the receipt's own "
-      + "words; the next settlement or crossing save tries again. Until `main` holds it all, nothing new of the World's can ship, "
+      + "words; the next settlement or crossing save tries again. If they speak of origin/main, the marks did come back, but the server's clone had taken work "
+      + "that nobody shipped for live: it was put right, and a person looks whether the line `live` holds anything that wasn't shipped. Until `main` holds it all, nothing new of the World's can ship, "
       + "and work on `main` starts from marks that are behind.",
     "preflight-warning":
       "THE SETTLEMENT'S PREFLIGHT WARNED, AND REFUSED NOTHING (POS-1292/a: \"Everything else warns, and we fix it\"). Before a saved "

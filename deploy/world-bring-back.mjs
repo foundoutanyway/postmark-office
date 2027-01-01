@@ -145,6 +145,23 @@ export function bringBack(world, { dryRun = false, tries = 3, between = () => {}
   if (line === "main") return { status: "main" };
   const git = (args) => execFileSync("git", ["-C", world, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28, timeout: 300_000, env: { ...process.env, ...ID } }).trim();
   const inside = (a, b) => { const r = spawnSync("git", ["-C", world, "merge-base", "--is-ancestor", a, b], { stdio: "ignore" }); if (r.status > 1 || r.status == null) throw new Error(`git can't say whether ${a} is in ${b}`); return r.status === 0; };
+  const r = bring(world, { git, inside, line, dryRun, tries, between }), astray = dryRun ? null : putRight({ git, inside, line });
+  return astray ? { ...r, status: r.status === "conflict" ? r.status : "failed", detail: [astray, r.detail].filter(Boolean).join("; ") } : r;
+}
+
+/** AND THEN IT LOOKS (Wright, 1 January 2027): does the clone's origin/main still stand on the live line? Whatever moved it off, a git with
+ *  new habits or a hand, it's put back, and these words ring: something may have read it in between. Null when it stands right. */
+function putRight({ git, inside, line }) {
+  const stands = git(["rev-parse", "refs/remotes/origin/main"]);
+  if (inside(stands, git(["rev-parse", LIVE]))) return null;
+  try { git(["fetch", "-q", "--refmap=", "origin", `+refs/heads/${line}:${LIVE}`]); } catch { /* the line as it was read a moment ago is never ahead of itself */ }
+  const live = git(["rev-parse", LIVE]);
+  if (inside(stands, live)) return null; // only the line went on meanwhile
+  git(["update-ref", "refs/remotes/origin/main", live, stands]);
+  return `the clone's origin/main stood on ${stands.slice(0, 12)}, which isn't live; it is back on ${live.slice(0, 12)}. Look whether anything took work from it that nobody shipped`;
+}
+
+function bring(world, { git, inside, line, dryRun, tries, between }) {
   let why = "";
   for (let i = 0; i < tries; i++) {
     // --refmap=: only these two names move. Without it git also moves the clone's own origin/main, which the line and main would both claim.

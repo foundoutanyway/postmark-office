@@ -253,6 +253,23 @@ test("after a bring-back the clone still calls the live line main, so a law nobo
   assert.equal(show(origin, "main", "LOGOS/law.md"), "a law nobody shipped");
 });
 
+test("after every bring-back it looks where origin/main stands: off the live line it is put back, and that rings", { skip }, () => {
+  const { origin, clone } = pair(), name = "refs/remotes/origin/main", stands = () => g(clone, "rev-parse", name), live = () => g(origin, "rev-parse", "live");
+  const astray = () => { g(clone, "fetch", "-q", "--refmap=", "origin", "main"); g(clone, "update-ref", name, g(origin, "rev-parse", "main")); };
+  follow(clone); lands(origin, "main", { "law.md": "nobody shipped this\n" }); lands(origin, "live", { "s.txt": "settled\n" });
+  // moved by hand just before the push, as a git with new habits would
+  let r = bringBack(clone, { between: astray });
+  assert.equal(r.status, "failed"); assert.match(r.detail, /origin\/main stood on [0-9a-f]{12}, which isn't live; it is back on/); assert.ok(isBringBackWarning(r)); assert.match(bodyFor("bring-back", r), /that nobody shipped for live/);
+  assert.equal(stands(), live()); assert.equal(show(origin, "main", "s.txt"), "settled", "and what is live did come back");
+  assert.equal(bringBack(clone).status, "held", "the next one is quiet");
+  astray(); r = bringBack(clone); assert.equal(r.status, "failed", "also when there was nothing to bring"); assert.equal(stands(), live());
+  // a dry run changes nothing, this neither
+  astray(); const off = stands(); assert.equal(bringBack(clone, { dryRun: true }).status, "held"); assert.equal(stands(), off); bringBack(clone);
+  // the line itself went on meanwhile, and somebody fetched: that is no alarm
+  lands(origin, "live", { "s.txt": "two\n" });
+  assert.equal(bringBack(clone, { between: () => { lands(origin, "live", { "t.txt": "three\n" }); g(clone, "fetch", "-q", "origin"); } }).status, "brought"); assert.equal(stands(), live());
+});
+
 test("bringing back: nothing to do, a step forward, a merge, a race, and a clone that follows main", { skip }, () => {
   const { origin, clone } = pair();
   assert.deepEqual(bringBack(clone), { status: "main" });

@@ -1763,6 +1763,13 @@ for h in postmark.town starforge-atelier.online; do for p in ops/loop-lag ops/st
   curl -s -o /dev/null -w "%{http_code} $h/api/$p\n" "https://$h/api/$p"; done; done
 ```
 
+And on the box, exactly one server answers for the town on port 443 (two mean that a copy of its file lies in `sites-enabled`, where nginx
+reads every file):
+
+```
+sudo nginx -T 2>/dev/null | grep -cE '^\s*server_name postmark\.town;'   # 1
+```
+
 The way back: put the old file back, `sudo nginx -t`, reload.
 
 **Undoing it:** empty the snippet (`sudo truncate -s 0

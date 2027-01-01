@@ -35,7 +35,9 @@ async function open() {
   const dir = mkdtempSync(join(tmpdir(), "ops-reads-")), port = await freePort();
   undo.push(() => rmSync(dir, { recursive: true, force: true }));
   const office = http.createServer(async (q, r) => {
-    const url = new URL(q.url, "http://office"), path = url.pathname.replace(/\/+$/, "") || "/";
+    let url;
+    try { url = new URL(q.url, "http://office"); } catch { r.statusCode = 400; return r.end(); } // an address the parser refuses
+    const path = url.pathname.replace(/\/+$/, "") || "/";
     let text = "";
     for await (const b of q) text += b;
     r.setHeader("content-type", "application/json");
@@ -49,7 +51,8 @@ async function open() {
   put("gate.conf", read("nginx-ops-gate.basic.conf").replaceAll("/etc/nginx/postmark-ops.htpasswd", join(dir, "htpasswd")));
   put("api.conf", read("nginx-api.conf").replaceAll("127.0.0.1:4380", `127.0.0.1:${office.address().port}`).replaceAll("/etc/nginx/snippets/postmark-ops-gate.conf", join(dir, "gate.conf")));
   const limit = read("nginx-rate-limit.conf.snippet").replace(/#[^\n]*/g, ""); // its first half belongs in http{}: the map and the zone
-  put("http.conf", [limit.slice(0, limit.indexOf("limit_req_zone")) + /limit_req_zone [^;]+;/.exec(limit)[0], read("nginx-worldcache.conf").replaceAll("/var/cache/nginx/pmworld", join(dir, "cache")), ...["nginx-present-zone.conf", "nginx-present-grid.conf", "nginx-front-door.conf"].map(read)].join("\n"));
+  put("http.conf", [limit.slice(0, limit.indexOf("limit_req_zone")) + /limit_req_zone [^;]+;/.exec(limit)[0].replace(/rate=[^;]+/, "rate=100000r/s"), // the limit itself isn't what is tested here
+    read("nginx-worldcache.conf").replaceAll("/var/cache/nginx/pmworld", join(dir, "cache")), ...["nginx-present-zone.conf", "nginx-present-grid.conf", "nginx-front-door.conf"].map(read)].join("\n"));
   const temp = ["client_body", "proxy", "fastcgi", "uwsgi", "scgi"].map((t) => `${t}_temp_path ${join(dir, "tmp", t)};`).join(" ");
   const conf = put("nginx.conf", `daemon off; pid ${join(dir, "pid")}; error_log ${join(dir, "error.log")};\nevents {}\nhttp { access_log off; ${temp}\ninclude ${join(dir, "http.conf")};\nserver { listen 127.0.0.1:${port}; server_name _; include ${join(dir, "api.conf")}; location / { return 404; } } }\n`);
   const t = spawnSync(NGINX, ["-t", "-c", conf, "-e", join(dir, "error.log")], { encoding: "utf8" });
@@ -83,7 +86,7 @@ test("without the password each of the three answers 401, however its address is
 
 test("an address with a backslash in its path isn't a proper one and is refused", { skip }, async () => {
   const { ask } = await open();
-  for (const a of ["/api/ops\\heard", "/api/\\ops/heard", "/api/x\\..\\ops\\heard", "/api/x/y\\..\\..\\ops/heard", "/api/ops%5Cheard", "/api/ops/heard\\", "/.well-known/oauth-x\\..\\..\\ops\\heard", "/.well-known/oauth-x/a\\..\\..\\..\\ops/loop-lag", "/.well-known/openid-configuration\\..\\..\\ops\\store-txn"]) {
+  for (const a of ["/api/ops\\heard", "/api/\\ops/heard", "/api/x\\..\\ops\\heard", "/api/x/y\\..\\..\\ops/heard", "/api/ops%5Cheard", "/api/ops/heard\\", "/.well-known/oauth-x\\..\\..\\ops\\heard", "/.well-known/oauth-x/a\\..\\..\\..\\ops/loop-lag", "/.well-known/openid-configuration\\..\\..\\ops\\store-txn", "/.well-known/oauth-x%0A\\..\\..\\ops\\heard", "/api/x%0A/a\\..\\ops/heard"]) {
     const x = await ask(a);
     assert.equal(x.status, 400, a);
     assert.equal(x.office, null, `${a} never reached the office`);
@@ -96,6 +99,20 @@ test("another case, or a longer or shorter name, is none of the three: nothing o
     const x = await ask(a);
     assert.ok(!READS.includes(x.office?.office?.replace("/ops/", "")), `${a} came out at ${x.office?.office}`);
   }
+});
+
+test("an oddly written address opens none of the three: thirty written down, and 20,000 put together by a fixed seed", { skip }, async () => {
+  const { ask } = await open();
+  let arrived = 0;
+  const out = async (a) => { const x = await ask(a); assert.notEqual(x.status, 429, "the limit stands in the way, and nothing is shown"); if (x.status === 200) arrived++; return x.status === 200 && READS.includes(x.office?.office?.replace("/ops/", "")) ? x.office.office : null; };
+  for (const r of READS) for (const a of ["/.well-known%2Foauth-x%2Fa/../ops/", "/.well-known%2Fopenid-configuration%2Fa/../ops/", "//.well-known/oauth-x%2Fa/../ops/", "/.well-known/oauth-x%2F..%2F..%2Fops%2F", "/.well-known/oauth-x/%2E%2E/%2E%2E/ops/", "/.well-known/openid-configuration%2Fa%2Fb/../../ops/", "/%2Ewell-known/oauth-%2F/../ops/", "/.well-known/oauth-;/../../ops/", "/api%2Fx%2Fa/../ops/", "/api/x%2F..%2Fops%2F"]) assert.equal(await out(a + r), null, a + r);
+  // the same 20,000 every time
+  const bits = ["/", "/", "//", "%2F", "%2f", "..", ".", "%2E%2E", "%2e.", "\\", "%5C", "%0A", "%09", ";", "%3F", "%23", "%25", "a", "x", "oauth-", ".well-known", ".well-known/oauth-x", ".well-known/openid-configuration", "api", "API", "ops", "ops", ...READS];
+  let seed = 429; const next = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const made = Array.from({ length: 20000 }, () => { const start = ["/", "/.well-known/oauth-", "/.well-known%2Foauth-x", "/.well-known/openid-configuration", "/.well-known%2Fopenid-configuration", "/api/"][next(6)]; return start + Array.from({ length: 1 + next(7) }, () => bits[next(bits.length)]).join("") + (next(2) ? ["/../ops/", "/../ops/", "/../../ops/", "/../../../ops/", "/ops/", "%2F../ops/", "\\..\\..\\ops\\", "\\ops/"][next(8)] + READS[next(3)] : ""); });
+  const through = []; for (let i = 0; i < made.length; i += 50) for (const [k, r] of (await Promise.all(made.slice(i, i + 50).map(out))).entries()) if (r) through.push(made[i + k]);
+  assert.deepEqual(through, []);
+  assert.ok(arrived > 1000, `only ${arrived} came to the office at all`);
 });
 
 test("with the password the three answer as before, no cache may keep them, and the office never sees the password", { skip }, async () => {
@@ -121,5 +138,5 @@ test("nothing else changed: the desk's own calls, the other doors and the sign-i
     const x = await ask(a, { method, auth });
     assert.deepEqual([x.status, x.office], [200, { office: a.replace(/^\/api/, "").replace(/\/+$/, "") || "/", auth, method }], `${method} ${a}`);
   }
-  for (const a of ["/.well-known/oauth-protected-resource", "/.well-known/openid-configuration"]) assert.equal((await ask(a)).office.office, a);
+  for (const a of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/api/mcp", "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration", "/.well-known/openid-configuration/api/mcp"]) assert.equal((await ask(a)).office.office, a);
 });

@@ -199,6 +199,21 @@ test("two visitors at once in one worker make the World once, and its labels onc
   assert.deepEqual((await serve(broken)).meta.opposed.holders.map((h) => h.on).sort(), ["bo/shed", "cy/bench"], "the next look makes it");
 });
 
+test("a World kept in the store is still served when its sources can't be read: naming it asks for them, and lives without (POS-2196)", { skip }, async () => {
+  const { s11 } = await seed();
+  const whole = await serve();
+  resetSettlementCaches();                                   // a start: this worker holds nothing, the store holds the World
+  // its law names a commit this World's clone doesn't hold, so there is no engine: no fold could be made now
+  await owner((c) => c.query("UPDATE world_snapshots SET law_sha = repeat('f', 40) WHERE digest = $1", [s11]));
+  await assert.rejects(asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null })), "the sources really can't be read");
+  const got = await serve();
+  assert.equal(got.meta.built, undefined, "read from the store, not made");
+  assert.deepEqual(ids(got), ids(whole));
+  // a word that needs a fold says so, and nothing half made is served
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
+  await assert.rejects(serve(later()));
+});
+
 test("between two folds the thread lets go: what waited through the first is done before the second (POS-2196)", { skip }, async () => {
   await seed();
   await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });

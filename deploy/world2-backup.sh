@@ -407,8 +407,17 @@ cat > "$SHIP/LATEST.json" <<JSON
 }
 JSON
 
-S3_FILES=$(w2_ship_s3 "$W2_S3_BUCKET" "$S3_PREFIX" "$DUMP" "$SHIP/$DUMP_NAME.sha256" "${ROLES_COPY:-}" "$INTAKE_STAGE"/* "$SHIP/LATEST.json") \
-  || fail "S3 upload to s3://$W2_S3_BUCKET/$S3_PREFIX failed — the dump is on the box and NOWHERE ELSE" ship
+# A night that could not ship keeps its sum and its LATEST.json beside the dump, so it can be shipped by hand without a
+# whole new backup (POS-1813; DEPLOY.md § The S3 route has the command). Neither holds a secret. Only the newest is kept.
+UNSHIPPED="$DUMPS/unshipped-$STAMP"
+S3_FILES=$(w2_ship_s3 "$W2_S3_BUCKET" "$S3_PREFIX" "$DUMP" "$SHIP/$DUMP_NAME.sha256" "${ROLES_COPY:-}" "$INTAKE_STAGE"/* "$SHIP/LATEST.json") || {
+  WHY="$S3_FILES"; KEPT="could not be kept"
+  if mkdir -p "$UNSHIPPED" && cp "$SHIP"/* "$UNSHIPPED"/; then
+    KEPT="are in $UNSHIPPED"
+    ls -1dt "$DUMPS"/unshipped-* 2>/dev/null | tail -n +2 | xargs -r rm -rf
+  fi
+  fail "S3 upload to s3://$W2_S3_BUCKET/$S3_PREFIX failed at $WHY — the dump is on the box and NOWHERE ELSE; its sum and LATEST.json $KEPT" ship
+}
 S3_STATUS="s3://$W2_S3_BUCKET/$S3_PREFIX ($S3_FILES files)"
 
 # ── 5 · local retention ─────────────────────────────────────────────────────

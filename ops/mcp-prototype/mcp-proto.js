@@ -1095,7 +1095,8 @@
 
   function connect() {
     store(LS_ENDPOINT, ui.endpoint.value.trim());
-    store(LS_KEY, ui.key.value);
+    // The credential is written down where somebody gives it to THIS page: typed or pasted into the box, or signed in here. One that a page
+    // around this script put into the box is that page's own, and stays in memory.
     state.protocol = null;
     setStatus("wait", "initialize…");
     return rpc("initialize", {

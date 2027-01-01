@@ -3,10 +3,12 @@
 //
 // The law (postmark-telemetry docs/SHIPPING.md § 2, founder-ruled
 // 2026-08-31): release day is SUNDAY, the first day of the release week —
-// `train/2026-w37` is the train that ships Sunday 2026-09-06, and
-// `train/2026-w(NN+1)` opens THAT day, after w(NN) ships. Extra work during the
-// week lands on the open train. A prod ship cut off main mid-week is a patch
-// tag of the CURRENT release week (`release/2026-w36.15`), never the next.
+// `train/2026-w37` is the train that ships Sunday 2026-09-06. Under the old
+// names `train/2026-w(NN+1)` opened THAT day, after w(NN) shipped; a train named
+// by the town's age opens on a Saturday at 06:00 UTC (THE OPENING HOUR, below).
+// Extra work during the week lands on the open train. A prod ship cut off main
+// mid-week is a patch tag of the CURRENT release week (`release/2026-w36.15`),
+// never the next.
 //
 // Why this is a check and not a sentence: on 2026-09-03 (a Thursday in release
 // week 36) the w37 train was merged to main four days early, `release/2026-w37`
@@ -17,6 +19,7 @@
 //
 //   node tools/train-week-check.mjs <ref>            e.g. train/2026-w37 · release/2026-w36.15 · refs/heads/train/2026-w37
 //   node tools/train-week-check.mjs <ref> --on 2026-09-03   (the date to judge against; default today, America/New_York)
+//   node tools/train-week-check.mjs <ref> --on 2027-01-02T06:00Z   (the minute to judge against, UTC; its date is New York's, as the default's is)
 //   node tools/train-week-check.mjs --self-test        (the check can fail: every rule flipped red once)
 //   node tools/train-week-check.mjs --tag-for train/2026-w38   (prints the lawful tag BASE for shipping that train TODAY: release/2026-w37 on a Tuesday of week 37, release/2026-w38 on its Sunday; exit 1 if no lawful tag exists)
 //
@@ -43,18 +46,36 @@
 // keep the ISO clock above, exactly; a new name is judged on the town's clock
 // (tools/week-names.mjs): town week 1 is Monday 8 June to Sunday 14 June 2026, a week
 // runs Monday to Sunday and ENDS on its launch Sunday, and a new-form train is named
-// for the town week of the Sunday it launches, with no +1. So `train/y1-w31` opens on
-// Sunday 27 December (the end of week 29) and launches on Sunday 10 January 2027 (the
-// end of week 31). On a day in town week T:
+// for the town week of the Sunday it launches, with no +1. So `train/y1-w31` launches on
+// Sunday 10 January 2027, the end of week 31. On a day in town week T:
 //   a train is lawful when it is T (launching this Sunday, or today on the Sunday), T+1
-//     (the one after it), or, Monday to Saturday, T-1 (launched last Sunday: its patch
-//     work rides `release/…-w(T-1).N`);
+//     (the one after it), T+2 from its opening hour on, or, Monday to Saturday, T-1
+//     (launched last Sunday: its patch work rides `release/…-w(T-1).N`);
 //   the live release is T on the Sunday and T-1 on the other days, and a tag is lawful
 //     when it names the live release (its tag or a patch) or an older one;
 //   no new-form name before y1-w31 is lawful: the release live before it keeps its old
 //     name, so a patch of it is `release/2026-w54.N`, never `release/y1-w30`.
+//
+// THE OPENING HOUR (POS-1903; Darko, 2026-12-05: "have train wN open Saturdays at 6 UTC too so
+// there's no gap"). The next train opens when the last one closes: Saturday 06:00 UTC, 15 days
+// before its own launch Sunday. `train/y1-w32` launches on Sunday 17 January 2027 and opens on
+// Saturday 2 January at 06:00 UTC. That hour is an instant, the same all year. Everything else
+// here is still judged on the New York date, but for a launch's own tag (next): which train is
+// behind, and what a hotfix, a patch or a train merged mid-week is called.
+// A bare `--on <date>` is that day from its first minute, so on an opening Saturday it is before
+// the hour; name the minute to judge the hour.
+//
+// THE LAUNCH'S OWN TAG (POS-1919). The launch is on Sunday from 00:00 UTC (SHIPPING.md § 2.1),
+// which is still Saturday evening in New York. From that hour the train that launches that day,
+// and a tag of its week, are judged as on the Sunday: `train/y1-w31` merged at 00:00 UTC on
+// 10 January 2027 is tagged `release/y1-w31`. Before the hour it has no tag of its own, as ever.
+// No other name moves. A HOTFIX TAGGED BY HAND IS THE PERSON'S PICK: until the launch's own tag is
+// cut, even after 00:00 UTC, it is the week before's next number (`release/2026-w54.N`); once that
+// tag is cut, the launch's (`release/y1-w31.N`). The launch decides it, not the hour, and this
+// clock can't see the launch, so in those hours it takes both names and won't catch the wrong one.
+// (The workflow asks for the launch's `.N` too, when the launching train merges twice.) See `tagDay`.
 
-import { parseWeekName, townWeekOf, townWeekNumber, townWeekFromNumber } from "./week-names.mjs";
+import { parseWeekName, townWeekOf, townWeekNumber, townWeekFromNumber, TOWN_EPOCH } from "./week-names.mjs";
 
 /** The first train named by the town's age (POS-1574, Darko 2026-12-22). No new-form name before it ever named a ship. */
 export const FIRST_TOWN_TRAIN = Object.freeze({ year: 1, week: 31 });
@@ -104,8 +125,18 @@ export function carriedWeek(year, week, cur) {
 const townLabel = (n) => { const { year, week } = townWeekFromNumber(n); return `y${year}-w${week}`; };
 const FIRST_TOWN_N = townWeekNumber(FIRST_TOWN_TRAIN.year, FIRST_TOWN_TRAIN.week);
 
-/** The town's clock for a new-form name (see THE TOWN'S AGE above). `p` is parseWeekName's answer. */
-export function judgeTown(p, name, on) {
+const DAY = 86_400_000;
+/** The launch Sunday of town week n, the day that ends it (00:00 UTC of that date). */
+const launchSunday = (n) => new Date(TOWN_EPOCH + (n * 7 - 1) * DAY);
+/** The instant the train of town week n opens: Saturday 06:00 UTC, 15 days before its launch Sunday (THE OPENING HOUR above). */
+export const townTrainOpens = (n) => new Date(launchSunday(n).getTime() - 15 * DAY + 6 * 3_600_000);
+const ymd = (d) => d.toISOString().slice(0, 10);
+
+/**
+ * The town's clock for a new-form name (see THE TOWN'S AGE above). `p` is parseWeekName's answer, `on` the
+ * calendar day, and `now` the instant, which only a train's opening hour reads.
+ */
+export function judgeTown(p, name, on, now = on) {
   const t = townWeekOf(on);
   if (!t) return { ok: false, defect: `${name}: the date is before the town's week 1 (Monday 2026-06-08)`, hint: "judge it on a date in the town's life", current: "town week (none yet)" };
   const T = t.n, n = townWeekNumber(p.year, p.week);
@@ -117,10 +148,15 @@ export function judgeTown(p, name, on) {
   if (p.kind === "train") {
     if (n === T && isLaunchDay) return { ok: true, note: `${name} launches today (the end of town week ${townLabel(T)})` };
     if (n === T) return { ok: true, note: `${name} launches this Sunday, the end of town week ${townLabel(T)}` };
-    if (n === T + 1) return { ok: true, note: `${name} is the open train (launches the Sunday after town week ${townLabel(T)}'s)` };
+    if (n > T) {
+      const open = now >= townTrainOpens(T + 2) ? T + 2 : T + 1; // the newest train that has opened
+      const launches = `launches Sunday ${ymd(launchSunday(n))}`;
+      if (n === open) return { ok: true, note: `${name} is the open train (${launches})` };
+      if (n < open) return { ok: true, note: `${name} closed to new Projects when train/${townLabel(open)} opened; its fixes still ride it (${launches})` };
+      return refuse(`is ${n - open} week(s) AHEAD of the open train (today is in town week ${townLabel(T)}; the open train is ${townLabel(open)})`,
+        `put this work on train/${townLabel(open)}. ${name} opens on Saturday ${ymd(townTrainOpens(n))} at 06:00 UTC, when the train before it closes (SHIPPING.md § 2.9)`);
+    }
     if (n === T - 1 && !isLaunchDay) return { ok: true, note: `${name} launched last Sunday — patch work rides release/${townLabel(n)}.N` };
-    if (n > T + 1) return refuse(`is ${n - T - 1} week(s) AHEAD of the open train (today is in town week ${townLabel(T)}; the trains it takes are ${townLabel(T)} and ${townLabel(T + 1)})`,
-      `put this work on train/${townLabel(T + 1)}: a train is named for the town week of the Sunday it launches (POS-1574), and opens at most one week before that week begins`);
     return refuse(`is ${T - n} week(s) behind (today is in town week ${townLabel(T)})`, "an old train does not reopen — cut a patch tag of the live release, or start the open train");
   }
   // release/* tags
@@ -130,11 +166,26 @@ export function judgeTown(p, name, on) {
   return { ok: true, note: `${name}: an older release tag (re-deploy lane)` };
 }
 
-export function judge(ref, { on = todayLocal(), flexed = FLEXED } = {}) {
+/**
+ * The day a train's or a tag's name is judged on when the question is a tag: New York's date (`on`), except that
+ * the week launching on this UTC Sunday is judged on that Sunday from 00:00 UTC (THE LAUNCH'S OWN TAG above).
+ */
+function tagDay(p, on, now) {
+  const day = dayIn(now, "UTC");
+  if (day.getUTCDay() !== 0) return on;
+  if (p.form === "town") return launchSunday(townWeekNumber(p.year, p.week)).getTime() === day.getTime() ? day : on;
+  const cur = releaseWeek(day), at = carriedWeek(p.year, p.week, cur) ?? cur;
+  return p.year === at.year && p.week === at.week ? day : on;
+}
+
+/** `on` is the calendar day and `now` the instant. Given neither, both are the clock's; given a day alone, `now` is its first minute (UTC). */
+export function judge(ref, { on, now = on ?? new Date(), flexed = FLEXED } = {}) {
+  on ??= dayIn(now);
   const name = String(ref).replace(/^refs\/(heads|tags)\//, "");
   const p = parseWeekName(name, { letter: true });
   if (!p) return { ok: true, note: `${name}: not a train/* or release/* name — nothing to judge` };
-  if (p.form === "town") return judgeTown(p, name, on); // a dev letter is read past, as the ISO form below always has
+  if (p.kind === "release") on = tagDay(p, on, now);
+  if (p.form === "town") return judgeTown(p, name, on, now); // a dev letter is read past, as the ISO form below always has
   const { kind } = p;
   const year = String(p.year), patch = p.k == null ? undefined : String(p.k);
   const week = p.week;
@@ -153,7 +204,7 @@ export function judge(ref, { on = todayLocal(), flexed = FLEXED } = {}) {
     if (week === at.week) return { ok: true, note: `${name} is this week's train, shipped or shipping — patch work rides release/${year}-w${week}.N` };
     if (flex) return { ok: true, warn: `${name}: ${flex}` };
     if (week > open) return refuse(`is ${week - open} week(s) AHEAD of the open train (today is release week ${at.week}; the open train is w${open})`,
-      `put this work on train/${year}-w${open} — "train/2026-w(NN+1) opens the same day" as w(NN) ships (SHIPPING.md § 2); a new train opens on release day, never before`);
+      `put this work on train/${year}-w${open} — "train/2026-w(NN+1) opens the same day" as w(NN) ships (SHIPPING.md § 2). A new train is named by the town's age, train/yN-wNN, and opens on a Saturday at 06:00 UTC, when the one before it closes (§ 2.9)`);
     return refuse(`is ${at.week - week} week(s) behind (release week ${at.week})`, "an old train does not reopen — cut a patch tag of the current week, or start the open train");
   }
   // release/* tags
@@ -165,10 +216,23 @@ export function judge(ref, { on = todayLocal(), flexed = FLEXED } = {}) {
   return { ok: true, note: `${name}: an older release tag (re-deploy lane)` };
 }
 
-export function todayLocal(tz = "America/New_York") {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+/** The calendar day an instant falls on in a timezone, as that date at 00:00 UTC. */
+export function dayIn(at, tz = "America/New_York") {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at);
   const get = (t) => Number(parts.find((p) => p.type === t).value);
   return new Date(Date.UTC(get("year"), get("month") - 1, get("day")));
+}
+
+export function todayLocal(tz = "America/New_York") {
+  return dayIn(new Date(), tz);
+}
+
+/** `--on`'s value as { on, now }: a date, a UTC minute, or neither (null, never a guess). */
+function readOn(s) {
+  const m = /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(?::\d{2})?Z)?$/.exec(s ?? "");
+  const now = m && new Date(m[2] ? s : `${m[1]}T00:00:00Z`);
+  if (!now || Number.isNaN(now.getTime())) return null;
+  return { on: m[2] ? dayIn(now) : now, now };
 }
 
 /**
@@ -185,7 +249,8 @@ export function todayLocal(tz = "America/New_York") {
  *
  *   train w(cur)   → release/w(cur)      (this week's train: its ship, or a patch of it)
  *   train w(cur+1) → release/w(cur)      (the open train merged mid-week: a patch of the CURRENT week;
- *                                         on Sunday cur has already rolled, so it is release/w(cur) too)
+ *                                         on Sunday cur has already rolled, so it is release/w(cur) too, and for the
+ *                                         train launching that day it rolls at 00:00 UTC: THE LAUNCH'S OWN TAG above)
  *   anything else  → no lawful tag (ok: false) — an old train does not reopen; two weeks ahead is the 09-03 class
  *
  * Returns { ok, base?, note?, defect?, hint? }. The `.N` suffix is the workflow's (it counts existing tags).
@@ -194,10 +259,12 @@ export function todayLocal(tz = "America/New_York") {
  * +1 (POS-1574), so on that Sunday its tag is its own name: train/y1-w31 → release/y1-w31 on
  * Sunday 2027-01-10. See tagBaseForTown.
  */
-export function tagBaseFor(trainRef, { on = todayLocal() } = {}) {
+export function tagBaseFor(trainRef, { on, now = on ?? new Date() } = {}) {
+  on ??= dayIn(now);
   const name = String(trainRef).replace(/^refs\/heads\//, "");
   const p = /^refs\/tags\//.test(name) ? null : parseWeekName(name);
   if (!p || p.kind !== "train" || p.k != null) return { ok: false, defect: `${name}: not a train/YYYY-wNN or train/yN-wNN name — no tag base to derive` };
+  on = tagDay(p, on, now);
   if (p.form === "town") return tagBaseForTown(p, name, on);
   const year = String(p.year);
   const week = p.week;
@@ -236,7 +303,7 @@ export function tagBaseForTown(p, name, on = todayLocal()) {
 }
 
 function selfTest() {
-  const on = (s) => new Date(`${s}T00:00:00Z`);
+  const on = (s) => readOn(s).on;
   const cases = [
     ["train/2026-w37", "2026-09-03", true],     // the open train on a Thursday of week 36
     ["train/2026-w38", "2026-09-03", false],    // the 09-03 mistake — two weeks ahead
@@ -259,18 +326,37 @@ function selfTest() {
     ["train/2026-w54", "2027-01-10", false],    // a week on: an old train does not reopen
     ["train/2026-w55", "2026-12-27", false],    // not invented: two weeks ahead, as before
     ["train/2026-w55", "2027-01-03", false],    // not invented: the next train's name is POS-1574's, refused as before
-    // POS-1574, the town's age: train/y1-w31 opens Sunday 2026-12-27 and launches Sunday 2027-01-10 (the end of town week 31)
-    ["train/y1-w31", "2026-12-26", false],      // Saturday, town week 29: two weeks ahead
-    ["train/y1-w31", "2026-12-27", false],      // its opening Sunday, still town week 29: the clock takes 29 and 30 only
+    // POS-1574, the town's age: train/y1-w31 launches Sunday 2027-01-10 (the end of town week 31)
+    ["train/y1-w31", "2026-12-25", false],      // Friday, town week 29: not open yet
+    ["train/y1-w31", "2026-12-26", false],      // the Saturday it opens, before the hour (a bare date is its first minute)
+    ["train/y1-w31", "2026-12-26T06:00Z", true], // ... and at the hour
+    ["train/y1-w31", "2026-12-27", true],       // the Sunday it really opened, refused until POS-1903
     ["train/y1-w31", "2026-12-28", true],       // Monday, town week 30: the open train
     ["train/y1-w31", "2027-01-03", true],       // w54's launch Sunday (the end of town week 30): the next train
     ["train/y1-w31", "2027-01-10", true],       // its launch Sunday
     ["train/y1-w31", "2027-01-16", true],       // the Saturday after: launched last Sunday, patch work rides release/y1-w31.N
     ["train/y1-w31", "2027-01-17", false],      // a week on: an old train does not reopen
-    ["train/y1-w32", "2027-01-03", false],      // two weeks ahead
+    // POS-1903, the opening hour: train/y1-w32 opens Saturday 2027-01-02 at 06:00 UTC, across the turn of the year
+    ["train/y1-w32", "2026-12-31", false],
+    ["train/y1-w32", "2027-01-02T05:59Z", false], // the minute before
+    ["train/y1-w32", "2027-01-02T06:00Z", true],  // the hour: y1-w31 closes and w32 opens
+    ["train/y1-w31", "2027-01-02T06:00Z", true],  // ... y1-w31 still takes its fixes
+    ["train/y1-w33", "2027-01-02T06:00Z", false], // ... and the one after w32 is still ahead
+    ["train/y1-w32", "2027-01-03", true],       // the Sunday after
+    ["train/y1-w33", "2027-01-03", false],      // two weeks ahead
+    ["train/y2-w8", "2027-07-17T05:59Z", false], // summer time in New York: the hour is still 06:00 UTC
+    ["train/y2-w8", "2027-07-17T06:00Z", true],
+    ["release/y1-w31", "2027-01-09T06:00Z", false], // an opening hour moves no tag
     ["release/y1-w31", "2027-01-09", false],    // the Saturday before its launch
     ["release/y1-w31", "2027-01-10", true],     // its launch Sunday
     ["release/y1-w31.2", "2027-01-16", true],   // a patch, that week
+    // POS-1919, the launch's own tag: from 00:00 UTC on its launch Sunday, 7 PM on Saturday in New York
+    ["release/y1-w31", "2027-01-09T23:59Z", false],
+    ["release/y1-w31", "2027-01-10T00:00Z", true],
+    ["release/2026-w54.3", "2027-01-10T00:00Z", true], // ... and a hotfix of the week before still has its name
+    ["release/y1-w32", "2027-01-10T04:59Z", false], // ... and no week whose launch hasn't come
+    ["release/2026-w38", "2026-09-12T23:59Z", false], // the old names, in summer: 8 PM in New York
+    ["release/2026-w38", "2026-09-13T00:00Z", true],
     ["release/y1-w32", "2027-01-16", false],    // a week whose launch Sunday has not come
     ["release/y1-w31", "2027-02-01", true],     // an older tag: the re-deploy lane
     ["release/y1-w30", "2027-01-05", false],    // never a name: the release live before y1-w31 is release/2026-w54
@@ -280,7 +366,7 @@ function selfTest() {
   ];
   let bad = 0;
   for (const [ref, day, want] of cases) {
-    const r = judge(ref, { on: on(day) });
+    const r = judge(ref, readOn(day));
     const got = r.ok;
     console.log(`${got === want ? "ok " : "RED"} ${ref} on ${day} → ${got ? "lawful" : "refused"}${r.warn ? " (" + r.warn + ")" : ""}${r.defect ? " — " + r.defect : ""}`);
     if (got !== want) bad++;
@@ -309,11 +395,18 @@ function selfTest() {
     ["train/y1-w31", "2027-01-05", null],                   // ... all that week
     ["train/y1-w33", "2027-01-12", null],                   // two weeks ahead of the next launch
     ["train/y1-w31", "2027-01-17", null],                   // a week on: an old train does not reopen
+    // POS-1919, the launch's own tag, from 00:00 UTC on its launch Sunday
+    ["train/2026-w54", "2027-01-02T23:59Z", "release/2026-w53"],
+    ["train/2026-w54", "2027-01-03T00:00Z", "release/2026-w54"],
+    ["train/y1-w31", "2027-01-09T23:59Z", null],
+    ["train/y1-w31", "2027-01-10T00:00Z", "release/y1-w31"],
+    ["train/y1-w31", "2027-01-17T04:59Z", "release/y1-w31"], // ... while last week's train keeps its patches
+    ["train/y1-w33", "2027-01-17T04:59Z", null],               // ... and the next one is still two ahead
     ["train/y2-w1", "2027-06-13", "release/y2-w1"],        // across the town's year
     ["train/y2-w1", "2027-06-08", "release/y1-w52"],       // ... and before it, a patch of y1-w52
   ];
   for (const [ref, day, want] of tagCases) {
-    const r = tagBaseFor(ref, { on: on(day) });
+    const r = tagBaseFor(ref, readOn(day));
     const got = r.ok ? r.base : null;
     console.log(`${got === want ? "ok " : "RED"} --tag-for ${ref} on ${day} → ${got ?? "refused"}${r.defect ? " — " + r.defect : ""}`);
     if (got !== want) bad++;
@@ -321,7 +414,7 @@ function selfTest() {
   // and every base --tag-for hands out must pass judge on the same day — the two halves agree
   for (const [ref, day, want] of tagCases) {
     if (!want) continue;
-    const j = judge(want, { on: on(day) });
+    const j = judge(want, readOn(day));
     console.log(`${j.ok ? "ok " : "RED"} judge(${want}) on ${day} → ${j.ok ? "lawful" : "refused"}`);
     if (!j.ok) bad++;
   }
@@ -371,13 +464,16 @@ function selfTest() {
 
 if (import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, "/")}`).href || process.argv[1]?.endsWith("train-week-check.mjs")) {
   const args = process.argv.slice(2);
+  const onIdx = args.indexOf("--on");
+  const now = new Date();
+  const clock = onIdx < 0 ? { on: dayIn(now), now } : readOn(args[onIdx + 1]);
+  if (!clock) { console.error(`usage: node tools/train-week-check.mjs <ref> --on YYYY-MM-DD | --on YYYY-MM-DDTHH:MMZ (UTC); it can't read ${args[onIdx + 1] ?? "an empty --on"}`); process.exit(2); }
+  const { on } = clock;
   if (args.includes("--self-test")) selfTest();
   else if (args.includes("--tag-for")) {
     const ref = args[args.indexOf("--tag-for") + 1];
     if (!ref || ref.startsWith("--")) { console.error("usage: node tools/train-week-check.mjs --tag-for train/YYYY-wNN|train/yN-wNN [--on YYYY-MM-DD]"); process.exit(2); }
-    const onIdx = args.indexOf("--on");
-    const on = onIdx >= 0 ? new Date(`${args[onIdx + 1]}T00:00:00Z`) : todayLocal();
-    const r = tagBaseFor(ref, { on });
+    const r = tagBaseFor(ref, clock);
     if (r.ok) { console.error(`OK · ${r.note}`); console.log(r.base); process.exit(0); }
     const cur = releaseWeek(on), tw = townWeekOf(on);
     console.error(`REFUSED · ${r.defect}${r.hint ? "\n  " + r.hint : ""}\n  (today is release week ${cur.year}-w${cur.week}${tw ? `, town week y${tw.year}-w${tw.week}` : ""}; a train is a week's ship — postmark-telemetry docs/SHIPPING.md § 2)`);
@@ -386,9 +482,7 @@ if (import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, "/")}`)
   else {
     const ref = args.find((a) => !a.startsWith("--"));
     if (!ref) { console.error("usage: node tools/train-week-check.mjs <ref> [--on YYYY-MM-DD] | --self-test"); process.exit(2); }
-    const onIdx = args.indexOf("--on");
-    const on = onIdx >= 0 ? new Date(`${args[onIdx + 1]}T00:00:00Z`) : todayLocal();
-    const r = judge(ref, { on });
+    const r = judge(ref, clock);
     if (r.ok) { if (r.warn) console.log(`WARN · ${r.warn}`); else console.log(`OK · ${r.note}`); process.exit(0); }
     console.error(`REFUSED · ${r.defect}\n  ${r.hint}\n  (today is ${String(r.current).startsWith("town week") ? r.current : `release week ${r.current}`}; a train is a week's ship — postmark-telemetry docs/SHIPPING.md § 2)`);
     process.exit(1);

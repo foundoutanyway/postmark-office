@@ -7,6 +7,10 @@
 //
 //   git      a bash function answering the survey's five calls from files in the test's scratch folder. `fetch` of the town copies town-remote to town-fetched
 //            and `rev-parse origin/main` reads town-fetched, so a test can move the town BETWEEN two fetches the way a commit landing mid-survey does.
+//            POS-1717: every call is logged to git-asked, one line each; and a file fail-<read> (town-fetch, site-fetch, ls-remote) holding a count makes
+//            that many calls of the read fail as a GitHub blip does (exit 128, git's own words on stderr, or fail-<read>.said's), counting down.
+//            The survey runs its network reads under coreutils `timeout`, which runs programs and never a bash function, so TIMEOUT_FOR_FAKE_GIT stands in for
+//            it: a git command runs as the fake git, and anything else goes to the real `timeout` (the levelling ingest's bound is the real one).
 //   office   this process: a real HTTP server on 127.0.0.1. The functions that ask it (index_as_of, store_as_of, events_as_of) are the shipped ones, over
 //            real curl. `/__ingest` is the stand-in ingest's doorbell: the stub ingest script rings it, and the test decides what the index says afterwards.
 //
@@ -39,6 +43,22 @@ export const TAG = "release/2026-w50";
 export const TAG_COMMIT = "7a6c".repeat(10);
 const WORLD_LISTING = "w0r1d refs/tags/settlement/S1\n";
 export const WORLD_TAGS = createHash("sha1").update(WORLD_LISTING).digest("hex");
+
+/**
+ * coreutils `timeout` runs programs, never a bash function, so under it the survey's network reads (net_read, POS-1717) would reach past a fake git to the real
+ * one. This stand-in runs a git command as whatever `git` means in the program (the fake), unbounded, and hands anything else to the real `timeout`.
+ */
+export const TIMEOUT_FOR_FAKE_GIT = [
+  "timeout() {",
+  '  local args=("$@")',
+  '  while [ $# -gt 0 ]; do case "$1" in -k|-s) shift 2;; -*) shift;; *) break;; esac; done',
+  "  shift",
+  '  if [ "${1:-}" = git ]; then "$@"; else command timeout "${args[@]}"; fi',
+  "}",
+].join("\n");
+
+/** What git says when GitHub does not answer (18 December 2026, the issue's own words, with curl's tail as git prints it). */
+export const GITHUB_BLIP = "fatal: unable to access 'https://github.com/postmark-town/postmark-site.git/': Failed to connect to github.com port 443 after 21 ms: Couldn't connect to server";
 
 /** The key as the script made it before POS-1522, for a town sha and the index term it carries (none when `index` is empty). */
 export const keyBefore = (town, index = "") => `town:${town} site:${SITE_MAIN} tag:${TAG}@${TAG_COMMIT} world:${WORLD_TAGS}${index ? ` index:${index}` : ""}`;
@@ -99,13 +119,23 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     // the run's clock, as the script sets it: a run that has just begun, with its whole time budget ahead of it
     MAX_MINUTES: "40", RUN_START: String(Math.floor(Date.now() / 1000)),
     // the trigger (POS-1522, slice 1e): off, as on a box where nobody made a poke directory
-    POKE_DIR: "", POKED: "", ...vars };
+    POKE_DIR: "", POKED: "",
+    // the network reads (POS-1717): the script's bound, no wait before the retry, and stderr kept in the scratch folder. A survey the network could not read
+    // returns before it sets the key and the town, so they start empty for the lines printed after it.
+    NET_SECS: "60", NET_WAIT: "0", NET_ERR: `${d}/net.err`, KEY: "", TOWN_SHA: "", STORE_AS_OF: "", ...vars };
   const program = [
     "set -Eeuo pipefail",
     `DIR=${JSON.stringify(d)}`,
     ...Object.entries(set).map(([k, v]) => `${k}=${JSON.stringify(String(v))}`),
     'say() { echo "[site-refresh] $*"; }',
     "git() {",
+    '  echo "$*" >> "$DIR/git-asked"',
+    '  local k="$1"; [ "$1" != "-C" ] || k="$2-$3"',
+    '  if [ -f "$DIR/fail-$k" ] && [ "$(cat "$DIR/fail-$k")" -gt 0 ]; then',
+    '    echo $(( $(cat "$DIR/fail-$k") - 1 )) > "$DIR/fail-$k"',
+    `    if [ -f "$DIR/fail-$k.said" ]; then cat "$DIR/fail-$k.said" >&2; else printf '%s\\n' ${JSON.stringify(GITHUB_BLIP)} >&2; fi`,
+    "    return 128",
+    "  fi",
     `  if [ "$1" = "ls-remote" ]; then printf '%s' ${JSON.stringify(WORLD_LISTING.trimEnd())}; echo; return 0; fi`,
     '  local repo="$2"; shift 2',
     '  case "$repo:$1" in',
@@ -117,6 +147,10 @@ export function runSurvey({ api, dir, vars = {}, functions = ["take_pokes", "ind
     '    *) echo "the fake git was asked something the survey never asked before: $repo $*" >&2; return 1;;',
     "  esac",
     "}",
+    TIMEOUT_FOR_FAKE_GIT,
+    // survey()'s network reads (POS-1717), always: every caller's survey makes them. die() is the script's own; it writes the board through report(), which a
+    // test that drives a local failure brings in its prelude.
+    fn("net_blip"), fn("net_read"), SCRIPT.match(/^die\(\) .*\n/m)[0],
     ...functions.map(fn),
     prelude,   // shipped text a test wants run between the functions and the survey (the trigger's gap, say)
     "survey",

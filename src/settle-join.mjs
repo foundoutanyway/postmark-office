@@ -70,6 +70,7 @@ import { landSource } from "./arrival-source.mjs"; // POS-770: where a household
 import { holdsHand, REGISTRAR_HANDS } from "./named-hand.mjs";
 import { refuse } from "./fault-words.mjs"; // a refusal from SETTLE_REFUSALS, as the error the door sends
 import { reservedHandleRefusal } from "../vendor/tools/reserved-handles.mjs"; // POS-884: the town's one reserved-prefix rule
+import { hinted, plainHint, residentRead } from "./unconfirmed.mjs"; // POS-2046
 
 // ── WHO MAY CALL IT ─────────────────────────────────────────────────────────
 //
@@ -609,7 +610,7 @@ export async function settleUnderLock({ handle, ghId, ghLogin, pr, road = "pen",
   // Git landed and the store did not record: the settle happened (no retry is invited), and the answer says `unrecorded`.
   const landing = await landStampedTold(clone, [...paths, ...(ledger ? [ledger] : [])],
     `address: ${h} settled · bound to ${slug} at the merge of #${pr}${admitMinted?.note ? ` · ${admitMinted.note}` : ""} (via postmark-office, settle-join)`, { env });
-  if (landing?.error) return landing;
+  if (landing?.error) return { ...landing, error: hinted(landing.error, plainHint(residentRead(h))) }; // POS-2046
   const unrecorded = landing?.unrecorded ?? null;
   const commit = unrecorded ? unrecorded.commit : landing;
   const name = founded ?? registry.households[slug]?.name ?? slug;

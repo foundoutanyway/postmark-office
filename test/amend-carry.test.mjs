@@ -96,11 +96,14 @@ test("setting and clearing the same field in one change is refused with a reason
   assert.match(r.refusal.defect, /portable is both sent and cleared/);
 });
 
-test("identity, body, place and shape cannot be cleared", () => {
+test("identity, body, place and size cannot be cleared; an outline can (POS-1798)", () => {
   for (const name of UNCLEARABLE) {
     const r = carryAmendment({ sent: amend({ body: "x" }), earlier: QUERN, clear: [name] });
     assert.equal(r.refusal?.code, 422, `${name} must refuse`);
   }
+  assert.equal(UNCLEARABLE.includes("points"), false);
+  const off = carryAmendment({ sent: amend({ body: "x" }), earlier: { ...QUERN, points: [[0, 0], [1, 0], [1, 1]] }, clear: ["points"] });
+  assert.deepEqual([off.refusal, off.cleared, off.declaration.points], [undefined, ["points"], undefined]);
 });
 
 test("a door's protected fields cannot be cleared by its maker", () => {
@@ -141,7 +144,7 @@ test("a read that came back short is unread, not an empty earlier version", () =
   assert.equal(earlierVersion(null), null);
 });
 
-test("place, shape, identity, the writer's stamps and transport keys are never carried", () => {
+test("place, shape, identity, the writer's stamps and transport keys are never carried here: the leave door keeps the first three before this (POS-1798)", () => {
   const earlier = { ...QUERN, points: [[0, 0], [1, 0], [1, 1]], tier: "home", stamps: 3, put_forward: true, _journal_seq: 9, locked_by: "founder" };
   const sent = { kind: "thing", by: "umber", body: "x", amend: true, date: "2026-12-07T18:00:00Z" };
   const r = carryAmendment({ sent, earlier });
@@ -304,4 +307,32 @@ test("#5732 THE MOVE STANDS: a thing set down by somebody, then moved by its mak
     rows: [row, table], from: 10, owners: new Map([["umber/cup", "umber"]]) });
   assert.deepEqual(prints, [], "not put back where friend left it");
   assert.match(notes.join(" "), /the author's word stands/);
+});
+
+// ── POS-1798 · the kind, place, size and outline an amend leaves out (the door's own runs are test/amendment-loss.test.mjs) ──
+
+test("POS-1798 keepLeftOut: null counts as left out, a malformed place or size is left to the door, and a description keeps what it hangs on", async () => {
+  const { keepLeftOut } = await import("../src/amend-carry.mjs");
+  const ring = [[0, 0], [4, 0], [4, 2]];
+  const earlier = { kind: "sited", at: { x: 2, y: 1 }, extent: { w: 4, h: 2 }, points: ring };
+  const run = (sent, over = {}) => keepLeftOut({ sent, earlier: { ...earlier, ...over }, stands: { ...earlier, ...over } });
+  assert.deepEqual(run({ kind: null, at: null, extent: null, points: null }).fill, earlier, "an empty value never deletes");
+  assert.deepEqual(run({ at: { x: "a" } }).fill, { kind: "sited", extent: { w: 4, h: 2 } }, "a place that is no place is the door's to refuse, and no outline is moved to it");
+  assert.deepEqual(run({ extent: { w: "wide" } }).refusal, undefined, "nor is a size that is no size compared with the outline");
+  assert.deepEqual(run({ extent: { w: 4.05, h: 2 } }).kept.includes("points"), true, "a size read back to the nearest tenth is the size it has");
+  assert.equal(run({ extent: { w: 4.5, h: 2 } }).refusal.code, 422);
+  // a description's place is the mark it hangs on, in the store's spelling or the published fold's
+  for (const spelled of ["parent_id", "parent"])
+    assert.deepEqual(keepLeftOut({ sent: { value: "blue" }, earlier: { kind: "predicate", slot: "color", value: "red", [spelled]: "a/b" }, stands: null }).fill, { kind: "predicate", parent_id: "a/b", slot: "color" });
+  assert.deepEqual(keepLeftOut({ sent: {}, earlier: { kind: "naming", slot: "name", value: "Lamp", parent: "a/b" }, stands: null }).fill, { kind: "naming", parent_id: "a/b", value: "Lamp" }, "a naming mark's slot is implicit, and the carry keeps the word");
+  assert.deepEqual(run({ kind: "naming" }).fill, {}, "a mark made a description leaves its place behind, and the loss names it");
+  assert.deepEqual(earlier.points, [[0, 0], [4, 0], [4, 2]], "nothing read is written over");
+});
+
+test("POS-1798 keepLeftOut: a parcel's outline moves with it, and its size is never filled in", async () => {
+  const { keepLeftOut } = await import("../src/amend-carry.mjs");
+  const parcel = { kind: "parcel", at: { x: 0, y: 0 }, extent: { w: 25, h: 25 }, points: [[-12.5, -12.5], [12.5, -12.5], [12.5, 12.5], [-12.5, 12.5]] };
+  const r = keepLeftOut({ sent: { at: { x: 10, y: 0 } }, earlier: parcel, stands: parcel });
+  assert.deepEqual(r.fill, { kind: "parcel", points: [[-2.5, -12.5], [22.5, -12.5], [22.5, 12.5], [-2.5, 12.5]] });
+  assert.deepEqual([r.kept, r.moved], [["kind"], ["points"]]);
 });

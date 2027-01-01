@@ -243,8 +243,26 @@ else
   cat /tmp/w2-clearing-world.log >&2
 fi
 
+# ── THE WORLD'S PAST, for one question (POS-1776) ───────────────────────────
+#
+# A mark a late stamp brings back goes where it was last saved, and that is a commit of the World's past. The checkout above holds it
+# (POS-1875), but only in a run where it refreshed. The law pen's holds it whether or not that one did: it keeps whole history up to the
+# newest settlement (world2-refresh-clone.sh § THE BLESSED CHECKOUT KEEPS ITS HISTORY).
+#
+# IT STAYS THE LAW PEN'S. This script never refreshes it, and the clearing only reads objects in it by commit: no lock, no write, no
+# network, and at most twenty seconds each of the two times it asks (settlement-printout.mjs § filedAt). So nothing here can stop a
+# crossing. Missing, behind, damaged or slow, a returning mark waits for the next settlement and the clearing's log says why; every
+# other mark is settled as ever.
+WORLD_HISTORY_DIR="$WORLD2_LAB/ingest-clones/world-blessed"
+if [ -d "$WORLD_HISTORY_DIR/.git" ]; then
+  WORLD_REPO_ARG+=(--world-history "$WORLD_HISTORY_DIR")
+else
+  echo "[world2-clearing] no World checkout with its history at $WORLD_HISTORY_DIR: a mark a late stamp should bring back waits for the next settlement (POS-1776)" >&2
+fi
+
 closed=0
 last_out=""
+window_outs=()
 rc=0
 for _ in $(seq 1 "$MAX_CATCHUP"); do
   due_window; win="$DUE"
@@ -268,6 +286,9 @@ for _ in $(seq 1 "$MAX_CATCHUP"); do
     exit "$rc"
   fi
   closed=$((closed + 1))
+  # WHAT IT COULD NOT CHECK (POS-2061): every window this run closed is kept, so clearing.json says what any of them could not
+  # check (world2-lib.sh § w2_not_checked_field), and not only the last one's log.
+  window_outs+=("$last_out")
 done
 
 if [ "$closed" -eq 0 ]; then
@@ -276,7 +297,8 @@ if [ "$closed" -eq 0 ]; then
   exit 0
 fi
 
+NOT_CHECKED_FIELD="$(w2_not_checked_field "${window_outs[@]}")"
 w2_state clearing.json \
-  "\"status\":\"cleared\",\"closed_this_run\":$closed,\"detail\":$(printf '%s' "$last_out" | w2_json_escape)"
+  "\"status\":\"cleared\",\"closed_this_run\":$closed${NOT_CHECKED_FIELD},\"detail\":$(printf '%s' "$last_out" | w2_json_escape)"
 echo "[world2-clearing] closed $closed window(s)"
 exit 0

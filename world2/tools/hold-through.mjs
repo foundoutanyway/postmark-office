@@ -34,8 +34,8 @@
 //             `_placed`: where it last stood (held.mjs § PLACED; never printed),
 //             which is the extent a drop prints again and the centre an act
 //             anchored on it before it was taken still composes against (W4).
-//   set down  geometry { at: where the dropper stood, extent: the one it had },
-//             no `held_by`, no `_placed`.
+//   set down  geometry { at: where the dropper stood, extent: the one it had }, its
+//             outline moved with it (POS-322), no `held_by`, no `_placed`.
 //   owned     `owned_by: <owner>` when the owner is not the maker, and none when
 //             the maker owns it, whatever else changed or did not.
 //
@@ -61,10 +61,15 @@
 //   · a thing that frames marks filed inside it (their numbers are written against
 //     its centre: unplacing it would move them; the sweep holds the same back);
 //   · a drop whose place cannot be composed, or a thing with no extent to print;
-//   · a drop the standing row has been amended past: the author's word stands. ONE
-//     clock, act ids (POS-688 acceptance F1, Wright 2026-10-21): the row's own act
-//     (`data._act_id`, the author's last leave-mark, which a hold printout keeps) is
-//     later than the drop's. The window and the crossing were two clocks: window W
+//   · a drop the author has given the thing a place after: the author's word stands. A carry
+//     gives its riders their place too, by the mover's act (clearing-job.mjs § 6.1, POS-1929),
+//     so a drop printed before the move stays unprinted and the thing stays where it was carried.
+//     A drop still waiting when the crate moved is not overruled: the crate was laid around a
+//     place the thing had already left (§ setDownsWaiting), so the carry names no act for it.
+//     ONE clock, act ids (POS-688 acceptance F1, Wright 2026-10-21): the act that gave
+//     the row its place (held.mjs § placeActOf, which a hold printout keeps) is later
+//     than the drop's. A later change that sent no place says nothing about it, and
+//     the drop prints (POS-1798, Wright 2026-12-27). The window and the crossing were two clocks: window W
 //     clears at 17:45Z while crossing W runs to 24:00Z, so a thing locked at the
 //     clearing and dropped before midnight read as amended past its drop, forever.
 //
@@ -72,7 +77,9 @@
 // and writes (`writeHoldThrough`), which the clearing job calls inside its
 // transaction.
 
-import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placedCentreOfRow } from "../../src/held.mjs";
+import { HELD_BY, PLACED, heldBy, latestRows, actIdOf, placeActOf, placedCentreOfRow, leftTheWorld, keptHolds, LAST_WORLD_SQL } from "../../src/held.mjs";
+import { ringMovedTo } from "../../src/ring-box.mjs";
+import { foldMade } from "../../src/named-making.mjs";
 import { HOLD_TOP_SQL, OWNER_WORDS_SQL } from "../../src/hold-record.mjs";
 import { OWNED_BY, foldOwners, ownershipEvents, opposedNow, makerOf } from "../../src/ownership.mjs";
 import { foldUnits, isUnitRow, totalOf } from "../../src/world-stacks.mjs";
@@ -86,6 +93,9 @@ export const FIRST_THROUGH_SQL = `SELECT min((receipts->>'hold_through')::bigint
 /** The standing rows the printout is compared with (the carry reads the same columns). */
 export const STANDING_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body, locked_window
                                    FROM marks WHERE status = 'standing'`;
+/** The same rows without their words (POS-1929): where things stand and what placed them, for a question that answers slugs (§ setDownsWaiting). */
+export const PLACEMENT_ROWS_SQL = `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, locked_window
+                                    FROM marks WHERE status = 'standing'`;
 
 const asObj = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 const point = (p) => (p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) ? { x: Number(p.x), y: Number(p.y) } : null);
@@ -136,19 +146,26 @@ export function holdPrintout({ attachments = [], drops = new Map(), rows = [], f
     const legacy = from == null || actIdOf(hold) <= from;
     if (legacy) continue; // the POS-138 era: D2 leaves it alone
     const drop = drops.get(slug) ?? null;
-    const at = drop ? composeAnchor(drop.at ?? {}, centreOf) : null;
+    // LET GO, NOT SET DOWN (POS-1805): the act names no place, so the thing stands where its maker's word last put it, and in nobody's hands
+    const letGo = drop != null && drop.at?.dx == null && drop.at?.dy == null;
+    if (letGo && !heldBy(row.data)) continue; // printed so already
+    const at = letGo ? point(placed?.at) : drop ? composeAnchor(drop.at ?? {}, centreOf) : null;
     if (!at) { notes.push(`${slug}: its set-down could not be placed (the drop's witnessed line does not compose)`); continue; }
     if (!heldBy(row.data) && sameAt(row.geometry?.at, at)) continue; // canon has it there already
-    // an amend the author made after the drop: act ids, one clock. A row with no `_act_id` was written before
-    // the act-id era and has not been amended since (an amend writes one), so nothing supersedes the drop.
-    const amendAct = actOrder(row.data?._act_id), dropAct = actOrder(drop?.seq ?? actIdOf(hold));
+    // a place the author gave after the drop: act ids, one clock. A row with no act was written before the act-id
+    // era and has not been amended since (an amend writes one), so nothing supersedes the drop.
+    const amendAct = actOrder(placeActOf(row.data)), dropAct = actOrder(drop?.seq ?? actIdOf(hold));
     if (!heldBy(row.data) && amendAct != null && dropAct != null && amendAct > dropAct) {
-      notes.push(`${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
+      // a carry names the mover's act as the one that gave its riders their place (clearing-job.mjs § 6.1, POS-1929)
+      notes.push(row.data?._carried_by != null
+        ? `${slug}: carried by act ${amendAct}, after its set-down (act ${dropAct}): it stays where it was carried`
+        : `${slug}: amended by act ${amendAct}, after its set-down (act ${dropAct}): the author's word stands`);
       continue;
     }
     const extent = row.geometry?.extent ?? placed?.extent ?? null;
     if (!extent) { notes.push(`${slug}: set down, but no extent is on record to print`); continue; }
-    prints.set(slug, { slug, row, geometry: { at: { x: at.x, y: at.y }, extent }, why: `set down by ${drop?.actor ?? "somebody"}`, data: rest });
+    const points = ringMovedTo((point(row.geometry?.at) ? row.geometry : placed)?.points, at);
+    prints.set(slug, { slug, row, geometry: { at: { x: at.x, y: at.y }, extent, ...(points ? { points } : {}) }, why: `${letGo ? "let go" : "set down"} by ${drop?.actor ?? "somebody"}`, data: rest });
   }
   // WHOSE IT IS (D-O1): `owned_by` when the owner is not the maker, and none when the maker owns it
   for (const [slug, owner] of owners) {
@@ -191,6 +208,30 @@ export function returnPlan({ owner, room, parcels = [], near = null }) {
   return { to: null, why: room === false
     ? `${owner}'s hands are full and ${owner}'s house holds no parcel to set it on`
     : `whether ${owner}'s hands have room could not be read, and ${owner}'s house holds no parcel to set it on` };
+}
+
+/**
+ * WHICH THINGS HAVE A SET-DOWN WAITING (POS-1929): the slugs `holdPrintout` would place by a drop now, read against the standing rows'
+ * placement (PLACEMENT_ROWS_SQL: every row, since an anchor or a frame can be any mark, and no words, which nothing here reads), from the
+ * same hold record step 6.2 reads. Such a thing was set down after the place its row shows, and the
+ * set-down is not printed yet, so it no longer stands where the row says. The carry (clearing-job.mjs § 6.1) asks this before it names the
+ * mover's act as the one that gave a rider its place: a crate laid around the row's place never held a thing already set down elsewhere,
+ * and its move must not stand over that set-down. `windowId` is the window being cleared (the first printing cutoff is read before it).
+ */
+export async function setDownsWaiting(q, { windowId }) {
+  const client = { query: (text, params) => q(text, params) };
+  const through = Number((await q(HOLD_TOP_SQL, [])).rows?.[0]?.top ?? NaN);
+  if (!Number.isFinite(through)) return new Set();
+  const { rows } = await q(PLACEMENT_ROWS_SQL, []);
+  const fromRow = (await q(FIRST_THROUGH_SQL, [windowId])).rows?.[0];
+  const from = fromRow?.from == null ? null : Number(fromRow.from);
+  const atts = (await pgAttachmentsFor(client, {})).rows.filter((r) => actIdOf(r) <= through);
+  const holding = await pgHoldingRows(client, {});
+  const drops = new Map();
+  for (const r of holding) if (r.action === "drop" && Number(r.seq) <= through) drops.set(String(r.object ?? r.payload?.thing), r);
+  const setDowns = new Set(holding.filter((r) => r.action === "set-down").map((r) => String(r.seq)));
+  const { prints } = holdPrintout({ attachments: atts, drops, rows, from, setDowns });   // no owners: only where things stand
+  return new Set(prints.filter((p) => p.geometry != null).map((p) => p.slug));
 }
 
 /**
@@ -247,12 +288,19 @@ export async function writeHoldThrough(q, { windowId, materialize, houseOrRefusa
         return !!(cls && law && holdingOf({ mark: data, className: cls, classProperty: prop }).holder === true);
       };
       const live = await liveHouseOf();
+      const made = foldMade(holding);
+      // a thing that has left the World fills no slot (held.mjs § leftTheWorld), asked as the office asks it; the World here is the one this settlement prints
+      const absent = [...last].filter(([t, a]) => a.policy === "cascade" && !bySlug.has(t) && !made.has(t)).map(([t]) => t);
+      const kept = keptHolds(absent.length ? (await q(LAST_WORLD_SQL, [absent])).rows : [], last);
       for (const [slug, st] of out) {
         const row = bySlug.get(slug);
         const ownerHouse = await houseKey(st.owner);
         const heldThings = [...last.values()].filter((a) => a.policy === "cascade" && String(a.entity) === String(st.owner)).map((a) => String(a.target));
+        // a thing that has left the World fills no slot here either (town #5753; held.mjs § leftTheWorld)
+        for (const t of heldThings) await houseKey(makerOf(t));
+        const slots = heldThings.filter((t) => !leftTheWorld(t, st.owner, { standing: bySlug, made, kept, sameHouse: (a, b) => houses.get(a) === houses.get(b) })).length;
         const room = !Number.isInteger(cap) ? null
-          : totalOf(units, st.owner) + heldThings.length + 1 <= cap
+          : totalOf(units, st.owner) + slots + 1 <= cap
             && !(isHolderRow(row) && heldThings.some((t) => isHolderRow(bySlug.get(t))));
         const parcels = rows.filter((r) => r.kind === "parcel" && live(String(r.household)) === live(String(ownerHouse)))
           .map((r) => ({ slug: String(r.slug), at: asObj(r.geometry)?.at ?? null }));

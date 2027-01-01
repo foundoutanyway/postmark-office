@@ -49,7 +49,7 @@ export const SEVERITIES = Object.freeze(["urgent", "act", "info"]);
 export const ALERT_KINDS = Object.freeze({
   "mark-taken": Object.freeze({
     severity: "act",
-    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. Shown for 14 settlements (7 days), or until it is put forward again.",
+    definition: "A mark of yours had no stamps behind it, so a settlement took it out of the world. If your stamp arrived just too late to be counted, you don't need to do anything. If it's still behind the mark at the next settlement that counts stamps, the mark goes back where it stood. It is back in your household's drafts at ✦0, and its author can stake it to bring it back. Shown for 14 settlements (7 days), or until it is put forward again.",
     ruled: "Darko, WLD-51 G1 and G3, 2026-10-15 12:59 and 13:00; an alert since 19:29",
   }),
   "escrow-on-missing-mark": Object.freeze({
@@ -90,14 +90,19 @@ export const MARK_TAKEN_SETTLEMENTS = 14;
 const SETTLEMENT_MS = 12 * 3600e3;
 
 /**
- * THE SETTLEMENT THAT TOOK IT (review-220-577 4a). The retire step runs in the
- * window the settlement opened, and windows open at 05:45:40 / 17:45:40Z while
- * the settlement runs at 06:00 / 18:00Z. The settlement is the next one on the
- * sweep's own clock, asked a millisecond before the opening, so a window that
- * opens on the dot names its own settlement.
+ * THE SETTLEMENT AT A WINDOW'S EDGE (review-220-577 4a). Windows open and close at 05:45:40 / 17:45:40Z while the settlement runs at
+ * 06:00 / 18:00Z, so the settlement at an edge is the next one on the sweep's own clock, asked a millisecond before it: an edge on
+ * the dot names its own settlement.
+ *
+ * WHICH EDGE IS THE CALLER'S. A mark leaves the World when its window is CLEARED (clearing-job.mjs: the retire step runs in the
+ * clearing of `retired_window`, which then closes that window and opens the next at its `closes_at`), so the settlement that took a
+ * mark is the one at its window's CLOSE, and `mark-taken` passes `closes_at` (POS-2000). This read used to pass the opening, on the
+ * old rule that the retire step ran in the window a settlement opened, and named the settlement twelve hours before the one that
+ * took the mark. A withdrawn retirement is dated at the same close (claim-effects.mjs, through world2-claims.mjs §
+ * withdrawnRetirementsSince, POS-2129): the clearing retires it in the same step.
  */
-export function settlementOfWindow(opensAt) {
-  const t = opensAt instanceof Date ? opensAt.getTime() : Date.parse(String(opensAt));
+export function settlementOfWindow(edge) {
+  const t = edge instanceof Date ? edge.getTime() : Date.parse(String(edge));
   return Number.isFinite(t) ? nextSettlement(new Date(t - 1)) : null;
 }
 /** An instant in the town's time, in words: "Oct 15, 2:00 pm EDT". */
@@ -108,33 +113,45 @@ export function townWhen(iso, tz = process.env.TOWN_TZ ?? "America/New_York") {
   return `${p.month} ${p.day}, ${p.hour}:${p.minute} ${String(p.dayPeriod).toLowerCase()} ${p.timeZoneName}`;
 }
 
-/** The words (ruled by Wright 10-15 18:37, Darko may veto): true for every viewer, since only the author's stake promotes the draft. */
-export const markTakenMessage = (mark, by, when) =>
-  `${mark} had no stamps behind it, so it left the world at the ${when} settlement. It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
+/**
+ * Said until a settlement has read the ledger again, and not after: by then a mark with a late stamp is back, and its alert is gone
+ * (POS-1776). Wright's words (2026-12-28), and they come BEFORE the part that says to stake the mark, so nobody whose stamp was only
+ * late pays a second one.
+ */
+export const LATE_STAMP_WORDS = "If your stamp arrived just too late to be counted, you don't need to do anything. If it's still behind the mark at the next settlement that counts stamps, the mark goes back where it stood.";
+
+/** The words (ruled by Wright 10-15 18:37, Darko may veto): true for every viewer, since only the author's stake promotes the draft. `late`: a late stamp's hearing is still to come. */
+export const markTakenMessage = (mark, by, when, { late = false } = {}) =>
+  `${mark} had no stamps behind it, so it left the world at the ${when} settlement. ${late ? `${LATE_STAMP_WORDS} ` : ""}It's back in your household's drafts, and its author, ${by}, can stake it, or leave it again with a stamp, to bring it back.`;
 
 // A day of margin past the 14 settlements; `until` decides, in markTakenAlerts.
+// `next_decides`: its hearing is still to come: the window that took it is the newest one cleared, or the newest couldn't read the stamps and says so.
+// The newest window's list is read once, whole, before the marks: a receipt is a long document.
 export const MARK_TAKEN_SQL = `
-  SELECT m.slug, m.owner, m.body, w.opens_at
-    FROM marks m JOIN windows w ON w.id = m.retired_window
+  WITH newest AS MATERIALIZED (
+    SELECT id, COALESCE(receipts->'late_stamp'->'unchecked', '[]'::jsonb) AS waiting FROM windows WHERE status = 'closed' ORDER BY id DESC LIMIT 1)
+  SELECT m.slug, m.owner, m.body, w.closes_at,
+         (n.id = m.retired_window OR n.waiting @> jsonb_build_array(jsonb_build_object('slug', m.slug))) AS next_decides
+    FROM marks m JOIN windows w ON w.id = m.retired_window LEFT JOIN newest n ON true
    WHERE m.status = 'retired' AND m.retired_cause = 'settlement-unpublish'
      AND m.owner = ANY($1)
-     AND w.opens_at > $2::timestamptz - interval '8 days'
+     AND w.closes_at > $2::timestamptz - interval '8 days'
      AND NOT EXISTS (SELECT 1 FROM claims c JOIN windows cw ON cw.id = c.window_id
                       WHERE c.slug = m.slug AND c.status = 'pending' AND cw.status = 'open')
-   ORDER BY w.opens_at DESC, m.slug`;
+   ORDER BY w.closes_at DESC, m.slug`;
 
 /** The alerts, pure: `found` is MARK_TAKEN_SQL's rows, `now` the read's instant. */
 export function markTakenAlerts(found = [], now = new Date()) {
   const out = [];
   for (const r of found ?? []) {
-    const at = settlementOfWindow(r.opens_at);
+    const at = settlementOfWindow(r.closes_at);   // the clearing that took it: its window's close (POS-2000)
     if (!at) continue;
     const until = new Date(Date.parse(at) + MARK_TAKEN_SETTLEMENTS * SETTLEMENT_MS).toISOString();
     if (Date.parse(until) <= now.getTime()) continue;
     const by = r.owner ?? String(r.slug).split("/")[0];
     out.push(alert("mark-taken", {
       about: { mark: r.slug, body: r.body ?? null },
-      message: markTakenMessage(r.slug, by, townWhen(at)),
+      message: markTakenMessage(r.slug, by, townWhen(at), { late: r.next_decides === true }),
       // the AUTHOR acts: only the author's stake promotes the draft (world2-claims.mjs § promoteDraftOnStake)
       act: { verb: "world.stake", args: { mark: r.slug, stamps: 1, handle: by } },
       since: at, until,

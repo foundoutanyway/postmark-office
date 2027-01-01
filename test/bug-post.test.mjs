@@ -119,6 +119,7 @@ const { townStake } = await import("../src/town-stake.mjs");
 const { compareRebuild, dryRun } = await import("../world2/tools/events-rebuild.mjs");
 const { BUG_FINISHED } = await import("../src/bugs.mjs");
 const { foldPostActs } = await import("../src/events.mjs");
+const { planStages } = await import("../tools/bug-stage-plan.mjs"); // POS-1810: the stage pass, over this file's own advances
 
 // The real clock: the pen refuses a row stamped for a window older than the open one.
 const NOW = Date.now();
@@ -455,12 +456,16 @@ test("5 · the advance's law: forward only, a skip pays nothing, credit from rep
   assert.equal(jump.stamps, 5);
   assert.doesNotMatch(jump.receipt, /skipped/);
   await refusedWith(advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /already stands diagnosed/);
-  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported or confirmed/);
+  // POS-1810: not-a-bug may now leave from here (its own test below); a duplicate still may not, in its unchanged words
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /^a bug leaves as duplicate only from reported or confirmed /);
   await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn", size: "M" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /size is fixed's/);
   await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /briefed needs a grade/);
 
   const brief = await advanceAtTown({ post: ID, to: "briefed", credit: "finn", grade: "heavy", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL });
   assert.equal(brief.stamps, 5, "a heavy revision pays 5");
+  // POS-1810: diagnosed is the last not-a-bug exit; briefed has none
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409,
+    /^a bug leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed "errant\/the-door-sticks" stands briefed; move it forward along /);
   await refusedWith(advanceAtTown({ post: ID, to: "fixed", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /fixed needs a size/);
   const FINN_PR = pull("finn");
   const fix = await advanceAtTown({ post: ID, to: "fixed", credit: "finn", size: "M", critter: "Hinge Nibbler", link: FINN_PR }, WRIGHT, { now: NOW, roll: ROLL });
@@ -468,6 +473,8 @@ test("5 · the advance's law: forward only, a skip pays nothing, credit from rep
   const { links, ...rest } = posts.get(ID).fields;
   assert.deepEqual(rest, { grade: "heavy", size: "M", critter: "Hinge Nibbler", named_by: "finn" });
   assert.deepEqual(Object.keys(links), ["diagnosed", "briefed", "fixed"], "each earned stage keeps its link");
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed/);
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as duplicate only from reported or confirmed/);
   await refusedWith(advanceAtTown({ post: ID, to: "shipped", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /shipped pays nothing and credits no one/);
   const ship = await advanceAtTown({ post: ID, to: "shipped", link: tagFor(FINN_PR) }, WRIGHT, { now: NOW, roll: ROLL });
   assert.equal(ship.stamps, 0);
@@ -1071,6 +1078,77 @@ test("11 · the bug read carries history: the post and each advance, in order, w
   assert.deepEqual(r.posts.find((p) => p.id === ID).history.map(({ at, ...x }) => x),
     [{ stage: "reported", state: "reported", hand: null, credit: "errant", link: null, stamps_paid: null }],
     "a bug posted by its reporter has no hand, and another post's line is not its");
+});
+
+// ── POS-1810 · diagnosed is the last not-a-bug exit ─────────────────────────
+//
+// Emily, for Quality, 2026-12-22: "A bug post should be able to leave as not-a-bug from reproduced and from diagnosed as well … So diagnosed is
+// the last exit, and briefed and fixed don't need one." Kept with it: "What's paid stays paid, and the cause that shows it earns its rung."
+
+test("POS-1810 · not-a-bug leaves from diagnosed: it pays nothing and credits no one, and every stage earned before it, paid or owed, stands", async () => {
+  const { pen, posts, ledger } = setup();
+  await postAtTown(BUG, ERRANT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "confirmed" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL });
+  const CAUSE = comment("finn");
+  await advanceAtTown({ post: ID, to: "diagnosed", credit: "finn", link: CAUSE }, WRIGHT, { now: NOW, roll: ROLL });
+  // confirmed and reproduced already paid; diagnosed earned and not yet paid
+  ledger.lines = [stageLine("errant", 2, ID, "confirmed"), stageLine("finn", 3, ID, "reproduced")];
+  const before = (await postsAtOffice({ class: "bug", post: ID }, { now: NOW, roll: ROLL })).post.history;
+
+  // the exit takes no credit and no stage's fields, and a refusal writes nothing
+  const n0 = pen.rows().length;
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /not-a-bug pays nothing and credits no one/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", grade: "light" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /grade is briefed's/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug", of: "finn/nothing" }, WRIGHT, { now: NOW, roll: ROLL }), 422, /of is duplicate's/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, FINN, { now: NOW, roll: ROLL }), 403);
+  assert.equal(pen.rows().length, n0, "a refused exit wrote an act");
+
+  const out = await advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL });
+  assert.equal(out.stamps, 0, "the exit pays nothing");
+  assert.equal(posts.get(ID).state, "not-a-bug");
+  assert.equal(posts.get(ID).fields.links.diagnosed, CAUSE, "the cause that showed it stays on the post");
+
+  const after = (await postsAtOffice({ class: "bug", post: ID }, { now: NOW, roll: ROLL })).post.history;
+  assert.deepEqual(after.slice(0, before.length), before, "every earlier row stands as it was: credits, hands, links and what each was paid");
+  assert.deepEqual(after.slice(before.length).map(({ at, ...r }) => r),
+    [{ stage: "not-a-bug", state: "not-a-bug", hand: "wright", credit: null, link: null, stamps_paid: null }], "one row more, crediting no one");
+  assert.deepEqual(before.map((r) => [r.stage, r.credit, r.stamps_paid]),
+    [["reported", "errant", null], ["confirmed", "errant", 2], ["reproduced", "finn", 3], ["diagnosed", "finn", null]]);
+
+  // the stage pass reads the advances, not where the post now stands: the paid stay paid, the earned diagnosis is still owed, the exit is no row
+  const plan = planStages({ acts: pen.rows(), houseOf: (h) => ({ errant: "errant", finn: "finn" })[h] ?? null, isMeep: () => false,
+    paid: new Set([`${ID}/confirmed`, `${ID}/reproduced`]) });
+  assert.deepEqual(plan.map((r) => [r.stage, r.handle, r.n, r.owed, r.why]), [
+    ["confirmed", "errant", 2, false, "already paid"],
+    ["reproduced", "finn", 3, false, "already paid"],
+    ["diagnosed", "finn", 5, true, "owed"],
+  ]);
+
+  // and it is finished: no advance, skip or duplicate moves it again
+  await refusedWith(advanceAtTown({ post: ID, to: "briefed", credit: "finn", grade: "light", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+  await refusedWith(advanceAtTown({ post: ID, skip: "briefed", reason: "r" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+  await refusedWith(advanceAtTown({ post: ID, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /is finished \(not-a-bug\)/);
+});
+
+test("POS-1810 · not-a-bug leaves from reproduced; duplicate still leaves only from reported or confirmed, and briefed and fixed have no side exit", async () => {
+  const { posts } = setup();
+  await postAtTown(BUG, ERRANT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "confirmed" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: ID, to: "reproduced", credit: "finn" }, WRIGHT, { now: NOW, roll: ROLL });
+  await postAtTown({ ...BUG, title: "The door sticks again" }, FINN, { now: NOW, roll: ROLL });
+  await refusedWith(advanceAtTown({ post: ID, to: "duplicate", of: "finn/the-door-sticks-again" }, WRIGHT, { now: NOW, roll: ROLL }), 409,
+    /^a bug leaves as duplicate only from reported or confirmed "errant\/the-door-sticks" stands reproduced; /);
+  const out = await advanceAtTown({ post: ID, to: "not-a-bug", link: comment("finn") }, WRIGHT, { now: NOW, roll: ROLL });
+  assert.equal(out.stamps, 0);
+  assert.equal(posts.get(ID).state, "not-a-bug");
+
+  // a post past diagnosed cannot leave that way, whether it got there by an advance or by a skip
+  const late = "finn/the-door-sticks-again";
+  await skipThrough(late, "briefed");
+  await refusedWith(advanceAtTown({ post: late, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as not-a-bug only from reported, confirmed, reproduced or diagnosed .* stands briefed;/);
+  await refusedWith(advanceAtTown({ post: late, to: "duplicate", of: ID }, WRIGHT, { now: NOW, roll: ROLL }), 409, /leaves as duplicate only from reported or confirmed .* stands briefed;/);
+  assert.equal(posts.get(late).state, "briefed");
 });
 
 test("11 · a store with no stamp chain, or no stamp_lines at all, still answers history, with stamps_paid null and unavailable saying why", async () => {

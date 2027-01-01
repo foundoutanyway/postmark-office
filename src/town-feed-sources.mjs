@@ -90,7 +90,7 @@ export function realSources({ ix, clone, nowMs = Date.now(), readers = {} } = {}
       const decided = await claimRowsDecidedSince(since ?? "1970-01-01T00:00:00.000Z", resume?.at ? { until: resume.at, afterSlug: resume.afterId, exclusive: resume.exclusive } : {});   // from the cursor's own position: the store's newest 500 are counted from THERE
       const publishedMarksTownwide = await lazy("publishedMarksTownwide", "./town-marks.mjs");
       let published = new Map();
-      try { published = new Map(publishedMarksTownwide().map((m) => [m.id, m])); } catch { /* no backing or place: the rows say neither */ }
+      try { published = new Map((await publishedMarksTownwide()).map((m) => [m.id, m])); } catch { /* no backing or place: the rows say neither */ }
       const rows = decided.map((c) => {
         const m = published.get(c.slug);
         const at = m?.at;
@@ -113,14 +113,14 @@ export function realSources({ ix, clone, nowMs = Date.now(), readers = {} } = {}
     // the household filter's doers: the handles of the house's residents, from the same resolver the near origin reads; a house the town does not know says so
     async members(household) {
       const hb = await import("./house-bundle.mjs");
-      const house = await hb.houseMembers({ household, clone });
+      const house = await hb.houseMembers({ household, clone, readers: { registry: readers.registry } });
       if (house.refused) return { unavailable: `no house "${household}" is known here (${house.refused[1]})` };
       return { slug: house.slug, members: [...house.members] };
     },
     // the near origin: where the house's residents stand on the walkers roll (house-bundle.mjs § standsOf), their centre; none placed, none guessed
     async origin(household) {
       const hb = await import("./house-bundle.mjs");
-      const house = await hb.houseMembers({ household, clone });
+      const house = await hb.houseMembers({ household, clone, readers: { registry: readers.registry } });
       if (house.refused) return { unavailable: `no house "${household}" is known here (${house.refused[1]}), so near cannot be ranked from it` };
       const ashore = await hb.ashoreVia(ix, house.members);
       const stands = await hb.standsOf(ashore, readers.walkers ? { walkers: readers.walkers } : {});

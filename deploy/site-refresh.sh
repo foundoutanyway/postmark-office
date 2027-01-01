@@ -147,6 +147,16 @@
 # the site's stamper names its fields, and this is not one of them. Its off is
 # SITE_REFRESH_STORE_KEY=0: the read is never asked and the key is the five.
 #
+# THE LIST OF WORDS TO HIDE IS AN INPUT WHERE THIS BOX HAS ONE (POS-2084). The
+# build covers, on the replay, a word in a spoken line that a household asks us
+# to hide, and reads the office's own list for it (COVERED_WORDS_FILE). No repo
+# and no answer of the office's says when that list changes, so its hash is a
+# term of the key: a new entry starts the next tick's build by itself. A list
+# that is named and can't be read is the term `unreadable`: the build is tried,
+# stops, and rings, instead of a quiet tick over a broken list. With no variable
+# there is no term, and the key is what it was byte for byte. Neither the list
+# nor its path is ever printed.
+#
 # ── THE TRIGGER: "SURVEY NOW", BESIDE THE TIMER (POS-1522, slice 1e) ───────
 #
 # The timer is the floor and stays exactly as it is. Beside it, the things on
@@ -190,6 +200,11 @@
 #    unit, checked in its INSTALL step 0 (deploy/postmark-site-refresh.path).
 #  * A START THAT STANDS DOWN BEHIND THE LOCK REMOVES THE POKES TOO, or the path
 #    unit would start it again at once, for as long as the other run lasted.
+#  * A TICK THE NETWORK COULD NOT SURVEY SPENDS ITS POKES (POS-1717). They were
+#    taken before the reads, as always, and are not put back: put back, the path
+#    unit would start the service again at once, into the same weather, in a
+#    loop. What they stood for waits for the next timer tick (the floor) or the
+#    next poke, and the WARN line names them.
 #
 # With SITE_REFRESH_POKE_DIR unset, or naming no directory, none of this runs:
 # no poke is looked for, no stamp is written, and the script is what it was.
@@ -210,6 +225,30 @@
 # message. This script alarms nobody itself, by the same rule harbor-watch and
 # site-sentinel follow: detection is mechanical, repair stays a hand.
 #
+# A NETWORK BLIP IS A SKIPPED TICK, NOT A FAILED UNIT (POS-1717). The survey's
+# three reads that cross the network (the town's fetch, the site's fetch, the
+# World's settlement tags by ls-remote) are each tried once more after a short
+# wait (SITE_REFRESH_NET_WAIT_SECS, 10), and each try is bounded the way the
+# office bounds its own git calls (src/git-net.mjs, POS-1720): git's low-speed
+# rule ends a stalled transfer, and coreutils `timeout` ends the whole try at
+# SITE_REFRESH_NET_SECS (60), TERM first and KILL 5 s later. On 18 December 2026
+# four one-off GitHub failures ("Failed to connect to github.com port 443",
+# "error: 503") each failed this unit and barked DOWN. Now:
+#  * BEFORE ANY BUILD, a read that still fails is one WARN line naming it, and
+#    exit 0. Nothing is built and NO REPORT IS WRITTEN: the board keeps the last
+#    real survey's stamp, as the trigger's held start does, so a failure that
+#    lasts turns STALE on the sentinel's own age check (three cadences) and is
+#    never reported as `quiet` for a survey that did not happen.
+#  * AFTER A PUBLISH, a re-survey that cannot read still reports `published`,
+#    says which read it could not make, and exits 0. The next tick takes the rest.
+#  * A read that fails is never made into a key: the inputs are changed only once
+#    all three reads have answered.
+#  * A failure that is NOT the network's (a broken clone, a remote path that is
+#    not a repository, a missing ref) still fails the unit as before. Only a try
+#    the bound ended, or a first fatal/error line in git's own words for a
+#    remote it could not reach (net_blip), counts as the network's; a warning
+#    never decides, and anything else is local.
+#
 # ── BOX FACTS THIS IS DESIGNED AROUND ───────────────────────────────────────
 #
 #  * /tmp on this box refuses hardlinks: a `git clone --local` there dies with
@@ -229,10 +268,13 @@
 #             SITE_REFRESH_MAX_MINUTES, GH_TOKEN (optional),
 #             SITE_REFRESH_LEVEL_INDEX (off unless 1), SITE_REFRESH_LEVEL_INDEX_SECS,
 #             SITE_REFRESH_STORE_KEY (on unless 0),
+#             COVERED_WORDS_FILE (the list of words to hide on the replay; unset is no list),
 #             SITE_REFRESH_POKE_DIR (the trigger; off unless it names a directory),
-#             SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800; 0 is no gap).
+#             SITE_REFRESH_TRIGGER_MIN_GAP_SECS (default 1800; 0 is no gap),
+#             SITE_REFRESH_NET_SECS (default 60), SITE_REFRESH_NET_WAIT_SECS (default 10).
 # Cwd: irrelevant — every path is absolute.
-# Exit: 0 published / quiet / stood down behind the lock · 1 the build failed
+# Exit: 0 published / quiet / stood down behind the lock / a tick the network
+#       could not survey (one WARN line, no report) · 1 the build failed
 #       · 143 stopped by the unit's TERM (the board says so first).
 #
 # ── INSTALL (Wright's hand; this script never touches the box itself) ────────
@@ -402,10 +444,21 @@ LEVEL_INDEX_SECS="${SITE_REFRESH_LEVEL_INDEX_SECS:-120}"
 case "$LEVEL_INDEX_SECS" in ''|*[!0-9]*) LEVEL_INDEX_SECS=120;; esac
 LEVEL_INDEX_SECS=$((10#$LEVEL_INDEX_SECS)); [ "$LEVEL_INDEX_SECS" -gt 0 ] || LEVEL_INDEX_SECS=120
 INDEX_INGEST="${SITE_REFRESH_INDEX_INGEST:-$SELF_DIR/town-index-ingest.sh}"
+# THE NETWORK READS' BOUND AND WAIT (POS-1717; the header's FAILURE POSTURE says what they are for). NET_SECS bounds each try of
+# a read; it is twice the office's own git bound (src/git-net.mjs, 30 s), because a tick's fetch carries up to half an hour of the
+# town, and the low-speed rule (the office's numbers) still ends a stalled transfer at 20 s. NET_WAIT is the pause before the one
+# retry. A bound of 0 would be NO bound (`timeout 0`), so 0, an empty value and anything not a whole number are the default; the
+# wait may be 0.
+NET_SECS="${SITE_REFRESH_NET_SECS:-60}"
+case "$NET_SECS" in ''|*[!0-9]*) NET_SECS=60;; esac
+NET_SECS=$((10#$NET_SECS)); [ "$NET_SECS" -gt 0 ] || NET_SECS=60
+NET_WAIT="${SITE_REFRESH_NET_WAIT_SECS:-10}"
+case "$NET_WAIT" in ''|*[!0-9]*) NET_WAIT=10;; esac
+NET_WAIT=$((10#$NET_WAIT))
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 RUN_START="$(date -u +%s)"   # the time budget's clock (STAR-135)
-TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""
+TOWN_SHA=""; SITE_MAIN=""; TAG=""; CODEREF=""; PUBLISHED=""; PASSES=0; INDEX_AS_OF=""; SURVEY_MISSED=""
 # The index version the KEY last carried: what the last build's key held (state.json), kept while the version cannot be read (see survey()).
 # (Each token is read wherever it stands in the key, ending at the next space or the closing quote: since POS-1654 the index token is
 # no longer the key's last, and a pattern that wanted it last would lose it on every restart while the office could not be read.)
@@ -440,6 +493,7 @@ mkdir -p "$ROOT" "$RELEASES" "$(dirname "$OUT")"
 # that lands there is the exact failure diagnosed on 2026-08-26.
 export TMPDIR="$ROOT/tmp" TMP="$ROOT/tmp" TEMP="$ROOT/tmp"
 mkdir -p "$TMPDIR"
+NET_ERR="$TMPDIR/site-refresh-net.err"   # what a network read last said on stderr (net_read); one run at a time holds the lock, so one writer
 
 # ── the status board ────────────────────────────────────────────────────────
 # Same shape and same place as settlement-auto.sh's: a small JSON a human or a
@@ -451,9 +505,9 @@ report() { # status detail
 }
 say() { echo "[site-refresh] $*"; }
 
-# WHICH INPUTS MOVED (POS-1522). The key is seven named terms (events joined with POS-1654), and until now a moved key was reported as "the town moved" whatever
+# WHICH INPUTS MOVED (POS-1522). The key is eight named terms (events joined with POS-1654, the list of words to hide with POS-2084), and until now a moved key was reported as "the town moved" whatever
 # had moved, which was loose for the index and is wrong more often now that the office's store is a term. moved_terms prints
-# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events), and never a value: the journal
+# the NAMES of the terms that differ between two keys (town, site, tag, world, store, index, events, list), and never a value: the journal
 # already carries the town's and site's short shas on the pass line, and the store's token is nobody's to read there. A term
 # one key has and the other lacks has moved. key_term <key> <name> leaves one term's value in KEY_TERM (empty when the key
 # has no such term); moved_terms <old key> <new key> leaves the names in MOVED. Both answer in a variable and start no
@@ -470,7 +524,7 @@ key_term() {
 moved_terms() {
   local t was
   MOVED=""
-  for t in town site tag world store index events; do
+  for t in town site tag world store index events list; do
     key_term "$1" "$t"; was="$KEY_TERM"
     key_term "$2" "$t"
     [ "$was" = "$KEY_TERM" ] || MOVED="${MOVED:+$MOVED, }$t"
@@ -783,15 +837,92 @@ level_index() {
   return 0
 }
 
+# ── the network reads (POS-1717) ────────────────────────────────────────────
+# net_blip <exit status> <what the read said>: 0 when the failure was the network's. A try the bound ended (124, or 137 after the
+# KILL) is. Otherwise git's FIRST fatal or error line decides (the cause; the lines after it are consequences), and it is the
+# network's only when it is git's own words for a remote it could not reach or that broke off: an URL it could not access, a host
+# it could not resolve or connect to, a transfer that broke (RPC failed, early EOF, the remote end hung up), a 408, 429 or 5xx, or
+# a remote it could not read (ssh's words; the box's remotes are https, by default) unless ssh said the key or the host key was
+# refused. A warning never decides (`warning: unable to access '<a local file>'` is no outage), nor a TLS library's name on its
+# own, nor a fatal `unable to access '<a local path>'`. A fatal `unable to access 'https://…'` whose cause is this machine's own
+# TLS setup is local too, and is asked before the URL is: the CA bundle missing or unreadable (curl's words, as real git prints
+# them: `error setting certificate file: <path>` under openssl, `Problem with the SSL CA cert (path? access rights?)` under
+# libcurl-gnutls, Ubuntu's git). Anything else, or no fatal or error line at all, is a local failure (a broken clone, a remote
+# path that is not a repository), and the caller fails the run on it at once, as before. Asked in variables, with no pipe,
+# because a `printf | grep -q` under pipefail can answer 141 for a match.
+net_blip() {
+  case "$1" in 124|137) return 0;; esac
+  local line cause=""
+  while IFS= read -r line; do
+    case "$line" in "fatal: "*|"error: "*) cause="${line,,}"; break;; esac
+  done <<< "$2"
+  [ -n "$cause" ] || return 1
+  case "$cause" in *"error setting certificate file"*|*"problem with the ssl ca cert"*) return 1;; esac
+  local re="^(fatal|error): (unable to access '[a-z][a-z0-9+.-]*://|.*(could not resolve host|failed to connect|couldn.t connect|connection (refused|reset|timed out)|rpc failed|early eof|remote end hung up|unexpected disconnect|returned error: (408|429|5[0-9][0-9]))|could not read from remote repository)"
+  [[ $cause =~ $re ]] || return 1
+  if [[ $cause == *"could not read from remote repository"* ]]; then
+    local said="${2,,}"
+    [[ $said != *"permission denied (publickey"* && $said != *"host key verification failed"* ]] || return 1
+  fi
+  return 0
+}
+
+# net_read <label> <command...>: one read that crosses the network, tried twice. Each try runs under git's low-speed rule and
+# coreutils `timeout` (the office's own two bounds, src/git-net.mjs: TERM at NET_SECS, KILL 5 s later, to the whole process group,
+# so git's https child goes too), with git's messages in English so net_blip can read them. The command's stdout is left in NET_OUT.
+# NET_MISSED is empty when the read answered; when it failed twice on the network, it names the read and what it last said, and
+# the caller decides. A local failure ends the run here, by die, as an unguarded command did before. It answers 0 either way, so a
+# caller never runs it in a condition (where bash would switch errexit off inside it).
+net_read() {
+  local label="$1" try rc said last; shift
+  NET_OUT=""; NET_MISSED=""
+  for try in 1 2; do
+    rc=0
+    NET_OUT="$(LC_ALL=C GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=20 timeout -k 5 "$NET_SECS" "$@" 2>"$NET_ERR")" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      [ "$try" = 1 ] || say "net: $label answered on the second try"
+      return 0
+    fi
+    said="$(tr -d '\r' < "$NET_ERR" 2>/dev/null || true)"
+    # what to quote: git's first fatal or error line (its later lines are often boilerplate), else the last line it printed
+    last="$(printf '%s\n' "$said" | awk '/^(fatal|error): / && f == "" { f = $0 } NF { l = $0 } END { print (f != "" ? f : l) }' || true)"
+    case "$rc" in 124|137) last="no answer within ${NET_SECS}s";; esac
+    net_blip "$rc" "$said" || die "$label failed, and not on the network (exit $rc): ${last:-it said nothing}"
+    if [ "$try" = 1 ]; then
+      say "net: $label did not answer ($last); trying once more in ${NET_WAIT}s"
+      sleep "$NET_WAIT"
+    else
+      NET_MISSED="$label ($last)"
+    fi
+  done
+  return 0
+}
+
 # ── what the world looks like right now ─────────────────────────────────────
 survey() {
   # POS-1522: the pokes are taken FIRST, and the inputs read after. A poke left before this line is covered by the reads below; one
   # left after it survives this run and starts one more. Never the other way round.
   take_pokes
   [ -z "$POKED" ] || say "poked by: $POKED"
-  git -C "$TOWN" fetch -q --prune origin
+  # POS-1717: the three reads that cross the network come first, each through net_read. One that still fails leaves SURVEY_MISSED
+  # naming it and returns at once, before any input is changed, so a read that failed never becomes part of a key; the caller says
+  # what that means before a build (a skipped tick) and after a publish (published, and the rest to the next tick).
+  SURVEY_MISSED=""
+  net_read "the town's fetch" git -C "$TOWN" fetch -q --prune origin
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  net_read "the site's fetch" git -C "$SITE" fetch -q --prune --tags --force origin
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  # The settlement listing, hashed. One ls-remote, no clone: enough to notice a
+  # blessing, cheap enough to spend on every quiet tick. The real decision (the
+  # three guardrails) is still resolve-world-pin.mjs's, inside the build.
+  net_read "the World's settlement tags (ls-remote)" git ls-remote "$WORLD_REMOTE" 'refs/tags/settlement/*'
+  [ -z "$NET_MISSED" ] || { SURVEY_MISSED="$NET_MISSED"; return 0; }
+  # Hashed as the listing came: $(…) dropped its final newline, and it is put back, so the key is the one the old pipe made
+  # (ls-remote | sha1sum), byte for byte; an empty listing (no settlement tag yet) hashes empty, as it always did.
+  local listing="$NET_OUT"
+  [ -z "$listing" ] || listing="$listing"$'\n'
+  WORLD_TAGS="$(printf '%s' "$listing" | sha1sum | cut -d' ' -f1)"
   TOWN_SHA="$(git -C "$TOWN" rev-parse origin/main)"
-  git -C "$SITE" fetch -q --prune --tags --force origin
   SITE_MAIN="$(git -C "$SITE" rev-parse "origin/$DATA_BRANCH")"
   # Newest release tag, by the same rule deploy.yml uses (creatordate, newest
   # first). No tag at all is deploy.yml's own sleeping case, not an error.
@@ -801,10 +932,6 @@ survey() {
   else
     TAG="$(git -C "$SITE" tag -l 'release/*' --sort=-creatordate | head -1)"; CODEREF="refs/tags/$TAG"
   fi
-  # The settlement listing, hashed. One ls-remote, no clone: enough to notice a
-  # blessing, cheap enough to spend on every quiet tick. The real decision (the
-  # three guardrails) is still resolve-world-pin.mjs's, inside the build.
-  WORLD_TAGS="$(git ls-remote "$WORLD_REMOTE" 'refs/tags/settlement/*' 2>/dev/null | sha1sum | cut -d' ' -f1)"
   # POS-1034: the office index's version, when it can be read. UNREADABLE keeps the version the key last carried (INDEX_KEYED), so a blip of the local API
   # (a 10 s timeout, a restart) is not a moved input: a tick that cannot read it decides on the other four inputs exactly as the old key did, and a later tick that
   # reads the SAME version stays quiet instead of rebuilding twice for one blip. It never claims a version it did not read: the STAMP gets INDEX_AS_OF, which is
@@ -822,10 +949,23 @@ survey() {
   # neither a moved input nor a false empty marker, and a script that has never read one keeps the key without it, byte for byte
   EVENTS_AS_OF="$(events_as_of)"
   [ -z "$EVENTS_AS_OF" ] || EVENTS_KEYED="$EVENTS_AS_OF"
-  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}"
+  # POS-2084: the list of words to hide on the replay, by its hash, where this box has one. Not the index's rule: a list that can't be read is never
+  # taken as unmoved, because the build that reads it has to stop and ring (the header says why)
+  local list_as_of=""
+  if [ -n "${COVERED_WORDS_FILE:-}" ]; then
+    list_as_of="$(cat -- "$COVERED_WORDS_FILE" 2>/dev/null | sha256sum | cut -c1-16)" || list_as_of="unreadable"
+  fi
+  KEY="town:$TOWN_SHA site:$SITE_MAIN tag:$TAG@$(git -C "$SITE" rev-parse -q --verify "$CODEREF^{commit}" 2>/dev/null || echo none) world:$WORLD_TAGS${STORE_KEYED:+ store:$STORE_KEYED}${INDEX_KEYED:+ index:$INDEX_KEYED}${EVENTS_KEYED:+ events:$EVENTS_KEYED}${list_as_of:+ list:$list_as_of}"
 }
 
 survey
+# A SURVEY THE NETWORK COULD NOT READ, BEFORE ANY BUILD (POS-1717): one WARN line naming the read, and exit 0. Nothing is built and no
+# report is written, so the board keeps the last real survey's stamp and the sentinel's age check is what turns a lasting failure
+# STALE; a `quiet` here would claim a survey that did not happen. The pokes this survey took are spent (the header says why).
+if [ -n "$SURVEY_MISSED" ]; then
+  say "WARN: the survey could not read $SURVEY_MISSED, tried twice; this tick is skipped: nothing is built and no report is written, so the board keeps the last survey's stamp${POKED:+; the pokes it took ($POKED) are spent,} and the next tick surveys again"
+  exit 0
+fi
 if [ -z "$TAG" ]; then
   report quiet "no release/* tag exists yet — the release lane sleeps until the first one"
   say "no release/* tag — nothing to build from (deploy.yml sleeps here too)"
@@ -1407,6 +1547,13 @@ while :; do
   build_once
   PASS_SECS=$(( $(date -u +%s) - PASS_START ))
   survey
+  # A RE-SURVEY THE NETWORK COULD NOT READ (POS-1717): what this pass built is published and serving, so the run says `published`,
+  # names the read it could not make, and ends; survey() changed no input, so the board names the town this pass built.
+  if [ -n "$SURVEY_MISSED" ]; then
+    report published "published at town $(echo "$BUILT_TOWN" | cut -c1-8) after $PASSES pass(es); the re-survey could not read $SURVEY_MISSED — the next tick takes the rest"
+    say "WARN: published, but the re-survey could not read $SURVEY_MISSED, tried twice — the next tick takes the rest"
+    break
+  fi
   if [ "$KEY" = "$BUILT_KEY" ]; then
     report published "converged after $PASSES pass(es) at town $(echo "$BUILT_TOWN" | cut -c1-8)"
     say "converged: nothing moved during the build"

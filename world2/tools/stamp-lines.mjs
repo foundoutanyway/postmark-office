@@ -60,4 +60,10 @@ const isMain = (() => {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return pathToFileURL(process.argv[1]).href === import.meta.url; }
 })();
-if (isMain) process.exitCode = await main();
+// Run as a command, the pen's pool is ended once main has answered (world2-pen.mjs § endPen, POS-1784): the keep tick and the ferry
+// wait for this process under the town lock, and pg's idle timeout is ten seconds. The exit code is main's, whatever the ending does.
+if (isMain) {
+  process.exitCode = await main();
+  try { await (await import("../../src/world2-pen.mjs")).endPen(); }
+  catch (e) { console.error(`[stamp-lines] the pen's pool did not end cleanly: ${e?.message ?? e}`); }
+}

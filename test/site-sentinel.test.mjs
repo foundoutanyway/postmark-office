@@ -44,6 +44,7 @@ import {
   handlerFailureLine,
   diskUsage,
   readDiskState,
+  readMemory,
   MINUTE,
   HOUR,
   CONFIG,
@@ -694,6 +695,8 @@ const GREEN_DISK = () => ({ path: "/", usedPct: 62, freeBytes: 14 * 2 ** 30 });
 // the same reason the watcher's is: tests that walk the clock forward must not
 // trip it; its own verdicts are pinned in §10 below.
 const _meeps = join(_wdir, "meeps.json");
+const _secondMachine = join(_wdir, "second-machine.json"); // POS-2183: town-rig's look at another machine, fresh and OK
+_wf(_secondMachine, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "a second machine is well", problems: [] }));
 const _meepsTownRig = join(_wdir, "meeps-town-rig.json"); // CORE-72: the second host's record, fresh and OK like the first
 _wf(_meepsTownRig, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 3 meeps answering on town-rig", problems: [], meeps: {} }));
 _wf(_meeps, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 9 meeps answering; every round due in the last 3 h fired", problems: [], meeps: {} }));
@@ -738,6 +741,7 @@ const FIXTURE_CONFIG = {
   siteRefresh: { ..._CFG.siteRefresh, report: _rrep, cadenceMs: 6 * 60 * 60_000 },
   meeps: { ..._CFG.meeps, path: _meeps, staleAfterMs: 6 * 60 * 60_000 },
   meepsTownRig: { ..._CFG.meepsTownRig, path: _meepsTownRig, staleAfterMs: 6 * 60 * 60_000 },
+  secondMachine: { ..._CFG.secondMachine, path: _secondMachine, staleAfterMs: 6 * 60 * 60_000 },
 };
 // cadence is 6h IN THE FIXTURE ONLY: the LOUDLY test advances its clock ~1h to
 // exercise held-alert semantics, and the watcher must stay inside its window
@@ -1332,6 +1336,295 @@ test("the sentinel watches Deploy by its workflow file, and no longer the retire
   assert.deepEqual(WATCHED_WORKFLOWS.map((w) => w.name), ["Deploy"]);
   for (const w of WATCHED_WORKFLOWS) assert.match(w.file, /^[a-z0-9-]+\.ya?ml$/, `${w.name} names its workflow file`);
   assert.ok(!WATCHED_WORKFLOWS.some((w) => /atlas/i.test(w.name)), "the atlas sync is dispatch-only; watching it can only raise stale alarms");
+});
+
+// ── §8: the town clone through a mail crossing (POS-1790) ───────────────────
+//
+// A crossing renames every delivered letter from an outbox to an inbox, then `git add`s and commits. Two real boards were
+// read inside those seconds and both barked DOWN on a healthy crossing (/srv/postmark-sentinel/history.jsonl):
+//   2026-12-22T12:00:18Z  200 files, "every changed path is a deletion": the letters moved, `git add` not yet done;
+//   2026-11-30T00:00:16Z  277 files, "the oldest changed 11h25m ago", all (R): added, not yet committed. A renamed file
+//                         keeps the mtime it had in the outbox, so its mtime says when it was written, not when it moved.
+// Real clones, real renames, and the real tick with its state carried through JSON, as the box's state file does.
+
+import _fs, { renameSync as _mv, appendFileSync as _af, cpSync as _cp } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+/**
+ * A disk with no room left, for every write under `dir` that `only` allows through: `fn` runs with node:fs itself refusing, so the
+ * sentinel's own calls meet it. It refuses as a full disk does: opening a file to write it over empties it first, and THEN the write
+ * fails; a rename and a removal need no room and work. (The real ENOSPC, off Linux's /dev/full, is in § 24.)
+ */
+async function onAFullDisk(dir, fn, { only = () => true } = {}) {
+  const real = { writeFileSync: _fs.writeFileSync, appendFileSync: _fs.appendFileSync };
+  const full = (p) => String(p).startsWith(dir) && only(String(p));
+  const refuse = () => { throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }); };
+  _fs.writeFileSync = (p, ...rest) => { if (!full(p)) return real.writeFileSync(p, ...rest); real.writeFileSync(p, ""); refuse(); };
+  _fs.appendFileSync = (p, ...rest) => (full(p) ? refuse() : real.appendFileSync(p, ...rest));
+  syncBuiltinESMExports();
+  try { return await fn(); } finally { Object.assign(_fs, real); syncBuiltinESMExports(); }
+}
+
+const _gitIn = (clone, ...args) => _ex("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { encoding: "utf8" }).trim();
+
+/** A town clone with `n` letters waiting in an outbox since eleven hours before T0, and a mail ledger beside them. */
+function mailTown(n = 12) {
+  const clone = join(tempDir("sentinel-crossing-"), "town-clone");
+  _ex("git", ["init", "-q", "-b", "main", clone]);
+  const outbox = join(clone, "WHITE_PAGES", "ada", "outbox"), inbox = join(clone, "WHITE_PAGES", "bo", "inbox");
+  _mk(outbox, { recursive: true });
+  _mk(inbox, { recursive: true });
+  const old = new Date(T0 - 11 * HOUR);
+  const put = (path, text) => { _wf(path, text); _ut(path, old, old); };
+  put(join(clone, "WHITE_PAGES", "mail-ledger.md"), "# the mail ledger\n");
+  for (let i = 0; i < n; i++) put(join(outbox, `letter-${i}.md`), `letter ${i}, whose words are its own: ${"abc".repeat(i + 1)}\n`);
+  _gitIn(clone, "add", ".");
+  _gitIn(clone, "commit", "-qm", "the drain");
+  const ledger = join(clone, "WHITE_PAGES", "mail-ledger.md");
+  return {
+    clone, ledger, n,
+    /** the ferry's own move: renameSync, exactly as the town's tools/ferry.mjs delivers a letter (a second call moves them back) */
+    move: () => {
+      const sent = Array.from({ length: n }, (_, i) => [join(outbox, `letter-${i}.md`), join(inbox, `ada-letter-${i}.md`)]);
+      for (const [out, inn] of sent) if (existsSync(out)) _mv(out, inn); else _mv(inn, out);
+    },
+    stage: () => _gitIn(clone, "add", "-A", "--", "WHITE_PAGES"),
+    commit: () => _gitIn(clone, "commit", "-qm", `ferry: ${n} delivered, 0 bounced`),
+    /** the ledger edited and left uncommitted, its mtime `ageMs` before `nowMs` */
+    editLedger: (nowMs, ageMs) => { _af(ledger, "- a line\n"); const t = new Date(nowMs - ageMs); _ut(ledger, t, t); },
+    codes: () => [...new Set(_gitIn(clone, "status", "--porcelain", "--untracked-files=no").split("\n").filter(Boolean).map((l) => l.trim().split(" ")[0]))].sort(),
+  };
+}
+
+/** One board: the real tick over this clone, returning what it said of the clone and the state the next board reads. */
+async function cloneBoard(clone, state, nowMs) {
+  const t = await tick({
+    token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ townTip: _gitIn(clone, "rev-parse", "HEAD") }),
+    state, nowMs, config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: clone }] }, readDisk: GREEN_DISK,
+  });
+  const p = t.probes.find((x) => x.key === "town_clone");
+  return { verdict: p.verdict, reason: p.reason, alerts: t.alerts.filter((a) => a.key === "town_clone").map((a) => a.alert.kind), state: JSON.parse(JSON.stringify(t.nextState)) };
+}
+const BOARD_MS = 10 * MINUTE;
+/** The two shapes a crossing's letters show between the move and the commit, and git's own code for each. */
+const SHAPES = [
+  { name: "moved, `git add` not yet done (22 December)", code: "D", make: (town) => town.move() },
+  { name: "added, not yet committed (30 November)", code: "R", make: (town) => { town.move(); town.stage(); } },
+];
+
+for (const shape of SHAPES) {
+  test(`§8 AN ORDINARY CROSSING is not DOWN, and the board says why: ${shape.name}`, async () => {
+    const town = mailTown();
+    const before = await cloneBoard(town.clone, {}, T0 - BOARD_MS);
+    assert.equal(before.verdict, "OK");
+    shape.make(town);
+    assert.deepEqual(town.codes(), [shape.code], "the fixture must be the shape the box really showed");
+    const during = await cloneBoard(town.clone, before.state, T0);
+    assert.equal(during.verdict, "OK", during.reason);
+    assert.deepEqual(during.alerts, []);
+    assert.match(during.reason, /12 tracked files moved or deleted, first seen on this board, so how long ago is not known/);
+    assert.match(during.reason, /mail crossing/, "the board says what this looks like");
+    assert.doesNotMatch(during.reason, /under 5m old|write in flight/, "and claims no age it cannot read");
+    assert.doesNotMatch(during.reason, /is clean/, "and never calls a clone with moved letters clean");
+    town.stage();
+    town.commit();
+    const after = await cloneBoard(town.clone, during.state, T0 + BOARD_MS);
+    assert.equal(after.verdict, "OK");
+    assert.match(after.reason, /is clean and at the town's main/);
+    assert.deepEqual(after.alerts, [], "nothing barked, so nothing recovers");
+  });
+
+  test(`§8 A CROSSING THAT DIED HALFWAY barks on the next board, whatever it left behind: ${shape.name}`, async () => {
+    const town = mailTown();
+    shape.make(town);
+    // what a killed crossing leaves beside the clone: its lock file and a named snapshot. Neither is evidence that one is running.
+    _wf(join(town.clone, "..", "town.lock"), "");
+    _mk(join(town.clone, "..", "crossing-snapshot"), { recursive: true });
+    _wf(join(town.clone, "..", "crossing-snapshot", "commit"), `${_gitIn(town.clone, "rev-parse", "HEAD")}\n`);
+    const first = await cloneBoard(town.clone, {}, T0);
+    assert.equal(first.verdict, "OK", "one look cannot tell it from a crossing at work");
+    const second = await cloneBoard(town.clone, first.state, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", second.reason);
+    assert.deepEqual(second.alerts, ["onset"]);
+    assert.match(second.reason, /has 12 uncommitted tracked files, the oldest changed at least 10m ago/);
+    assert.doesNotMatch(second.reason, /11h/, "a moved letter's own mtime is not how long the clone has been dirty");
+  });
+
+  test(`§8 THE MEMORY CLEARS: two crossings in a row, each caught mid-move with a clean board between, never bark: ${shape.name}`, async () => {
+    const town = mailTown();
+    shape.make(town);
+    const a = await cloneBoard(town.clone, {}, T0);
+    town.stage();
+    town.commit();
+    const b = await cloneBoard(town.clone, a.state, T0 + BOARD_MS);
+    shape.make(town);
+    assert.deepEqual(town.codes(), [shape.code]);
+    const c = await cloneBoard(town.clone, b.state, T0 + 2 * BOARD_MS);
+    assert.deepEqual([a.verdict, b.verdict, c.verdict], ["OK", "OK", "OK"], c.reason);
+  });
+}
+
+test("§8 AN EDIT LEFT IN THE CLONE barks on the first board that sees it, as before, alone or beside moved letters", async () => {
+  const alone = mailTown();
+  alone.editLedger(T0, 13 * MINUTE);
+  const a = await cloneBoard(alone.clone, {}, T0);
+  assert.equal(a.verdict, "DOWN");
+  assert.match(a.reason, /the oldest changed 13m ago/, "an edit's mtime is when it happened, so it is said as before");
+
+  const beside = mailTown();
+  beside.move();
+  beside.editLedger(T0, 13 * MINUTE);
+  assert.deepEqual(beside.codes(), ["D", "M"]);
+  const b = await cloneBoard(beside.clone, {}, T0);
+  assert.equal(b.verdict, "DOWN", "moved letters never excuse an edit older than the grace");
+  assert.match(b.reason, /13m ago/);
+
+  // a letter renamed, staged, then edited (RM): the edit's own mtime is the clock again
+  const after = mailTown();
+  after.move();
+  after.stage();
+  const letter = join(after.clone, "WHITE_PAGES", "bo", "inbox", "ada-letter-3.md");
+  _af(letter, "one more line\n");
+  _ut(letter, new Date(T0 - 13 * MINUTE), new Date(T0 - 13 * MINUTE));
+  assert.deepEqual(after.codes(), ["R", "RM"]);
+  const c = await cloneBoard(after.clone, {}, T0);
+  assert.equal(c.verdict, "DOWN", c.reason);
+  assert.match(c.reason, /the oldest changed 13m ago/);
+});
+
+test("§8 A FRESH EDIT BESIDE MOVED LETTERS: each is said in its own words, and only the edit is given an age", async () => {
+  const town = mailTown();
+  town.move();
+  town.editLedger(T0, 20 * 1000);
+  const { verdict, reason } = await cloneBoard(town.clone, {}, T0);
+  assert.equal(verdict, "OK");
+  assert.match(reason, /\(1 tracked change under 5m old — a write in flight; 12 tracked files moved or deleted, first seen on this board/);
+});
+
+for (const [name, bad] of [["an hour ahead", T0 + HOUR], ["thirty days ahead", T0 + 720 * HOUR], ["a word", "abc"], ["an object", {}], ["a number no date can hold", -1e300]]) {
+  test(`§8 A REMEMBERED TIME THAT CANNOT BE TRUE counts as never seen: ${name}`, async () => {
+    const town = mailTown();
+    town.move();
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const first = await cloneBoard(town.clone, state, T0);
+    assert.equal(first.verdict, "OK");
+    assert.match(first.reason, /first seen on this board/);
+    assert.equal(first.state.stamps.town_clone.moved_since, T0, "the bad value is replaced in the state file");
+    const second = await cloneBoard(town.clone, first.state, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "one fresh grace, never silence until the remembered time comes");
+    assert.match(second.reason, /at least 10m ago/);
+  });
+
+  test(`§8 and it does not outlive a board that cannot read the clone, or one that finds it clean: ${name}`, async () => {
+    const state = { stamps: { town_clone: { value: "x", first_seen_at: T0, diverged_since: null, moved_since: bad } } };
+    const at = (path) => tick({
+      token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state, nowMs: T0,
+      config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path }] }, readDisk: GREEN_DISK,
+    });
+    for (const path of [join(tempDir("sentinel-no-clone-"), "gone"), mailTown().clone]) {
+      const { stamps } = (await at(path)).nextState;
+      assert.equal("moved_since" in stamps.town_clone, false);
+    }
+  });
+}
+
+test("§8 A CLOCK THAT STEPS BACK between boards costs one fresh grace, not an hour's silence", async () => {
+  const town = mailTown();
+  town.move();
+  const ahead = await cloneBoard(town.clone, {}, T0 + HOUR);
+  const back = await cloneBoard(town.clone, ahead.state, T0);
+  const next = await cloneBoard(town.clone, back.state, T0 + BOARD_MS);
+  assert.deepEqual([ahead.verdict, back.verdict, next.verdict], ["OK", "OK", "DOWN"]);
+});
+
+test("§8 A DELETED FILE WITH NO CROSSING barks one board later than an edit, and a board that could not read the clone does not reset it", async () => {
+  const town = mailTown();
+  _ex("git", ["-C", town.clone, "rm", "-q", "--", "WHITE_PAGES/mail-ledger.md"]);
+  const a = await cloneBoard(town.clone, {}, T0);
+  assert.equal(a.verdict, "OK");
+  const hidden = `${town.clone}-away`;
+  _mv(town.clone, hidden);
+  const gone = await tick({
+    token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec(), state: a.state, nowMs: T0 + BOARD_MS,
+    config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: town.clone }] }, readDisk: GREEN_DISK,
+  });
+  assert.equal(gone.probes.find((p) => p.key === "town_clone").verdict, "UNKNOWN");
+  _mv(hidden, town.clone);
+  const c = await cloneBoard(town.clone, JSON.parse(JSON.stringify(gone.nextState)), T0 + 2 * BOARD_MS);
+  assert.equal(c.verdict, "DOWN");
+  assert.match(c.reason, /at least 20m ago/);
+});
+
+/** The whole CLI over this clone, its state file real: what the board on disk says, what was sent, and how the run ended. */
+async function cloneRun(clone, dir, nowMs) {
+  const sent = [];
+  let threw = null;
+  await run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")], env: {},
+    fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ townTip: _gitIn(clone, "rev-parse", "HEAD") }), nowMs, log: () => {}, errLog: (m) => sent.push(String(m)),
+    readDisk: GREEN_DISK, config: { ...FIXTURE_CONFIG, clones: [{ key: "town_clone", label: "the office's town clone", path: clone }] },
+  }).catch((e) => { threw = e; });
+  const board = JSON.parse(readFileSync(join(dir, "status.json"), "utf8"));
+  return { ...board.probes.find((p) => p.key === "town_clone"), notes: board.alerting.notes, said: sent.join("\n"), threw };
+}
+
+for (const shape of SHAPES) {
+  test(`§8 A STATE FILE THAT CANNOT BE WRITTEN never quiets the probe: moved files are DOWN on the first look, on every board, and it says why: ${shape.name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unwritable-"), statePath = join(dir, "state.json");
+    assert.equal((await cloneRun(town.clone, dir, T0 - 2 * BOARD_MS)).threw, null);
+    await onAFullDisk(dir, async () => {
+      const quiet = await cloneRun(town.clone, dir, T0 - BOARD_MS);
+      assert.equal(quiet.verdict, "OK", "a clean clone is clean with or without a memory");
+      assert.ok(quiet.notes.some((n) => /cannot remember/.test(n)), "and the board says so before it matters");
+      assert.ok(quiet.threw, "the run still fails, as it did, so the unit shows it");
+      shape.make(town);
+      for (const at of [T0, T0 + BOARD_MS, T0 + 2 * BOARD_MS]) {
+        const b = await cloneRun(town.clone, dir, at);
+        assert.equal(b.verdict, "DOWN", b.reason);
+        assert.match(b.reason, /This watch cannot remember one board to the next \(its state file .*state\.json cannot be written: no space left on the disk \(ENOSPC\)\)/);
+        assert.match(b.reason, /mail crossing/);
+        assert.match(b.said, /DOWN — the office's town clone/, "and the alert goes out before the save fails");
+      }
+    }, { only: (p) => p.startsWith(statePath) });
+  });
+}
+
+for (const [name, spoil] of [["cut short, as a full disk leaves it", ""], ["not a state at all", "null"]]) {
+  test(`§8 A STATE FILE THAT CANNOT BE READ BACK is DOWN on that board, and stays DOWN on the next, which remembers: ${name}`, async () => {
+    const town = mailTown(), dir = tempDir("sentinel-unreadable-");
+    town.move();
+    _wf(join(dir, "state.json"), spoil);
+    const first = await cloneRun(town.clone, dir, T0);
+    assert.equal(first.verdict, "DOWN", first.reason);
+    assert.match(first.reason, /cannot remember one board to the next \(its state file .* could not be read back/);
+    const second = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+    assert.equal(second.verdict, "DOWN", "never OK in between: the first board left the time it saw them");
+    assert.match(second.reason, /at least 10m ago/);
+    assert.doesNotMatch(second.reason, /cannot remember/);
+    town.stage();
+    town.commit();
+    assert.equal((await cloneRun(town.clone, dir, T0 + 2 * BOARD_MS)).verdict, "OK");
+  });
+}
+
+test("§8 A FIRST BOARD EVER has no memory either: moved files are DOWN, and a clean clone is OK", async () => {
+  const town = mailTown(), dir = tempDir("sentinel-first-");
+  assert.equal((await cloneRun(town.clone, dir, T0)).verdict, "OK");
+  town.move();
+  const fresh = await cloneRun(town.clone, tempDir("sentinel-first-"), T0);
+  assert.equal(fresh.verdict, "DOWN");
+  assert.match(fresh.reason, /there is no state file at/);
+  // CONTROL: the same moved letters, with a memory that works, are the crossing's few seconds
+  const kept = await cloneRun(town.clone, dir, T0 + BOARD_MS);
+  assert.equal(kept.verdict, "OK", kept.reason);
+  assert.ok(!kept.notes.some((n) => /cannot remember/.test(n)));
+});
+
+test("§8 the box's own cadence is longer than the grace, so a clone still dirty on the next board always barks", () => {
+  const timer = readFileSync(new URL("../deploy/postmark-site-sentinel.timer", import.meta.url), "utf8");
+  const every = Number(/^OnCalendar=\*:0\/(\d+)$/m.exec(timer)[1]) * MINUTE;
+  const jitter = Number(/^RandomizedDelaySec=(\d+)$/m.exec(timer)[1]) * 1000;
+  assert.ok(every - jitter > CONFIG.cloneDirtyGraceMs, `boards come at least ${(every - jitter) / 1000} s apart, against a ${CONFIG.cloneDirtyGraceMs / 1000} s grace`);
 });
 
 // ── §9: the ground (POS-556, ONE alarm route) ───────────────────────────────
@@ -2097,6 +2390,16 @@ test("§11 judgeQuietRange: a range of saves, merges and registry commits is cov
   assert.equal(isSweepPublication("settlement: S214 printout — 0 written, 0 removed, 0 re-framed"), false);
 });
 
+test("§11 a settlement whose spoken lines went out covered for now rings, naming the crossings and what mends it; put back, it doesn't (POS-2087)", () => {
+  const seen = (state_log) => classifySettlement({ receipt: RECEIPT({ settlement: 214, state_log: { ran: true, mode: "store", ...state_log } }), newestTag: { n: 214, sha: W_1011 }, covered: true, nowMs: at("2026-10-11T18:05:00Z") });
+  const r = seen({ words_left_out: [300.25] }), owed = seen({ words_still_owed: [299] });
+  assert.match(r.reason, /published S214 with every spoken line of crossing 300\.25 covered for now.*Mend the list/);
+  assert.match(owed.reason, /crossing 299, written earlier.*look at the store/); assert.doesNotMatch(owed.reason, /Mend the list/);
+  const fine = seen({ words_put_back: [300.25] }); assert.equal(fine.verdict, seen({}).verdict);
+  // and it is really sent, from every state it can follow
+  for (const next of [r, owed]) for (const prev of [null, { verdict: "OK", reason: "ok", since: T0 - HOUR, last_alert_at: null }]) assert.ok(transition({ prev, next, nowMs: T0 }).alert, `${next.verdict} after ${prev?.verdict ?? "nothing"} is sent`);
+});
+
 // ── §11 THE PRINTOUT'S REPORT-ONLY FINDINGS (POS-1025/c) ────────────────────
 test("§11 a published printout whose harm gate named harm is DOWN at once, naming the check and the marks — no grace", () => {
   const receipt = RECEIPT({
@@ -2813,14 +3116,15 @@ test("§14 POS-963: the kill at 18:09:50Z beside the resident's 500 is DOWN; the
   assert.match(blind.reason, /the access log could not be read to say whether a 500 came of it \(EACCES\)/);
 });
 
-test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool, never the query; an unasked minute too", () => {
+test("§14 the store watch: a stuck minute is a WARN saying how long, never which session or its query; an unasked minute too", () => {
   const nowMs = at11("18:12:00");
   const minutes = Array.from({ length: 30 }, (_, i) => TXN_MINUTE(nowMs - 29 * MINUTE + i * MINUTE + 10_605));
   // the store watch's worst_24h of 11-08, in its own words
   minutes[26] = TXN_MINUTE(at11("18:09:10.605"), { stuck: 1, stuck_sessions: [{ pid: 1730459, application_name: "postmark-office:pen:t2", state: "idle in transaction", idle_s: 6, xact_s: 6, query: "SELECT json FROM town_residents WHERE handle = $1" }] });
   const r = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
   assert.equal(r.verdict, "WARN");
-  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, pid 1730459 (postmark-office:pen:t2) idle 6 s");
+  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, idle 6 s (its name is in the file on the server)");
+  assert.doesNotMatch(JSON.stringify(r), /1730459|postmark-office:pen/, "which session it was stays out of the answer (POS-429)");
   assert.doesNotMatch(r.reason, /SELECT|town_residents/, "the board is public: no query");
   minutes[27] = TXN_MINUTE(at11("18:10:10.605"), { looked: false, error: "timeout expired" });
   const both = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
@@ -2829,7 +3133,7 @@ test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool
   // a stuck minute beside a kill and a 500: DOWN leads, and the stuck minute is still said
   const down = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes), kills: [at11("18:09:50.275")], answered500: [answeredAt(POS963_500)] });
   assert.equal(down.verdict, "DOWN");
-  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s; 1 minute .*could not ask the store/);
+  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s \(its name is in the file on the server\); 1 minute .*could not ask the store/);
 });
 
 test("§14 a missing, torn or stale store watch, and an unread journal, are STALE: unread is never calm", () => {
@@ -3486,6 +3790,235 @@ test("§1 THE POST'S CUT: past 1,900 characters the post keeps whole lines and e
   let body = null;
   await postDiscord("https://discord.test/hook", full, { fetchImpl: async (_u, init) => { body = JSON.parse(init.body).content; return { ok: true, status: 204 }; } });
   assert.equal(body, cut);
+});
+
+// ── §24: the alarm on a disk that refuses writes (POS-1924) ─────────────────
+//
+// THE LAW (POS-1924, "What would be right"): "The alarm is sent before anything is written to disk, or a failed write never stops
+// it. A failed write is itself said in the alarm. A test with a disk that refuses writes: the alarm still goes out, once, and names
+// the disk." Until 27 December 2026 the board was written first, and a full disk stopped the run there: nothing was sent at all.
+
+const FULL_DISK = () => ({ path: "/", usedPct: 100, freeBytes: 0 });
+const DAILY_DOWN = { ...GREEN_TABLE, "https://postmark.town/daily/": { status: 502, body: "" } };
+
+/** The whole CLI with a webhook: every post it made, and how the run ended. `onPost` runs at the moment of the post. */
+async function alarmRun(dir, nowMs, { table = DAILY_DOWN, readDisk = GREEN_DISK, spare = null, onPost = () => {}, hook = { status: 204 } } = {}) {
+  const posts = [], errs = [];
+  const answer = stubFetch({ ...table, "https://discord.test/hook": hook });
+  let threw = null;
+  await run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")],
+    env: { SENTINEL_DISCORD_WEBHOOK: "https://discord.test/hook", ...(spare ? { RUNTIME_DIRECTORY: spare } : {}) },
+    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") { posts.push(JSON.parse(init.body).content); await onPost(init); } return answer(url, init); },
+    exec: stubExec(), nowMs, log: () => {}, errLog: (m) => errs.push(String(m)), readDisk,
+    config: { ...FIXTURE_CONFIG, clones: [] }, // the fixture's clone is never at the town's tip, so past 25 minutes it would speak too
+  }).catch((e) => { threw = e; });
+  return { posts, threw, errs: errs.join("\n") };
+}
+const onDisk = (dir, name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
+const TEN = 10 * MINUTE;
+
+test("§24 THE DISK FILLS: the alarm goes out, once, names the disk, and says what could not be written", async () => {
+  const dir = tempDir("sentinel-full-"), spare = tempDir("sentinel-spare-");
+  assert.deepEqual((await alarmRun(dir, T0, { table: GREEN_TABLE, spare })).posts, []);
+  const before = { state: readFileSync(join(dir, "state.json"), "utf8"), board: readFileSync(join(dir, "status.json"), "utf8") };
+  const [a, b, c] = await onAFullDisk(dir, async () => [
+    await alarmRun(dir, T0 + TEN, { readDisk: FULL_DISK, spare }),
+    await alarmRun(dir, T0 + 2 * TEN, { readDisk: FULL_DISK, spare }),
+    await alarmRun(dir, T0 + 3 * TEN, { readDisk: FULL_DISK, spare }),
+  ]);
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /DOWN — the box's root disk/, "the disk is named");
+  assert.match(a.posts[0], /DOWN — the Daily page/, "and so is everything else that is wrong");
+  assert.match(a.posts[0], /The board could not be written \(.*status\.json: no space left on the disk \(ENOSPC\)\), so any board there is an older one\./);
+  assert.match(a.posts[0], /Its state file could not be written \(.*state\.json: no space left on the disk \(ENOSPC\)\); it is kept off the disk until it can be\./);
+  assert.doesNotMatch(a.posts[0], /The full board is/);
+  assert.match(String(a.threw?.message), /status\.json.*state\.json/s, "the run still ends as a failure, so the unit shows it");
+  assert.deepEqual([b.posts, c.posts], [[], []], "once: the next boards remember it");
+  assert.equal(readFileSync(join(dir, "state.json"), "utf8"), before.state, "a refused write leaves the last good state whole");
+  assert.equal(readFileSync(join(dir, "status.json"), "utf8"), before.board, "and the last good board");
+
+  // room again: nothing is said twice, the state is back on the disk, and the copy off it is gone
+  const d = await alarmRun(dir, T0 + 4 * TEN, { readDisk: FULL_DISK, spare });
+  assert.deepEqual([d.posts, d.threw], [[], null]);
+  assert.equal(onDisk(dir, "state.json").probes.site_daily.since, T0 + TEN, "with the outage's own clock");
+  assert.equal(existsSync(join(spare, "state.json")), false);
+  const e = await alarmRun(dir, T0 + 5 * TEN, { table: GREEN_TABLE, spare });
+  assert.equal(e.posts.length, 1);
+  assert.match(e.posts[0], /RECOVERED — the box's root disk/);
+  assert.doesNotMatch(e.posts[0], /could not be written|may be/);
+});
+
+test("§24 with nowhere off the disk to remember, every board says it again, and says that it will", async () => {
+  const dir = tempDir("sentinel-full-");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  const [a, b] = await onAFullDisk(dir, async () => [await alarmRun(dir, T0 + TEN), await alarmRun(dir, T0 + 2 * TEN)]);
+  for (const r of [a, b]) {
+    assert.equal(r.posts.length, 1);
+    assert.match(r.posts[0], /Its state could not be saved \(.*state\.json: no space left on the disk \(ENOSPC\)\), so this may be said again on every board until it can be\./);
+  }
+  assert.equal((await alarmRun(dir, T0 + 3 * TEN)).posts.length, 1);
+  assert.deepEqual((await alarmRun(dir, T0 + 4 * TEN)).posts, [], "the first save that works ends it");
+});
+
+test("§24 A SECOND OUTAGE ON A FULL DISK is never taken for the first: with nowhere to remember, down is said on every board it is down", async () => {
+  const dir = tempDir("sentinel-again-");
+  assert.equal((await alarmRun(dir, T0)).posts.length, 1, "announced while the disk had room, and the last thing it could save");
+  const [still, up, again] = await onAFullDisk(dir, async () => [
+    await alarmRun(dir, T0 + TEN), await alarmRun(dir, T0 + 2 * TEN, { table: GREEN_TABLE }), await alarmRun(dir, T0 + 3 * TEN),
+  ]);
+  assert.match(still.posts[0] ?? "", /DOWN — the Daily page/);
+  assert.match(up.posts[0] ?? "", /RECOVERED — the Daily page/);
+  assert.match(again.posts[0] ?? "", /DOWN — the Daily page/, "the frozen state says this one was announced; it was not");
+  // CONTROL: with a place off the disk each is said once, the second outage included
+  const other = tempDir("sentinel-again-"), spare = tempDir("sentinel-spare-");
+  await alarmRun(other, T0, { spare });
+  const kept = await onAFullDisk(other, async () => [
+    await alarmRun(other, T0 + TEN, { spare }), await alarmRun(other, T0 + 2 * TEN, { table: GREEN_TABLE, spare }),
+    await alarmRun(other, T0 + 3 * TEN, { spare }), await alarmRun(other, T0 + 4 * TEN, { spare }),
+  ]);
+  assert.deepEqual(kept.map((r) => r.posts.length), [0, 1, 1, 0]);
+});
+
+test("§24 with nowhere to remember, an acknowledged outage still holds its tongue, and still barks when its finding changes", async () => {
+  const one = "postmark-world2-backup.service loaded failed failed World 2.0 durability\n";
+  const acks = { acks: [ACK({ issue: "POS-968" })] };
+  const at = (failed, state, nowMs, forgets = null) => tick({ token: FIXTURE_TOKEN, fetchImpl: stubFetch(GREEN_TABLE), exec: stubExec({ failed }), state, forgets, nowMs, config: FIXTURE_CONFIG, readDisk: GREEN_DISK, acks });
+  const fu = (t) => t.alerts.filter((x) => x.key === "failed_units").length;
+  const saved = (await at(one, {}, T0)).nextState;
+  assert.equal(fu(await at(one, saved, T0 + TEN, "the disk is full")), 0);
+  assert.equal(fu(await at(`${one}postmark-ferry.service loaded failed failed the ferry\n`, saved, T0 + 2 * TEN, "the disk is full")), 1);
+});
+
+for (const [what, file, says] of [
+  ["the board alone", "status.json", /The board could not be written/],
+  ["the state alone", "state.json", /Its state file could not be written .*kept off the disk/],
+  ["the change log alone", "history.jsonl", null],
+]) {
+  test(`§24 ONE WRITE REFUSED, ${what}: the alarm goes out once, and the other writes still land`, async () => {
+    const dir = tempDir("sentinel-one-refused-"), spare = tempDir("sentinel-spare-");
+    await alarmRun(dir, T0, { table: GREEN_TABLE, spare });
+    const only = (p) => p.startsWith(join(dir, file));
+    const [a, b] = await onAFullDisk(dir, async () => [await alarmRun(dir, T0 + TEN, { spare }), await alarmRun(dir, T0 + 2 * TEN, { spare })], { only });
+    assert.equal(a.posts.length, 1);
+    if (says) { assert.match(a.posts[0], says); assert.ok(a.threw); }
+    else { assert.equal(a.threw, null, "a lost log line never fails the run"); assert.match(a.errs, /change log at .*could not be written/); }
+    assert.deepEqual(b.posts, []);
+    for (const other of ["status.json", "state.json"].filter((f) => f !== file)) {
+      const j = onDisk(dir, other);
+      assert.equal(j.generated_at ?? j.last_run, new Date(T0 + 2 * TEN).toISOString(), `${other} is this board's`);
+    }
+  });
+}
+
+test("§24 A RUN THAT DIES AS IT SENDS: the next one is never quiet, says it may be a repeat, and then it is over", async () => {
+  const dir = tempDir("sentinel-died-"), dead = join(tempDir("sentinel-died-"), "at-the-post");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  // the folder exactly as it stands at the moment of the post is what a run killed there leaves behind
+  await alarmRun(dir, T0 + TEN, { onPost: () => _cp(dir, dead, { recursive: true }) });
+  const next = await alarmRun(dead, T0 + 2 * TEN);
+  assert.equal(next.posts.length, 1, "whether the dead run's post went out cannot be known, so it is said");
+  assert.match(next.posts[0], /DOWN — the Daily page/);
+  assert.ok(next.posts[0].includes(`The run at ${new Date(T0 + TEN).toISOString()} did not record what it sent, so some of this may be a repeat.`), next.posts[0]);
+  assert.deepEqual((await alarmRun(dead, T0 + 3 * TEN)).posts, []);
+  // CONTROL: the run that lived is followed by silence, and its next alarm carries no such words
+  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN)).posts, []);
+  assert.doesNotMatch((await alarmRun(dir, T0 + 3 * TEN, { table: GREEN_TABLE })).posts[0], /may be a repeat/);
+});
+
+test("§24 A FOLDER WHERE THE BOARD GOES: the alarm goes out and points at no board, the state is saved, and the run ends as a failure", async () => {
+  const dir = tempDir("sentinel-folder-");
+  _mk(join(dir, "status.json"));
+  const a = await alarmRun(dir, T0);
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /The board could not be written \(.*status\.json: E[A-Z]+\), so any board there is an older one\./);
+  assert.doesNotMatch(a.posts[0], /The full board is/);
+  assert.ok(a.threw);
+  assert.equal(onDisk(dir, "state.json").probes.site_daily.last_alert_at, T0);
+  assert.deepEqual((await alarmRun(dir, T0 + TEN)).posts, [], "so the next board does not say it again");
+});
+
+test("§24 A FOLDER WHERE THE STATE GOES: the alarm has gone out before that is known, and every board says it again", async () => {
+  const dir = tempDir("sentinel-folder-");
+  _mk(join(dir, "state.json"));
+  const a = await alarmRun(dir, T0), b = await alarmRun(dir, T0 + TEN);
+  assert.deepEqual([a.posts.length, b.posts.length], [1, 1]);
+  assert.ok(a.threw);
+  assert.match(b.posts[0], /did not record what it sent, so some of this may be a repeat\./);
+  assert.equal(onDisk(dir, "status.json").generated_at, new Date(T0 + TEN).toISOString(), "the board is written all the same");
+});
+
+test("§24 A MESSAGE THAT CANNOT BE SENT, or that hangs, holds up neither the board nor the state", async () => {
+  const wrote = (dir) => assert.deepEqual([onDisk(dir, "status.json").generated_at, onDisk(dir, "state.json").last_run], Array(2).fill(new Date(T0).toISOString()));
+  const refused = tempDir("sentinel-refused-post-");
+  const r = await alarmRun(refused, T0, { hook: { status: 500 } });
+  assert.match(r.errs, /the webhook refused the alert .*DOWN — the Daily page/s, "and the words are kept in the journal");
+  wrote(refused);
+
+  const hangs = tempDir("sentinel-hung-post-");
+  const real = CONFIG.requestTimeoutMs;
+  let boardWasThere = false;
+  CONFIG.requestTimeoutMs = 50;
+  const awake = setInterval(() => {}, 10); // AbortSignal.timeout does not hold the process open by itself
+  try {
+    const h = await alarmRun(hangs, T0, { onPost: (init) => {
+      boardWasThere = existsSync(join(hangs, "status.json"));
+      return new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)));
+    } });
+    assert.match(h.errs, /the webhook refused the alert \(.*(timeout|aborted)/);
+  } finally { clearInterval(awake); CONFIG.requestTimeoutMs = real; }
+  assert.ok(boardWasThere, "the board is up before the message is tried");
+  wrote(hangs);
+});
+
+test("§24 AN ALARM CUT TO FIT never points at a board that was not written", async () => {
+  const long = Array.from({ length: 40 }, (_, i) => `DOWN — probe ${i}: ${"y".repeat(100)}.`).join("\n");
+  assert.match(fitMessage(`**h**\n\n${long}\n\nboard.`), /more not shown here; the board has every one\.$/);
+  // through the real road: a town where every door is down is longer than Discord takes
+  const dir = tempDir("sentinel-cut-");
+  const table = Object.fromEntries(Object.entries(GREEN_TABLE).map(([u, v]) => [u, { ...v, status: 502, body: "z".repeat(10) }]));
+  const labels = FIXTURE_CONFIG.doors.map((d) => ({ ...d, label: `${d.label} ${"long ".repeat(80)}` }));
+  const posts = [];
+  await onAFullDisk(dir, () => run({
+    argv: ["node", "site-sentinel.mjs", "--state", join(dir, "state.json"), "--out", join(dir, "status.json")], env: { SENTINEL_DISCORD_WEBHOOK: "https://discord.test/hook" },
+    fetchImpl: async (url, init) => { if (String(url) === "https://discord.test/hook") posts.push(JSON.parse(init.body).content); return stubFetch({ ...table, "https://discord.test/hook": { status: 204 } })(url, init); },
+    exec: stubExec(), nowMs: T0, log: () => {}, errLog: () => {}, readDisk: FULL_DISK, config: { ...FIXTURE_CONFIG, clones: [], doors: labels },
+  }).catch(() => {}));
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0].length <= DISCORD_MAX);
+  assert.match(posts[0], /…and \d+ more not shown here; the journal has every one\.$/);
+  assert.match(posts[0], /The board could not be written/, "and what could not be written survives the cut");
+});
+
+test("§24 ASKING WHETHER THE STATE CAN BE WRITTEN leaves it byte for byte as it was, on a disk with room and on a full one", async () => {
+  const dir = tempDir("sentinel-ask-"), state = join(dir, "state.json");
+  await alarmRun(dir, T0);
+  const was = readFileSync(state, "utf8");
+  assert.ok(was.length > 100, "there is something to lose");
+  assert.equal(readMemory([state]).forgets, null);
+  assert.equal(readFileSync(state, "utf8"), was);
+  const asked = await onAFullDisk(dir, async () => readMemory([state]));
+  assert.match(asked.forgets, /cannot be written: no space left on the disk/);
+  assert.equal(asked.state.last_run, new Date(T0).toISOString(), "and what it held is still read");
+  assert.equal(readFileSync(state, "utf8"), was);
+});
+
+test("§24 the kernel's own ENOSPC, off /dev/full, meets the same answer", { skip: existsSync("/dev/full") ? false : "no /dev/full here (Linux only)" }, async () => {
+  // the board alone: it is only ever written, and /dev/full, which refuses every write, READS as zeros without end
+  const dir = tempDir("sentinel-devfull-");
+  await alarmRun(dir, T0, { table: GREEN_TABLE });
+  _fs.symlinkSync("/dev/full", join(dir, "status.json.tmp"));
+  const a = await alarmRun(dir, T0 + TEN);
+  assert.equal(a.posts.length, 1);
+  assert.match(a.posts[0], /status\.json: no space left on the disk \(ENOSPC\)/);
+  assert.equal(onDisk(dir, "status.json").generated_at, new Date(T0).toISOString(), "the last good board stands");
+  assert.deepEqual((await alarmRun(dir, T0 + 2 * TEN)).posts, []);
+});
+
+test("§24 the shipped unit gives it a place off the disk, and keeps it between runs", () => {
+  const unit = readFileSync(new URL("../deploy/postmark-site-sentinel.service", import.meta.url), "utf8");
+  assert.match(unit, /^RuntimeDirectory=postmark-sentinel$/m);
+  assert.match(unit, /^RuntimeDirectoryPreserve=yes$/m, "a oneshot's runtime directory is removed at its end without this");
 });
 
 // ── §22: the settlement shadow, after the move (POS-1462) ───────────────────

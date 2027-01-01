@@ -44,7 +44,9 @@
 // and WRITES `ROOT/WORLD/…`, and `snapshotFor` compares WORLD_SNAPSHOT_ROOT with
 // it. A pinned copy's ROOT is src/world-pins, so the pinned copy is imported
 // for its functions, or run as a child only with every path named and
-// `--no-write` (world-branches.mjs § foldedStateAtRef). Nothing in the office
+// `--no-write` (world-branches.mjs § foldedStateAtRef; for a World carrying
+// its ground welcomes, the clone and commit its printed frame is read at too,
+// `--welcomes-repo`/`--welcomes-at`, POS-2039). Nothing in the office
 // sets WORLD_SNAPSHOT_ROOT (POS-1078's lane read src/, world2/, tools/, deploy/).
 //
 // ── WHAT A STOP SAYS, AND WHERE ─────────────────────────────────────────────
@@ -205,6 +207,12 @@ export function ancestorOfWorldPin(gitRepo, sha, { root = pinRoot() } = {}) {
   const r = spawnSync("git", ["-C", String(gitRepo), "merge-base", "--is-ancestor", String(sha), String(pin)], { stdio: "ignore", env: GIT_ENV() });
   const status = r.status ?? 128;
   return status === 0 || status === 1 ? keep(kept.ancestry, key, status) : status;
+}
+
+/** The `git merge-base --is-ancestor` exit for <sha> → <descendant> in `gitRepo`, replacements off: 0 it has reached it, 1 it has not, 128 git could not tell (a commit this clone has not fetched). Never kept: asked rarely (world.mjs § journalWithdraw, a waiting mark's proof, POS-2054). */
+export function worldCommitReaches(gitRepo, sha, descendant) {
+  const r = spawnSync("git", ["-C", String(gitRepo), "merge-base", "--is-ancestor", String(sha), String(descendant)], { stdio: "ignore", env: GIT_ENV() });
+  return r.status ?? 128;
 }
 
 /** Every blob under tools/ at <sha> (path → blob), from one `git ls-tree`, kept per (repository, sha); null when git could not answer (asked again next time). */

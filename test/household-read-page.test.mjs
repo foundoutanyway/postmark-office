@@ -120,6 +120,8 @@ test("P4 · needs-you that does not fit is its parts counted, each paged by its 
   assert.equal(sk.key_asks.unavailable, answer.key_asks.unavailable, "an unavailable word survives");
   assert.deepEqual(sk.alerts_unread, answer.alerts_unread);
   for (const k of Object.keys(NEEDS_PARTS)) {
+    // a part the answer does not say (POS-1808's sparks_to_choose, said only when there are some) is not in its skeleton either
+    if (!(k in answer)) { assert.equal(k in sk, false, `${k}: not said, not counted`); continue; }
     const rows = NEEDS_PARTS[k](answer);
     assert.equal(sk[k].total, rows.length, `${k}: counted`);
     assert.equal(sk[k].read, `household { read: "needs-you", args: { part: "${k}" } }`);
@@ -397,3 +399,45 @@ for (const [label, n] of [["Starforge's scale", 61], ["10×", 610]]) {
     assert.deepEqual(seen, all.map((m) => m.mark), "every mark once, in the inbox's order");
   });
 }
+
+// POS-1808: the sparks a host may choose from ride the same page road — the part map knows them (or a busy house's skeleton would
+// drop them silently), their copies go whole or not at all under their OWN locator, and the true total (the events past the offer
+// list's line too) survives the skeleton and the part read. A house with none keeps its skeleton's shape.
+test("POS-1808 · sparks_to_choose: the skeleton counts it with its true total, the part read pages it with whole copies under its own locator, and a house with none keeps its shape", () => {
+  const copy = (i, n) => ({ slug: `fair-${i}`, kind: "spark", amend: true, body: "b".repeat(n), at: { x: 1, y: 2 }, extent: { w: 3, h: 4 }, properties: { recounting: "r".repeat(n), event: "host/fair" } });
+  const offerRow = (i, copies) => ({ event: `host/fair-${i}`, title: "Fair", host: "host", drafts: copies.map((c) => `host/${c.slug}`),
+    cause: "your event has ended, and its sparks are yours to choose from", keep: "world_leave_mark …", let_go: "world_withdraw_mark …", as_it_stands: copies });
+  const many = offerRow(0, Array.from({ length: 20 }, (_, i) => copy(i, 120)));
+  const small = offerRow(1, [copy(0, 10)]);
+  const answer = { read: "needs-you", household: "house", count: 1, alerts: Array.from({ length: 60 }, (_, i) => ({ kind: "k", message: "m".repeat(300), i })),
+    sparks_to_choose: { note: "a choice, not work", total: 5, shown: 2, not_shown: 3, rows: [many, small] } };
+  assert.ok(textBytes(answer) > CAP_BYTES);
+  const sk = pageNeeds(answer, {});
+  assert.equal(sk.sparks_to_choose.total, 5, "the true total: the rows and the events past the list's line");
+  assert.equal(sk.sparks_to_choose.not_shown, 3);
+  assert.equal(sk.sparks_to_choose.read, 'household { read: "needs-you", args: { part: "sparks_to_choose" } }');
+  assert.equal(sk.count, 1, "the house's count is the work's, never the choices'");
+  const got = [];
+  let cursor = null;
+  for (let i = 0; i < 10; i++) {
+    const p = pageNeeds(answer, { part: "sparks_to_choose", ...(cursor ? { cursor } : {}) });
+    assert.ok(textBytes(p) <= CAP_BYTES, `${textBytes(p)}`);
+    assert.equal(p.total, 5, "each page says the true total");
+    assert.equal(p.not_shown, 3);
+    assert.equal(p.note, "a choice, not work");
+    got.push(...p.rows);
+    if (p.complete) break;
+    cursor = p.cursor;
+  }
+  assert.equal(got.length, 2);
+  assert.equal(got[0].as_it_stands_rest.whole, "GET /household?read=needs-you&household=house → sparks_to_choose.rows[0].as_it_stands", "its own locator, never the recountings'");
+  assert.deepEqual(got[0].as_it_stands, many.as_it_stands.slice(0, got[0].as_it_stands.length), "each kept copy whole, in order");
+  assert.equal(got[0].as_it_stands.length + got[0].as_it_stands_rest.count, 20, "every copy kept or counted");
+  assert.doesNotMatch(JSON.stringify(got[0]), /…cut/, "nothing inside a copy is cut");
+  assert.deepEqual(got[1], small, "a row that fits rides whole");
+  // a busy house with none: its skeleton has no sparks_to_choose at all (said only when the answer says it)
+  const { sparks_to_choose: _none, ...without } = answer;
+  assert.equal("sparks_to_choose" in pageNeeds(without, {}), false);
+  // and the part's name is one the part read knows (an unknown one is refused by name, naming it)
+  assert.match(pageNeeds(answer, { part: "nope" }).hint, /sparks_to_choose/);
+});

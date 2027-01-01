@@ -348,3 +348,34 @@ test("P9 · OLD RECORDS READ AS THEY DID: picture over image, a structured pictu
   assert.equal("image" in stands.properties, false);
   assert.equal(stands.properties.image_prompt, PROMPT);
 });
+
+// ── POS-1798 ────────────────────────────────────────────────────────────────
+
+test("POS-1798 · A SPARK CHANGED BY ONE WORD keeps its frame, its room and its time, and is judged as the whole spark it will be", { skip: SKIP }, async () => {
+  await setup();
+  // a room's spark: its frame is the room's 38×68, which the World's rule takes only beside the room it names
+  const made = await leaveSpark("k-room", { rooms: ["pos1630-room"] }, { extent: { w: 38, h: 68 } });
+  const before = await claimOf("k-room");
+  const out = await leaveDoor({ handle: "pos1630", slug: "k-room", amend: true, body: "the k-room, retold", properties: { recounting: "The lemons ran out first, and nobody minded." } });
+  assert.equal(out.amended, true, JSON.stringify(out).slice(0, 400));
+  const row = await claimOf("k-room");
+  assert.deepEqual([row.geometry.at, row.geometry.extent], [before.geometry.at, { w: 38, h: 68 }]);
+  assert.deepEqual([row.data.rooms, row.data.experienced_at, row.data.recounting], [["pos1630-room"], REQUIRED.experienced_at, "The lemons ran out first, and nobody minded."]);
+  assert.ok(["at", "extent", "kind", "rooms", "experienced_at"].every((k) => out.fields_kept.includes(k)), JSON.stringify(out.fields_kept));
+  assert.equal(made.id, out.id);
+  // and what is cleared is judged gone: the whole spark still answers the World's rule
+  const bare = await refusalOf(leaveDoor({ handle: "pos1630", slug: "k-room", amend: true, body: "b", clear: ["properties.recounting"] }));
+  assert.equal(bare?.code, 422);
+  assert.match(bare.defect, /a spark needs recounting/);
+  const unroomed = await refusalOf(leaveDoor({ handle: "pos1630", slug: "k-room", amend: true, body: "b", clear: ["properties.rooms"] }));
+  assert.match(unroomed?.defect ?? "", /a spark with no room stands in the locked circle/);
+});
+
+test("POS-1798 · A STALE if_version ON A SPARK is told so, not that the spark lacks what the change left out", { skip: SKIP }, async () => {
+  await setup();
+  await leaveSpark("k-stale");
+  const e = await refusalOf(leaveDoor({ handle: "pos1630", slug: "k-stale", amend: true, body: "b", if_version: "v1-0000000000000000" }));
+  assert.equal(e?.code, 409, JSON.stringify(e?.defect));
+  assert.match(e.defect, /changed since the version you read/);
+  assert.match(e.current_version, /^v1-/);
+});

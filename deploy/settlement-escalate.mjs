@@ -110,7 +110,7 @@ export function titleFor(klass) {
 }
 
 /** The classes filed as a warning, never a refusal: over a crossing that PUBLISHED, and the settlement preflight's (POS-1292), which refused nothing. */
-export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning", "left-out"]);
+export const WARNING_CLASSES = new Set(["suite-warning", "harm-warning", "tag", "preflight-warning", "bring-back", "left-out"]);
 
 /** The token out of a git credential store, or null. Never logged, never returned in a body. */
 export function tokenFrom(text) {
@@ -182,6 +182,10 @@ export function isTagWarning(receipt) {
 /** A BLOCKED settlement (POS-1025/d; Wright 2026-11-22 03:26Z: "A held seal is a blocked settlement, and it alarms like one"). */
 export function isSealBlocked(receipt) {
   return receipt?.status === "refused" && receipt?.seal?.status === "blocked" && receipt?.seal?.blocked != null;
+}
+/** What is live didn't come back into the World's main (deploy/world-bring-back.mjs writes this receipt, not the crossing). */
+export function isBringBackWarning(receipt) {
+  return receipt?.status === "conflict" || receipt?.status === "failed";
 }
 /** The settlement preflight's warnings (POS-1292/a point 2: "Everything else warns, and we fix it"): the receipt carries one or more. */
 export const preflightWarningsOf = (receipt) =>
@@ -308,6 +312,24 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "(founder-ruled 2026-09-16: the suite holds no crossing; harm does). Every resident's mark stands where "
       + "the harm gate proved it stands. Read the `not ok` lines below and repair the test or the record by a "
       + "world pull request, whose CI runs the same suite; no crossing waits on it.",
+    lines:
+      "THE SETTLEMENT DID NOT RUN, AND NOTHING IS LOST. The settlement's clone of the World and the office's don't follow the same line, "
+      + "or one of them can't be read: the receipt's own words say which. **Different lines:** one was made anew, or `deploy/world-line.sh` wasn't "
+      + "run on both. `sudo -u meepo sh deploy/world-line.sh <clone>` says which line a clone follows, and with the line's name behind it sets it. "
+      + "**Can't be read:** that clone's own `.git` is damaged. As meepo, move the clone aside. The settlement's own isn't cloned by hand: the next "
+      + "start makes it, and that one follows `main` until its line is set. The office's is made again as `deploy/DEPLOY.md` step 2c "
+      + "says, then its line if it followed one. Then `sudo systemctl start postmark-settlement-by-hand.service` prints what waits.",
+    "bring-back":
+      "THE LIVE TOWN GOES ON, AND NOTHING IS LOST. The World's live line has marks that its `main` hasn't, and they "
+      + "couldn't be brought back. With `conflict`, the files below don't go together: the line keeps what was settled, `main` keeps "
+      + "what was merged, and no program chooses. The World's lead, Darko or Wright, decides which text is right, and "
+      + "Postmark puts it in: a branch from the World's `main`, the line "
+      + "merged into it with `git merge -s resolve` (plain `git merge` takes a removed mark and a similar new one for a rename, and puts "
+      + "words for the first into the second), each file settled by reading both, and a pull request into `main`, merged and not "
+      + "squashed. `WORLD/containment.json` is never settled by hand: the World's fold makes it again over the joined marks. With `failed`, read the receipt's own "
+      + "words; the next settlement or crossing save tries again. If the receipt speaks of origin/main, with either word, the server's clone had taken work "
+      + "that nobody shipped for live: it was put right, and a person looks whether the line `live` holds anything that wasn't shipped. Until `main` holds it all, nothing new of the World's can ship, "
+      + "and work on `main` starts from marks that are behind.",
     "left-out":
       "THE TOWN IS PUBLISHED, WITHOUT WHAT IS NAMED BELOW. The settlement decided those changes and could not place their marks, so world "
       + "main keeps each as it was, and everything else is printed. Nothing is lost: every later settlement tries them again until it can. No "
@@ -337,6 +359,7 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
   const FIRST = {
     "suite-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and its grammar suite went red afterwards.`,
     "harm-warning": `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and the harm gate named harm over its printout.`,
+    "bring-back": `**${klass}** — what is live isn't in the World's main (\`${receipt?.at ?? at}\`).`,
     tag: `**${klass}** — the settlement${S} PUBLISHED at \`${receipt?.at ?? at}\` and is not recorded as printed.`,
     "left-out": `**${klass}** — the settlement${S} PUBLISHED and left out ${[[(receipt?.printout?.left_out ?? []).length, "mark(s) it could not place"], [welcomesLeftOut(receipt).length, "welcome(s) of a mark that is not on the map"]].filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(" and ")}.`,
     printout: `**${klass}** — the settlement${S} is sealed and its printout refused at \`${receipt?.at ?? at}\`.`,
@@ -516,6 +539,7 @@ export async function escalate({
     "harm-warning": [isHarmWarning, "a published crossing whose harm gate named harm or could not gate"],
     tag: [isTagWarning, "a published crossing whose tag or record refused"],
     "seal-blocked": [isSealBlocked, "a blocked settlement"],
+    "bring-back": [isBringBackWarning, "a line that couldn't be brought back"],
     "preflight-warning": [isPreflightWarning, "a settlement whose preflight warned"],
     "left-out": [isLeftOut, "a settlement that left a mark out"],
   };

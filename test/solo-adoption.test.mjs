@@ -19,6 +19,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { __setPoolForTest } from "../src/world2-acts.mjs";
+import { __setPoolForTest as __setPenPoolForTest } from "../src/world2-pen.mjs";
 import { rowsFromRegistry, registryFromRows, pinsFromRows } from "../src/registry-rows.mjs";
 import { houseKeysOf, __clearHouseCache } from "../src/household-deriver.mjs";
 import { joinHousehold, NO_DRAIN } from "../src/ceremony.mjs";
@@ -184,6 +185,7 @@ function worldStore({ registry = REGISTRY, pins = PINS, marks = fixtureMarks() }
 
 function withOffice(store, fn) {
   __setPoolForTest(store.pool);
+  __setPenPoolForTest(store.pool); // the adoption is filed in the pen's transaction (POS-1941)
   const was = { pg: process.env.WORLD2_PG, url: process.env.WORLD2_PG_URL };
   process.env.WORLD2_PG = RECORD_ON.WORLD2_PG;
   process.env.WORLD2_PG_URL = RECORD_ON.WORLD2_PG_URL;
@@ -192,6 +194,7 @@ function withOffice(store, fn) {
     try { return await fn(); }
     finally {
       __setPoolForTest(null);
+      __setPenPoolForTest(null);
       __clearHouseCache();
       if (was.pg === undefined) delete process.env.WORLD2_PG; else process.env.WORLD2_PG = was.pg;
       if (was.url === undefined) delete process.env.WORLD2_PG_URL; else process.env.WORLD2_PG_URL = was.url;
@@ -319,6 +322,7 @@ test("FALSIFIER 3 · the batch adopts ALL three houses (the over-cap one too, li
       const c = S.claims.find((x) => x.id === adoptionClaimId(was.id, want[was.household]));
       assert.ok(c, `the version is in the log as its own claim row (${was.slug})`);
       assert.deepEqual([c.status, String(c.supersedes)], ["locked", was.id]);
+      assert.deepEqual(c.data._place_from, { act: was.data?._act_id ?? null }, "an adoption gives no place: whichever act gave this one, before (POS-1941)");
     } else {
       assert.equal(now.household, was.household, `${was.slug} is not held by a house and stands as it was`);
     }

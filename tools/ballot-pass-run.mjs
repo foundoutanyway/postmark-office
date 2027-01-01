@@ -48,6 +48,7 @@ import { penTransaction } from "../src/write.mjs";
 import { landStamped } from "../src/stamp-lines.mjs";
 import { stakeInStore, landPlannedStake, ballotsWithVotes } from "../src/ballots-store.mjs";
 import { stakesOf } from "../src/ballots.mjs";
+import { isUnconfirmed } from "../src/unconfirmed.mjs"; // POS-2046
 import { runTool } from "./town-tool-sandbox.mjs"; // POS-1320: the plan's per-stake verify, in the snapshot profile
 
 const OFFICE = "postmaster";
@@ -393,7 +394,9 @@ async function main() {
   const argv = process.argv.slice(2);
   const arg = (name) => { const i = argv.indexOf(name); return i !== -1 ? argv[i + 1] : null; };
   const repo = resolve(arg("--town") ?? process.cwd());
-  const heldLine = (h, what) => console.error(`[ballot-pass] ${what} ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — nothing written; the next crossing reads it again`);
+  // POS-2046: "nothing written" is not known of an unconfirmed landing; the next crossing reads the letter against the ledger either way
+  const written = (h) => (isUnconfirmed(h) ? "it may be written" : "nothing written");
+  const heldLine = (h, what) => console.error(`[ballot-pass] ${what} ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — ${written(h)}; the next crossing reads it again`);
   // POS-1320, the crossing's two halves. --land <plan>: the shared clone, under the lock; exit 0 whatever it held back (a held
   // ballot never holds the crossing), 1 if the machinery tripped.
   const landPlan = arg("--land");
@@ -431,7 +434,7 @@ async function main() {
   try {
     const r = await ballotPassRun(repo, readFileSync(keyPath, "utf8"), date);
     console.log(`ballot-pass: ${r.processed} ballot(s) processed, ${r.receipts} receipt(s) written`);
-    for (const h of r.held) console.error(`[ballot-pass] HELD ${h.letter}: ${h.defect}${h.hint ? ` (${h.hint})` : ""} — nothing written; the next crossing reads it again`);
+    for (const h of r.held) heldLine(h, "HELD");
     for (const u of r.unrecorded) console.error(`[ballot-pass] LANDED, NOT RECORDED ${u.letter}: commit ${u.commit ?? "(unknown)"} — ${u.defect}; ${u.hint}`);
   } catch (e) { console.error(`ballot-pass tripped: ${e.message}`); process.exit(1); }
   process.exit(0);

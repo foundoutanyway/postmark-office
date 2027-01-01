@@ -16,7 +16,8 @@
 
 import { test as nodeTest, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { join } from "node:path";
@@ -173,4 +174,60 @@ test("TAMPER: a spawn dropped from the log, or a place changed in the photograph
   const w = await replay();
   assert.equal(w.equal, false);
   assert.ok(w.problems.some((p) => p.startsWith("CREATURE creature:wolf-299-1:")), w.problems.join(" | "));
+});
+
+// ── POS-2087: the save with no list of covered words to go by ──
+const LINE = "Olé 🎉 Quillonia, come in", SHOWN = "Olé 🎉 [a name], come in", WORD = "Quillonia";
+/** The save as its unit runs it: its exit code, and its report. `list` is the covered-words file. */
+function saveWith(list, atMs, state, ...more) {
+  const r = spawnSync(process.execPath, [join("tools", "crossing-save.mjs"), "--world", repo, "--record-fixture", FIX, "--at", iso(atMs), "--state", state, ...(more.length ? more : ["--json"])],
+    { encoding: "utf8", env: { ...env(), COVERED_WORDS_FILE: list } });
+  return { code: r.status, err: r.stderr, report: more.length ? null : JSON.parse(r.stdout || "null") };
+}
+const bytes = (state, n) => [`log/${n}.jsonl`, `log/${n}.meta.json`, `snapshot/${n}/entities.json`].map((f) => readFileSync(join(state, f), "utf8"));
+
+test("POS-2087 · with neither the list nor its copy to be read, the crossing is saved whole with its spoken lines covered for now, the unit fails so somebody is rung, and a later boat puts the lines in", async () => {
+  const start_ = Array.from(LINE.slice(0, LINE.indexOf(WORD))).length;
+  const say = { id: 700, at: iso(B + 3 * H), actor: "kai", at_anchor: "the-town/let-there-be-light", at_dx: 5, at_dy: 6, payload: { text: LINE, place: "the green", aboard: false } };
+  record.say_acts = [say, { ...say, id: 701, at: iso(B + 3 * H + 9_000), actor: "neth", payload: { text: "Coming!", place: "the green", aboard: false } }];
+  record.creature_acts = creatureRecord(); record.creature_acts.push(row(B + 3 * H + 20_000, "creature:raven-300-1", "react", "700", { to: "kai", verb: "say", reaction: "echo", roll: 5, judged_by: "code", heard: `🎉 ${WORD}, come in`, moods_after: {}, flags_after: [] }));
+  writeRecord();
+  const entry = { act: "700", at: say.at, by: "kai", start: start_, length: 9, instead: "[a name]", sha256: createHash("sha256").update(WORD).digest("hex") };
+  const good = join(scratch, "good.json"), list = join(scratch, "list.json"), should = join(repo, "STATE-should"), state = join(repo, "STATE");
+  writeFileSync(good, JSON.stringify([entry])); writeFileSync(list, "{ broken");
+  try {
+    const LATER = NEXT + 12 * H;
+    assert.equal(saveWith(good, NEXT, should).code, 0); const right = bytes(should, N);
+    assert.ok(right[0].includes(SHOWN) && !right[0].includes(WORD) && right[0].includes("🎉 [a name], come in"), "a covered line and its echo, as readers see them");
+
+    const r = saveWith(list, NEXT, state);
+    assert.equal(r.code, 6); assert.match(r.err, /Mend the list, then start this unit again/); assert.deepEqual(r.report.words_left_out, [N]);
+    const lines = linesOf(N), spoken = lines.filter((l) => l.type === "emission");
+    assert.deepEqual(spoken.map((l) => [l.payload.text, l.payload.words_note]), [["[covered]", "the words of this line are covered for now"], ["[covered]", "the words of this line are covered for now"]]);
+    for (const w of [WORD, "Coming", "come in"]) assert.ok(!bytes(state, N)[0].includes(w), w);
+    assert.equal(lines.length, right[0].split("\n").filter(Boolean).length, "nothing else is missing"); assert.equal(bytes(state, N)[2], right[2]);
+    assert.equal(JSON.parse(bytes(state, N)[1]).words_left_out, true);
+    assert.equal(saveWith(list, NEXT + 30 * MIN, state, "--unsaved").code, 0, "the late fallback runs again for it");
+    assert.equal(saveWith(list, NEXT + 30 * MIN, state).code, 6, "and rings again while the list is broken");
+
+    writeFileSync(list, JSON.stringify([entry]));
+    const kept = record.say_acts; record.say_acts = kept.slice(1); writeRecord();
+    const other = saveWith(list, LATER, state); // the list reads, and the store holds no act for one of the lines
+    assert.equal(other.code, 6); assert.match(other.err, /Look at the store, not the list/); assert.doesNotMatch(other.err, /Mend the list/);
+    record.say_acts = kept; writeRecord();
+    const mended = saveWith(list, LATER, state);
+    assert.equal(mended.code, 0, mended.err); assert.deepEqual(mended.report.words_put_in, [N]);
+    assert.deepEqual(bytes(state, N), right, "a boat later the crossing is byte for byte what it should have been");
+    assert.equal(saveWith(list, LATER, state, "--unsaved").code, 1, "nothing is owed any more");
+    assert.deepEqual(saveWith(list, LATER, state).report.files_changed, []);
+  } finally { rmSync(should, { recursive: true, force: true }); }
+});
+
+test("POS-2087 · a line covered after its save is counted by the replay check, never called a difference", async () => {
+  record.say_acts = [{ id: 700, at: iso(B + 30 * MIN), actor: "kai", at_anchor: "the-town/let-there-be-light", at_dx: 5, at_dy: 6, payload: { text: LINE, place: "the green", aboard: false } }];
+  writeRecord(); save(MID);
+  const list = join(scratch, "after.json"); writeFileSync(list, JSON.stringify([{ act: "700", start: Array.from(LINE.slice(0, LINE.indexOf(WORD))).length, length: 9, instead: "[a name]", sha256: createHash("sha256").update(WORD).digest("hex") }]));
+  const w = process.env.WORLD_EMISSIONS; process.env.WORLD_EMISSIONS = "1"; process.env.COVERED_WORDS_FILE = list;
+  try { const r = await replay(); assert.deepEqual(r.problems, []); assert.equal(r.counts.covered_since, 1); }
+  finally { delete process.env.COVERED_WORDS_FILE; if (w === undefined) delete process.env.WORLD_EMISSIONS; else process.env.WORLD_EMISSIONS = w; }
 });

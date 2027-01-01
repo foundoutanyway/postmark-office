@@ -243,9 +243,20 @@ test("a repair that would not publish (a commons mark with no escrow behind it) 
   assert.deepEqual({ claims: pen.state.claims.length, acts: pen.state.acts.length }, before, "nothing was written");
 });
 
+// POS-625 (train/2026-w54, #1570): a sited mark's ground is the settlement's own standing walk, and this suite's pen is in memory, so
+// unwalked the door reads it UNREAD and a ✦0 repair would not publish. The lamp and the vase stand on the reader's own flat ("free
+// ground"), so the two tests that need them to publish stand that ground in a walk store of their own (test/helpers/walk-store.mjs, as
+// #1570 did for the other own-ground suites): the real walk, no stubbed verdict, stopped when the test ends. A store that cannot start
+// fails the test by name.
+async function onTheReadersFlat(db, act) {
+  const walk = await (await import("./helpers/walk-store.mjs")).walkStore({ db, houses: { reader: ["reader"], solace: ["solace"] }, marks: [LAW, FLAT, LAMP, VASE] });
+  if (walk.skip) { await walk.stop(); assert.fail(`the walk store did not start, so the ground cannot be read: ${walk.skip}`); }
+  try { return await act(); } finally { await walk.stop(); }
+}
+
 test("a repair takes a picture off a mark by naming it in clear, through the door itself, and the answer says what went (Carry, postmark#5105)", async () => {
-  const out = await householdApex({ do: "repair-mark", args: { mark: LAMP.id, act: "amend", reason: "the picture is not the reader's to show",
-    kind: "sited", at: { ...LAMP.at }, extent: { ...LAMP.extent }, body: LAMP.body, clear: ["image"] } }, WRIGHT, {});
+  const out = await onTheReadersFlat("mark_repair_clear_walk", () => householdApex({ do: "repair-mark", args: { mark: LAMP.id, act: "amend", reason: "the picture is not the reader's to show",
+    kind: "sited", at: { ...LAMP.at }, extent: { ...LAMP.extent }, body: LAMP.body, clear: ["image"] } }, WRIGHT, {}));
   assert.equal(out.error, undefined, JSON.stringify(out));
   const claim = claimsFor(LAMP.id).at(-1);
   assert.equal(claim?.claimant, "reader");
@@ -262,7 +273,7 @@ test("a repair that leaves the picture out keeps it and says so; clear is an ame
   assert.match(JSON.stringify(place), /body cannot be cleared/);
   assert.throws(() => repairPlan({ mark: VASE.id, act: "withdraw", reason: REASON, clear: ["image"] }, VASE), (e) => /withdrawal carries no clear/.test(e.defect));
   assert.equal(claimsFor(VASE.id).length, before, "nothing was written by any of them");
-  const kept = await repair(say);
+  const kept = await onTheReadersFlat("mark_repair_kept_walk", () => repair(say));
   assert.equal(kept.ok, true, JSON.stringify(kept));
   assert.equal(dataOf(claimsFor(VASE.id).at(-1)).image, PICTURE);
   assert.deepEqual(kept.result.fields_kept, ["image"]);

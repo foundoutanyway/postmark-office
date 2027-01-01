@@ -43,6 +43,8 @@ const git = (...a) => execFileSync("git", ["-C", world, ...a], {
   encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
   env: { ...process.env, GIT_COMMITTER_DATE: new Date(clock).toISOString(), GIT_AUTHOR_DATE: new Date(clock).toISOString(), TZ: "UTC" },
 });
+/** What a mark that waits for its file reads, for most reasons (POS-2025; the words are Wright's). */
+const keptAt = (candle) => `locked at candle ${candle} and still kept, but not yet written into the world: the town couldn't tell where to file it. Every settlement tries again. Nothing of it is lost, and you don't need to send it again`;
 const put = (p, t) => { const f = join(world, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, t); };
 const markPath = (id) => `WORLD/marks/${id}/mark.md`;
 // Each body unlike every other: `--follow` pairs a new file with a similar old
@@ -292,7 +294,7 @@ test("#4896: both doors and the locked shelf identify the held signature at a cl
     assert.equal(one.settlement_sha, null);
     assert.equal(one.cause, "held-path-collision");
     assert.equal(one.cause_row, "crossing_receipts.receipt.store.held_path_collision", "an older receipt's hold still names `store`");
-    assert.match(one.says, /kept.*seth\/signed-la-linterna/);
+    assert.equal(one.says, keptAt(325));
     assert.equal((await twinReceipt(p, held, { standing: true })).says, one.says);
     assert.equal(lockedRowsFrom([event], new Set(), await lockedReceiptFacts(p))[0].says, one.says);
     const original = await focus(holder);
@@ -430,7 +432,7 @@ async function lockAt(window, id, settlement, { opens, closes }) {
   });
 }
 
-test("POS-1707: with S238's printout receipt, both doors and the locked shelf say the held signature was kept for a later settlement", { skip }, async () => {
+test("POS-1707: with S238's printout receipt, both doors and the locked shelf say the held signature is still kept", { skip }, async () => {
   const held = S238_HELD.id;
   settle(238, { add: [S238_HELD.held_by_filing_of] });
   await owner(async (c) => {
@@ -448,7 +450,7 @@ test("POS-1707: with S238's printout receipt, both doors and the locked shelf sa
   const saved = { WORLD2_PG: process.env.WORLD2_PG, WORLD2_PG_URL: process.env.WORLD2_PG_URL };
   const p = new pg.Pool({ connectionString: store.url("office_api") });
   const worldTo = git("rev-parse", "settlement/S238^{commit}").trim();
-  const kept = `locked at candle 377 and kept for a later settlement: the filing already belongs to ${S238_HELD.held_by_filing_of}`;
+  const kept = keptAt(377);
   try {
     Object.assign(process.env, { WORLD2_PG: "1", WORLD2_PG_URL: store.url("office_api") });
     claimsPool(p);
@@ -492,13 +494,13 @@ test("POS-1707: a quiet crossing's hold is found by the mark, the twin and the l
   await lockAt(379, held.id, 239, { opens: "2026-12-16T06:00Z", closes: "2026-12-16T18:00Z" });
   const { recordReceipt } = await import("../src/crossing-receipts.mjs");
   const printout = quietPrintout({ settlement: 239, window: 379, held: [held], commit: worldTo });
-  const kept = `locked at candle 379 and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}`;
+  const kept = keptAt(379);
   await withDoors(async (p) => {
     const closedEverywhere = async (why) => {
       const { mark, twin, shelf } = await threeDoors(p, held.id, 379);
       for (const [door, r] of [["mark", mark], ["twin", twin], ["shelf", shelf]]) {
         assert.match(r.says, /by a withdrawal or by the sweep/, `${why}: ${door}`);
-        assert.doesNotMatch(r.says, /kept for a later settlement/, `${why}: ${door}`);
+        assert.doesNotMatch(r.says, /still kept/, `${why}: ${door}`);
       }
     };
     // CONTROLS, each recorded and each read before the real receipt exists.
@@ -532,7 +534,7 @@ test("POS-1707: a later already-printed retry of the same settlement does not hi
   const worldTo = settleQuiet(240);
   await lockAt(381, held.id, 240, { opens: "2026-12-17T06:00Z", closes: "2026-12-17T18:00Z" });
   const { recordReceipt } = await import("../src/crossing-receipts.mjs");
-  const kept = `locked at candle 381 and kept for a later settlement: the filing already belongs to ${held.held_by_filing_of}`;
+  const kept = keptAt(381);
   await withDoors(async (p) => {
     const first = await recordReceipt(writtenReceipt({ status: "quiet", worldTo, at: "2026-12-17T18:18:00Z",
       printout: quietPrintout({ settlement: 240, window: 381, held: [held], commit: worldTo }) }));
@@ -546,5 +548,117 @@ test("POS-1707: a later already-printed retry of the same settlement does not hi
     assert.equal(mark.says, kept);
     assert.equal(twin.says, kept);
     assert.equal(shelf.says, kept);
+  });
+});
+
+// ── HELD AT THE SEAL (the independent review of #1743, POS-1776) ─────────────
+//
+// A note whose file is another mark's is held before the seal (WLD-230), so the printout's planner never meets it and its list is empty.
+// Until the next settlement its maker read that it had left, "by a withdrawal or by the sweep". The seal's own list names it, and the
+// sentence is the one the hold already has. A mark that did leave, by either door, still reads that it left. THE FLIP: read the printout's
+// list alone; or let any mark the settlement closed read as held.
+test("POS-1776: a note its settlement's seal held is said to be still kept, from that settlement on, at every door; a mark that really left still reads that it left", { skip }, async () => {
+  const id = "wren/signed-at-the-seal", under = "wren/hangs-on-a-held-note", other = "wren/over-a-limit", whose = "ash-of-the-garden-annexe/signed-at-the-seal";
+  const withdrawn = "wren/taken-down", swept = "wren/left-with-no-stamps", carried = "wren/in-the-world", W = 383;
+  const worldTo = settleQuiet(241);
+  await lockAt(W, id, 241, { opens: "2026-12-18T06:00Z", closes: "2026-12-18T18:00Z" });
+  await owner(async (c) => {
+    await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) SELECT $2, s, 'mark', 'wren', 'locked', now() FROM unnest($1::text[]) s", [[under, other, withdrawn, swept, carried], W]);
+    await c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('wrens-house', 900, 'Wren', ARRAY['wren'], '2026-08-01', 'wren', '[]')");
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('wren', 'wren', 900, '2026-08-01')");
+    for (const [slug, cause] of [[id, null], [under, null], [other, null], [carried, null], [withdrawn, "settlement-withdraw"], [swept, "settlement-unpublish"]]) await c.query(
+      `INSERT INTO marks (id, slug, kind, owner, household, body, status, locked_window, retired_window, retired_cause, data)
+       VALUES (gen_random_uuid(), $1, 'naming', 'wren', 'hh:wrens-house', 'Invented.', $2, $3, $4, $5, '{"by":"wren","value":"x"}')`, [slug, cause ? "retired" : "standing", W, cause ? W : null, cause]);
+  });
+  const { recordReceipt } = await import("../src/crossing-receipts.mjs");
+  const { world2MyMarks } = await import("../src/world2-serve.mjs");
+  const { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  const seal = (held) => owner(async (c) => {
+    await c.query("DELETE FROM world_snapshots WHERE window_id = $1", [W]);
+    await c.query("INSERT INTO world_snapshots (window_id, digest, marks_digest, marks, held) VALUES ($1, $2, $2, 0, $3)", [W, "f".repeat(64), held && JSON.stringify(held)]);
+  });
+  await withDoors(async (p) => {
+    await recordReceipt(writtenReceipt({ status: "quiet", worldTo, at: "2026-12-18T18:18:00Z", printout: quietPrintout({ settlement: 241, window: W, held: [], commit: worldTo }) }));
+    /** What a mark's receipt says at both doors, and the locked list. */
+    const says = async (mark) => { const { mark: m, twin, shelf } = await threeDoors(p, mark, W); return [m.says, twin.says, shelf.says]; };
+    /** The household's own list: what it calls in the World, and what its locked list says of the rest. */
+    const events = [id, withdrawn, swept, carried].map((mark) => ({ kind: "claim-locked", yours: true, mark, window: W }));
+    const household = async () => {
+      const body = await world2MyMarks({ household: "wrens-house", handles: new Set(["wren"]) }, { p, refusedReader: async () => ({ rows: [] }), lockedReader: async (_h, { canonIds, facts }) => ({ rows: lockedRowsFrom(events, canonIds, facts) }) });
+      return { inTheWorld: body.published.map((m) => m.id), locked: Object.fromEntries(body.locked.map((r) => [r.id, r.says])) };
+    };
+    const kept = keptAt(W), left = /but the world does not hold (this mark|it) now: it left after it was ruled, by a withdrawal or by the sweep/;
+
+    await seal(null);
+    for (const s of await says(id)) assert.match(s, left, "a seal that held nothing changes nothing");
+
+    await seal([{ slug: id, held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose },
+      { slug: under, held: "filing-collision", path: "WORLD/marks/x/y/mark.md", held_by_filing_of: whose, held_under: id }, { slug: other, held: "over-limit", mark: other }]);
+    assert.deepEqual(await says(id), Array(3).fill(kept));
+    assert.equal((await threeDoors(p, id, W)).mark.cause_row, "world_snapshots.held", "and the answer names the record it read");
+    for (const mark of [withdrawn, swept]) for (const s of await says(mark)) assert.match(s, left, `${mark} did leave`);
+    for (const s of await says(under)) assert.equal(s, kept, "what hangs on it waits with it");
+    for (const s of await says(other)) assert.doesNotMatch(s, /still kept/, "a hold of another kind");
+
+    const { inTheWorld, locked } = await household();
+    assert.ok(inTheWorld.includes(carried) && ![id, withdrawn, swept].some((m) => inTheWorld.includes(m)), "the held note is not called in the World");
+    assert.deepEqual(Object.keys(locked), [swept, id, withdrawn], "it is on the locked list, with the two that left");
+    assert.equal(locked[id], kept);
+    for (const mark of [withdrawn, swept]) assert.match(locked[mark], left);
+  });
+});
+
+// EVERY REASON A MARK CAN WAIT FOR ITS FILE (POS-2025), at every door: none may say that it left, or that it is in the World. THE FLIP: take a
+// reason out of locked-receipt-facts.mjs § WAITS_FOR_ITS_FILE.
+test("POS-2025: a mark that waits for its file reads so at every door, whatever the reason, in Wright's words, and is never called published or gone", { skip }, async () => {
+  const { WAITS_FOR_ITS_FILE } = await import("../src/locked-receipt-facts.mjs"), { WAITING_WORDS } = await import("../src/mark-receipt.mjs"), { world2MyMarks } = await import("../src/world2-serve.mjs"), { lockedRowsFrom } = await import("../src/claim-effects.mjs");
+  // the seal's own list of reasons and the doors' are one: a reason the seal can hold for, and no door knows, would read as a mark that left
+  const { NO_FILING_HOLDS } = await import("../world2/tools/settlement-decides.mjs");
+  assert.deepEqual([...NO_FILING_HOLDS, "parent-held", "path-held-by-another-id"].sort(), [...WAITS_FOR_ITS_FILE].sort());
+  const W = 383, id = "wren/signed-at-the-seal", whose = "ash-of-the-garden-annexe/signed-at-the-seal";   // the settlement and the household of the test above
+  const OWN = {   // the other eight reasons read the main sentence
+    "no-sealed-household": "and still kept, but not written into the world: its maker isn't on any household's list yet. Nothing of it is lost. Write to the Registrar, and it comes in at the next settlement after that's put right",
+    "title-is-a-maker-folder": "and still kept, but not yet written into the world: another maker's notes are already filed under this title. Every settlement tries again, and nothing of it is lost. If you'd rather not wait, take it back and leave it again under another title",
+    "parent-filed-elsewhere": "and still kept, but not yet written into the world: the mark it belongs to was taken down and left again, and this one can't find its way to the new one. Every settlement tries again, and nothing of it is lost. You can also take it back, and after the next settlement leave it again where you want it. On common ground that costs a stamp, as any new mark does" };
+  const inTheSeal = { "path-held-by-another-id": { held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose }, "parent-held": { held: "filing-collision", path: "WORLD/marks/x/y/mark.md", held_by_filing_of: whose, held_under: "wren/another" } };
+  await withDoors(async (p) => {
+    for (const reason of WAITS_FOR_ITS_FILE) {
+      await owner((c) => c.query("UPDATE world_snapshots SET held = $2 WHERE window_id = $1", [W, JSON.stringify([{ slug: id, path: null, ...(inTheSeal[reason] ?? { held: reason }) }])]));
+      const { mark, twin, shelf } = await threeDoors(p, id, W);
+      const want = OWN[reason] ? `locked at candle ${W} ${OWN[reason]}` : keptAt(W);
+      assert.deepEqual([mark.says, twin.says, shelf.says], [want, want, want], reason);
+      assert.deepEqual([mark.status, twin.status], ["locked", "locked"], reason);
+      const body = await world2MyMarks({ household: "wrens-house", handles: new Set(["wren"]) }, { p, refusedReader: async () => ({ rows: [] }),
+        lockedReader: async (_h, { canonIds, facts }) => ({ rows: lockedRowsFrom([{ kind: "claim-locked", yours: true, mark: id, window: W }], canonIds, facts) }) });
+      assert.ok(!body.published.some((x) => x.id === id), `${reason}: not called in the World`);
+      assert.deepEqual(body.locked.map((r) => [r.id, r.says]), [[id, want]], reason);
+    }
+  });
+  assert.deepEqual(Object.keys(WAITING_WORDS).sort(), [...WAITS_FOR_ITS_FILE].sort(), "no reason without its words");
+});
+
+// THE LIST ITSELF, READ AS THE DOOR READS IT (the same review): its events are the last crossings' only, and a held mark may have locked long
+// before them. The claims are real rows and the reader is the door's own. THE FLIP: list the recent events alone.
+test("POS-1776: a mark the last settlement's seal holds is on its household's locked list however long ago it locked, and once; not another house's, not one that left, and not once the seal lets it go", { skip }, async () => {
+  const W = 383, long = "heron/held-for-weeks", fresh = "heron/held-today", gone = "heron/taken-down", theirs = "piper/held-for-weeks", whose = "ash-of-the-garden-annexe/a-title";
+  const { world2MyMarks } = await import("../src/world2-serve.mjs");
+  const held = (slug) => ({ slug, held: "filing-collision", path: "WORLD/marks/x/mark.md", held_by_filing_of: whose });
+  const seal = (list) => owner((c) => c.query("UPDATE world_snapshots SET held = $2 WHERE window_id = $1", [W, list && JSON.stringify(list)]));
+  await owner(async (c) => {
+    await c.query("INSERT INTO households (slug, ord, name, residents, since, declared_by, accounts) VALUES ('herons-house', 901, 'Heron', ARRAY['heron'], '2026-08-01', 'heron', '[]')");
+    await c.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ('heron', 'heron', 901, '2026-08-01')");
+    for (const [slug, at, status] of [[long, "2026-10-20T18:00Z", "standing"], [fresh, null, "standing"], [gone, "2026-10-20T18:00Z", "retired"], [theirs, "2026-10-20T18:00Z", "standing"]]) {
+      const by = slug.split("/")[0];
+      await c.query("INSERT INTO claims (window_id, slug, class, claimant, status, decided_at) VALUES ($1, $2, 'mark', $3, 'locked', COALESCE($4::timestamptz, now()))", [W, slug, by, at]);
+      await c.query("INSERT INTO marks (id, slug, kind, owner, household, body, status, locked_window, data) VALUES (gen_random_uuid(), $1, 'naming', $2, $3, 'Invented.', $4, $5, '{}')", [slug, by, by === "heron" ? "hh:herons-house" : "hh:piper", status, W]);
+    }
+  });
+  await withDoors(async (p) => {
+    const locked = async () => (await world2MyMarks({ household: "herons-house", handles: new Set(["heron"]) }, { p })).locked.map((r) => [r.id, r.window, r.says]);
+    const kept = keptAt(W);
+    await seal([held(long), held(fresh), held(gone), held(theirs)]);
+    assert.deepEqual(await locked(), [[long, W, kept], [fresh, W, kept]].sort());
+    await seal([held(fresh)]);
+    assert.deepEqual(await locked(), [[fresh, W, kept]], "the seal let it go: it is in the World, and on this list no more");
   });
 });

@@ -22,9 +22,9 @@
 // `state: "not_ashore"`, never a silent omission.
 
 import { openTopics } from "./town-read-v2.mjs"; // the ballots not yet closed
-import { youPart, herePart, townPart, firstLive, offeredQuests } from "./doorstep-apex.mjs";
+import { youPart, herePart, townPart, firstLive, liveOnes, offeredQuests } from "./doorstep-apex.mjs";
 import { houseMembers, ashoreVia, needsYou } from "./house-bundle.mjs";
-import { readAllPages } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
+import { readAllPages, readAllInStep } from "./page-rows.mjs"; // POS-732: the open ballots counted over every page of the votes read
 import { townDay } from "./invite-pay.mjs";
 
 /** The most open quests (and open votes) the town part lists whole; `open` always counts them all. */
@@ -39,7 +39,10 @@ const place = (e) => (e?.place?.name || e?.place?.mark ? { name: e.place.name ??
 export async function townFacts(ctx) {
   const safe = async (fn) => { try { return await fn(); } catch { return null; } };
   const posts = await safe(() => ctx.call("town", { read: "posts", args: { class: "quest" } }));
-  const calendar = await safe(() => ctx.call("town", { read: "calendar" }));
+  const calendar = await safe(async () => {
+    try { return await (ctx.calendar ? ctx.calendar() : readAllInStep((page) => ctx.call("town", { read: "calendar", args: page }), ["now", "coming", "ended"])); } // whole: the events on now are counted
+    catch (e) { if (!e?.defect) throw e; return { error: e.code, defect: e.defect }; } // the record's own reason, for `event` below (POS-1997)
+  });
   // POS-732: the votes read pages (20 a page), and `open` below is every open ballot, so it is read over every page, as the
   // doorstep's own town part reads it (doorstep-apex.mjs § readAllPages); a page that does not answer is the read's refusal, never a zero
   const votes = await safe(() => readAllPages((page) => ctx.call("town", { read: "votes", args: page }), "topics"));
@@ -54,7 +57,7 @@ export async function townFacts(ctx) {
 
   const open = failed(posts) ? null : offeredQuests(posts, today);
   const topics = failed(votes) ? null : openTopics(votes);
-  const now = failed(calendar) ? null : firstLive(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
+  const [now = null, ...others] = failed(calendar) ? [] : liveOnes(calendar.now), next = failed(calendar) ? null : firstLive(calendar.coming);
   const head = failed(bulletin) ? null : bulletin.entries?.[0];
   return {
     quests: open
@@ -62,7 +65,7 @@ export async function townFacts(ctx) {
           ...(open.length > TOWN_ROWS ? { more: open.length - TOWN_ROWS } : {}) }
       : { unavailable: why(posts, "quests") },
     event: failed(calendar) ? { unavailable: why(calendar, "calendar") }
-      : { now: now ? eventRow(now) : null, next: next ? eventRow(next) : null },
+      : { now: now ? eventRow(now) : null, ...(others.length ? { more_on_now: others.length } : {}), next: next ? eventRow(next) : null },
     votes: topics
       ? { open: topics.length, rows: topics.slice(0, TOWN_ROWS).map((t) => ({ topic: t.topic, post: t.post ?? null, title: t.title ?? null, status: t.status, from: "town.votes", read: `town { read: "votes", args: { topic: "${t.topic}" } }` })),
           ...(topics.length > TOWN_ROWS ? { more: topics.length - TOWN_ROWS } : {}) }
@@ -121,9 +124,12 @@ function hereRow(handle, world) {
  */
 function officeReaders(key, ctx) {
   const { db, clone, odb, pen, rdb, asOf } = ctx;
+  let asked = null;
+  const calendar = async () => (asked ??= (await import("./events-store.mjs")).calendarForDoorstep())(); // whole, in one read, given up on after about two seconds; every resident's World part reads the same one (POS-1997)
   return {
-    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true }),
+    call: async (tool, fields, { asKey = false } = {}) => (await import("./mcp.mjs")).callTool(tool, fields, { db, key: asKey ? key : null, asOf, canWrite: false, clone, pen, odb, rdb, nested: true, calendar }),
     marksOf: async (ids) => (await import("./world.mjs")).markRows(ids),
+    calendar,
     unread: async (handles) => (await import("./unread-store.mjs")).unreadFor(handles, { ix: ctx.ix }),
     steps: async (h) => (await (await import("./queries.mjs")).nextStepsFor(h, clone, { own: true, key, ix: ctx.ix, odb, asOf }))?.steps ?? null,
   };
@@ -131,7 +137,7 @@ function officeReaders(key, ctx) {
 
 /**
  * The projection for `slug`'s house. `ask`: { household, key, nowMs }; `ctx`: { clone, odb, asOf, ix, readers } — the house read's own, plus `readers` for the suite:
- * `call(tool, fields, { asKey })` (the dispatcher; the town's four are asked asKey: false), `marksOf(ids)`, `needs(args)`, `unread(handles)`, `steps(handle)`, `registry`.
+ * `call(tool, fields, { asKey })` (the dispatcher; the town's four are asked asKey: false), `marksOf(ids)`, `calendar()`, `needs(args)`, `unread(handles)`, `steps(handle)`, `registry`.
  */
 export async function houseDoorstep({ household = null, key = null } = {}, ctx = {}) {
   const { clone, odb, asOf = null } = ctx;
@@ -146,7 +152,7 @@ export async function houseDoorstep({ household = null, key = null } = {}, ctx =
   const viewer = heldAshore.length ? "house" : "town";
 
   const call = (tool, fields, { asKey = false } = {}) => readers.call(tool, fields, { asKey });
-  const out = { serves: "household.house.doorstep", household: house.slug, as_of: asOf, viewer, town: await townFacts({ call, marksOf: readers.marksOf }) };
+  const out = { serves: "household.house.doorstep", household: house.slug, as_of: asOf, viewer, town: await townFacts({ call, marksOf: readers.marksOf, calendar: readers.calendar }) };
   if (viewer === "town") return { ...out };
 
   // THE HOUSE'S NEEDS, ONCE: the same read the house's overlay shows, checked against the held scope (needs-you's own 401/403 is an unavailable here, never an empty list)

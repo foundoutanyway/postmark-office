@@ -104,6 +104,12 @@ export function makePool(seed) {
   };
   return {
     state,
+    // one connection of this pool, for a write that holds a transaction (the ceremony's adoption, POS-1941): the locks and the
+    // transaction's own words answer nothing, and every other statement is this pool's
+    async connect() {
+      const ask = (text, params) => (/^\s*(BEGIN|COMMIT|ROLLBACK)\b|pg_advisory_xact_lock|'application_name'/.test(text) ? { rows: [], rowCount: 0 } : this.query(text, params));
+      return { query: async (text, params) => ask(text, params), on() {}, removeListener() {}, release() {} };
+    },
     async query(text, params = []) {
       // ASHORE (src/ashore.mjs), before the pins read below: its read names
       // household_pins in a subquery, and the pins branch would answer it with
@@ -306,13 +312,17 @@ export function makePool(seed) {
           state.claims.push({
             id, window_id: win.id, class: m.kind, claimant: m.owner, household: key, body: m.body,
             geometry: m.geometry, bbox: m.bbox, stake: 0, supersedes: m.id, parent: m.parent ?? null,
-            data: { ...(m.data ?? {}), _adopted: { from: m.household, to: key, at: "ceremony" }, _act_id: String(act.id) },
+            data: { ...(m.data ?? {}), _adopted: { from: m.household, to: key, at: "ceremony" }, _act_id: String(act.id),
+              _place_from: { act: m.data?._place_from && "act" in m.data._place_from ? m.data._place_from.act : m.data?._act_id ?? null } }, // POS-1941
             slug: m.slug, status: "pending",
           });
           out.push({ id, slug: m.slug });
         }
         return { rows: out };
       }
+      // what the ceremony leaves alone (POS-1941): a mark with a pending claim of its maker's own (this stand-in files no withdrawals)
+      if (/THEN 'withdrawal' ELSE 'change' END AS what/.test(text))
+        return { rows: state.claims.filter((c) => c.status === "pending" && c.supersedes && !(c.data && "_adopted" in c.data)).map((c) => ({ id: String(c.supersedes), what: "change" })) };
       throw new Error(`the stub pool was asked something it does not answer: ${text}`);
     },
   };

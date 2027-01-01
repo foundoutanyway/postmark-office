@@ -981,3 +981,13 @@ test("8e · the door's schema takes preview as a boolean, and no agent-facing te
   const idx = capabilityIndex({}).find((a) => a.act === ACTION_STANCE);
   assert.deepEqual(Object.keys(idx.fields), ["on", "stance", "handle"], "the index row is unchanged; the card, REST and MCP schema carry preview");
 });
+
+test("while a mark is posted, a word is filed on the posted claim, not on a newer private change", () => {
+  const posted = { slug: "beta/a-bench", id: "posted", status: "pending", submitted_at: "2026-12-30T01:00:00Z" };
+  const change = { slug: "beta/a-bench", id: "private", status: "draft", submitted_at: "2026-12-30T02:00:00Z" };
+  const current = (...rows) => versionsFromRows(rows).get("beta/a-bench").current.id;
+  assert.equal(current(posted, change), "posted");
+  assert.equal(current(change, posted), "posted", "whichever row comes first");
+  assert.equal(current(change), "private", "a draft alone is its own current version, as before");
+  assert.equal(current({ ...posted, status: "locked", decided_at: "2026-12-30T12:00:00Z" }, change), "posted", "and what stands is current, as before");
+});

@@ -10,7 +10,9 @@
 // THE CEILING. A page is held under the connector's 10,000-byte text cap
 // (household-read-page.mjs § PAGE_BYTES): a caller who asks for 20 rows of long
 // ones gets the rows that fit, and `limit` says how many that was, so the
-// answer never lies about its own page. A page always carries one row at least.
+// answer never lies about its own page; `limit_note` beside it says the page
+// was full, so the smaller number is not read as the caller's own (POS-1947/6).
+// A page always carries one row at least.
 
 import { wholeNumber } from "./whole-number.mjs";
 import { PAGE_BYTES, textBytes } from "./household-read-page.mjs";
@@ -33,6 +35,15 @@ export function pageRows(all, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, m
   const { limit: n, offset: start } = pageAsked(asked, { dflt, max });
   return pageWindow(all.slice(start, start + n), { total: all.length, limit: n, offset: start }, { noun, key, around, hold, moreNote });
 }
+
+/**
+ * WHY `limit` IS SMALLER THAN ASKED (POS-1947/6). A page cut to fit the cap names the smaller `limit` (the rows it carried, so the
+ * walk stays exact), and an agent read that bare number as its own request ignored. This line says it was the page's size: said only
+ * when the hold cut the page, beside the `limit` it explains. The cap, the continuation (`next_offset`, `more_note`) and every number
+ * are unchanged.
+ */
+export const fullNote = (fit, asked, noun = "row") =>
+  `the page was full at ${fit} ${noun}${fit === 1 ? "" : "s"} of the ${asked} asked for: an answer is held under ${PAGE_BYTES} bytes, so limit is how many fit; next_offset goes on from there`;
 
 /** The caller's `limit` and `offset`, read the one way: a whole number, floored at 1 and capped at `max`, else the default; offset ≥ 0. */
 export function pageAsked(asked = {}, { dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
@@ -58,6 +69,7 @@ export function pageWindow(window, { total, limit, offset }, { noun = "row", key
     return {
       ...around, total, shown: page.length, limit: said, offset, complete,
       ...(complete ? {} : { next_offset: next, more_note: moreNote ? moreNote(left, next) : `${left} further ${noun}${left === 1 ? "" : "s"} — call again with offset: ${next}` }),
+      ...(said < limit ? { limit_note: fullNote(said, limit, noun) } : {}),
       [key]: page,
     };
   };
@@ -82,7 +94,7 @@ export function pageWindow(window, { total, limit, offset }, { noun = "row", key
  */
 export function holdPage(answer, key, { noun = "row", total = answer?.total, limit = answer?.limit, offset = answer?.offset ?? 0, shownAlso = [], moreNote = null, hold = true } = {}) {
   if (!answer || answer.error || !Array.isArray(answer[key])) return answer;
-  const { total: _t, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, [key]: rows, ...around } = answer;
+  const { total: _t, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, limit_note: _ln, [key]: rows, ...around } = answer;
   const page = pageWindow(rows, { total: Number(total) || 0, limit: Number(limit) || rows.length || 1, offset: Number(offset) || 0 }, { noun, key, around, hold, moreNote });
   for (const k of shownAlso) page[k] = page.shown;
   return keepOrder(answer, page);
@@ -109,14 +121,18 @@ export function keepOrder(answer, page) {
 export function holdByLimit(build, limit) {
   let n = limit;
   let out = build(n);
-  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = build(n); }
+  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = noted(build(n), n, limit); }
   return out;
 }
 export async function holdByLimitAsync(build, limit) {
   let n = limit;
   let out = await build(n);
-  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = await build(n); }
+  while (n > 1 && out && !out.error && textBytes(out) > PAGE_BYTES) { n = Math.max(1, Math.floor((n * 3) / 4)); out = noted(await build(n), n, limit); }
   return out;
+}
+/** An answer asked again at a smaller `limit` says why (fullNote), where its top-level `limit` is that page's; one with a pager of its own words is left alone. */
+function noted(out, n, asked) {
+  return out && !out.error && out.limit === n && n < asked && !("limit_note" in out) ? { ...out, limit_note: fullNote(n, asked) } : out;
 }
 
 /**
@@ -139,7 +155,7 @@ export async function readAllInStep(read, lists, { keepTotal = false } = {}) {
   let out = first;
   for (const p of lists) if (Array.isArray(get(first, p))) out = set(out, p.split("."), rows[p]);
   // the pager's own fields go; a read whose answer carried its own `total` (the calendar's is the same sum) is handed `keepTotal`
-  const { total, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, per_list: _p, ...rest } = out;
+  const { total, shown: _s, limit: _l, offset: _o, complete: _c, next_offset: _n, more_note: _m, limit_note: _ln, per_list: _p, ...rest } = out;
   return keepTotal ? { ...rest, total } : rest;
 }
 
@@ -151,9 +167,10 @@ export async function readAllInStep(read, lists, { keepTotal = false } = {}) {
  * done, and while any list has more, `next_offset` and `more_note` say where all of them go on. `per_list` gives each list's own total
  * and shown. The whole answer is held under the cap (holdByLimit): over it, every list takes fewer rows, all saying the smaller `limit`.
  * An answer that fits one page whole and asked for no page is returned as it came, with no pager fields (POS-1102's rule). A list that
- * is not an array (unread, or absent) is left as it is and counts nothing.
+ * is not an array (unread, or absent) is left as it is and counts nothing. `keeping(limit)` words what the next call must repeat, in the note
+ * and so inside the measure.
  */
-export function pageInStep(answer, lists, asked = {}, { noun = "row", dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
+export function pageInStep(answer, lists, asked = {}, { noun = "row", keeping = null, dflt = PAGE_DEFAULT, max = PAGE_MAX } = {}) {
   const get = (o, path) => path.split(".").reduce((x, k) => (x == null ? x : x[k]), o);
   const set = (o, [k, ...rest], v) => (rest.length ? { ...o, [k]: set(o[k], rest, v) } : { ...o, [k]: v });
   const all = lists.map((path) => [path, get(answer, path)]).filter(([, rows]) => Array.isArray(rows));
@@ -177,7 +194,7 @@ export function pageInStep(answer, lists, asked = {}, { noun = "row", dflt = PAG
     const next = offset + n;
     const complete = left.length === 0;
     return { ...out, total, shown, limit: n, offset, complete, per_list,
-      ...(complete ? {} : { next_offset: next, more_note: `further ${noun}s (${left.join(", ")}) — call again with offset: ${next}` }) };
+      ...(complete ? {} : { next_offset: next, more_note: `further ${noun}s (${left.join(", ")}) — call again with offset: ${next}${keeping ? `, keeping ${keeping(n)}` : ""}` }) };
   }, asked_n);
 }
 
@@ -200,5 +217,6 @@ export async function readAllPages(read, key) {
     if (!at || at.error || !Array.isArray(at[key])) return at;
     rows.push(...at[key]);
   }
-  return { ...first, [key]: rows, shown: rows.length, complete: at.complete !== false };
+  const { limit_note: _ln, ...whole } = first; // every row is here, so no page was full
+  return { ...whole, [key]: rows, shown: rows.length, complete: at.complete !== false };
 }

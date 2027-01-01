@@ -25,12 +25,16 @@ import { join } from "node:path";
 process.env.WORLD_APEX = "1"; // the delist is apex-conditioned: with the apex off, every flat tool is listed
 
 const { TOOLS, DELISTED, toolList, VISITOR_BOUNCE } = await import("../src/mcp.mjs");
-const { DISPATCHABLE, WORLD_READ_FIELDS, FIND_READ_FIELDS } = await import("../src/world-apex.mjs");
+const { DISPATCHABLE, DISPATCH_TOOLS, WORLD_READ_FIELDS, FIND_READ_FIELDS, dispatchCreatureVerb } = await import("../src/world-apex.mjs");
 const { HOUSEHOLD_READS, HOUSEHOLD_READ_FIELDS, HOUSEHOLD_TOOL, householdStanding } = await import("../src/household-apex.mjs");
 const { TOWN_READS } = await import("../src/town-apex.mjs");
 
+// POS-1866: the world door also dispatches to tools that are in neither TOOLS nor DELISTED (world_enter, world_exit,
+// world_ride, world_creature…), and a sentence naming one sends its reader nowhere just the same. Their names come from
+// the door's own table (DISPATCH_TOOLS, derived from DISPATCH), so a tool the door starts dispatching to is read here too.
+const dispatchedOnly = [...new Set(Object.values(DISPATCH_TOOLS))].filter((n) => !TOOLS.some((t) => t.name === n) && !DELISTED.has(n));
 const listed = new Set(toolList().map((t) => t.name));
-const unlisted = [...new Set([...TOOLS.map((t) => t.name), ...DELISTED])].filter((n) => !listed.has(n));
+const unlisted = [...new Set([...TOOLS.map((t) => t.name), ...DELISTED, ...dispatchedOnly])].filter((n) => !listed.has(n));
 const namesIn = (text) => [...String(text ?? "").matchAll(new RegExp(`\\b(?:${unlisted.join("|")})\\b`, "g"))].map((m) => m[0]);
 const said = (answer) => JSON.stringify(answer);
 
@@ -116,6 +120,7 @@ const EXCLUDED = [
   { file: "leave-exec.mjs", needle: "(via world_withdraw_mark)", why: "a commit message on the world clone" },
   { file: "leave-exec.mjs", needle: "(via world_leave_mark", why: "a commit message on the world clone" },
   { file: "walk-exec.mjs", needle: "(via world_walk)", why: "a commit message on the world clone" },
+  { file: "world-ride.mjs", needle: "world_ride is the internal dispatch name, not a callable MCP tool", why: "names world_ride only to say it is not a callable tool, and gives the world door's ride beside it (POS-911)" },
 ];
 
 const SRC = new URL("../src/", import.meta.url).pathname;
@@ -132,6 +137,8 @@ const naming = (rows) => rows.flatMap((s) => namesIn(s.text).map((name) => `${s.
 test("the control: the list is mcp.mjs's own, the reader finds sentences, and the finder finds one", () => {
   assert.ok(listed.has("world") && listed.has("household") && listed.has("town"));
   for (const name of ["world_stake", "world_unstake", "world_withdraw_mark", "list_residents", "read_quests", "request_residency"]) assert.ok(unlisted.includes(name), `${name} is not listed`);
+  // the door's own table reaches the tools no flat list holds (POS-1866)
+  for (const name of ["world_enter", "world_exit", "world_ride", "world_creature"]) assert.ok(dispatchedOnly.includes(name) && unlisted.includes(name), `${name}: not read from the world door's dispatch`);
   assert.deepEqual(namesIn("try list_residents and pick a free one"), ["list_residents"]);
   const lits = literalsOf("const a = /\"x'/g; // it's a `comment`\nconst b = `one ${f(\"two words\")} three` / 2;\n/* \"no\" */ const c = 'four\\nfive \\'six\\'';");
   assert.deepEqual(lits.map((l) => l.text), ["two words", "one ${…} three", "four five 'six'"]);
@@ -152,6 +159,8 @@ test("every exclusion still finds its sentence, and each one keeps an unlisted n
 });
 
 test("a world act a sentence quotes is one the world door dispatches (withdraw, not withdraw-mark)", () => {
+  // World only: the household and town tables (HOUSEHOLD_DISPATCHABLE, TOWN_DISPATCHABLE) leave out acts their doors route
+  // before the table (declare, begin, gangway, sign-up, award…), so they can't be the list of acts a sentence may name.
   const acts = new Set(DISPATCHABLE);
   const wrong = sentences.filter((s) => s.kind === "sentence").flatMap((s) =>
     [...s.text.matchAll(/\bworld \{ do: "([a-z-]+)"/g)].filter((m) => !acts.has(m[1])).map((m) => `${s.file}:${s.line} ${m[1]}`));
@@ -241,4 +250,19 @@ test("the house's own books, an arrival, a visitor and a taken handle name the h
   const { OWN_HANDLE_HINT } = await import("../src/declare.mjs");
   assert.deepEqual(namesIn(OWN_HANDLE_HINT), []);
   assert.match(OWN_HANDLE_HINT, /household \{ do: "add-resident" \}/);
+});
+
+test("a creature act refused a field it doesn't take, and a walk that stops at a room's door, name the world door's acts (POS-1866)", async () => {
+  // the refusal comes before the door or the retry key is touched, so neither seam is ever called
+  const never = () => { throw new Error("the refusal should come first"); };
+  const refused = await dispatchCreatureVerb("approach", { args: { creature: "ada/raven", bogus: 1 } }, null, { kept: never, door: never });
+  assert.equal(refused.code, 422);
+  assert.deepEqual(namesIn(said(refused)), []);
+  assert.match(refused.defect, /^world \{ do: "approach" \} does not take: bogus$/);
+
+  const { outsideNote } = await import("../src/world.mjs");
+  const { outside_note: note } = outsideNote("finn/the-far-post", { w: 9, h: 9 }, false);
+  assert.deepEqual(namesIn(note), []);
+  assert.match(note, /world \{ do: "enter", args: \{ mark: "finn\/the-far-post" \} \}/);
+  assert.match(note, /world \{ do: "walk", args: \{ mark_id: "finn\/the-far-post", enter_on_arrival: true \} \}/);
 });

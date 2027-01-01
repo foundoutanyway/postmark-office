@@ -27,6 +27,8 @@
 //     - `worst_24h` and `minutes` are for the operator reading why that row
 //       went red. `worst_24h` survives a restart (the rehydrate timer bounces
 //       the office every fifteen minutes), `minutes` does not.
+//     - `read_workers` is the same for each read worker, and when one stood still
+//       for more than 5 s: how, and on which read (POS-2195, standstill.mjs).
 //   The file is named by port because the dev office (4381) keeps its own tree
 //   and a read pool would run several processes against one telemetry folder.
 
@@ -34,7 +36,8 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { IN_READ_WORKER } from "./read-workers.mjs";
+import { IN_READ_WORKER, onReport, report } from "./read-workers.mjs";
+import { createWorkerRecord } from "./standstill.mjs";
 
 // A caller that arrives at the worst moment of a minute waits this long for the
 // thread before its own handler even starts. Five seconds: a pre-party minute
@@ -62,7 +65,7 @@ export function stateFileFor(port) {
  * The instrument. `histogram` and `now` are injectable so a test can drive a
  * minute without waiting one; the office uses the defaults.
  */
-export function createLoopLag({ file = null, now = Date.now, histogram = null, alarmMs = LAG_ALARM_MS } = {}) {
+export function createLoopLag({ file = null, now = Date.now, histogram = null, alarmMs = LAG_ALARM_MS, workers = null } = {}) {
   const h = histogram ?? monitorEventLoopDelay({ resolution: 20 });
   if (!histogram) h.enable();
   const startedAt = now();
@@ -104,6 +107,7 @@ export function createLoopLag({ file = null, now = Date.now, histogram = null, a
   }
 
   function read() {
+    const readWorkers = workers?.read();
     return {
       threshold_ms: alarmMs,
       judged_on: "max_ms per minute: how long the unluckiest caller in that minute waited for the thread before its handler ran",
@@ -112,6 +116,7 @@ export function createLoopLag({ file = null, now = Date.now, histogram = null, a
       last_minute: minutes.at(-1) ?? null,
       worst_24h: worst,
       minutes: [...minutes],
+      ...(readWorkers ? { read_workers: readWorkers } : {}), // POS-2195: last, and a part of its own: nothing above knows of it
     };
   }
 
@@ -137,5 +142,16 @@ export function createLoopLag({ file = null, now = Date.now, histogram = null, a
 // A READ WORKER (POS-266) keeps its own instance and writes NO file: it shares
 // the writer's port and telemetry folder, so its file would be the writer's,
 // and a worker's calm minute would overwrite the thread the roll call watches.
-export const loopLag = createLoopLag({ file: IN_READ_WORKER ? null : stateFileFor(portFromArgv()) });
-setInterval(() => loopLag.tick(), MINUTE_MS).unref();
+// It tells its minute to the main thread instead, and at once when it has stood still (POS-2195, standstill.mjs), and the main
+// thread writes both into the record's `read_workers`, where no number of its own can be moved by them.
+const FILE = IN_READ_WORKER ? null : stateFileFor(portFromArgv());
+function recordBefore() {
+  try { return JSON.parse(readFileSync(FILE, "utf8")).read_workers ?? null; } catch { return null; }
+}
+const workers = IN_READ_WORKER ? null : createWorkerRecord({ previous: recordBefore() });
+if (workers) onReport((slot, msg, askerGone) => {
+  if (msg.minute) workers.minute(slot, msg.minute);
+  if (msg.stall) workers.stall(slot, msg.stall, askerGone);
+});
+export const loopLag = createLoopLag({ file: FILE, workers });
+setInterval(() => { const minute = loopLag.tick(); report({ minute }); }, MINUTE_MS).unref();

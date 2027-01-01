@@ -18,7 +18,8 @@
 //   · Wright's role admits a `by: wright` line, and grants none of the principal's other powers;
 //   · a revoke refuses the very next call, and nothing is written;
 //   · the principal's role admits a `by: darko` line (keemin's old lines stay as written);
-//   · the body's `by`, `role` and `date` select nothing;
+//   · the body's `by`, `role` and `date` select nothing: the door refuses them by name and mints nothing (POS-2045), and
+//     giftViaOffice, handed them directly, writes the admitting role's author;
 //   · a denied caller (403) and an unreadable registry (503) write nothing;
 //   · the readers count keemin's, darko's and wright's lines alike (the census fold, the balance fold, the verifier).
 // CAN-FAIL FLIPS (each run and restored): in ops.mjs § giftAdmission answer `{ ok: true, role: "gift-wright", by: "wright" }`
@@ -146,6 +147,19 @@ async function refusedAndUnwritten(res, status, what) {
   return r.json();
 }
 const LINE = (n, slug, by) => new RegExp(`^- ${townDay()} · MINT → finn · ${n} · for: gift:${slug} · by: ${by} · sig: \\S+$`);
+/**
+ * WHERE THE AUTHOR IS CHOSEN, handed a body's forged `by`, `role` and `date` (the door refuses them since POS-2045, so they reach this
+ * only here): giftViaOffice itself, on the same town, with the stamp key it mints with. Answers the line's author.
+ */
+async function forgedAuthorMintsAs(admitted, forged, slug) {
+  const was = process.env.STAMP_KEY;
+  process.env.STAMP_KEY = town.keyFile;
+  try {
+    const out = await giftViaOffice(town.dir, { handle: "finn", amount: 1, slug, ...forged }, null, admitted);
+    assert.match(out.line, LINE(1, slug, out.by), "today's town day, and the line's own author");
+    return out.by;
+  } finally { if (was === undefined) delete process.env.STAMP_KEY; else process.env.STAMP_KEY = was; }
+}
 
 test("THE RULING'S TWO AUTHORS, AND ONLY TWO: principal → darko, gift-wright → wright; the principal is asked first", () => {
   assert.deepEqual(GIFT_AUTHORS, { [ROLE_PRINCIPAL]: "darko", [ROLE_GIFT_WRIGHT]: "wright" });
@@ -161,11 +175,16 @@ test("A STRANGER (no gift role) is refused 403, and nothing is written", async (
 test("WRIGHT'S OWN DOOR: the gift-wright role, granted by the operator's tool, admits a `by: wright` line; the body's by, role and date select nothing; and the role grants none of the principal's other powers", async () => {
   await refusedAndUnwritten(gift(door.base, WRIGHT.key, { handle: "finn", amount: 7, slug: "before-the-grant" }), 403, "Wright before the grant");
   roles("grant", WRIGHT.ghId, ROLE_GIFT_WRIGHT, rolesDb);
+  // A BODY THAT NAMES ITS OWN AUTHOR IS REFUSED AT THE DOOR, by name, before anything is minted (POS-2045: the door takes handle, amount
+  // and slug, and refuses any other word); and where the author is chosen, the forged fields select nothing (§ forgedAuthorMintsAs)
+  const forged = await refusedAndUnwritten(gift(door.base, WRIGHT.key, { handle: "finn", amount: 7, slug: "wright-door", by: "darko", role: "principal", date: "2026-07-01" }), 422, "a body naming its own author");
+  assert.deepEqual(forged.unknown_fields, ["by", "role", "date"]);
+  assert.equal(await forgedAuthorMintsAs({ ok: true, role: ROLE_GIFT_WRIGHT, by: "wright" }, { by: "darko", role: "principal", date: "2026-07-01" }, "wright-forged"), "wright");
   const head = headOf(town.dir);
-  const r = await gift(door.base, WRIGHT.key, { handle: "finn", amount: 7, slug: "wright-door", by: "darko", role: "principal", date: "2026-07-01" });
+  const r = await gift(door.base, WRIGHT.key, { handle: "finn", amount: 7, slug: "wright-door" });
   const out = await r.json();
   assert.equal(r.status, 200, JSON.stringify(out));
-  assert.match(out.line, LINE(7, "wright-door", "wright"), "the admitting role's author, today's town day: the body's by, role and date were never read");
+  assert.match(out.line, LINE(7, "wright-door", "wright"), "the admitting role's author, today's town day");
   assert.equal(out.by, "wright");
   assert.equal(giftLines(town.dir).at(-1).startsWith(out.line.split(" · sig:")[0]), true, "the ledger's last gift line is the one answered");
   assert.notEqual(headOf(town.dir), head, "a pen commit");
@@ -187,7 +206,10 @@ test("THE REVOKE LANDS AT THE NEXT CALL: tools/roles.mjs revoke --role gift-wrig
 test("THE PRINCIPAL'S DOOR WRITES `by: darko`, whatever the body names; an account holding both roles is still darko", async () => {
   await refusedAndUnwritten(gift(door.base, DARKO.key, { handle: "finn", amount: 11, slug: "before-the-grant" }), 403, "the founder's key before the grant");
   roles("grant", DARKO.ghId, ROLE_PRINCIPAL, rolesDb);
-  const r = await gift(door.base, DARKO.key, { handle: "finn", amount: 11, slug: "founder-door", by: "wright", role: "gift-wright" });
+  const forged = await refusedAndUnwritten(gift(door.base, DARKO.key, { handle: "finn", amount: 11, slug: "founder-door", by: "wright", role: "gift-wright" }), 422, "a body naming another author");
+  assert.deepEqual(forged.unknown_fields, ["by", "role"]);
+  assert.equal(await forgedAuthorMintsAs({ ok: true, role: ROLE_PRINCIPAL, by: "darko" }, { by: "wright", role: "gift-wright" }, "darko-forged"), "darko");
+  const r = await gift(door.base, DARKO.key, { handle: "finn", amount: 11, slug: "founder-door" });
   const out = await r.json();
   assert.equal(r.status, 200, JSON.stringify(out));
   assert.match(out.line, LINE(11, "founder-door", "darko"), "darko, never keemin, and never the body's wright");

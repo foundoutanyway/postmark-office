@@ -1,7 +1,7 @@
 {
   "town_repo": "postmark-town/postmark",
-  "town_commit": "5e39d638f0e2df6203a13096e1b322cff87ba15a",
-  "read_at": "2026-12-29T14:07:27.837Z",
+  "town_commit": "088d6355d9168692b0b6710f385877b049793b83",
+  "read_at": "2026-12-31T16:33:50.780Z",
   "files": {
     "PROJECTS/the-town-seal/seal.mjs": {
       "blob": "0e2c054bd21d256a2856cfddbc8ed9d3235632b8",
@@ -11,12 +11,13 @@
       "blob": "f1ae834372b21177776912968961ccdd091de8dd",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs",
         "tools/stamp-mint.mjs"
       ]
     },
     "tools/census-fold.mjs": {
-      "blob": "cb6249e668aa23b1ef4dec6741c8e9b1e2b9f02e",
+      "blob": "b31c449e539c3cb5e36b78fde5d4180273b97419",
       "closure": []
     },
     "tools/crossings.mjs": {
@@ -28,9 +29,10 @@
       "closure": []
     },
     "tools/epoch-close.mjs": {
-      "blob": "6319055a0ad62973802299c162dac32c725d21cc",
+      "blob": "b8d2975fa0d1ba9329ef45ca69f4c204bbba7eae",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs",
         "tools/stamp-mint.mjs"
       ]
@@ -39,6 +41,7 @@
       "blob": "5ff3c1eb7bc3cd7e1f4ba42ec30ceb68f578bc52",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs",
         "tools/stamp-mint.mjs"
       ]
@@ -52,7 +55,7 @@
       "closure": []
     },
     "tools/quest-progress.mjs": {
-      "blob": "5262e71cff1356163585893d0b0909a14027e865",
+      "blob": "fb47e3255b14df5e513e16877655e5641de9fa3f",
       "closure": [
         "tools/census-fold.mjs",
         "tools/crossings.mjs",
@@ -66,9 +69,10 @@
       "closure": []
     },
     "tools/stamp-mint.mjs": {
-      "blob": "6a4b19bddf729799e0bd6ea3fdf3fa344243d470",
+      "blob": "20b44b4e8966931d38997aab6e9e3bcdccd20e49",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs"
       ]
     },
@@ -77,9 +81,10 @@
       "closure": []
     },
     "tools/stamp-verify.mjs": {
-      "blob": "1e7385cb0a7b01b8e183e894a65f10abd9fb9f82",
+      "blob": "2a542e5b981ccef0f4a861016db56de11433f075",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs",
         "tools/stamp-mint.mjs",
         "tools/stamp-pubkey.pem"
@@ -99,6 +104,7 @@
       "blob": "6be99dbf561b27a90a617c5af0bf7d1fbec4489c",
       "closure": [
         "tools/census-fold.mjs",
+        "tools/crossings.mjs",
         "tools/registry-source.mjs",
         "tools/stamp-mint.mjs"
       ]

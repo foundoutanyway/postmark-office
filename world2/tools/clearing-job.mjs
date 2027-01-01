@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 // Steps 6 and 7's law, extracted the day the REVIEW lane became a second tool
 // holding the same `clearing_job` pen (`review-rule.mjs`). One definition, two
 // callers — see materialize.mjs's header for why it is not a copy.
-import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, houseOrRefusal, unfileableCheckOf } from "./materialize.mjs";
+import { materializeClaims, restoreLateBacked, recomputeStanding, slugOf, liveHouseOfVia, houseOrRefusal } from "./materialize.mjs";
 // The escrow PRESENCE gate — the sweep's own rule, ported to the candle before
 // G1 deletes the path it lives on. See step 5.5. Step 3's sufficiency rule
 // lives there too (POS-411), reading the same escrow.
@@ -73,25 +73,57 @@ import { sealPrepare, provisionalHeader, saveDecision, NEXT_SETTLEMENT_SQL } fro
 import { settlementDecides, takeawaysBeforeSeal, sealedFilingHeld, filingHeldWords, WITHDRAW_CAUSE, UNPUBLISH_CAUSE } from "./settlement-decides.mjs";
 // WHETHER STANCES COUNT AT THE SETTLEMENT THIS CROSSING MAKES (POS-364, 072): decided here, recorded by the seal. See step 8.
 import { stancesAtSeal, lawCarriesRulingB, settlementTakesAway } from "../../src/world-settlement.mjs";
+// Where a mark a late stamp brings back was last saved (POS-1776), in the World's own history. See step 6.15.
+import { savedPlacesOf } from "./settlement-printout.mjs";
 import { townDate } from "../../src/town-return.mjs";
 // THE CANDLE'S LOCK (POS-404): the clearing and the claim door take turns. Taken right after BEGIN.
 import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // THE CARRY (POS-441): a move carries the mover's household's marks inside it,
 // written here as claims of their own. See step 5.7 and step 6.
 import { carryPlan, carrySentence } from "./carry.mjs";
+import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
 import { boxOf } from "./seed-import.mjs";
 import { checkDroppedUnits } from "./drop-provenance.mjs";
 // THE HOLD WRITE-THROUGH (POS-688): a held thing is printed unplaced, a drop at a fresh at. See step 6.2.
-import { writeHoldThrough } from "./hold-through.mjs";
+import { writeHoldThrough, setDownsWaiting } from "./hold-through.mjs";
+// WHICH ACT GAVE A MARK ITS PLACE (POS-1798): a carry gives its riders theirs, the mover's act. See step 6.1.
 import { OVERLAP } from "./overlap.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+// WHAT A SETTLEMENT COULD NOT CHECK (POS-2061), its one account from the four law checks' own results: the commons rule's
+// unchecked marks (each with its why), the parcel claims that locked unjudged, the fold that fell back to the forecasts,
+// and ruling B unread. null when every check read and judged. `marks` is the count a reader can alarm on; `why` groups it.
+// `complete` is false when a check that counts no mark of its own (the fold before the seal, ruling B) went unread: then `marks`
+// is what was counted, never "nothing else was missed", and the line says so (Rivet's lead finding on #1786: a false zero).
+function notCheckedOf({ lawSha, commons, takeaway, parcelCap, rulingB }) {
+  const why = {};
+  for (const u of commons ?? []) why[u.why] = (why[u.why] ?? 0) + 1;
+  const capClaims = parcelCap && parcelCap.checked === false ? (parcelCap.claims ?? []).length : 0;
+  if (capClaims) why[`parcel limits: ${parcelCap.reason}`] = capClaims;
+  const marks = (commons ?? []).length + capClaims;
+  const fold = takeaway?.unread ?? null;
+  if (!marks && !fold && rulingB !== null) return null;
+  return {
+    law_sha: lawSha ?? null, marks, why, complete: !fold && rulingB !== null,
+    commons: (commons ?? []).length, parcel_claims: capClaims,
+    ...(fold ? { fold: { unread: fold, held_by_forecast: (takeaway.withheld_by_forecast ?? []).length } } : {}),
+    ...(rulingB === null ? { ruling_b: "unread" } : {}),
+  };
+}
+// ONE PHYSICAL LINE, its reasons' own newlines (a failed git command's stderr) folded to spaces, so the wrapper that reads it
+// line by line (world2-lib.sh § w2_not_checked_field) sees the count and the NOT KNOWN COMPLETE mark on the same line.
+const flat = (s) => String(s).replace(/\s+/g, " ").trim();
+const notCheckedLine = (n) => `  ⚑ not checked: ${n.marks} mark(s) against the law at ${String(n.law_sha ?? "-").slice(0, 12)}`
+  + `${Object.keys(n.why).length ? ` — ${Object.entries(n.why).map(([w, k]) => `${k}: ${flat(w)}`).join("; ")}` : ""}`
+  + `${n.fold ? `; the fold before the seal: ${flat(n.fold.unread)}` : ""}${n.ruling_b ? "; ruling B unread" : ""}`
+  + `${n.complete ? "" : " — NOT KNOWN COMPLETE"}`;
 
 const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null : process.argv[i + 1]; };
 const has = (n) => process.argv.includes(n);
 
 const windowId = Number(arg("--window"));
-if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --window <N> [--town-repo <checkout>] [--world-repo <checkout>] [--dry-run]"); process.exit(2); }
+if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --window <N> [--town-repo <checkout>] [--world-repo <checkout>] [--world-history <checkout>] [--dry-run]"); process.exit(2); }
 // THE WORLD CHECKOUT THE PARCEL CAP IS READ FROM, by argument and not by env.
 //
 // `WORLD_CLONE` lives in /etc/postmark-office.env and this unit does not read
@@ -103,6 +135,8 @@ if (!Number.isInteger(windowId)) { console.error("usage: clearing-job.mjs --wind
 // already passes --town-repo, and exactly as the notary already hands
 // falsifier-canon-locks.mjs a --world-repo.
 const worldRepo = arg("--world-repo");
+// The World's whole history (optional): where a mark a late stamp brings back was last saved (POS-1776; settlement-decides.mjs § filingHoldsBeforeSeal).
+const worldHistory = arg("--world-history");
 if (!process.env.WORLD2_CLEARING_URL) { console.error("WORLD2_CLEARING_URL missing (role clearing_job)"); process.exit(2); }
 
 // ── first step: the stamp ingest (census amendment), its own pen ─────────────
@@ -558,27 +592,12 @@ try {
       const { rows: standingRows } = await q(
         `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body
            FROM marks WHERE status = 'standing'`);
-      const waiting = new Set(pending.map((c) => slugOf(c)).filter(Boolean));
+      const waiting = carryWaiting(pending);   // carry-file.mjs: the one answer the ruling asks too
       const plans = carryPlan({ rows: standingRows, movers, waiting, houseOf: await liveHouseOfVia(q), classes });
       const moving = new Set([...plans.values()].flatMap((p) => [p.slug, ...p.riders.map((r) => r.slug)]));
       const notLocking = [...outcomes.keys()].map(String);
       for (const [claimId, plan] of plans) {
-        const stuck = [...plan.stuck];
-        for (const r of plan.riders) {
-          try { await ownerHouseholdFor(q, r.owner); }
-          catch { stuck.push({ slug: r.slug, why: `its owner ${r.owner} is not on the town's roll` }); }
-          if (r.row.kind !== "parcel" || !r.geometry.extent) continue;
-          const box = boxOf(r.geometry.at, r.geometry.extent);
-          const { rows: onStanding } = await q(
-            `SELECT slug FROM marks WHERE kind = 'parcel' AND status = 'standing' AND bbox && $1::box AND NOT (slug = ANY($2)) LIMIT 1`,
-            [box, [...moving]]);
-          const { rows: onClaim } = await q(
-            `SELECT slug FROM claims WHERE window_id = $1 AND status = 'pending' AND class = 'parcel' AND bbox && $2::box
-               AND id::text <> $3 AND NOT (id::text = ANY($4)) LIMIT 1`,
-            [windowId, box, claimId, notLocking]);
-          const hit = onStanding[0]?.slug ?? onClaim[0]?.slug;
-          if (hit) stuck.push({ slug: r.slug, why: `carried, it would overlap the parcel "${hit}"` });
-        }
+        const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId, moving, except: [claimId, ...notLocking] })];
         if (stuck.length) {
           decide(claimId, "refused", `carry: a move carries all of its household's marks inside it or none, and ${stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ")}`);
           continue;
@@ -634,6 +653,23 @@ try {
   //     `_origin`) is dropped, as any claim-made row's is: the numbers are world
   //     numbers now, and the write-down frames them (store-writedown.mjs).
   //
+  //     THE CARRY GIVES THE RIDER ITS PLACE, so the claim names the mover's act
+  //     as the act that gave it (`_place_from`, held.mjs § placeActOf; POS-1929).
+  //     Step 6.2 prints a set-down only when its act is later than that one
+  //     (hold-through.mjs), so a thing set down and printed before the move stays
+  //     where the move carried it, at this settlement and every one after, and a
+  //     set-down made after the move still prints. Without it the rider kept the
+  //     act of its last version, older than its set-down, and 6.2 printed the old
+  //     set-down over the carry. A mover with no act on record names none, and the
+  //     rider keeps what it had.
+  //
+  //     ONLY WHERE IT RODE. The riders are chosen from the rows as they stand, and a
+  //     row's place can be older than a set-down that is waiting to be printed: the
+  //     thing was set down elsewhere before the crate laid around its old place
+  //     moved, so the crate never held it. Such a rider (hold-through.mjs §
+  //     setDownsWaiting, the same reading 6.2 makes) is filed as before, naming no
+  //     act, and 6.2 prints its set-down.
+  //
   //     ONE MOVE, ONE UNIT (POS-356, ruled by Darko 2026-10-08). The mover's
   //     filing, its riders' claim rows and their filing share one savepoint. If
   //     any of it is refused (a constraint, a cycle, a revive no longer retired),
@@ -642,6 +678,8 @@ try {
   //     naming the rider and the constraint. Any other error refuses the window.
   //     The savepoint's name is its own, because the per-claim one nests inside.
   const carriedMoves = [];
+  // asked only when some move carries something: a move with no riders has nobody to ask about
+  const leftBefore = [...carries.values()].some((p) => p.riders.length) ? await setDownsWaiting(q, { windowId }) : new Set();
   for (const c of materialize) {
     const plan = carries.get(String(c.id));
     if (!plan) continue;
@@ -649,35 +687,7 @@ try {
     const fail = (x, check) => { failed ??= { x, check }; };
     await q("SAVEPOINT file_one_move");
     await materializeClaims(q, { claims: [c], amends, revives, windowId, label: `window ${windowId}`, refuseEach: fail });
-    const riderClaims = [], riderAmends = new Map();
-    for (const r of failed ? [] : plan.riders) {
-      const { _fileAt, _origin, ...data } = r.row.data ?? {};
-      // The rider's house, resolved BEFORE the insert's try: a NO_SUCH_HOUSE
-      // carries no SQLSTATE, so inside the try it would rethrow and refuse the
-      // whole window. A rider the roll does not name refuses its move, alone
-      // (Darko, 2026-10-08: a mover and its riders are one unit). 5.7 checks this
-      // first today; the ruling holds here too, whatever runs before it.
-      const house = await houseOrRefusal(q, r.row.owner);
-      if (house.check) { fail({ slug: r.slug }, house.check); break; }
-      try {
-        const { rows: [rc] } = await q(
-          `INSERT INTO claims (window_id, slug, class, claimant, household, status, decided_at, body, geometry, bbox, stake, data, parent, supersedes)
-           VALUES ($1, $2, $3, $4, $5, 'locked', now(), $6, $7, $8, 0, $9, $10, $11)
-           RETURNING *`,
-          [windowId, r.slug, r.row.kind, r.row.owner, house.household, r.row.body ?? null, JSON.stringify(r.geometry),
-            r.geometry.extent ? boxOf(r.geometry.at, r.geometry.extent) : null,
-            JSON.stringify({ ...data, _carried_by: String(c.id) }), r.row.parent ?? null, r.row.id]);
-        riderClaims.push(rc);
-        riderAmends.set(String(rc.id), { id: r.row.id });
-      } catch (err) {
-        const check = unfileableCheckOf(err, { slug: r.slug });
-        if (!check) throw err;
-        fail({ slug: r.slug }, check);
-        break;
-      }
-    }
-    if (!failed && riderClaims.length)
-      await materializeClaims(q, { claims: riderClaims, amends: riderAmends, windowId, label: `window ${windowId} carry of ${plan.slug}`, refuseEach: fail });
+    if (!failed) await fileRiders(q, { mover: c, plan, windowId, leftBefore, fail, label: `window ${windowId} carry of ${plan.slug}` });   // carry-file.mjs
     if (failed) {
       await q("ROLLBACK TO SAVEPOINT file_one_move");
       await q("RELEASE SAVEPOINT file_one_move");
@@ -695,6 +705,23 @@ try {
     });
   }
   for (const u of unfiled) console.log(`  ⚑ refused alone: ${u.slug} — ${u.check}`);
+
+  // 6.15 · THE LATE STAMP (POS-1776; Darko, 2026-12-22: "yes, at the next settlement"). A mark the last window took for having
+  //     no stamps, with stamps behind it at THIS window's pin, goes back where it stood: they landed after that window had read
+  //     the ledger. So does one whose hearing no window since could give, for want of the ledger. materialize.mjs § restoreLateBacked carries the rule and what it never undoes.
+  //
+  //     AFTER THE CLAIMS, because the docket decides its own marks first. BEFORE THE HOLD, THE STANDING AND STEP 7.5, so a mark
+  //     that is back is judged by all of them as one that stands: a take made in the gap is printed, a withdrawal takes it, the
+  //     limits count it, and the seal holds it.
+  //
+  //     WHERE ITS FILE GOES is asked first, of the World's history. That checkout is another job's (the law pen's), so it may be missing,
+  //     behind or in use: then the mark waits, by name, and nothing else in the window does.
+  let places = new Map();
+  const placesOf = async (marks) => (places = await savedPlacesOf(q, { window: windowId, slugs: marks.map((m) => m.slug), restored: marks, repos: [worldHistory, worldRepo] }));
+  const { late, drafts: lateDrafts } = await restoreLateBacked(q, { windowId, townSha, placesOf });
+  for (const r of late.restored) console.log(`  ⚑ late stamp: ${r.slug} — back where it stood: ${r.stamps}✦ behind it at town ${String(townSha).slice(0, 8)}, landed after window ${r.left_window} read the ledger at ${String(r.left_town_sha ?? "?").slice(0, 8)}${lateDrafts.get(r.slug) === "set_aside" ? "; its returned draft set aside" : lateDrafts.get(r.slug) === "kept" ? "; its household still holds a draft of it, left as it is" : ""}${places.get(r.slug)?.path ? `; its old place is ${places.get(r.slug).path}` : ""}`);
+  for (const r of late.not_restored) console.log(`  ⚑ late stamp: ${r.slug} NOT restored (${r.stamps}✦ behind it) — ${r.why}`);
+  for (const r of late.unchecked) console.log(`  ⚑ late stamp: ${r.slug} UNCHECKED, still out, and asked again at the next settlement — ${r.why}${places.get(r.slug)?.detail ? ` (${places.get(r.slug).detail})` : ""}`);
 
   // 6.2 · THE HOLD WRITE-THROUGH (POS-688, Darko 2026-10-18 20:58; W1 a). A held
   //     thing is published but unplaced: printed with `held_by` and no at/extent,
@@ -801,10 +828,13 @@ try {
       return takeawaysBeforeSeal(q, null, { unread: `the settlement could not be folded before its seal: ${String(e?.message ?? e).slice(0, 240)}` });
     }
   };
-  const decided = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, takeAway });
+  const { log: filed, ...decided } = await settlementDecides(q, { windowId, townSha, lawSha, worldRepo, worldHistory, takeAway, restored: late.restored });
   for (const s of decided.withdrawn) console.log(`  ⚑ settlement: ${s} withdrawn by its owner — retired (${WITHDRAW_CAUSE})${(decided.over_hold_printout ?? []).includes(s) ? ", over this window's hold printout (WLD-179: withdrawal wins)" : ""}`);
   for (const s of decided.unpublished) console.log(`  ⚑ settlement: ${s} a commons mark with no stamps behind it — retired (${UNPUBLISH_CAUSE}), back to its household's drafts`);
   for (const u of decided.unchecked ?? []) console.log(`  ⚑ settlement: ${u.slug} UNCHECKED for the commons rule (kept) — ${u.why}`);
+  // POS-2003: what a settlement printed while it couldn't read the World's rules, registered at this one
+  for (const c of decided.registry?.caught_up ?? []) console.log(`  ⚑ settlement: ${c.slug} printed at window ${c.locked_window} while the World's rules couldn't be read — registered now (${c.class})`);
+  if (decided.registry?.caught_up_unchecked) console.log(`  ⚑ settlement: ${decided.registry.caught_up_unchecked}`);
   if (decided.restanding) console.log(`  ⚑ settlement: the standing walked again after ${decided.withdrawn.length + decided.unpublished.length} retirement(s): ${decided.restanding.moved} moved`);
 
   // 8 · THE SEAL — the World this window leaves, copied into the store's
@@ -856,7 +886,7 @@ try {
     day: townDate(decidedAt), townReturns: decided.town_returns ?? null, at: decidedAt, prepared });
   const header = sealed.header;
   for (const h of takenHeld) console.log(`  ⚑ held: ${h.slug} — taken away by the settlement (${h.held}${h.mark && h.mark !== h.slug ? `, with ${h.mark}` : ""}); not published, its store row kept`);
-  for (const h of filingHeld) console.log(filingHeldWords(h));
+  for (const h of filingHeld) console.log(filingHeldWords(h, filed.returning, filed.parentDirs.get(h.slug), filed.sameBatch.has(h.slug)));
   for (const r of decided.town_returns ?? []) console.log(`  ⚑ town return: ${r.mark} (${r.leaving.length} mark(s)) is S${sealed.settlement}'s removal, saved for the settlement crossing to pay on ${sealed.day}`);
   if (decided.takeaway?.unread) console.log(`  ⚑ takeaway: ${decided.takeaway.unread}; held the clearings' over-limit forecasts instead (${(decided.takeaway.withheld_by_forecast ?? []).length})`);
   console.log(`  ⚑ decision: ${header.marks} standing mark(s), ${sealed.new_versions} new version(s), register ${sealed.register_rows} row(s) (${sealed.new_register_versions} new), digest ${String(header.digest).slice(0, 12)}; settlement S${sealed.settlement}, saved for the settlement crossing to seal`);
@@ -865,6 +895,14 @@ try {
   // for good (DEPLOY.md § 072, step 0).
   const b = lawCarriesRulingB(worldRepo, header.law_sha);
   console.log(`  ⚑ stances: ${stances.counted ? "COUNTED" : "not counted"} at S${stances.settlement_inferred ?? "?"} (${stances.how}), cutover ${stances.cutover ?? "unset"}; law ${String(header.law_sha ?? "-").slice(0, 12)} ${b === true ? "carries ruling B" : b === false ? "does NOT carry ruling B (world#171)" : "unread for ruling B (no --world-repo, or the sha is not in it)"}`);
+
+  // WHAT THIS SETTLEMENT COULD NOT CHECK AGAINST ITS LAW (POS-2061; Wright, 2026-12-30: "A settlement that couldn't
+  // check 1,224 marks shouldn't read as clean"). The four law checks each keep their own safe fallback when the law
+  // cannot be read (the commons rule keeps a mark, the fold holds the forecasts, a parcel claim locks unjudged, ruling B
+  // reads unread), and each already names it in its own block above. This is their one account, on the result itself:
+  // how many marks went unchecked, and why. Nothing here changes what any check decided.
+  const notChecked = notCheckedOf({ lawSha, commons: decided.unchecked, takeaway: decided.takeaway, parcelCap: capSeen, rulingB: b });
+  console.log(notChecked ? notCheckedLine(notChecked) : `  ⚑ not checked: 0 mark(s) against the law at ${String(lawSha ?? "-").slice(0, 12)}; every check read it`);
 
   // Close, pin, open the successor.
   //
@@ -892,7 +930,12 @@ try {
       // nobody kept. `world_sha` is here because a gate that refuses a resident's
       // ground has to name the law-as-of it refused against.
       ...(capSeen ? { parcel_cap: capSeen } : {}),
+      // WHAT IT COULD NOT CHECK (POS-2061): the four law checks' one account, present only when one of them did not read or judge.
+      ...(notChecked ? { not_checked: notChecked } : {}),
       ...(revived.length ? { revived } : {}),
+      // THE LATE STAMP's own account (POS-1776, step 6.15): each mark brought back, the window that took it, the ledger commit each
+      // window read and the stamps counted at this one; and each it did not bring back, with why.
+      ...(late.restored.length || late.not_restored.length || late.unchecked.length ? { late_stamp: late } : {}),
       // The claims the store would not file, each refused alone (POS-356).
       ...(unfiled.length ? { unfileable: unfiled } : {}),
       // THE CARRY's own account (POS-441): each move, what it carried and what of

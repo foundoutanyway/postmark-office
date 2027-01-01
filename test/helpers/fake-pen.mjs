@@ -232,6 +232,8 @@ class FakeClient {
     // The candle's lock (POS-404): the door shares it before it reads the open
     // window. No clearing runs against this store, so it is granted at once.
     if (/^SELECT pg_advisory_xact_lock_shared\(/i.test(t)) return { rows: [{}], rowCount: 1 };
+    // One mark's claims in order (POS-1798, world2-claims.mjs § orderOnMark). One fake client at a time never waits on itself.
+    if (/^SELECT pg_advisory_xact_lock\(/i.test(t) && String(params?.[0]).startsWith("mark-claims:")) return { rows: [{}], rowCount: 1 };
     if (/FROM windows WHERE status = 'open'/i.test(t)) {
       const w = store.windows.filter((x) => x.status === "open").sort((a, b) => b.id - a.id)[0];
       return { rows: w ? [{ id: w.id }] : [], rowCount: w ? 1 : 0 };
@@ -314,6 +316,14 @@ class FakeClient {
       return { rows: [{ id }], rowCount: 1 };
     }
 
+    // world-stake.mjs § A KEEP LENDS ONCE: the author's own claim on the docket, as it declares itself (POS-1918)
+    if (/^SELECT class, body, geometry, data FROM claims WHERE slug = \$1 AND claimant = \$2 AND status = 'pending'/i.test(t)) {
+      const [slug, claimant] = params;
+      const hit = store.claims.filter((c) => c.status === "pending" && c.slug === slug && c.claimant === claimant).sort((a, b) => b.window_id - a.window_id)[0];
+      const read = (v) => (typeof v === "string" ? JSON.parse(v) : v ?? null);
+      return { rows: hit ? [{ class: hit.class, body: hit.body ?? null, geometry: read(hit.geometry), data: read(hit.data) }] : [], rowCount: hit ? 1 : 0 };
+    }
+
     // the promotion read in promoteDraftOnStake
     if (/SELECT id, data->'_deferred_act' AS held FROM claims/i.test(t)) {
       const [claimant, slug, household] = params;
@@ -334,6 +344,7 @@ class FakeClient {
       defer(() => {
         const data = typeof c.data === "string" ? JSON.parse(c.data) : (c.data ?? {});
         delete data._deferred_act;
+        data._place_from ??= { draft: data.date ?? null }; // a place the draft gave keeps the draft's date (POS-1798)
         // the `|| jsonb_build_object('_act_id', …)` half of the one promotion
         // statement — the released act's identity, stamped as it is released
         if (actId != null) data._act_id = String(actId);

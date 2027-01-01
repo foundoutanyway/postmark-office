@@ -67,7 +67,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { firstClaimedBySlug, snapshotFoldArgs, withClaimedAt } from "./world-snapshot.mjs";
@@ -136,11 +136,20 @@ export const foldText = (state) => JSON.stringify(state, null, 2) + "\n";
 // THE TOWN AT THE LEDGER POSITION. The register's households and the replayed
 // stakes read the town's own code and files at the snapshot's town_sha
 // (world-snapshot.mjs § householdsAt, § stakesAt), so the office needs a
-// checkout AT that sha. It is a clone of its own, sharing the office's town
-// clone's objects (`--shared`, nothing copied), sparse to the four kinds of
+// checkout AT that sha. It is a clone of its own, sparse to the four kinds of
 // file those reads open (snapshot-backfill.mjs § TOWN_PATHS, which the S93
 // test proved complete), one directory per sha and never moved between shas.
-// The office's own clone is read, never checked out or written.
+// The clone it is made from is read, never checked out or written.
+//
+// SMALL, FROM EITHER KIND OF CLONE (POS-1957). The office's own clone is full:
+// the copy borrows its objects (`--shared`) and holds nothing. The clearing's
+// is SHALLOW (deploy/world2-refresh-clone.sh town, --depth 1), and git shares
+// nothing from a shallow clone: it copied the whole town, half a gigabyte a
+// settlement, and said nothing. From that one the copy takes the one commit and
+// the files it opens (§ oneCommitOf), and borrows nothing, so nothing done to
+// the clearing's clone afterwards can reach it. It stays shallow on purpose:
+// WHICH TOWN ENGINE RUNS is asked of the copy's history (town-tool.mjs §
+// ancestorOfPin), and the clearing's copies have never been able to say.
 const TOWN_PATHS = ["/tools/", "/ECONOMY-DIALS.json", "/WHITE_PAGES/stamp-ledger.md", "/WHITE_PAGES/*/ADDRESS.md"];
 const TOWN_ROOT = join(tmpdir(), "postmark-settlement-town");
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "core.autocrlf=false", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -149,12 +158,35 @@ const townShaOk = (sha) => {
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error(`the snapshot names no town sha to read the ledger at (${sha ?? "none"})`);
 };
 
+const checkOut = (dir, sha) => { git(dir, "sparse-checkout", "set", "--no-cone", ...TOWN_PATHS); git(dir, "checkout", "-q", "--detach", sha); };
+
+/**
+ * ONE COMMIT OF A SHALLOW CLONE, and only the files the reads open: the commit and its folders are fetched without any file
+ * (`--filter=blob:none`), and the checkout then asks for the ones it writes. The clone need not serve either by its own
+ * settings: this copy names the upload-pack that does, so nothing is written in the clone. A commit the clone does not hold is refused.
+ *
+ * THEN IT IS CUT OFF FROM THE CLONE, before anyone is handed it. Git lets a copy taken this way fetch whatever it lacks, whenever it is asked
+ * about it, and the pins' commit is one it lacks (§ ancestorOfPin): if the clone ever stood at that commit, each fetch starts
+ * another inside itself without end, and if one of them fails the answer is "reviewed" where it was "can't tell". With no source named, git
+ * says at once that it can't tell.
+ */
+function oneCommitOf(townClone, sha, dir) {
+  mkdirSync(dir);
+  git(dir, "init", "-q");
+  for (const [k, v] of [["core.autocrlf", "false"], ["core.longpaths", "true"], ["gc.auto", "0"], ["maintenance.auto", "false"], ["remote.origin.url", pathToFileURL(resolve(townClone)).href],
+    ["remote.origin.uploadpack", "git -c uploadpack.allowFilter=true -c uploadpack.allowAnySHA1InWant=true upload-pack"]]) git(dir, "config", k, v);
+  git(dir, "fetch", "-q", "--no-tags", "--depth", "1", "--filter=blob:none", "origin", sha);
+  checkOut(dir, sha);
+  git(dir, "config", "--remove-section", "remote.origin");
+  try { git(dir, "config", "--unset-all", "extensions.partialClone"); } catch (e) { if (e.status !== 5) throw e; }   // 5: this git wrote none
+}
+
 // THE CACHE PRUNES ITSELF (POS-989). One clone per settlement sha grew by about 0.35 G a settlement and nothing removed one
 // (7.3 G by 2026-11-10); a clone is disposable, its name is its key, so a stale unused one is removed whole and rebuilt on the
 // next ask (cache-lifecycle.mjs: seven days since last use, never one under a live lease). `townAtSha` is the UNSCOPED form: it
 // returns the path and refreshes the clone's use stamp, and a caller that reads across awaits uses `openTownAtSha` /
 // `withTownAtSha`, which hold a lease on the clone until the reads are done.
-export function townAtSha(townClone, sha, root = TOWN_ROOT) {
+export function townAtSha(townClone, sha, root = TOWN_ROOT, { small = oneCommitOf } = {}) {
   townShaOk(sha);
   // THE PRUNABLE AREA IS A VERSIONED SUBFOLDER OF THE EXISTING ROOT (`<root>/lease-v1/<sha>`, POS-989 lead review of d995401f):
   // an older helper reads `<root>/<sha>` with no lease, so those clones are never read, copied or pruned by this code.
@@ -164,9 +196,18 @@ export function townAtSha(townClone, sha, root = TOWN_ROOT) {
   mkdirSync(owned, { recursive: true });
   const tmp = `${dir}.tmp-${process.pid}-${Date.now()}`;
   try {
-    execFileSync("git", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "-q", "--shared", "--no-checkout", townClone, tmp], { stdio: ["ignore", "pipe", "pipe"] });
-    git(tmp, "sparse-checkout", "set", "--no-cone", ...TOWN_PATHS);
-    git(tmp, "checkout", "-q", "--detach", sha);
+    let made = false;
+    if (git(townClone, "rev-parse", "--is-shallow-repository") === "true") {
+      try { small(townClone, sha, tmp); made = true; }
+      catch (e) {
+        console.error(`[world-settlement] the town at ${sha.slice(0, 12)}: ${townClone} is a shallow clone, which git can't share from, and one commit of it could not be taken, so it is copied whole (about the size of the town): ${String(e?.stderr || e?.message || e).trim().slice(0, 300)}`);
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+    if (!made) {
+      execFileSync("git", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "-q", "--shared", "--no-checkout", townClone, tmp], { stdio: ["ignore", "pipe", "pipe"] });
+      checkOut(tmp, sha);
+    }
     try { renameSync(tmp, dir); } catch (e) { if (!existsSync(join(dir, ".git"))) throw e; }   // another worker got there first
   } finally {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });
@@ -219,9 +260,10 @@ export async function lawEngineAt(worldRepo, lawSha) {
  * opposition re-folds without re-reading the sources.
  */
 const ARGS = new Map();
-export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
-  const hit = ARGS.get(header.digest);
-  if (hit) return hit;
+export async function settlementFoldInputs(p, header, repos) {
+  return ARGS.get(header.digest) ?? makeOnce(`inputs|${header.digest}`, () => readFoldInputs(p, header, repos));
+}
+async function readFoldInputs(p, header, { worldRepo, townRepo }) {
   if (!header.law_sha) throw new Error(`snapshot ${header.id} names no law sha, so there is no engine to fold it with`);
   const { filingAt } = await import("./world-filing-order.mjs");
   const { engine, consent } = await lawEngineAt(worldRepo, header.law_sha);
@@ -262,6 +304,30 @@ export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
 
 /** One fold over a fresh copy of the arguments: the engine stamps its working fields onto the records it is handed. */
 export const foldOver = (inputs, extra = {}) => inputs.fold({ ...structuredClone(inputs.args), ...extra });
+
+/**
+ * THE PLAIN WORLD, KEPT UNTIL THE NEXT SETTLEMENT (POS-2196): the newest settlement folded with nobody's words, which every view of it starts
+ * from (§ foldWithWords reads the limits, the parcels and the households off it). No stance moves it, and it was made anew for each one.
+ * It is kept under the inputs object it was folded from, never under a name: those inputs are one digest's (ARGS), and the digest covers the
+ * marks, the law, the town, the World and the register, so a new settlement or a new law brings other inputs and another plain World. Pins and
+ * releases change only with a new process, which starts with nothing. One is held, and it is read, never written.
+ */
+const PLAIN = { inputs: null, state: null };
+function plainWorldOf(inputs) {
+  if (PLAIN.inputs !== inputs) Object.assign(PLAIN, { state: foldOver(inputs), inputs });
+  return PLAIN.state;
+}
+
+/** One making per name at a time: whoever asks for it meanwhile waits for that one (POS-2196). Nothing is kept here, a failure neither. */
+const MAKING = new Map();
+function makeOnce(name, make) {
+  if (!MAKING.has(name)) MAKING.set(name, make().finally(() => MAKING.delete(name)));
+  return MAKING.get(name);
+}
+
+/** Lets what waits in this thread go on, between two folds that each hold it for seconds (POS-2196). A moment of the clock and not
+ *  setImmediate, which comes back before the store's answers that arrived meanwhile are read. */
+const breath = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 // ── the opposed, now ────────────────────────────────────────────────────────
 
@@ -893,7 +959,7 @@ const NOW = { at: 0, key: null, value: null };
 export const REFRESH_MS = 60_000;
 
 /** Test seam: forget every cached read. */
-export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); NOW.at = 0; NOW.key = null; NOW.value = null; }
+export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); PRINTED.clear(); PLAIN.inputs = null; PLAIN.state = null; NOW.at = 0; NOW.key = null; NOW.value = null; }
 
 /** A seal's words, read once per digest: a sealed settlement's words never change. */
 async function sealWordsOf(p, header, { worldRepo }) {
@@ -982,6 +1048,94 @@ export function graphOnSettlement(view, settled) {
   };
 }
 
+// ── THE TOWN'S OWN WORDS ON ITS OWN MARKS ARE THE PRINTED WORLD'S (POS-2050, A) ──
+//
+// The town writes its own marks in the World's repository, and nothing carries such an edit into the store any more (the
+// marks ingest was retired at the paired cutover, DEPLOY.md). So the doors, which read the printed files, and this read, which
+// is the store's sealed fold, could disagree about what the town said. For the town's own marks only, every field the town
+// wrote is taken from the World that same settlement printed: WORLD/world-state.json at its tag's commit, which the printout
+// folds from the files with the World's own fold, so it speaks the same fields as the store's. Never the newest World for an
+// older settlement, never a mark the store's answer does not hold (an opposed mark stays away), never another household's.
+//
+// WHAT STAYS THE STORE'S: what the store derives or what is in hands. Identity (id, kind, by, the households), place (at,
+// extent, points, placementParent, sovereign, and `parent`: a predicate's, a naming's or a property's parent is its filing,
+// the mark it stands under, which the fold derives and draws its edges from: marks-fold.mjs § loadMarks), the hands (held_by, owned_by: who holds it and whose it is, so a thing's state
+// in hands never goes stale), standing (tier, property_tier), stamps (stamps, weight and its parts, ledger_weight, kept) and
+// this read's own labels. A thing's own holding words (`holder: true`, its capacity and the rest) are words the town wrote,
+// as the printout weighs them too (settlement-printout.mjs § townEditKept). `meta.town_authored` says what was taken and from
+// which commit; the seal's digest covers the store's fields only, and says nothing of these.
+const STORE_KEPT = new Set([
+  "id", "kind", "by", "household", "declared_household",
+  "at", "extent", "points", "placementParent", "sovereign", "parent",
+  "held_by", "owned_by",
+  "tier", "property_tier",
+  "stamps", "weight", "weight_parts", "ledger_weight", "kept",
+  "town_stance", "awaiting",
+]);
+// a class has no store row: its node is the law's own file at law_sha already (law_projection), so it is never taken from the tag
+const isTownMark = (m) => (m?.by === "the-town" || m?.household === "the-town") && m?.kind !== "class";
+const PRINTED = new Map();      // `${worldRepo}\0${tag_sha}` -> { byId } | { unread, at }: a commit's file never changes
+/** The town's own marks as a settlement's tag printed them, read once per commit (a failed read is tried again after REFRESH_MS). */
+async function printedTownMarks(worldRepo, tagSha, now) {
+  const key = `${worldRepo}\0${tagSha}`;
+  const hit = PRINTED.get(key);
+  if (hit && (!hit.unread || now - hit.at < REFRESH_MS)) return hit;
+  let got;
+  try {
+    const { readJsonAtRef } = await import("./world-branches.mjs");
+    const state = readJsonAtRef(worldRepo, tagSha, "WORLD/world-state.json");   // shared parse: read, never written
+    got = { byId: new Map((state?.marks ?? []).filter(isTownMark).map((m) => [String(m.id), m])) };
+  } catch (e) {
+    got = { unread: plainReason(e, "files", "the printed World"), at: now };
+  }
+  PRINTED.set(key, got);
+  if (PRINTED.size > 8) PRINTED.delete(PRINTED.keys().next().value);
+  return got;
+}
+
+/**
+ * The served marks with the town's own taking their authored fields from the printed World of `header`'s settlement, and the
+ * `meta.town_authored` that says so. Each changed mark is a copy; the marks handed in (the SERVED and LABELLED caches') are
+ * never written. `{ marks, meta }`, or `{}` when the answer holds no mark of the town's.
+ */
+export async function townAuthoredFields(marks, header, { worldRepo, now = Date.now() }) {
+  const town = marks.filter(isTownMark);
+  if (!town.length) return {};
+  const caveat = "the seal's digest covers the store's fields only; these marks' authored fields are the printed World's, not the seal's";
+  const tag = header?.tag_sha ?? null;
+  if (!tag) return { meta: { town_authored_unread: "this settlement names no commit, so the town's marks are the store's as sealed" } };
+  const printed = await printedTownMarks(worldRepo, tag, now);
+  if (printed.unread) return { meta: { town_authored_unread: `the World this settlement printed could not be read, so the town's marks are the store's as sealed: ${printed.unread}` } };
+  const taken = [], unprinted = [];
+  const out = marks.map((m) => {
+    if (!isTownMark(m)) return m;
+    const file = printed.byId.get(String(m.id));
+    if (!file) { unprinted.push(m.id); return m; }
+    const copy = { ...m };
+    let moved = false;
+    for (const k of new Set([...Object.keys(m), ...Object.keys(file)])) {
+      if (STORE_KEPT.has(k)) continue;
+      if (file[k] === undefined) { if (copy[k] !== undefined) moved = true; delete copy[k]; continue; }
+      if (JSON.stringify(file[k]) !== JSON.stringify(m[k])) { copy[k] = file[k]; moved = true; }
+    }
+    if (!moved) return m;
+    taken.push(m.id);
+    return copy;
+  });
+  return {
+    marks: out,
+    meta: {
+      town_authored: {
+        from: `WORLD/world-state.json at ${tag}, the World this settlement printed`,
+        marks: town.length, taken: taken.sort(),
+        ...(unprinted.length ? { not_printed: unprinted.sort() } : {}),
+        store_keeps: "identity, place and parent, the hands (held_by, owned_by), tier and stamps",
+        digest: caveat,
+      },
+    },
+  };
+}
+
 /**
  * THE ANSWER `/world/state` SERVES: the settlement's World, minus every opposed
  * mark and its subtree, with `meta` saying which settlement it is. Null when the
@@ -1019,12 +1173,22 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
   // digest covers the recorded decision) and what --verify re-derives.
   const seal = gate.counts ? await sealWordsOf(p, header, { worldRepo }) : NO_WORDS;
   const applied = !gate.counts ? NO_WORDS : asked ? seal : words;
-  const sealKey = vetoKey(seal.townWords, seal.holderOpposed, welcomeKeyOf(seal, header));
-  const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed, welcomeKeyOf(applied, header));
-  const servedKey = `${header.digest}|${!gate.counts ? "uncounted" : asked ? "seal" : vk}`;
+  const keys = () => {
+    const sealKey = vetoKey(seal.townWords, seal.holderOpposed, welcomeKeyOf(seal, header));
+    const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed, welcomeKeyOf(applied, header));
+    return { sealKey, vk, servedKey: `${header.digest}|${!gate.counts ? "uncounted" : asked ? "seal" : vk}` };
+  };
+  let { sealKey, vk, servedKey } = keys();
+  // Which spoken neutral moves this World only its inputs say (§ welcomeKeyOf). Named before they were read, the first look after a start kept
+  // the World under another name than the second asked for, and both made it (POS-2196). So they are read first, and then it is named.
+  // Unreadable, the name counts every neutral, as it did, and the fold below says why.
+  if (gate.counts && !asked && !SERVED.has(servedKey)) {
+    await settlementFoldInputs(p, header, { worldRepo, townRepo }).catch(() => null);
+    ({ sealKey, vk, servedKey } = keys());
+  }
   let state = SERVED.get(servedKey) ?? null;
   let built = false;
-  if (!state) {
+  if (!state) ({ state, built } = await makeOnce(`world|${servedKey}`, async () => {
     // A WORLD KEPT BY OLDER CODE IS NOT READ FOR A 069-ERA HEADER (review of
     // #451, F2). A snapshot sealed with stance_through set and no recorded
     // decision (stances NULL: before 072) may have had its World kept by #432's
@@ -1038,7 +1202,8 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
     if (text == null) {
       // The settlement's World: its sources and its seal's words, kept under its digest.
       inputs = await settlementFoldInputs(p, header, { worldRepo, townRepo });
-      cleared = foldOver(inputs);
+      cleared = asked ? foldOver(inputs) : plainWorldOf(inputs);
+      await breath();
       kept = foldWithWords(inputs, seal, cleared);
       text = foldText(kept.state);
       await keepFold(p, header.digest, text);
@@ -1059,8 +1224,10 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
       }
     } else {
       inputs ??= await settlementFoldInputs(p, header, { worldRepo, townRepo });
+      cleared ??= asked ? foldOver(inputs) : plainWorldOf(inputs);
+      await breath();
       const now = foldWithWords(inputs, applied, cleared);
-      state = now.state;
+      state = now.state === cleared ? { ...cleared } : now.state;   // the plain World itself is never written on
       vetoes = now.vetoes;
     }
     // The limits the settlement applied are read off the World itself (each return citing its law), so a
@@ -1073,11 +1240,15 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
     };
     SERVED.set(servedKey, state);
     if (SERVED.size > 6) SERVED.delete(SERVED.keys().next().value);
-  }
+    return { state, built };
+  }));
 
   const { __vetoes, ...world } = state;
   const labels = await labelsFor(p, header, world, applied, { worldRepo, servedKey, seal: asked ? seal : null });
   if (labels.marks) world.marks = labels.marks;
+  // the town's own words, from the World this same settlement printed (POS-2050): copies, after the labels
+  const authored = await townAuthoredFields(world.marks ?? [], header, { worldRepo, now });
+  if (authored.marks) world.marks = authored.marks;
   const n = Number(header.settlement);
   return {
     ...world,
@@ -1120,6 +1291,7 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
       ...(built ? { built: "derived from the snapshot's sources on this read, and kept" } : {}),
       ...(labels.unread ? { labels_unread: labels.unread } : {}),
       ...(labels.omitted ? { labels_omitted: labels.omitted } : {}),
+      ...(authored.meta ?? {}),
       // A limit the World still shows as an admissibility error was found and
       // NOT applied (an engine older than the first-claim order, world#166).
       ...(() => {
@@ -1192,6 +1364,7 @@ async function labelsFor(p, header, world, words, { worldRepo, servedKey, seal =
     const key = `${servedKey}|${createHash("sha256").update(JSON.stringify([words.words, env[CUTOVER_KEY] ?? null])).digest("hex").slice(0, 16)}`;
     const hit = LABELLED.get(key);
     if (hit) return { marks: hit };
+    return await makeOnce(`labels|${key}`, async () => {
     const query = async (sql, args) => (await p.query(sql, args)).rows;
     const cutover = await readCutover({ query, env });
     const ids = (world.marks ?? []).filter((m) => m?.id && m.kind !== "class").map((m) => m.id);
@@ -1234,6 +1407,7 @@ async function labelsFor(p, header, world, words, { worldRepo, servedKey, seal =
     LABELLED.set(key, marks);
     if (LABELLED.size > 6) LABELLED.delete(LABELLED.keys().next().value);
     return { marks };
+    });
   } catch (e) {
     return { unread: `the labels could not be read: ${String(e?.defect ?? plainReason(e, "files", "the settlement's labels")).slice(0, 200)}` };
   }

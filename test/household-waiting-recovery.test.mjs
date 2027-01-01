@@ -139,7 +139,7 @@ before(async () => {
   cleanups.push(async () => { await restore(); await ix.stop(); });
 
   const now = new Date("2026-11-14T06:00:00Z");
-  ALERT_ROWS = sortAlerts(markTakenAlerts(Array.from({ length: ALERTS }, (_, i) => ({ slug: `r000/old-${String(i).padStart(2, "0")}`, owner: "r000", body: bodyOf(`alert ${i}`, 4), opens_at: "2026-11-13T12:00:00.000Z" })), now));
+  ALERT_ROWS = sortAlerts(markTakenAlerts(Array.from({ length: ALERTS }, (_, i) => ({ slug: `r000/old-${String(i).padStart(2, "0")}`, owner: "r000", body: bodyOf(`alert ${i}`, 4), closes_at: "2026-11-13T12:00:00.000Z" })), now));
   ATRISK_ROWS = Array.from({ length: AT_RISK }, (_, i) => ({ mark: `r000/shed-${String(i).padStart(2, "0")}`, class: "commons", escrow: 0, at_risk: true, body: bodyOf(`shed ${i}`) }));
   ctx = { clone: scratch, asOf: AS_OF, odb: { fixture: true }, nowMs: now.getTime(), ix: storeIndexPooled(scratch), strictFields: true, slim: true, connector: true,
     // the stance inbox, the holding record, the mail and the world are REAL; these four have a producer of their own that needs the store
@@ -340,7 +340,7 @@ test("R8 · every field family a page can cut: the marker's REST opening returns
   const viaStances = (mutate) => async (...a) => mutate(await real(...a));
   // each family: where the huge string is injected, how the connector reads it, and the part/args to walk
   const FAMILIES = [
-    ["alert about.body (mark-taken, the real producer shape)", "needs-you", { part: "alerts" }, (h) => ({ alertsFor: async () => ({ alerts: [...ALERT_ROWS.slice(0, 2), ...markTakenAlerts([{ slug: "r000/old-big", owner: "r000", body: h, opens_at: "2026-11-13T12:00:00.000Z" }], now)], unread: [] }) })],
+    ["alert about.body (mark-taken, the real producer shape)", "needs-you", { part: "alerts" }, (h) => ({ alertsFor: async () => ({ alerts: [...ALERT_ROWS.slice(0, 2), ...markTakenAlerts([{ slug: "r000/old-big", owner: "r000", body: h, closes_at: "2026-11-13T12:00:00.000Z" }], now)], unread: [] }) })],
     ["alert about.body (escrow-on-missing-mark, the real producer shape)", "needs-you", { part: "alerts" }, (h) => ({ alertsFor: async () => ({ alerts: [...ALERT_ROWS.slice(0, 2), ...escrowOnMissingAlerts([{ mark: "r001/ghost-big", holder: "r001", n: 3, body: h }], () => false)], unread: [] }) })],
     ["alert message", "needs-you", { part: "alerts" }, (h) => ({ alertsFor: async () => ({ alerts: [...ALERT_ROWS.slice(0, 2), { ...ALERT_ROWS[2], message: h }], unread: [] }) })],
     ["bounce reason", "needs-you", { part: "unplaced_bounces" }, (h) => ({ mailAwaiting: (who) => ({ unplaced_bounces: who === "r000" ? [{ date: "2026-10-01", path: "p0", reason: "short" }, { date: "2026-10-02", path: "p1", reason: "short" }, { date: "2026-10-03", path: "p2", reason: h }] : [] }) })],
@@ -427,6 +427,14 @@ test("R9 · a stances call narrowed to ONE resident: the opening carries the han
   await ctxLists("set_downs", (d) => { d.set_downs_awaiting[2].answer = huge; return d; });
   await ctxLists("standing", (d) => ({ ...d, standing: [{ on: "a/b", stance: "welcomed" }, { on: "c/d", stance: "opposed" }, { on: "e/f", stance: "welcomed", note: huge }] }));
   await ctxLists("teach", (d) => ({ ...d, teach: { ...d.teach, any_latency: huge, from: "LOGOS/the-response-function.md" } }));
+});
+
+test("R10 · the house's glance, through the actual call chain, says the things taken and counts them, as the read it points to does", async () => {
+  const g = await householdApex({ read_shape: "v2" }, key, ctx);
+  assert.equal(g.read_shape, "v2", JSON.stringify(g).slice(0, 600));
+  assert.deepEqual([g.waiting.set_downs, g.waiting.takes], [SETDOWNS, TAKES], "both of the owner's words, off the real holding record");
+  const { marks, set_downs, takes, marks_at_risk, key_asks, alerts = 0 } = g.waiting;
+  assert.equal(g.waiting.count, marks + set_downs + takes + marks_at_risk + key_asks + alerts, "the count is its parts, the takes among them");
 });
 
 test("R7 · a caller that is not the connector reads the canonical answers of all three reads: whole, unfolded, unpaged", async () => {

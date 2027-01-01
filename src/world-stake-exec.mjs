@@ -19,7 +19,8 @@ import { importTownTool, isPinStop, pinStopHint } from "./town-tool.mjs"; // POS
 import { execFileSync } from "node:child_process";
 import { penTransaction } from "./write.mjs";
 import { landStampedTold } from "./stamp-lines.mjs"; // POS-341: the ledger's lines are recorded in the store in the commit's transaction
-import { withMarkHeld, stakeRefusalUnderLock } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
+import { withMarkHeld, stakeRefusalUnderLock, keptAlready } from "./mark-stake-lock.mjs"; // WLD-27 A: no stake lands behind a mark that has left, and no change is read half-landed
+import { hinted, markStakeRead, takenBackHint } from "./unconfirmed.mjs"; // POS-2046
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLONE = process.env.TOWN_CLONE ?? resolve(HERE, "..", "town-clone");
@@ -65,6 +66,14 @@ async function main() {
       return penTransaction(CLONE, async () => {
         freshenExec(CLONE);   // POS-382: a dirty copy is answered by name (503) and exits, before anything is written
 
+        // A KEEP LENDS ONCE (POS-1918): an earlier keep whose landing nobody could confirm may stand in the ledger just pulled, so it is
+        // asked here and nowhere earlier (world-stake.mjs § A KEEP LENDS ONCE says which stakes carry `once`)
+        if (verb === "stake" && payload.once === true) {
+          const M = await importTownTool(CLONE, "stamp-mint.mjs");
+          const lent = M.foldWorldMarkPositions(M.parseStampLedger(readFileSync(join(CLONE, "WHITE_PAGES", "stamp-ledger.md"), "utf8"))).get(`${payload.mark}|${payload.handle}`) ?? 0;
+          if (lent >= 1) return { error: keptAlready(payload.mark, lent) };
+        }
+
         let result;
         try {
           result = verb === "unstake"
@@ -81,7 +90,7 @@ async function main() {
             verb === "unstake"
               ? `unstake: ${payload.handle} <- world-mark/${payload.mark} · ${result.applied}`
               : `stake: ${payload.handle} -> world-mark/${payload.mark} · ${result.applied} (via ${payload.via ?? "api"})`);
-          if (landing?.error) return landing;
+          if (landing?.error) return { error: verb === "unstake" ? hinted(landing.error, takenBackHint(markStakeRead(payload.mark))) : landing.error };
           if (landing?.unrecorded) result.unrecorded = landing.unrecorded;
           const commit = landing?.unrecorded ? landing.unrecorded.commit : landing;
           // A stake that moved stamps wrote a line; no commit means the line is

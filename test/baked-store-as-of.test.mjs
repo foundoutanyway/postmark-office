@@ -27,7 +27,7 @@ import { fixtureTown } from "./fixture.mjs";
 import { indexStore, seedRegistry } from "./helpers/office-under-test.mjs";
 import { tempDir } from "./helpers/temp-dir.mjs";
 import { fn, keyWithStore, runSurvey, surveyDir } from "./helpers/site-refresh-survey.mjs";
-import { bootOnFreePort, freePort } from "./spawn-office.mjs";
+import { bootOnFreePort, freePort, portOtherThan } from "./spawn-office.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -181,7 +181,7 @@ const tmp = tempDir("postmark-office-baked-store-");
 const boot = (box) => bootOnFreePort((port) => spawn(process.execPath, [join(ROOT, "src", "server.mjs"), "--port", String(port)], {
   env: { ...process.env, WORLD_GRAPH_NONE: "1", ...ix.env, TOWN_CLONE: join(tmp, "no-clone-here"), OFFICE_BOX_PORT: box == null ? "" : String(box) },
   stdio: ["ignore", "pipe", "pipe"],
-}));
+}), { probe: portOtherThan(box) }); // POS-1872: the OS may hand the box door's port back as the office's own
 const stop = async (child) => {
   // a child stopped by a signal has no exit code, only the signal: asking it to exit again would wait for an exit that already happened
   if (!child || child.exitCode !== null || child.signalCode !== null) return;

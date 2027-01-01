@@ -76,6 +76,8 @@ function bugTables() {
     [/^INSERT INTO posts/i, (q, p) => { const r = Object.fromEntries(PC.map((k, i) => [k, p[i]])); r.fields = asJson(r.fields); posts.set(p[0], r); return { rows: [], rowCount: 1 }; }],
     [/^UPDATE posts SET/i, (q, p) => { Object.assign(posts.get(p[0]), { state: p[8], fields: asJson(p[9]), revised: p[10], last_act: p[11] }); return { rows: [], rowCount: 1 }; }],
     [/FROM posts WHERE id = \$1 AND class = \$2$/i, (q, p) => { const r = posts.get(p[0]); const hit = r && r.class === p[1]; return { rows: hit ? [{ ...r, fields: { ...r.fields } }] : [], rowCount: hit ? 1 : 0 }; }],
+    // the bug's row lock at the advance and the skip (POS-1873), as at the recredit: the bug's row, FOR UPDATE
+    [/^SELECT id FROM posts WHERE id = \$1 AND class = \$2 FOR UPDATE$/i, (q, p) => { const r = posts.get(p[0]); const hit = r && r.class === p[1]; return { rows: hit ? [{ id: r.id }] : [], rowCount: hit ? 1 : 0 }; }],
     // POS-649: an earned stage's letter, as the store's town index holds it
     [/^SELECT json FROM town_letters WHERE id = \$1$/i, (q, p) => (p[0] === ADA_LETTER ? { rows: [{ json: JSON.stringify({ id: ADA_LETTER, from: "ada", to: "wright" }) }], rowCount: 1 } : { rows: [], rowCount: 0 })],
     [/^SELECT id, state, ends FROM posts WHERE id LIKE \$1$/i, (q, p) => { const pre = p[0].replace(/%$/, ""); const rows = [...posts.values()].filter((r) => r.id.startsWith(pre)); return { rows, rowCount: rows.length }; }],
@@ -339,6 +341,22 @@ test("6 · (POS-298) the critter changes no amount: the plan for a fixed bug is 
   const without = planStages({ acts: nameless, houseOf, isMeep: noMeeps });
   assert.deepEqual(withName, without);
   assert.deepEqual(withName.map((x) => [x.stage, x.n]), [["diagnosed", 5], ["briefed", 5], ["fixed", 50]]);
+});
+
+test("6 · (POS-1810) a bug that leaves as not-a-bug from diagnosed: what is paid stays paid, the earned stages are still owed, and the exit is no row", async () => {
+  setup();
+  const id = await confirmed("carol", "The lamp goes dark at dusk");
+  await advanceAtTown({ post: id, to: "reproduced", credit: "ada" }, WRIGHT, { now: NOW, roll: ROLL });
+  await advanceAtTown({ post: id, to: "diagnosed", credit: "ada", link: ADA_LETTER }, WRIGHT, { now: NOW, roll: ROLL });
+  const earned = (await plan({ paid: new Set([`${id}/confirmed`]) })).map((r) => [r.stage, r.handle, r.n, r.why]);
+  await advanceAtTown({ post: id, to: "not-a-bug" }, WRIGHT, { now: NOW, roll: ROLL });   // the cause showed the town worked as designed
+  const rows = await plan({ paid: new Set([`${id}/confirmed`]) });
+  assert.deepEqual(rows.map((r) => [r.stage, r.handle, r.n, r.why]), earned, "the exit changed nothing the pass plans");
+  assert.deepEqual(earned, [["confirmed", "carol", 2, "already paid"], ["reproduced", "ada", 3, "owed"], ["diagnosed", "ada", 5, "owed"]]);
+  assert.match(renderPlan(rows), /^bug stage plan — 3 paid stage\(s\) recorded, 1 already paid, 0 pay nothing, 2 owed \(8 stamps\)$/m);
+  // once the pass has paid them, a later plan owes nothing more: nothing is replayed and nothing is refunded
+  const settled = await plan({ paid: new Set([`${id}/confirmed`, `${id}/reproduced`, `${id}/diagnosed`]) });
+  assert.deepEqual(settled.map((r) => [r.stage, r.why, r.owed]), [["confirmed", "already paid", false], ["reproduced", "already paid", false], ["diagnosed", "already paid", false]]);
 });
 
 // ── 8 · the corrections (POS-649, Darko 2026-10-15 12:51) ───────────────────

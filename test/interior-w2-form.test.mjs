@@ -119,3 +119,35 @@ test("keyless presence over the W2 form: a resident entered in a room is not lis
   assert.deepEqual(occ.body.inside, {}, "nobody who has entered the keep or a room in it is on the stacks");
   assert.deepEqual(leaks(apexed.body), [], "the apex names no room, in a place word or anywhere else");
 });
+
+test("keyless presence: a resident who stepped out of one place and into the keep in ONE act is not listed either", async (t) => {
+  if (WHY) return t.skip(WHY);
+  // The live pen's own shape: one act per step, a line per door (crossing-exec.mjs). The first line of this one is the
+  // porch they left, so a reader that stops at it sees somebody standing in the open.
+  const walk = (id, handle) => ({ id, at: new Date("2026-10-26T16:40:00Z"), crossing: "300", actor: handle, action: "walk",
+    payload: { from: HALL_AT, toward: HALL_AT, within: null, to: null, pace: 60 } });
+  const step = (id, handle, lines) => ({ id, at: new Date("2026-10-26T16:30:00Z"), crossing: "1", actor: handle, action: "enter",
+    payload: { ledger: "WORLD/enter-exit-ledger.md", lines: lines.map((l) => `- 2026-10-26T16:30:00.000Z · ${handle} · ${l}`) } });
+  const passages = [
+    step(10, "ann", ["enters townsfolk/a-porch · ferry 1.0000 · word neutral"]),
+    step(11, "ann", ["exits townsfolk/a-porch · ferry 1.0000", `enters ${KEEP} · ferry 1.0000 · word neutral`, `enters ${HALL} · ferry 1.0000 · word neutral`]),
+    step(12, "cy", ["enters townsfolk/a-porch · ferry 1.0000 · word neutral"]),
+  ];
+  const p = { query: async (sql, args) => {
+    if (/FROM acts/i.test(sql)) return { rows: (args?.[0] ?? []).includes("legacy:enter") ? passages : [walk(1, "ann"), walk(3, "cy")] };
+    if (/FROM town_roll/i.test(sql)) return { rows: [{ handle: "ann" }, { handle: "cy" }] };
+    if (/FROM identities/i.test(sql)) return { rows: [] };
+    if (/FROM marks WHERE status/i.test(sql)) return { rows: ROWS };
+    return pool().query(sql, args);
+  } };
+  const handlesOf = (list) => (list ?? []).map((r) => r.handle).sort();
+  const present = await world2Serve("/world2/present", new URLSearchParams(""), { p });
+  assert.deepEqual(handlesOf(present.body.residents), ["cy"], "/world2/present: ann is inside, however she came in");
+  const positions = await world2Serve("/world2/positions", new URLSearchParams(""), { p });
+  assert.deepEqual(handlesOf(positions.body.walkers), ["cy"], "/world2/positions");
+  const apexed = await world2Apex(new URLSearchParams({ x: String(HALL_AT.x), y: String(HALL_AT.y), crossing: "1" }), { p });
+  assert.deepEqual(handlesOf(apexed.body.present?.residents), ["cy"], "/world2/apex");
+  const occ = await world2Serve("/world2/occupancy", new URLSearchParams(""), { p });
+  assert.deepEqual(occ.body.inside, { cy: ["townsfolk/a-porch"] }, "/world2/occupancy");
+  assert.deepEqual([...leaks(present.body), ...leaks(positions.body), ...leaks(apexed.body), ...leaks(occ.body)], [], "and no answer names a room");
+});

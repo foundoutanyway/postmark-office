@@ -121,6 +121,7 @@ test("POS-951: the stored page pages a closed room's voices back (voices_before)
   assert.equal(first.code, 200, JSON.stringify(first.body).slice(0, 300));
   assert.equal(first.body.earlier.source, "record");
   assert.match(first.body.place_note, /WANDERS as a room moves/);
+  assert.match(first.body.place_note, /On the office's `\/world\/conversations` page, where another place/, "POS-1839: this raw door does not qualify, so the teaching names the page that does");
   assert.match(first.body.voices_note, /a \?before= page of closed threads is read from the record and takes the same \?voices_before=/);
   const thread = (r) => r.body.closed.find((c) => c.voice_count === 9);
   let t = thread(first);
@@ -136,4 +137,47 @@ test("POS-951: the stored page pages a closed room's voices back (voices_before)
   // an unreadable cursor is no cursor, and the page before it is untouched
   const junk = await ask("&before=2026-09-01T09:00:00Z&voices_before=nonsense");
   assert.deepEqual(thread(junk).voices.map((v) => v.said), thread(first).voices.map((v) => v.said));
+});
+
+// ── POS-1839 · the record's live rooms say whose Hall they are in, as the page does ─────────────────────────────────────
+//
+// Erin Donovan, 23 December 2026: "Say whose hall it is, for example "The Hall, Castle Solange"." A room found in the record
+// (?room=, where the store is engaged) and the record's own page qualify a LIVE room's held place the way the memory feed does:
+// each say's point is its anchor's centre in the store, its place words are the say's own, and the household is the office's
+// published mark's. The record hands each room's latest voice to world.mjs § withCurrentPlaces (`latestOut`), never in its body.
+// Invented marks, says and households.
+test("POS-1839 · a live room read from the record, found by ?room= or on the record's page, says whose Hall it is", async (t) => {
+  const { NO_WORLD } = await import("./fixture-paths.mjs");
+  if (NO_WORLD) return t.skip("no pinned world clone");
+  const world = await import("../src/world.mjs");
+  const { installActsPen, uninstallActsPen } = await import("./acts-pen-stub.mjs");
+  const HALL_A = { x: 10000, y: 0 }, HALL_B = { x: 11000, y: 0 };
+  const placed = (id, at, value) => [
+    { id, kind: "sited", by: id.split("/")[0], tier: "market", at, extent: { w: 20, h: 20 }, body: id, date: "2026-09-02T00:00:00Z" },
+    { id: `${id.split("/")[0]}/name-${id.split("/")[1]}`, kind: "naming", parent: id, value, date: "2026-09-02T00:00:00Z" },
+  ];
+  const FRAME = { id: "the-town/let-there-be-light", kind: "sited", by: "the-town", at: { x: 0, y: 0 }, extent: { w: 320000, h: 320000 } };
+  world.__setWorldForTest({ marks: [FRAME, ...placed("solange/the-hall", HALL_A, "The Hall"), ...placed("brick/the-hall", HALL_B, "The Hall")] });
+  const STORE = [mark("solange/the-hall", "standing", HALL_A), mark("brick/the-hall", "standing", HALL_B)];
+  const pool = { query: async (sql) => (/FROM acts/i.test(sql) ? { rows: acts } : /FROM marks/i.test(sql) ? { rows: STORE } : { rows: [] }) };
+  const hall = (id, actor, anchor, minutes) => ({ ...say(id, actor, anchor, minutes, `${actor} in the hall`), payload: { text: `${actor} in the hall`, place: "The Hall" } });
+  const acts = [hall(301, "ada", "solange/the-hall", 0), hall(302, "bea", "brick/the-hall", 1)];
+  const ask = async (query) => {
+    const latest = new Map();
+    const r = await world2Serve("/world2/conversations", new URLSearchParams(`at=2026-09-01T13:00:00Z${query}`), { p: pool, settlements: () => [], latestOut: latest });
+    assert.equal(r.code, 200, JSON.stringify(r.body).slice(0, 300));
+    const body = world.worldConversations(null, r.body);
+    installActsPen({ households: [{ slug: "castle-solange", ord: 1, name: "Castle Solange", residents: ["solange"] }, { slug: "brick-row", ord: 2, name: "Brick Row", residents: ["brick"] }] });
+    try { return await world.withCurrentPlaces(body, latest); } finally { uninstallActsPen(); }
+  };
+  try {
+    const page = await ask("");
+    const by = (b, who) => b.live.find((c) => c.participants.includes(who));
+    assert.equal(by(page, "ada").place, "The Hall, Castle Solange", "the record's page: Castle Solange's hall");
+    assert.equal(by(page, "bea").place, "The Hall, Brick Row", "and Brick Row's");
+    const found = await ask(`&room=${encodeURIComponent(by(page, "bea").id)}`);
+    assert.equal(found.find?.room?.place, "The Hall, Brick Row", "a room found by ?room= in the record says so too");
+    assert.equal(found.find.room.live, true);
+    assert.equal(JSON.stringify(found).includes("latestOut"), false);
+  } finally { world.__setWorldForTest(null); }
 });

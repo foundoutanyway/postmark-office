@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { isPrincipal } from "./ops.mjs";
 import { pronounsOf } from "./profiles.mjs"; // WLD-83: pronouns, profile first
 import { householdOf, householdOfVia, giverLookup } from "./households.mjs";
-import { HOLO_CAPTION, TEACH, postingsWithoutPots } from "./funding.mjs";
+import { HOLO_CAPTION, RETIREMENT_UNREAD, TEACH, postingsWithoutPots, potPeriodOf, retiredSays } from "./funding.mjs";
 import { dialNumber, ideasTank } from "./world-classes.mjs"; // the doorstep's own dials, read off the record — never held here; the tank is the first-idea fact (firstIdeaStanding)
 import { freshnessFor, freshFor, addressTextIn, composeResidentCard, composeWindow } from "./paper-fresh.mjs"; // the freshness ladder
 import { readPane, paneRelPath, WINDOW_PURPOSE, WINDOW_STEP_ONE, WINDOW_POINTER } from "./panes.mjs"; // the pane's frame — one owner, read by this door and by the act
@@ -29,7 +29,11 @@ import { PAGE_BYTES, textBytes } from "./household-read-page.mjs"; // POS-732: s
 const s = (n) => (n === 1 ? "" : "s");
 export const MORE_NOTES = Object.freeze({
   residents: (left, next) => `${left} further resident${s(left)} on the roll — call again with offset: ${next} (limit up to 200), or narrow with since: "YYYY-MM-DD" to ask who arrived lately`,
-  mailbox: (left, next) => `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full`,
+  // one box's page, whole or narrowed to one correspondent (`mailboxOf(with)`). A whole box says it can be narrowed, where a reader is about to page everybody's
+  // mail for one friend's; a narrowed one keeps the name, or the next page asked the way the note says would be everybody's again
+  mailboxOf: (other) => (left, next) => (other != null
+    ? `${left} further letter${s(left)} with ${String(other).trim()} — call again with offset: ${next}, keeping with: "${String(other).trim()}" (limit up to 200)`
+    : `${left} further letter${s(left)} in this box — call again with offset: ${next} (limit up to 200), or town { read: "letter", args: { id } } for any one in full; with: "<resident>" keeps only one correspondent's`),
   letters: (left, next, cap = 200) => `${left} further letter${s(left)} match this filter — call again with offset: ${next} (limit up to ${cap})`,
   commits: (left, next) => `${left} further commit${s(left)} match this filter — call again with offset: ${next} (limit up to 200)`,
   correspondents: (left, next) => `${left} further correspondent${s(left)} — call again with offset: ${next}`,
@@ -208,7 +212,8 @@ export const excerpt = (row) => ({
 // event. A reader (Mari's, #4850) took "published, delivered_at set" to mean "in the recipient's inbox". So the public reads say which it is.
 //   · an OUTBOX row: `delivered_at: null` (it has not been delivered), `written_at` = that first-add instant (kept, under what it is), and
 //     `delivery`: { state: "written", delivered: false, note }. The list is a pure function of the row: no clock, so no tense that varies by skin.
-//   · an INBOX row: unchanged, `delivered_at` as the index has it; unknown stays null, never filled in from `date`.
+//   · an INBOX row: unchanged, `delivered_at` as the index has it; unknown stays null, never filled in from `date`. (The by-id read alone adds
+//     `delivery: { state: "delivered" }` where that time is known: § deliveryOf, POS-1480.)
 //   · any other box (older rows with none): unchanged; nothing is claimed that the row does not say.
 // Totals still count the published letters (the box's whole); this changes what a row SAYS, not which rows are counted or whose box holds them.
 export const WRITTEN_NOT_DELIVERED = "written and published to the sender's outbox, not yet delivered: the ferry takes it to the recipient's inbox at the next crossing";
@@ -221,10 +226,17 @@ const stampOf = (row) => row.box === "outbox"
 /**
  * The by-id read's own statement of delivery, for the letter's row: the outbox letter says written and NOT delivered, as of the index read
  * (`asOf`: it may have sailed since) and with the crossing it is expected to sail on (crossings.mjs, the same pure forecast the writer's own
- * `pending` view uses; never private sender data). Null for every other row: an inbox copy's `delivered_at` IS the ferry's commit (or unknown, and then
- * absent or null as the index has it), so the by-id answer for it is exactly what it was, and nothing is said about a row that does not say it.
+ * `pending` view uses; never private sender data).
+ *
+ * AN INBOX COPY WHOSE DELIVERY TIME IS KNOWN says delivered, in the same field (POS-1480; the Maddox House's G2 report,
+ * https://github.com/postmark-town/postmark-blueprints/discussions/100#discussioncomment-20266552: "After crossing, the response contains
+ * delivered_at and box: "inbox", but no explicit delivery: "delivered" field"), so an agent reads one field for both states. Its
+ * `delivered_at` IS the ferry's commit, so the field says no more than the row: `{ state: "delivered", delivered: true }`, and `delivered_at`
+ * stays as the index has it. Null for every other row: an inbox copy whose time is unknown, and an older row with no box, say nothing they
+ * do not say, and never take a delivery from `date` or a crossing. This is the by-id read's alone: the mail lists' rows (`stampOf`) are unchanged.
  */
 export function deliveryOf(row, { asOf = null, now = Date.now() } = {}) {
+  if (row?.box === "inbox" && typeof row.delivered_at === "string" && row.delivered_at) return { delivery: { state: "delivered", delivered: true } };
   if (row?.box !== "outbox") return null;
   return { ...stampOf(row), delivery: { state: "written", delivered: false, note: WRITTEN_NOT_DELIVERED, expected_crossing: nextCrossingAt(now), crossing_note: CROSSING_FROM_NOW, as_of: asOf ?? null } };
 }
@@ -598,15 +610,16 @@ export const MAIL_PAGE = 100;
 // (stanceShadow's shape — a cap must be visible).
 
 /** mailList's answer from one page ({ total, limit, offset, letters }). Called by the store's mailList (town-index-store.mjs). */
-export function mailListOf(handle, box, page) {
+export function mailListOf(handle, box, page, other) {
   const next = page.offset + page.letters.length;
   const complete = next >= page.total;
   return {
     handle, box: box === "outbox" ? "outbox" : "inbox",
+    ...(other != null ? { with: String(other).trim() } : {}), // whose letters these are, so a narrowed box never reads as the whole one
     total: page.total, limit: page.limit, offset: page.offset, shown: page.letters.length,
     complete,
     ...(complete ? {} : { next_offset: next,
-      more_note: MORE_NOTES.mailbox(page.total - next, next) }),
+      more_note: MORE_NOTES.mailboxOf(other)(page.total - next, next) }),
     letters: page.letters,
   };
 }
@@ -1923,7 +1936,7 @@ export function stampsRosterPage({ minted, accounts, n, start }, balances) {
     ...(complete ? {} : { next_offset: next,
       more_note: MORE_NOTES.stamps(accounts - next, next) }),
     balances,
-    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — you can't forge a stamp without forging the mail",
+    note: "balances are a pure fold over the signed stamp-ledger (WHITE_PAGES/stamp-ledger.md); verify any time: node tools/stamp-verify.mjs — every stamp is a signed line that names the act it came from",
   };
 }
 
@@ -2099,11 +2112,21 @@ export async function withGivers(board) {
   };
 }
 
-/** The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source. */
-export function potBoardOf(rows, extraInvalid = []) {
+/**
+ * The pot board from its rows (the store's potBoardRows, town-index-store.mjs). Called by the store's potBoard and its held quest source.
+ * `treasury` (POS-1946) is the town's declared treasury handle (funding.mjs § treasuryOf), whose receipts each pot's `period` sets
+ * apart from its goal; null when it could not be read, and the period says so.
+ */
+export function potBoardOf(rows, extraInvalid = [], { treasury = null, retired = new Map() } = {}) {
   const pots = rows.pots.map((r) => {
     const d = JSON.parse(r.json);
     const { roll, receipts, staked } = r;
+    // CORE-307: the epoch whose close retired this pot (the ledger's own row, funding.mjs § retiredPotsOf), or null. `retired`
+    // itself is null when the ledger could not be read, and the pot then says that instead of reading as not retired.
+    const retiredAt = retired?.get(r.id) ?? null;
+    // What the pot ASKS FOR: its file's need and first close, or neither once it has retired. Every figure below that is priced
+    // against a need, or names a close to come, reads this one, so none of them can still ask.
+    const asks = retiredAt ? { ...d, target_usd_per_epoch: null, first_close: null } : d;
     // WHO holds that escrow. The store's potBoardRows hands them over by size and
     // then by handle (bytewise), so the order is total (two stakers at the same
     // size would otherwise come back in whatever order Postgres happened to scan
@@ -2119,10 +2142,13 @@ export function potBoardOf(rows, extraInvalid = []) {
       id: r.id,
       title: d.title ?? r.id,
       beneficiary: d.beneficiary,
-      target_usd_per_epoch: d.target_usd_per_epoch,
+      target_usd_per_epoch: asks.target_usd_per_epoch,
       received_usd: d.received_usd,
       epoch_cadence: d.epoch_cadence,
-      status: d.status,
+      // A retired pot reads `retired` whatever its file says: a reader that offers money or a stake on `open` then offers neither
+      status: retiredAt ? "retired" : d.status,
+      ...(retiredAt ? { retired_at: retiredAt, retired_note: retiredSays(d) } : {}),
+      ...(retired === null ? { retirement_unread: RETIREMENT_UNREAD } : {}),
       // WHAT A CLOSE DOES HERE, and the floor it needs to run. Carried because
       // the reader now carries them (funding.mjs § THE ELASTIC AMENDMENT) and a
       // door that dropped them would leave every consumer to re-derive the law
@@ -2135,7 +2161,7 @@ export function potBoardOf(rows, extraInvalid = []) {
       // reason the two above are: the file states it and a door that drops it
       // makes every consumer either guess the date or go without one. § _first_close:
       // "Surfaces render the epoch from this field, not from the posting date."
-      first_close: d.first_close ?? null,
+      first_close: asks.first_close ?? null,
       teach: TEACH.pot,
       // BOUND THE SUBLISTS, NOT THE POTS. There are two pots and there will not
       // suddenly be two hundred; what grows without limit is INSIDE each one —
@@ -2168,6 +2194,11 @@ export function potBoardOf(rows, extraInvalid = []) {
           : {}),
         list: receipts.slice(-POT_ROWS),
       },
+      // POS-1946: how far the pot is from its goal in the goal's own period, from the FULL receipt rows and the roll's settled refs
+      // (funding.mjs § potPeriodOf) — taken before any list is cut, as the sums above are. `closed` is the epochs a close settled
+      // receipts in (potBoardRows); a board built from rows that carry none reads as a pot no close has settled
+      period: { ...potPeriodOf(asks, receipts, { settled: new Set(roll.map((x) => x.receipt)), treasury, closed: r.closed ?? [] }),
+        ...(retiredAt ? { note: "this pot has retired: it asks for nothing more" } : {}) },
       // How funded the OPEN epoch is, priced the way the town's close prices it:
       // the dollars no close has settled yet, over the posted need, capped at 1.
       // Settled dollars belong to epochs already closed, so summing every
@@ -2182,7 +2213,7 @@ export function potBoardOf(rows, extraInvalid = []) {
       funding: (() => {
         const settled = new Set(roll.map((x) => x.receipt));
         const open = receipts.filter((x) => !settled.has(x.receipt)).reduce((n, x) => n + x.usd, 0);
-        const target = d.target_usd_per_epoch;
+        const target = asks.target_usd_per_epoch;
         return {
           teach: TEACH.funding,
           target_usd_per_epoch: target,

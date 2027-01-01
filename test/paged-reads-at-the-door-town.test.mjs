@@ -131,6 +131,13 @@ const READS = {
   stamps: async () => aPage("stamps", await door("stamps"), (r) => r.balances),
   regions: async () => aPage("regions", await door("regions"), (r) => r.regions),
   letters: async () => aPage("letters", await door("letters"), (r) => r.letters),
+  // in step: the two directions are two lists at the one limit, and the counts stay the whole correspondence's
+  pair: async () => {
+    const r = await door("pair", { a: "wright", b: "limen" });
+    aPage("pair", r);
+    assert.ok(r.list.a_to_b.length <= 1 && r.list.b_to_a.length <= 1, "at most one letter each way on a page of one");
+    assert.equal(r.per_list["list.a_to_b"].total, r.letters.a_to_b);
+  },
   commits: async () => aPage("commits", await door("commits"), (r) => r.commits),
   // search keeps its own `shown` (an object per bucket; a named exemption): the page is the letters bucket's
   search: async () => {
@@ -209,6 +216,50 @@ test("every paged town read is asked at its door here", () => {
   const paged = Object.entries(TOWN_CLASSES).filter(([, [kind]]) => kind === "list" || kind === "cursor").map(([r]) => r);
   assert.deepEqual(paged.filter((r) => !READS[r]), [], "a paged town read with no door-level assertion here");
   assert.deepEqual(Object.keys(READS).filter((r) => !paged.includes(r)), [], "an assertion here for a read that is not paged");
+});
+
+// #5745 (Rivet's review of office 1587): `published` and `made_in_hand` share one limit, so the door holds them as one answer. Two hundred
+// legal makes, 150-character bodies, nothing printed and a reader with no key: with the made list held on its own, the whole answer went
+// past the connector's cap at limit 100 and 200, and the empty printed page had no rows to give up.
+test('town { read: "marks" }: what was made in hand is held with the printed page, under the cap, and walks whole', async (t) => {
+  if (skip) return t.skip(skip);
+  const { marksRead } = await import("../src/town-marks.mjs");
+  const by = "a-maker-of-many", N = 200;
+  const idOf = (i) => `${by}/a-thing-made-in-hand-number-${String(i).padStart(3, "0")}`;
+  const c = await ix.store.connect("world2_owner");
+  try {
+    for (let i = 0; i < N; i++) {
+      const made = { id: idOf(i), by, slug: idOf(i).split("/")[1], kind: "thing", body: "a small thing made in hand. ".repeat(6).slice(0, 150), date: "2026-12-01" };
+      await c.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), 300, $1, 'make', $2, 'holding', $3::jsonb)",
+        [by, made.id, JSON.stringify({ thing: made.id, holder: by, previous_holder: null, made_by: by, policy: "cascade", declared_by: by, made })]);
+    }
+  } finally { await c.end(); }
+  const ask = (args) => callTool("town", { read: "marks", args: { handle: by, ...args } }, ctx());
+  const bytes = (r) => Buffer.byteLength(JSON.stringify(r, null, 2), "utf8");
+  for (const limit of [undefined, 100, 200]) {
+    const r = await ask(limit ? { limit } : {});
+    if (r?.published == null) return t.skip(`no world checkout readable here: ${JSON.stringify(r).slice(0, 160)}`);
+    t.diagnostic(`limit ${limit ?? "default"}: ${bytes(r)} bytes, ${r.made_in_hand.shown} of ${r.made_in_hand.total}`);
+    assert.ok(bytes(r) <= 10_000, `limit ${limit}: the whole answer is under the connector's 10,000 bytes, not only its made list (${bytes(r)})`);
+    assert.deepEqual([r.counts.made_in_hand, r.made_in_hand.total], [N, N], "the counts are the whole set's");
+    assert.equal(r.limit, r.made_in_hand.limit, "one limit, said by both lists");
+    // POS-1947/6: a page the cap cut says it was full, at the door, beside the smaller limit; one the caller sized is not called full
+    t.diagnostic(`limit ${limit ?? "default"} → limit ${r.limit}; limit_note ${JSON.stringify(r.limit_note ?? null)}`);
+    if (r.limit < (limit ?? 20)) assert.match(r.limit_note ?? "", new RegExp(`^the page was full at ${r.limit} rows of the ${limit ?? 20} asked for: an answer is held under`));
+    else assert.equal(r.limit_note, undefined);
+    assert.deepEqual([r.made_in_hand.complete, r.made_in_hand.next_offset], [false, r.made_in_hand.rows.length], "and the cursor is the first row not shown");
+  }
+  const seen = [];
+  for (let offset = 0, more = true; more;) {
+    const r = await ask({ limit: 200, offset });
+    seen.push(...r.made_in_hand.rows.map((m) => m.id));
+    more = r.made_in_hand.complete === false;
+    assert.ok(!more || r.made_in_hand.next_offset > offset, "every page moves on");
+    offset = r.made_in_hand.next_offset;
+  }
+  assert.deepEqual(seen, Array.from({ length: N }, (_, i) => idOf(i)), "every one, once, in order");
+  // the builder is left whole for a reader that walks batches by the limit it asked for
+  assert.equal((await marksRead(by, { limit: 200 })).made_in_hand.rows.length, N);
 });
 
 // ── the ballots: a town-in-a-bottle with the town's own ballot tools and two ballots, taken in as posts (votes.test.mjs § voteClone) ─

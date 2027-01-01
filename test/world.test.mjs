@@ -493,6 +493,19 @@ test("walk target: an empty parcel says so plainly instead of listing nothing", 
   assert.match(r.hint, /x\/y/, "and it still leaves one way to get there");
 });
 
+test("walk target: an empty parcel's refusal names the point it stands at (postmark#4734)", () => {
+  // moose/the-quay-workshop hosts the Long Letter Hour on a parcel with nothing
+  // sited in it. Guests who walked to it by its mark were told to "give x/y"
+  // and not which: the two numbers are on the mark the refusal is about.
+  const at = (x, y) => unwalkableTarget({ id: "moose/the-quay-workshop", kind: "parcel", at: { x, y } }, []);
+  assert.match(at(300, -80).hint, /to_x: 300, to_y: -80\b/, "the numbers, under the names the world door's own card gives them");
+  assert.match(at(300, -80).hint, /leave enter_on_arrival off/, "the next thing a guest tries, refused at a point");
+  assert.match(at(0, 0).hint, /to_x: 0, to_y: 0\b/, "the Origin is a point, not a missing one");
+  assert.doesNotMatch(unwalkableTarget(PARCEL, []).hint, /undefined|NaN|to_x/, "no point on the record, no numbers in the sentence");
+  // only the empty parcel: one with something standing on it still sends you to that
+  assert.doesNotMatch(unwalkableTarget({ ...PARCEL, at: { x: 1, y: 2 } }, [{ id: "finn/the-porch" }]).hint, /to_x/);
+});
+
 test("walk target: a parcel whose contents could not be read says less, never wrong", () => {
   // null is "the office could not ask the world's geometry", which must not read
   // the same as "the parcel is empty".

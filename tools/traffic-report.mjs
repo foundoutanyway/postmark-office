@@ -19,7 +19,9 @@
 // a FETCH, not a read; git-clone readership is invisible in principle (census
 // territory). Provenance: 2026-07-11 traffic-dashboard arc (Keemin + Wright).
 
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, createReadStream } from "node:fs";
+import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, createReadStream, openSync, closeSync, fstatSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { join } from "node:path";
 import { createGunzip } from "node:zlib";
 import { createInterface } from "node:readline";
@@ -36,15 +38,24 @@ const LIVE = [join(NGINX_DIR, "access.log"), join(NGINX_DIR, "access.log.1")];
 const OUT_DIR = process.env.TRAFFIC_REPORT_OUT || "/var/www/postmark-ops/traffic";
 
 // ── raw nginx lines: streamed, never held ────────────────────────────────────
-// The sources are read AFTER the parser and aggregates are defined (bottom of
-// this section), because each line is now parsed the moment it arrives and then
-// discarded. The old shape read each file whole, split it into an array, and
-// kept every unique line in a Set to dedupe — three copies of the logs resident
-// at once. At 13.2 M lines / 1.6 GB uncompressed that is ~3 GB on a 1.9 GB box,
-// and the page had been frozen since 2026-08-02 because every run died in
-// Runtime_StringSplit. Dedupe now keeps a 53-bit hash per line instead of the
-// text, which is the same exact-line semantics at a fraction of the footprint.
-const seen = new Set();
+// Each line is parsed the moment it arrives and then discarded. Reading files
+// whole took ~3 GB at 13.2 M lines and died (until 2026-08); the stream that
+// replaced it still held 2.8 GB on 2026-12-31 (POS-1996), in two places:
+//
+//   · every visitor's address. A string cut out of a line keeps the text it was
+//     cut from alive, so one address held a whole block of the log. It is copied
+//     now (ownText).
+//   · a hash of every line ever seen, for the exact-line dedupe. That grew with
+//     the archive, and a Set ends at 16,777,216 entries: past it every new line
+//     threw, the file's catch swallowed it, and the newest logs, read last, were
+//     the first to go uncounted.
+//
+// THE DEDUPE FORGETS. Equal lines carry the same day, so a day's hashes are only
+// needed while a file still to be read may hold that day. Every file is surveyed
+// first (which days it spans, and a sum of its text), and a file that is another's
+// whole copy, as a rotation is of its archive, is not read again at all.
+const seenByDay = new Map();   // day -> Set of line hashes; "" for a line with no date, never forgotten
+const ownText = (s) => Buffer.from(s).toString();
 // xmur3-style 53-bit hash: two 32-bit lanes combined. Over 13 M lines the
 // expected collision count is ~0.01, so an exact-line dedupe stays exact in
 // practice; a collision would drop one duplicate-looking line, never corrupt one.
@@ -60,10 +71,48 @@ function hash53(s) {
   return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 let linesRead = 0; // unique lines seen — the count the page used to take from lines.length
-async function streamLines(path, gzipped, onLine) {
-  const input = gzipped ? createReadStream(path).pipe(createGunzip()) : createReadStream(path);
-  for await (const ln of createInterface({ input, crlfDelay: Infinity })) {
+const RE_DAY = /^(?:\S+ )?\S+ - \S+ \[(\d{2})\/(\w{3})\/(\d{4}):/;
+const dayOf = (m) => `${m[3]}-${MONTHS[m[2]]}-${m[1]}`;
+// Every pass reads the file that was opened when the run began, whatever it is renamed to by a rotation meanwhile.
+function bytesOf(src) {
+  const raw = createReadStream("", { fd: src.fd, start: 0, autoClose: false });
+  if (!src.gz) return raw;
+  const gunzip = createGunzip();
+  // A read that fails ends the unpacking, as a damaged file does. After a damaged file, one read can still be on its way
+  // when the file is closed; its error comes here too, where the unpacking has ended already, and ends nothing else.
+  raw.on("error", (e) => gunzip.destroy(e));
+  return raw.pipe(gunzip);
+}
+
+/** Which days a file's lines carry, first to last, and the sum of its text (null when it could not be read to its end). */
+async function survey(src) {
+  const sum = createHash("sha256"), decoder = new StringDecoder("utf8"), every = new RegExp(RE_DAY.source, "gm");
+  let rest = "";
+  const note = (text) => { for (const m of text.matchAll(every)) { const day = dayOf(m); if (day < src.from) src.from = day; if (day > src.to) src.to = day; } };
+  Object.assign(src, { from: "\uffff", to: "", sum: null, size: fstatSync(src.fd).size });
+  try {
+    for await (const chunk of bytesOf(src)) {
+      sum.update(chunk);
+      const text = rest + decoder.write(chunk), end = text.lastIndexOf("\n") + 1;
+      note(text.slice(0, end)); rest = text.slice(end);
+    }
+    src.sum = sum.digest("hex");
+  } catch { /* a damaged file: what it gave up to there is counted, as ever, and it is nobody's copy */ }
+  note(rest);
+  // It is still being written to: what comes after this look is of today, or of yesterday around midnight. Just after a
+  // rotation it is empty here, while today's first lines already stand in an archive.
+  if (src.live) {
+    const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+    if (src.from > yesterday) src.from = yesterday;
+    src.to = "\uffff";
+  }
+}
+async function streamLines(src, onLine) {
+  for await (const ln of createInterface({ input: bytesOf(src), crlfDelay: Infinity })) {
     if (!ln) continue;
+    const m = RE_DAY.exec(ln), day = m ? dayOf(m) : "";
+    let seen = seenByDay.get(day);
+    if (!seen) seenByDay.set(day, seen = new Set());
     const h = hash53(ln);
     if (seen.has(h)) continue;
     seen.add(h);
@@ -102,7 +151,7 @@ const ASSET_RE = /^\/(_astro\/|favicon|robots\.txt|sitemap|board\/|art\/|sprites
 const GOOD_PREFIX = /^\/(api(\/|$)|data\/|mail(\/|$)|residents?(\/|$)|bulletin(\/|$)|daily(\/|$)|atlas(\/|$)|works(\/|$)|join(\/|$)|meeps(\/|$)|window(\/|$)|regions?(\/|$)|stamps(\/|$)|search|ops\/|$)/;
 
 // aggregates
-const days = {};                       // day -> { total, byClass: {}, ips:Set }
+const days = {};                       // day -> { total, byClass: {}, ips:Set } — once the day is closed, ips is only { size }
 const hostDays = {};                   // day -> host -> count (vhost-format lines only)
 const doorstep = {};                   // handle -> { total, byDay: {}, last, sources:Set }
 const bulletinApi = {};                // slug -> { auto: 0, hand: 0 }
@@ -142,7 +191,7 @@ function ingest(ln) {
   if (day > newestTs) newestTs = day;
 
   const d = (days[day] ??= { total: 0, byClass: {}, ips: new Set() });
-  d.total++; d.byClass[cls] = (d.byClass[cls] ?? 0) + 1; d.ips.add(ip);
+  d.total++; d.byClass[cls] = (d.byClass[cls] ?? 0) + 1; if (!d.ips.has(ip)) d.ips.add(ownText(ip));
   if (host) { const hd = (hostDays[day] ??= {}); hd[host] = (hd[host] ?? 0) + 1; }
   // postmark-specific panels below: scope to postmark.town once the host is
   // known; legacy (pre-split) lines can't be scoped and stay counted — the
@@ -188,18 +237,30 @@ function ingest(ln) {
 // collide (two rotations, one date) and silently skip a day — exact-line dedupe
 // makes reading both dirs safe, and it closes any archive gap while the
 // rotations still exist (found in first visual QA: 07-03/07-05 missing).
-if (existsSync(ARCHIVE)) {
-  for (const f of readdirSync(ARCHIVE).sort()) {
-    if (!f.endsWith(".gz")) continue;
-    try { await streamLines(join(ARCHIVE, f), true, ingest); } catch {}
+const sources = [];
+const add = (path, gz, live = false) => { try { sources.push({ fd: openSync(path, "r"), gz, live }); } catch {} };
+if (existsSync(ARCHIVE)) for (const f of readdirSync(ARCHIVE).sort()) if (f.endsWith(".gz")) add(join(ARCHIVE, f), true);
+if (existsSync(NGINX_DIR)) for (const f of readdirSync(NGINX_DIR)) if (/^access\.log\.\d+\.gz$/.test(f)) add(join(NGINX_DIR, f), true);
+for (const f of LIVE) if (existsSync(f)) add(f, false, true);
+
+const sums = new Set();
+for (const src of sources) {
+  await survey(src);
+  src.copy = src.sum !== null && sums.has(src.sum);
+  sums.add(src.sum);
+}
+for (const [i, src] of sources.entries()) {
+  const later = sources.slice(i + 1).filter((s) => !s.copy || s.live);
+  if (!src.copy || fstatSync(src.fd).size !== src.size) try { await streamLines(src, ingest); } catch {}
+  closeSync(src.fd);
+  // a day no later file can hold is closed: its hashes go, and of its visitors only the number stays
+  for (const day of seenByDay.keys()) {
+    if (day === "" || later.some((s) => day >= s.from && day <= s.to)) continue;
+    seenByDay.delete(day);
+    if (days[day]) days[day].ips = { size: days[day].ips.size };
   }
 }
-if (existsSync(NGINX_DIR)) for (const f of readdirSync(NGINX_DIR)) {
-  if (!/^access\.log\.\d+\.gz$/.test(f)) continue;
-  try { await streamLines(join(NGINX_DIR, f), true, ingest); } catch {}
-}
-for (const f of LIVE) { try { if (existsSync(f)) await streamLines(f, false, ingest); } catch {} }
-seen.clear(); // the dedupe index is dead weight from here on
+seenByDay.clear(); // the dedupe index is dead weight from here on
 
 // ── office telemetry (per-tool, per-household) ───────────────────────────────
 const mcpTools = {};        // tool -> count

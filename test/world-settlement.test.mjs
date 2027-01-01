@@ -132,6 +132,8 @@ const countFolds = async () => {
 let clock = Date.now();
 const later = () => ({ now: (clock += REFRESH_MS + 1) });
 const fresh = async () => { resetSettlementCaches(); return serve(); };
+const decided = (n) => ({ counted: true, cutover: "S10", settlement_inferred: n, how: "row" });
+const window = (c, id, opens) => c.query("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', 'closed', $2)", [id, opens]);
 const plainly = (state) => canonicalJson({ ...state, meta: { ...state.meta, built: null } });
 
 test("a stance folds the World once, not twice, and the answer is the one a worker that kept nothing gives (POS-2196)", { skip }, async () => {
@@ -164,6 +166,42 @@ test("the plain World is never written on: what was taken away comes back whole 
   assert.ok(ids(back).includes("bo/shed"));
   assert.deepEqual(back.meta.opposed, { town: [], holders: [], limits: [] }, "no veto of the earlier view stayed on it");
   assert.equal(plainly(back), plainly(await fresh()));
+});
+
+test("the plain World itself, when it is what is served, is handed out as a copy: it is frozen here, and a write would throw (POS-2196)", { skip }, async () => {
+  // S12 is sealed with ann's opposition, and she takes it back: what is served is then the plain World, not the store's kept one
+  await seed();
+  await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-02T01:00:00Z" });
+  await owner(async (c) => {
+    await window(c, 502, "2026-10-02T06:00:00Z");
+    const through = (await c.query("SELECT max(id)::text AS t FROM acts WHERE class = 'stance'")).rows[0].t;
+    await seal(c, { id: 3, window: 502, number: 12, marks: [MARKS.plot, MARKS.bench, MARKS.shed, MARKS.name], stanceThrough: through, stances: decided(12) });
+  });
+  const inputs = await asOffice(async (p) => settlementFoldInputs(p, (await settlementHeader(p, {})).header, { worldRepo: WORLD, townRepo: null }));
+  const fold = inputs.fold;
+  const freeze = (x) => { if (x && typeof x === "object" && !Object.isFrozen(x)) { Object.freeze(x); for (const v of Object.values(x)) freeze(v); } return x; };
+  let plain = null;
+  // the first fold is the plain one; a limit's return stands in it, so the read has vetoes to note beside it
+  inputs.fold = (a) => { const made = fold(a); if (plain) return made; return (plain = freeze({ ...made, returned: [...(made.returned ?? []), { mark: "cy/second", state: "returned", law: "the-town/claim-cap" }] })); };
+  assert.ok(!ids(await serve(later())).includes("bo/shed"), "S12 as sealed");
+  await speak({ actor: "ann", on: "bo/shed", stance: "neutral", at: "2026-10-05T00:00:00Z" });
+  const back = await serve(later());
+  assert.ok(ids(back).includes("bo/shed"), "the word is taken back");
+  assert.deepEqual(back.meta.opposed.limits, [{ mark: "cy/second", law: "the-town/claim-cap" }], "noted on the copy");
+  assert.equal(plain.__vetoes, undefined);
+});
+
+test("a new settlement with nobody's word standing is served as itself, and kept in the store as itself (POS-2196)", { skip }, async () => {
+  await seed();
+  assert.equal((await serve(later())).meta.as_of.settlement, "S11");
+  const bench = { ...MARKS.bench, body: "A bench, painted." };
+  await owner(async (c) => { await window(c, 502, "2026-10-02T06:00:00Z"); await seal(c, { id: 3, window: 502, number: 12, marks: [MARKS.plot, bench, MARKS.shed, MARKS.name], stances: decided(12) }); });
+  const s12 = await serve(later());
+  assert.equal(s12.meta.as_of.settlement, "S12");
+  assert.ok(!ids(s12).includes("cy/yard"), "S11's yard is not in S12");
+  assert.equal(markOf(s12, "cy/bench").body, "A bench, painted.");
+  const { rows } = await owner((c) => c.query("SELECT state FROM world_snapshot_folds WHERE digest = $1", [s12.meta.as_of.digest]));
+  assert.ok(!JSON.parse(rows[0].state).marks.some((m) => m.id === "cy/yard"), "nor in what the store keeps for it");
 });
 
 test("two visitors at once in one worker make the World once, and its labels once; a making that failed is tried again (POS-2196)", { skip }, async () => {
@@ -230,8 +268,6 @@ test("what makes the plain World anew: a new settlement, and the same marks unde
   await seed();
   await speak({ actor: "ann", on: "bo/shed", stance: "opposed", at: "2026-10-04T00:00:00Z" });
   assert.equal((await serve(later())).meta.as_of.settlement, "S11");
-  const decided = (n) => ({ counted: true, cutover: "S10", settlement_inferred: n, how: "row" });
-  const window = (c, id, opens) => c.query("INSERT INTO windows (id, opens_at, closes_at, status, cleared_at) VALUES ($1, $2, $2::timestamptz + interval '12 hours', 'closed', $2)", [id, opens]);
 
   // S12: cy's yard is gone and the bench has other words
   const bench = { ...MARKS.bench, body: "A bench, painted." };

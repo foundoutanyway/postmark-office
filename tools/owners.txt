@@ -11,10 +11,15 @@
 #
 # Read at b5a7fd06 (train/y1-w31) and judged by the Platform lead on 31 December 2026.
 #
+# THE NUMBER THAT COUNTS WHILE IT WATCHES: of the pull requests opened by somebody who speaks for the World's files alone, how many
+# touched a shared file and went in without a yes from the shared side? A file that is both may ask both sides: that costs nothing
+# when one person speaks for both. Of the 215 merges of 22 to 31 December 2026 eight were opened so, and one is such a case:
+#   #1715  src/households.mjs  asking made sense: it adds a second way to ask which house somebody is of, beside the one everybody uses
+#
 # Who speaks for a side is below. For the World's files that is also the World's lead: its rules, the repair of a stuck
 # settlement, a hotfix inside the World and how its pages change are the lead's to say.
 
-@shared keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot]
+@shared keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot] rivet-starforge[bot]
 @world keeminlee wright-starforge jetto-starforge[bot] alance-starforge[bot] bevel-starforge[bot]
 
 both? .gitattributes
@@ -856,7 +861,7 @@ world world2/tools/crossing-receipt.mjs
 world world2/tools/drop-provenance.mjs
 both world2/tools/earpiece-deliver.mjs
 both world2/tools/escrow-ingest.mjs
-world world2/tools/escrow-presence.mjs
+both world2/tools/escrow-presence.mjs
 shared world2/tools/events-rebuild.mjs
 world world2/tools/falsifier-acts-claims-closure.mjs
 world world2/tools/falsifier-acts-lane-closure.mjs

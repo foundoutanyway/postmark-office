@@ -39,21 +39,21 @@ const GONE_MAX = 200;
 
 // ── the name of a read ───────────────────────────────────────────────────────
 
-const words = (s) => s.trim().split(/\s+/);
 /** The paths that are fixed from end to end. One the office grows later reads `/<its first word>/{…}` until it is added here. */
-export const EXACT_PATHS = new Set(words(`
-  / /atlas /berth /blessings /bulletin /calendar /crossings/receipts /doorsteps /household /households /join /letters /likeness /mcp /me
-  /media /metrics/mail /posts /regions /release /repo/log /residency /residents /search /stamps /town /town/apex /town/docs
-  /town/ledger /votes /ops/whoami /ops/loop-lag /ops/store-txn /ops/set-down-strands /ops/heard
-  /world /world/apex /world/chests /world/conversations /world/conversations/version /world/dials /world/dynamic
-  /world/enter-exit-ledger /world/eyes /world/find /world/graph /world/graph.gexf /world/holdings /world/investigate
-  /world/lights /world/marks /world/my-marks /world/notes /world/orient /world/present /world/say/stream /world/settlements
-  /world/skeleton /world/stake /world/state /world/store /world/threshold-ledger /world/walkers /world/walks
-  /world2 /world2/apex /world2/conversations /world2/docket /world2/investigate /world2/law /world2/mark /world2/marks
-  /world2/my-drafts /world2/my-marks /world2/occupancy /world2/positions /world2/present /world2/settlements /world2/status
-  /world2/viewer /world2/walks /world2/windows
-  /box/baked-store-as-of /fund/intake /fund/verify /keys/claim /ops/berth-key-end /ops/gift /votes/stake /world/hold /world/say /world/unstake`));
-const FIRST_WORDS = new Set([...EXACT_PATHS].map((p) => p.split("/")[1]).filter(Boolean).concat(words("doorstep home homes profile")));
+export const EXACT_PATHS = new Set([
+  "/", "/atlas", "/berth", "/blessings", "/bulletin", "/calendar", "/crossings/receipts", "/doorsteps", "/household", "/households", "/join", "/letters", "/likeness", "/mcp", "/me",
+  "/media", "/metrics/mail", "/posts", "/regions", "/release", "/repo/log", "/residency", "/residents", "/search", "/stamps", "/town", "/town/apex", "/town/docs",
+  "/town/ledger", "/votes", "/ops/whoami", "/ops/loop-lag", "/ops/store-txn", "/ops/set-down-strands", "/ops/heard",
+  "/world", "/world/apex", "/world/chests", "/world/conversations", "/world/conversations/version", "/world/dials", "/world/dynamic",
+  "/world/enter-exit-ledger", "/world/eyes", "/world/find", "/world/graph", "/world/graph.gexf", "/world/holdings", "/world/investigate",
+  "/world/lights", "/world/marks", "/world/my-marks", "/world/notes", "/world/orient", "/world/present", "/world/say/stream", "/world/settlements",
+  "/world/skeleton", "/world/stake", "/world/state", "/world/store", "/world/threshold-ledger", "/world/walkers", "/world/walks",
+  "/world2", "/world2/apex", "/world2/conversations", "/world2/docket", "/world2/investigate", "/world2/law", "/world2/mark", "/world2/marks",
+  "/world2/my-drafts", "/world2/my-marks", "/world2/occupancy", "/world2/positions", "/world2/present", "/world2/settlements", "/world2/status",
+  "/world2/viewer", "/world2/walks", "/world2/windows",
+  "/box/baked-store-as-of", "/fund/intake", "/fund/verify", "/keys/claim", "/ops/berth-key-end", "/ops/gift", "/votes/stake", "/world/hold", "/world/say", "/world/unstake",
+]);
+const FIRST_WORDS = new Set([...EXACT_PATHS].map((p) => p.split("/")[1]).filter(Boolean).concat("doorstep", "home", "homes", "profile"));
 /** The last word of a path that has somebody's name in the middle, by its first word. */
 const LAST_WORDS = { households: ["settings", "human", "hearth"], residents: ["sheet"], profile: ["avatar"], home: ["image"] };
 const APEX = { "/household": "household", "/world/apex": "world", "/town/apex": "town" };

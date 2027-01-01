@@ -3440,6 +3440,28 @@ alone fails every night at `ship`, because the lane won't run without a bucket:
    `state/backup.json` should read `shipped`, with its `s3` field naming the
    night.
 
+**When a night's upload fails (POS-1813).** The lane tries the file again after
+20 seconds, and once more after 60. What stopped two nights in December 2026 was
+a short SSH login as meepo that ended during the backup: aws is a snap, so while
+meepo is logged in it runs in that login's session, and is stopped with it.
+With that login gone, the next try stays in the backup's own unit.
+
+If no try succeeds, the unit fails at `ship`, and the journal and
+`state/backup.json` name the file, aws's exit code (with the signal, when one
+ended it) and what it said. If systemd stopped the job itself, as it does after a
+kill for memory, there was no further try and the receipt is still the night
+before's: look in the journal then.
+
+After a failure at `ship` the dump is on the box, and its sum and `LATEST.json`
+are kept beside it in `unshipped-<stamp>` (the newest only). Ship that night by
+hand, as meepo, `LATEST.json` last. The check of the sum comes first: a dump that
+is damaged, or trimmed since, must not get a `LATEST.json`. **Keep the login open
+until the count is printed:** closing it early can stop the upload the same way.
+
+    cd /srv/world2-lab/private-dumps && . /srv/world2-lab/ops/world2-lib.sh
+    sha256sum -c unshipped-<stamp>/world2-<stamp>.dump.sha256 && w2_ship_s3 <bucket> world2/<stamp> world2-<stamp>.dump unshipped-<stamp>/world2-<stamp>.dump.sha256 \
+      roles-<stamp>.db intake-<stamp>/* unshipped-<stamp>/LATEST.json     # prints how many went; a missing file is skipped
+
 **The cold restore, when the box is gone.** This is a hand-run, and **only ever
 into a new, empty database: never against the live store.** It runs on a new
 box with Postgres, the store's roles and an empty database (§ Install, § The one

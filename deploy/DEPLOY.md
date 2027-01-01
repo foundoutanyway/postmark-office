@@ -1441,7 +1441,9 @@ barks only on DOWN or STALE. The meeps that moved to town-rig are probe
 `meeps_town_rig`: it reads `/srv/postmark-sentinel/meeps-town-rig.json`, landed
 by the watcher on town-rig, with the same classifier and the same 15 minutes
 (CORE-72). It ships only once that watcher is landing the file; before that it
-would read STALE. The one alarm outside the sentinel is the
+would read STALE. Probe `second_machine` reads `/srv/postmark-sentinel/second-machine.json`
+the same way: town-rig looks at another machine of ours and lands the verdict (POS-2183).
+Until a first record has arrived it is INFO, "not set up", and rings nobody. The one alarm outside the sentinel is the
 watchman's watchman: the town repo's `.github/workflows/offbox-watch.yml` runs
 off the box and alarms when the front door or the sentinel itself is dead or
 stale, which the sentinel cannot report about itself. It reads this same

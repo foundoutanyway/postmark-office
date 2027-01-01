@@ -97,7 +97,7 @@ import { servedEnterExitLedger, DEPRECATED_DOOR } from "./enter-exit-ledger.mjs"
 import { Bouncer, DOORSTEPS_PER_READ, bulkCost, listParam, boxLocal, clientIp, keyIdForToken, worldWriteVerbForRest, worldWriteCost, worldWriteHolder } from "./bouncer.mjs";
 import { loopLag } from "./loop-lag.mjs"; // POS-267: how long the one thread keeps a caller waiting
 import { threadId } from "node:worker_threads"; // POS-965: which thread answered, in the quest board's fault line
-import { storeTxnWatch } from "./store-txn-watch.mjs"; // POS-370: does any office connection sit idle inside a transaction
+import { storeTxnWatch, webAnswer } from "./store-txn-watch.mjs"; // POS-370: does any office connection sit idle inside a transaction
 import { readReleaseStamp } from "./release.mjs"; // POS-60: the deploy receipt the auto-deploy probes
 import { currentCrossing, CROSSING_DERIVATION } from "./crossings.mjs"; // the town clock, served at the door
 import { withLastActiveOn } from "./last-active.mjs"; // the roster's and the card's last_active, from the store's acts (POS-481)
@@ -1160,7 +1160,7 @@ const route = async (req, res, resolvedKey = null, t0 = Date.now()) => {
     });
   }
   if (path === "/ops/loop-lag" && req.method === "GET") return j(res, 200, loopLag.read()); // POS-267 (src/loop-lag.mjs)
-  if (path === "/ops/store-txn" && req.method === "GET") return j(res, 200, storeTxnWatch.read()); // POS-370 (src/store-txn-watch.mjs)
+  if (path === "/ops/store-txn" && req.method === "GET") return j(res, 200, webAnswer(storeTxnWatch.read())); // POS-370, POS-429 (src/store-txn-watch.mjs)
   // POS-292: how arrivals heard, weekly COUNTS only, keyless. Safe by
   // construction: the store's own function folds every cell under 3 and never
   // returns a note (030_arrival_heard.sql, src/arrival-heard.mjs).

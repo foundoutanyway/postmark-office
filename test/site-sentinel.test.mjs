@@ -695,6 +695,8 @@ const GREEN_DISK = () => ({ path: "/", usedPct: 62, freeBytes: 14 * 2 ** 30 });
 // the same reason the watcher's is: tests that walk the clock forward must not
 // trip it; its own verdicts are pinned in §10 below.
 const _meeps = join(_wdir, "meeps.json");
+const _secondMachine = join(_wdir, "second-machine.json"); // POS-2183: town-rig's look at another machine, fresh and OK
+_wf(_secondMachine, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "a second machine is well", problems: [] }));
 const _meepsTownRig = join(_wdir, "meeps-town-rig.json"); // CORE-72: the second host's record, fresh and OK like the first
 _wf(_meepsTownRig, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 3 meeps answering on town-rig", problems: [], meeps: {} }));
 _wf(_meeps, JSON.stringify({ schema: 1, generated_at: new Date(T0 - 60_000).toISOString(), status: "OK", summary: "all 9 meeps answering; every round due in the last 3 h fired", problems: [], meeps: {} }));
@@ -739,6 +741,7 @@ const FIXTURE_CONFIG = {
   siteRefresh: { ..._CFG.siteRefresh, report: _rrep, cadenceMs: 6 * 60 * 60_000 },
   meeps: { ..._CFG.meeps, path: _meeps, staleAfterMs: 6 * 60 * 60_000 },
   meepsTownRig: { ..._CFG.meepsTownRig, path: _meepsTownRig, staleAfterMs: 6 * 60 * 60_000 },
+  secondMachine: { ..._CFG.secondMachine, path: _secondMachine, staleAfterMs: 6 * 60 * 60_000 },
 };
 // cadence is 6h IN THE FIXTURE ONLY: the LOUDLY test advances its clock ~1h to
 // exercise held-alert semantics, and the watcher must stay inside its window

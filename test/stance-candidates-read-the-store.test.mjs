@@ -372,3 +372,22 @@ test("EQUALITY — the same live marks in both records answer byte-identically f
   assert.equal(inbox.candidates.length, 2,
     "beta's cairn and gamma's mark overlap alpha's parcel; delta's does not — so both sides carried a real answer");
 });
+
+test("a posted mark with a private change elsewhere still asks the ground it is posted on, whichever row comes first", async () => {
+  const posted = claim("zeta/a-bench", { status: "pending" });                 // on alpha's parcel
+  const change = claim("zeta/a-bench", { status: "draft", x: 8000, y: 8000 });  // moved away, not put forward
+  for (const rows of [[posted, change], [change, posted]]) {
+    storeHolding(rows);
+    resetStanceGeometry();
+    const asked = (await stanceInbox(repo, houseA, { dbPath })).candidates.filter((c) => c.mark === "zeta/a-bench");
+    assert.deepEqual(asked.map((c) => c.at), [{ x: 100, y: 100 }], "asked once, about the posted one");
+  }
+});
+
+test("the store is asked for a mark's versions oldest first, the order answeredClaim reads them in", async () => {
+  const asked = [];
+  __setStancePoolForTest({ async query(text) { asked.push(text); return { rows: [] }; }, async end() { /* nothing to close */ } });
+  await worldForStances(repo, { dbPath });
+  const live = asked.find((q) => /data ->> .by./.test(q));   // the candidate read, not the locked one after it
+  assert.match(live, /ORDER BY slug, submitted_at, id\s*$/, "two posted rows on one mark answer the same one here and in versionsFromRows");
+});

@@ -640,6 +640,71 @@ test("#3019: a boarding from open ground carries NO `exit` — the flag is the r
     "no `exit` key at all on the stop call — a deposit from open ground is unchanged by this fix");
 });
 
+// == postmark#5160 . THE ANSWER IS WHERE YOU STAND, NOT WHERE THE HULL STOOD ==
+//
+// tidemark (2026-12-02) boarded her from the quay's rooms, rode to the Snug and got off: set down at the jetty, and told
+// `into: the-town/the-quay-reach`, 4.9 km away. The verb answers for the hull; the landing comes after it and exits the
+// rooms the rider boarded from, each as its own act, and the exit's answer never heard.
+
+/** The office with its two pens as they answer on the live lane: the crossing pen says nothing of `within`
+ *  (crossing-exec.mjs), and the land pen exits what its point leaves and names it (world.mjs § landAt). */
+async function officeWithLivePens(opts) {
+  const o = await officeWith(opts);
+  const law = await crossingLaw(CLONE);
+  const byId = new Map((o.worldState.marks ?? []).map((m) => [m.id, m]));
+  const { record, land } = o.deps;
+  o.deps.record = async (entry) => { const { within: _w, ...answer } = await record(entry); return answer; };
+  o.deps.land = async (who, pt, k, opts2 = {}) => {
+    await land(who, pt, k, opts2);
+    const exited = opts2.exit === true
+      ? leavingWhileOccupying(o.within(who), pt, (p, id) => { const m = byId.get(id); return m ? law.verbs.pointWithinMark(p, m) : null; }) : [];
+    for (const mark of exited)
+      await o.deps.record({ handle: who, act: "exit", mark, lines: [law.thresholds.formatEnterExit({ handle: who, act: "exits", mark, at: 200, iso: "2026-09-19T20:00:00.000Z" })] });
+    return { recorded: true, ...(exited.length ? { exited } : {}) };
+  };
+  return o;
+}
+const TOWN_CENTRE = "the-town/the-town-centre", QUAY_REACH = "the-town/the-quay-reach";
+
+test("#5160: a set-down that leaves the rooms you boarded from is answered from where you landed", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  const went = await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  assert.deepEqual(went.within, [TOWN_CENTRE, QUAY_REACH, SHIP], "boarded through the whole chain");
+  const r = await rideViaOffice(CLONE, { to: SNUG, handle: "dom" }, key("dom"), o.deps);
+  o.setClock(Date.parse(r.ride.arrives_at));
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+
+  assert.equal(out.set_down.at, SNUG);
+  assert.deepEqual(o.within("dom"), [], "control: the record has him in none of them");
+  assert.deepEqual(out.within, [], "and so does the answer");
+  assert.equal(out.into, null, "he is not in the Quay Reach, 4.9 km behind him");
+  assert.deepEqual(out.left, [SHIP], "what this exit left is still the hull alone");
+  assert.deepEqual(o.journal.filter((j) => j.action === "exit").map((j) => j.object), [SHIP, QUAY_REACH, TOWN_CENTRE],
+    "control: the landing's two exits are acts of their own, after the hull's");
+});
+
+test("#5160, the control: set down ashore at her own berth, you are still in the quay's rooms and the answer says so", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+  assert.equal(out.set_down.at, SHIP);
+  assert.deepEqual(o.within("dom"), [TOWN_CENTRE, QUAY_REACH], "control: the record");
+  assert.deepEqual(out.within, [TOWN_CENTRE, QUAY_REACH]);
+  assert.equal(out.into, QUAY_REACH, "a landing that left nothing cuts nothing");
+});
+
+test("#5160: a landing that leaves only the inner room leaves you in the outer one", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
+  const po = markIn(vehicleWorld(), SHIP);
+  const o = await officeWithLivePens({ standing: { x: po.at.x, y: po.at.y } });
+  await enterViaOffice(CLONE, { mark: SHIP, handle: "dom", accept: true }, key("dom"), o.deps);
+  o.deps.land = async () => ({ recorded: true, exited: [QUAY_REACH] });
+  const out = await exitViaOffice(CLONE, { mark: SHIP, handle: "dom" }, key("dom"), o.deps);
+  assert.deepEqual(out.within, [TOWN_CENTRE]);
+  assert.equal(out.into, TOWN_CENTRE);
+});
+
 test("the exit's journal row carries set_down_at and arrived as FIELDS", { skip: !HAVE_CLONE && WHY_NOT }, async () => {
   const o = await officeWith();
   await enterViaOffice(CLONE, { mark: WHARF, handle: "rider", accept: true }, key("rider"), o.deps);

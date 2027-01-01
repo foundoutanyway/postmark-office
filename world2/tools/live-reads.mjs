@@ -1066,29 +1066,47 @@ export function earshotAt(emissions, { x, y }, { radiusM = null, mode = "per-act
 
 export const PASSAGE_ACTIONS = Object.freeze(["legacy:enter", "legacy:exit", "enter", "exit"]);
 
-/** One `acts` row → the passage record `occupancyAt` folds. */
-export function passageOf(row) {
+/**
+ * One `acts` row → the passages `occupancyAt` folds: ONE PER LINE, in the order
+ * the pen wrote them.
+ *
+ * AN ACT IS NOT ALWAYS ONE PASSAGE. A chained enter is one act carrying a line
+ * per door crossed, and a passage through a portal is one act that `exits` one
+ * room and then `enters` the next (crossing-exec.mjs: "It appends ONE OR MORE
+ * lines"). This read `lines[0]` alone, so a walker who entered a house and the
+ * room behind it in one step stood in the house only, and one who passed from
+ * room to room stood in neither.
+ *
+ * The act is read whole or refused whole: a line that does not parse is named,
+ * never skipped, wherever in the act it sits.
+ */
+export function passagesOf(row) {
   const p = row?.payload;
   if (!p || typeof p !== "object") return { refused: true, reason: `act ${row?.id} carries no payload` };
 
   // The frozen ledger's rows: the backfill wrote `parseEnterExitLedger`'s own
-  // output whole, so the record is already in the fold's vocabulary.
+  // output whole, one row per line, so the record is already in the fold's
+  // vocabulary.
   if (p._ledger && p.act && p.mark) {
-    return { era: "ledger", passage: { iso: p.iso, handle: p.handle, act: p.act, mark: p.mark, at: p.at, word: p.word ?? null, line: p.line ?? null } };
+    return { era: "ledger", passages: [{ iso: p.iso, handle: p.handle, act: p.act, mark: p.mark, at: p.at, word: p.word ?? null, line: p.line ?? null }] };
   }
 
   // The live pen: crossing-exec.mjs writes the lines VERBATIM, same as
   // walk-exec — bare when the mirror wrote the act, one level down when the
   // crossing-save crystallized it into a journal row first. Both are the same
-  // pen's line and both are read with the grammar that wrote it.
+  // pen's lines and both are read with the grammar that wrote them.
   const lines = Array.isArray(p.lines) ? p.lines : (Array.isArray(p.payload?.lines) ? p.payload.lines : null);
   if (lines) {
-    const line = lines[0];
-    const m = String(line ?? "").match(ENTER_EXIT_RE);
-    if (!m) return { refused: true, reason: `act ${row.id} is a crossing whose line does not parse: ${JSON.stringify(line)?.slice(0, 160)}` };
-    return { era: Array.isArray(p.lines) ? "live" : "journal-line", passage: {
-      iso: m[1], handle: m[2], act: m[3], mark: m[4], at: +m[5],
-      word: m[6] ?? (m[3] === "enters" ? DEFAULT_ENTRY_WORD : null), line } };
+    if (!lines.length) return { refused: true, reason: `act ${row.id} is a crossing that carries no line` };
+    const passages = [];
+    for (const line of lines) {
+      const m = String(line ?? "").match(ENTER_EXIT_RE);
+      if (!m) return { refused: true, reason: `act ${row.id} is a crossing whose line does not parse: ${JSON.stringify(line)?.slice(0, 160)}` };
+      passages.push({
+        iso: m[1], handle: m[2], act: m[3], mark: m[4], at: +m[5],
+        word: m[6] ?? (m[3] === "enters" ? DEFAULT_ENTRY_WORD : null), line });
+    }
+    return { era: Array.isArray(p.lines) ? "live" : "journal-line", passages };
   }
 
   return { refused: true, reason: `act ${row.id} (${row.action}) matches no passage era — keys: ${Object.keys(p).join(",")}` };
@@ -1172,9 +1190,9 @@ export function passageRecords(rows, { strict = true } = {}) {
   const passages = [];
   const refusals = [];
   for (const row of rows) {
-    const r = passageOf(row);
+    const r = passagesOf(row);
     if (r.refused) { refusals.push(r.reason); continue; }
-    passages.push({ ...r.passage, era: r.era, act_id: String(row.id) });
+    for (const passage of r.passages) passages.push({ ...passage, era: r.era, act_id: String(row.id) });
   }
   if (strict && refusals.length) {
     throw new Error(`${refusals.length} passage act(s) match no known era, e.g.\n  ${refusals[0]}`);

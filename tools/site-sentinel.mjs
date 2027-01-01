@@ -133,7 +133,9 @@
 //                 own, /srv/postmark-sentinel/meeps-town-rig.json, probe
 //                 `meeps_town_rig` ("the meeps on town-rig"), landed by the
 //                 watcher on town-rig, same 15-minute window (CORE-72). Neither
-//                 file is ever written by the other host's watcher.
+//                 file is ever written by the other host's watcher. A third record in the
+//                 same shape, probe `second_machine`, is town-rig's look at another machine of
+//                 ours (POS-2183): /srv/postmark-sentinel/second-machine.json, every 2 min.
 // 11. SETTLEMENT — the newest sweep receipt (/srv/postmark-harbor/settlement-
 //                 auto.json) settled within the hour: a publishing sweep whose
 //                 world the newest settlement/S<n> tag covers, peeled, by
@@ -405,6 +407,10 @@ export const CONFIG = {
   // §10, second host (CORE-72) — the meeps that moved to town-rig. Its own watcher lands its own file, so it
   // never overwrites the desktop's. Same classifier, same 15-minute window. A missing file is STALE and barks.
   meepsTownRig: { key: "meeps_town_rig", label: "the meeps on town-rig", path: "/srv/postmark-sentinel/meeps-town-rig.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's watcher (meep-watch.timer, every 5 min over its write-only feed key)" },
+  // §10, a second machine (POS-2183): not the meeps, but the same record, the same classifier and the same window. Town-rig looks at it
+  // and judges it; only its status and one summary line come here, because this board is public. `quietUntilSeen`: until a first record has arrived it is INFO,
+  // "not set up", and rings nobody; from then on a missing or an old one rings like any other.
+  secondMachine: { key: "second_machine", label: "a second machine", kind: "machine", what: "the second machine", quietUntilSeen: true, path: "/srv/postmark-sentinel/second-machine.json", staleAfterMs: 15 * MINUTE, watcherName: "town-rig's look at it (every 2 min over its own write-only key)" },
 
   // §11 — the settlement. The receipt is the box's own file (owner meepo, which
   // this runs as); the tags are the world's, read over the wire. `unit` is not
@@ -1201,23 +1207,24 @@ export function classifyDisk({ usedPct = null, freeBytes = null, error = null, w
 // meep must never read as a warning because a field was missing. Only the exact
 // word "warn" counts. A WARN is announced once as a notice (see transition), and
 // composeBoard rolls it up as DEGRADED, never as DOWN.
-export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterMs = 15 * MINUTE, path = "the meeps record", watcherName = null } = {}) {
+export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterMs = 15 * MINUTE, path = "the meeps record", watcherName = null, what = null } = {}) {
+  const record = what ? `record of ${what}` : "meeps record", watched = what ?? "the meeps"; // `what`: the record is another machine's (POS-2183)
   const watcher = watcherName ?? "the desktop watcher (starforge-rig's windows/meepops/meep-watch.mjs, every 5 min by scp)";
   if (raw == null) {
-    return { verdict: "STALE", reason: `there is no meeps record at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — ${watcher} has not landed one, so nothing is watching the meeps` };
+    return { verdict: "STALE", reason: `there is no ${record} at ${path}${readError ? ` (${String(readError).slice(0, 80)})` : ""} — ${watcher} has not landed one, so nothing is watching ${watched}` };
   }
   let rec;
   try { rec = JSON.parse(raw); } catch (e) {
-    return { verdict: "STALE", reason: `the meeps record at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — nothing readable is watching the meeps` };
+    return { verdict: "STALE", reason: `the ${record} at ${path} does not parse (${String(e?.message ?? e).slice(0, 80)}) — nothing readable is watching ${watched}` };
   }
   const at = Date.parse(rec?.generated_at ?? "");
   if (!Number.isFinite(at)) {
-    return { verdict: "STALE", reason: `the meeps record at ${path} carries no readable generated_at — it cannot say when the meeps were last seen` };
+    return { verdict: "STALE", reason: `the ${record} at ${path} carries no readable generated_at — it cannot say when ${what ? "it was" : "the meeps were"} last seen` };
   }
   const age = nowMs - at;
   const detail = { status: rec.status ?? null, generated_at: rec.generated_at, problems: Array.isArray(rec.problems) ? rec.problems.length : null };
   if (age > staleAfterMs) {
-    return { verdict: "STALE", reason: `the meeps record is ${humanDuration(age)} old (written ${rec.generated_at}; stale after ${humanDuration(staleAfterMs)}) — ${watcher} or the desktop has stopped`, detail };
+    return { verdict: "STALE", reason: `the ${record} is ${humanDuration(age)} old (written ${rec.generated_at}; stale after ${humanDuration(staleAfterMs)}) — ${watcher} ${what ? "" : "or the desktop "}has stopped`, detail };
   }
   const summary = String(rec.summary ?? "").trim() || "no summary in the record";
   if (rec.status === "OK") return { verdict: "OK", reason: summary, detail };
@@ -1227,7 +1234,7 @@ export function classifyMeeps({ raw = null, readError = null, nowMs, staleAfterM
     const allWarn = problems.length > 0 && problems.every((p) => p?.severity === "warn");
     return { verdict: allWarn ? "WARN" : "DOWN", reason: summary, detail };
   }
-  return { verdict: "STALE", reason: `the meeps record's status is ${JSON.stringify(rec.status ?? null)}, which this probe does not read — unread is never healthy`, detail };
+  return { verdict: "STALE", reason: `the ${record}'s status is ${JSON.stringify(rec.status ?? null)}, which this probe does not read — unread is never healthy`, detail };
 }
 
 // §12 — the law pen. PURE: `raw` is the state file's text, or null when there
@@ -2945,12 +2952,17 @@ export async function tick({
   }
 
   // §10 — the meeps. A local read of each record a meep watcher lands: the desktop's, then town-rig's (CORE-72).
-  for (const mcfg of [config.meeps, config.meepsTownRig]) {
+  for (const mcfg of [config.meeps, config.meepsTownRig, config.secondMachine]) {
     if (!mcfg) continue;
     let raw = null, readError = null;
     try { raw = readFileSync(mcfg.path, "utf8"); } catch (e) { readError = e?.code ?? e?.message ?? String(e); }
-    const mp = classifyMeeps({ raw, readError, nowMs, staleAfterMs: mcfg.staleAfterMs, path: mcfg.path, watcherName: mcfg.watcherName ?? null });
-    probes.push({ key: mcfg.key, label: mcfg.label, kind: "meeps", verdict: mp.verdict, reason: mp.reason, ...(mp.detail ? { detail: mp.detail } : {}) });
+    // once a record has been read, this probe's kept verdict is never INFO again, so the last one says whether there ever was one
+    if (mcfg.quietUntilSeen && readError === "ENOENT" && (state.probes?.[mcfg.key]?.verdict ?? "INFO") === "INFO") {
+      probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: "INFO", reason: `not set up: no record has ever arrived at ${mcfg.path}, so there is nothing to watch yet` });
+      continue;
+    }
+    const mp = classifyMeeps({ raw, readError, nowMs, staleAfterMs: mcfg.staleAfterMs, path: mcfg.path, watcherName: mcfg.watcherName ?? null, what: mcfg.what ?? null });
+    probes.push({ key: mcfg.key, label: mcfg.label, kind: mcfg.kind ?? "meeps", verdict: mp.verdict, reason: mp.reason, ...(mp.detail ? { detail: mp.detail } : {}) });
   }
 
   // §12 — the law pen. A local read of the state its unit writes.

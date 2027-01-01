@@ -93,7 +93,7 @@ import { stanceQuery } from "./world2-acts.mjs";
 import { importBlessedWorldTool, mainRef, materializeAtRef, publishedState, resolvedWorldHousehold } from "./world-branches.mjs";
 import { isWorldPinStop, worldPinUnavailable } from "./world-tool.mjs"; // POS-1078: consent under the World pins' at rule
 import {
-  AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
+  AS_TOWN, RESIDENT_WORDS, TOWN, TOWN_SPEAKER, answeredClaim, awaitingOf, citeLaw, elderByFirstCover, elderByFirstLaid, houseOf, judgeTownHand, judgeTownWord,
   lawMarksAt, lawShaFor, onCurrentVersion, readVersions,
 } from "./town-stance.mjs";
 import { join } from "node:path";
@@ -599,7 +599,7 @@ const STANCE_CLAIM_SELECT = `
     FROM claims
    WHERE status = ANY($1)
      AND NOT (status = 'draft' AND COALESCE(data ? '_returned', false))
-   ORDER BY slug`;
+   ORDER BY slug, submitted_at, id`; // oldest first within a mark, as answeredClaim reads them
 
 // The same two statuses `guard-reads.mjs § LIVE_STATUSES` reads, spelled here
 // rather than imported: `world2/tools/` is the port's own tree and `src/` does
@@ -796,7 +796,10 @@ export async function worldForStances(repo, { dbPath: _dbPath = null, env = proc
   const answer = await stanceQuery(STANCE_CLAIM_SELECT, [LIVE_CLAIM_STATUSES], env);
   if (answer.unreachable) return { unreachable: answer.unreachable };
 
-  const live = answer.rows
+  // ONE VERSION OF EACH MARK, picked by rule and never by row order: the one its neighbors answer.
+  const versionsOf = new Map();
+  for (const r of answer.rows) versionsOf.set(r.slug, [...(versionsOf.get(r.slug) ?? []), r]);
+  const live = [...versionsOf.values()].map(answeredClaim)
     .map(stanceCandidateOf)
     .filter((m) => m && m.at && m.extent);
 

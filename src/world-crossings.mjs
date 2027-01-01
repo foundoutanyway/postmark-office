@@ -738,7 +738,8 @@ async function enterAct(worldClone, payload = {}, key = null, deps = {}) {
     // standing on a clone that predates the rename.
     chain: answer.chain, adjudications: answer.adjudications ?? answer.crossings,
     entered: answer.entered,
-    within: written.within ?? [],
+    // the verb's own answer, over the whole record this door read; the pen says it only on the git lane (crossing-exec.mjs)
+    within: written.within ?? answer.within ?? [],
     ...(bundledWalk ? { walk_bundled: bundledWalk } : {}),
     ...(walkEnded ? { walk_ended: walkEnded } : {}),
     ...(answer.refused ? { refused: answer.refused, stranded_at: answer.stranded } : {}),
@@ -1046,7 +1047,7 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
   // than swallowed — the ghost-occupancy discipline from the entry side, read
   // from the other end: a resident who is out of the hull but still standing
   // where the hull was is a resident standing on open water.
-  let setDown = null;
+  let setDown = null, landingLeft = [];
   if (deposit?.anchor && deps.land) {
     try {
       // THE ORIGIN IS THE DEPOSIT POINT, said out loud. Without it the walk act
@@ -1075,8 +1076,8 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
       // left to leave at all. A rider who boarded through a distant stop crossed
       // ONE row and remains within nothing, so their deposit is unchanged.
       const stillWithin = held.filter((id) => !(answer.left ?? []).includes(id));
-      await deps.land(who, { x: deposit.anchor.x, y: deposit.anchor.y }, key,
-        { via: deposit.stop, why: "deposit", ...(stillWithin.length ? { exit: true } : {}) });
+      landingLeft = (await deps.land(who, { x: deposit.anchor.x, y: deposit.anchor.y }, key,
+        { via: deposit.stop, why: "deposit", ...(stillWithin.length ? { exit: true } : {}) }))?.exited ?? [];
       setDown = { at: deposit.stop, x: deposit.anchor.x, y: deposit.anchor.y, arrived: deposit.arrived, recorded: true };
     } catch (e) {
       setDown = { at: deposit.stop, x: deposit.anchor.x, y: deposit.anchor.y, arrived: deposit.arrived, recorded: false,
@@ -1085,9 +1086,17 @@ async function exitAct(worldClone, payload = {}, key = null, deps = {}) {
     }
   }
 
+  // WHERE YOU ARE WHEN THIS ANSWER REACHES YOU (postmark#5160). The verb answered
+  // for the hull alone, before the landing. A set-down kilometres off then exits
+  // the rooms you boarded from (world.mjs § landAt says which), so the chain is cut
+  // where the record cut it: at the outermost of them, with everything it held.
+  let within = written.within ?? answer.within ?? [], into = answer.into;
+  const cut = within.findIndex((id) => landingLeft.includes(id));
+  if (cut >= 0) { within = within.slice(0, cut); into = within.at(-1) ?? null; }
+
   return {
     handle: who, target: markId,
-    left: answer.left, within: written.within ?? [], into: answer.into,
+    left: answer.left, within, into,
     ...(setDown ? { set_down: setDown } : {}),
     ...(deposit?.ride && !deposit.arrived
       ? { ride_abandoned: { ...deposit.ride, note: `the timer had not come due, so it set you down at ${deposit.stop} — the stop you came in through. Nothing was owed and nothing was lost but the wait.` } }

@@ -177,7 +177,8 @@ process.stdout.write(JSON.stringify({ changed: was !== now, commit_message: "reg
 };
 
 // The real files the crossing composes its receipt and its history with (and the receipt's own import: WLD-224's reading).
-const REAL = ["deploy/settlement-auto.sh", "deploy/settlement-receipt.mjs", "deploy/parcel-captures-reading.mjs", "deploy/settlement-history.mjs", "deploy/settlement-retry.sh"];
+const REAL = ["deploy/settlement-auto.sh", "deploy/settlement-receipt.mjs", "deploy/parcel-captures-reading.mjs", "deploy/settlement-history.mjs", "deploy/settlement-retry.sh",
+  "deploy/world-bring-back.mjs", "deploy/world-line.sh", "src/clone-line.mjs"];
 
 let seq = 0;
 

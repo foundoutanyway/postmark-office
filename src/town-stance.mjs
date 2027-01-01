@@ -217,7 +217,8 @@ export function answeredClaim(claims) {
  *
  * `current` is the newest LOCKED claim when the slug has one (what stands; a
  * pending amendment has not published and does not reopen anything yet), else
- * the newest unpublished claim. `claims` is every row, oldest first, for the
+ * the one a neighbor answers (§ answeredClaim): the posted claim while there is
+ * one, else the newest draft. `claims` is every row, oldest first, for the
  * legacy read (`versionAt`).
  *
  * AS OF A SEAL (POS-362): with `window`, a claim counts as locked only when it

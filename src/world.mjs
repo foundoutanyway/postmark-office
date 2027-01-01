@@ -2008,14 +2008,22 @@ async function exitWhatThisPointLeaves(worldClone, who, point, key) {
   if (!stack.length) return [];
   const byId = new Map(((await deps.world())?.marks ?? []).map((m) => [m.id, m]));
   const leaving = leavingWhileOccupying(stack, point, (pt, id) => { const m = byId.get(id); return m ? law.verbs.pointWithinMark(pt, m) : null; });
+  const exited = [];
   for (const markId of leaving) {
-    const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, deps);
+    let stepped;
+    try { stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, deps); }
+    catch (e) {
+      if (!e?.passagesUnread) throw e;
+      faultLogged(`${who}'s landing could not leave ${markId}, so it is made with that place not left`, e); // each exit reads the record again, and the landing is made all the same
+      break;
+    }
     if (stepped?.error) {
       const defect = `could not exit ${markId} before landing: ${stepped.error.defect ?? stepped.error}`;
       throw Object.assign(new Error(defect), { code: stepped.error.code ?? 409, defect, hint: stepped.error.hint ?? "exit first" });
     }
+    exited.push(markId);
   }
-  return leaving;
+  return exited;
 }
 
 /**
@@ -7598,13 +7606,19 @@ async function walkAct(worldClone, payload = {}, key = null, { approach = null }
   // stands on the record (`exited_first` says so). § roadFromTheDeposit holds the order.
   const shelter = occupying ? roadShelter(law.verbs, occupying.w, occupying.stack, occupying.leaving) : null;
   const aboardNow = occupying ? occupying.stack.some((id) => markClassOf(occupying.byId.get(id)) === "vehicle") : false;
+  const stepsMade = []; // the exits this walk has written so far
   const roadRead = await roadFromTheDeposit({
     from, leaving: occupying?.leaving ?? [], byId: occupying?.byId ?? new Map(), exit: payload.exit === true,
     afterDeposit: (pt) => aimAt(pt),
     readRoad: (pt) => mistsOnTheRoad(worldClone, skeleton, pt, toward, at, { shelter }),
     exitOne: async (markId) => {
-      const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, occupying.deps);
+      const stepped = await exitViaOffice(worldClone, { handle: who, mark: markId }, key, occupying.deps).catch((e) => {
+        if (!e?.passagesUnread || !stepsMade.length) throw e;
+        // an exit before this one stands on the record, so it can't say that nothing was changed (POS-2231)
+        throw bounce(503, e.defect, `you have already stepped out of ${stepsMade.join(" and ")}, and that is recorded. The walk isn't. This passes in a moment: ask for the same walk again`, { exited_first: [...stepsMade] });
+      });
       if (stepped?.error) throw bounce(stepped.error.code ?? 409, `could not exit ${markId} before walking: ${stepped.error.defect ?? stepped.error}`, stepped.error.hint ?? "exit first, then walk");
+      stepsMade.push(markId);
       return stepped;
     },
   });

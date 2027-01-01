@@ -25,12 +25,13 @@ const repo = tempDir("unread-record-");
 const put = (p, content) => { const f = join(repo, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); };
 const git = (...a) => execFileSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@test.invalid", ...a]);
 
-const KEEP = "sbx-fort/the-keep", HALL = "sbx-fort/the-hall", LODGE = "sbx-fort/the-lodge", ROOT = "the-town/let-there-be-light";
+const KEEP = "sbx-fort/the-keep", HALL = "sbx-fort/the-hall", LODGE = "sbx-fort/the-lodge", NOOK = "sbx-fort/the-nook", ROOT = "the-town/let-there-be-light";
 const MARKS = [
   { id: ROOT, by: "the-town", slug: "let-there-be-light", kind: "sited", at: { x: 0, y: 0 }, extent: { w: 10000, h: 10000 }, body: "Synthetic world frame." },
   { id: KEEP, by: "sbx-fort", slug: "the-keep", kind: "dungeon", at: { x: 2000, y: 2000 }, extent: { w: 400, h: 400 }, body: "A keep with a hall in it." },
   { id: HALL, by: "sbx-fort", slug: "the-hall", kind: "sited", at: { x: 2000, y: 2000 }, extent: { w: 60, h: 60 }, body: "The hall." },
   { id: LODGE, by: "sbx-fort", slug: "the-lodge", kind: "sited", at: { x: 1000, y: 1000 }, extent: { w: 40, h: 40 }, body: "A lodge in the open." },
+  { id: NOOK, by: "sbx-fort", slug: "the-nook", kind: "sited", at: { x: 1000, y: 1000 }, extent: { w: 10, h: 10 }, body: "A nook in the lodge." },
 ];
 const key = (h) => ({ household: h, handles: new Set([h]) });
 const ANN = key("sbx-ann"), BO = key("sbx-bo"), CY = key("sbx-cy");
@@ -148,6 +149,48 @@ test("a landing after an exit is made all the same when only this read fails", {
     assert.deepEqual([r.recorded, r.exited], [true, undefined]);
   } finally { acts.__setPoolForTest(pool); }
   assert.equal(await landings(), 1, "never an exit to nowhere (POS-943)");
+});
+
+// Found by an independent reviewer (truey-1533, 1 January 2027): an act that leaves two places reads the record before each exit, so the read can
+// fail when one exit is already written. The first read is the act's own, and each exit reads once more.
+test("out of two places, when the record fails on the way: a landing is made, and a walk says which exit is written", { skip }, async () => {
+  const { formatEnterExit } = await import(pathToFileURL(join(WORLD, "tools/enter-exit.mjs")).href);
+  const c = await store.connect("world2_owner");
+  const goesIn = async () => {
+    const iso = new Date().toISOString(), at = (Date.now() - Date.UTC(2026, 5, 12)) / (12 * 3600 * 1000) - 0.0002;
+    const { rows: [r] } = await c.query("INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES ($1, $2, 'sbx-bo', 'enter', $3, 'frame', $4) RETURNING id",
+      [iso, at, NOOK, JSON.stringify({ ledger: "WORLD/enter-exit-ledger.md", lines: [LODGE, NOOK].map((mark) => formatEnterExit({ handle: "sbx-bo", act: "enters", mark, at, iso })) })]);
+    return r.id;
+  };
+  const since = async (id) => (await c.query("SELECT action, object FROM acts WHERE actor = 'sbx-bo' AND id > $1 ORDER BY id", [id])).rows.map((r) => (r.action === "exit" ? `exit ${r.object}` : r.action));
+  /** The record can be read `n` times, and then not. */
+  const readsLeft = (n) => {
+    let seen = 0;
+    acts.__setPoolForTest({ connect: () => pool.connect(), query: (sql, ...rest) => {
+      const t = String(sql?.text ?? sql), record = /_ledger/.test(t) && /acts/.test(t);
+      if (record && /count\(/.test(t)) seen += 1;
+      return record && seen > n ? Promise.reject(new Error("timeout exceeded when trying to connect")) : pool.query(sql, ...rest);
+    } });
+  };
+  try {
+    for (const [n, exited] of [[0, undefined], [1, undefined], [2, [NOOK]], [9, [NOOK, LODGE]]]) {
+      const id = await goesIn(); readsLeft(n); sight.forgetOccupancy();
+      let r; try { r = await world.landAt(repo, { who: "sbx-bo", at: { x: 1300, y: 1300 }, why: "deposit", key: BO, exit: true }); } finally { acts.__setPoolForTest(pool); }
+      assert.deepEqual([r.recorded, r.exited], [true, exited], `a landing, ${n} reads`);
+      assert.deepEqual(await since(id), [...(exited ?? []).map((m) => `exit ${m}`), "land"], `a landing, ${n} reads: what is written`);
+    }
+    for (const n of [0, 1]) {
+      const id = await goesIn(); readsLeft(n);
+      let r; try { r = await ask(() => world.walkViaOffice(repo, { x: 1000, y: 1100, exit: true }, BO)); } finally { acts.__setPoolForTest(pool); }
+      isThePassingMoment(r, `a walk, ${n} reads`);
+      assert.deepEqual(await since(id), [], "and it is true: nothing was written");
+    }
+    const id = await goesIn(); readsLeft(2);
+    let r; try { r = await ask(() => world.walkViaOffice(repo, { x: 1000, y: 1100, exit: true }, BO)); } finally { acts.__setPoolForTest(pool); }
+    assert.deepEqual([r.refused?.code, r.refused?.defect, r.refused?.exited_first], [503, PASSES.defect, [NOOK]], JSON.stringify(r).slice(0, 300));
+    assert.match(r.refused.hint, /^you have already stepped out of sbx-fort\/the-nook, and that is recorded\. The walk isn't\./);
+    assert.deepEqual(await since(id), [`exit ${NOOK}`]);
+  } finally { await c.end(); }
 });
 
 test("an office with no store answers with the old part, which is all it has", { skip }, async () => {

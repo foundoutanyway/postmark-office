@@ -460,7 +460,8 @@ export async function servedEnterExitLedger(repo, { env = process.env } = {}) {
  * THE PASSAGES, FOR WHOEVER DECIDES BY THEM (POS-2231). The answer above is there to be read: when the store fails it gives the frozen era
  * alone and says so (`derived.incomplete`), and a door that takes its `ledger` and not that word takes where everyone stood long ago for where
  * they stand now. So whoever decides by it asks here, and is refused instead: an incomplete answer is a failed one. `read` is the shared scan
- * (world.mjs § servedLedgerNow). The refusal is a door's own, since an act hands it on as it is.
+ * (world.mjs § servedLedgerNow). The refusal is a door's own, since an act hands it on as it is; `passagesUnread` tells it from any other 503,
+ * for an act that has already written something when it comes.
  *
  * An office with no store (none is configured) has no newer passages to miss: the frozen era is all it has, and it answers with that, as before.
  */
@@ -475,7 +476,7 @@ export async function passagesToDecideBy(read) {
 }
 const passagesUnread = (why) => {
   const defect = "the record of who is inside which place could not be read just now";
-  return Object.assign(new Error(`${defect} (${why})`), { code: 503, defect, hint: "this passes in a moment: nothing was changed, so ask the same again" });
+  return Object.assign(new Error(`${defect} (${why})`), { code: 503, defect, hint: "this passes in a moment: nothing was changed, so ask the same again", passagesUnread: true });
 };
 
 // ── DERIVED ONCE PER IDENTICAL INPUT, NOT ONCE PER CALL (POS-1224) ──────────

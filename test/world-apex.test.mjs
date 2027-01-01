@@ -1404,8 +1404,7 @@ test("POS-2222 · a listen takes no look, whoever listens and whatever the answe
     const r = await worldApex({ read: "say" }, key, ctx);
     assert.ok(!r.error, JSON.stringify(r).slice(0, 300));
     assert.ok(r.heard, "it listens");
-    assert.equal(r.card.from, "the-town/resident", "the grant a resident carries everywhere");
-    assert.equal(r.card.via, "ambient");
+    assert.equal(r.card.from, "the-town/sound", "granted by the rig's own law, as with a look");
   }
   assert.equal(looks, 0, "no look for a listen");
   // where no grant reaches the one who asks, the refusal needs no look either
@@ -1413,9 +1412,8 @@ test("POS-2222 · a listen takes no look, whoever listens and whatever the answe
   assert.equal(refused.code, 422);
   assert.match(refused.defect, /"say" is not an action anywhere in your view/);
   assert.equal(looks, 0, "nor for a refused one");
-  // the control: the count sees a look where one is taken
-  const walk = await worldApex({ read: "walk" }, KEY_ALPHA, ctx);
-  assert.ok(!walk.error, JSON.stringify(walk).slice(0, 300));
+  // the control: the count sees a look where one is taken (the rig's law grants no walk here, and the read looked before it said so)
+  await worldApex({ read: "walk" }, KEY_ALPHA, ctx);
   assert.equal(looks, 1);
 });
 

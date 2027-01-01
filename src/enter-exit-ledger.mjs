@@ -106,7 +106,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { actsQuery } from "./world2-acts.mjs";
+import { actsQuery, world2Enabled } from "./world2-acts.mjs";
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 /** The derived record, under its own name. */
@@ -455,6 +455,28 @@ export async function servedEnterExitLedger(repo, { env = process.env } = {}) {
   if (!unread) _served = { repo, rows, header, source: file.source, text: file.text, answer };
   return answer;
 }
+
+/**
+ * THE PASSAGES, FOR WHOEVER DECIDES BY THEM (POS-2231). The answer above is there to be read: when the store fails it gives the frozen era
+ * alone and says so (`derived.incomplete`), and a door that takes its `ledger` and not that word takes where everyone stood long ago for where
+ * they stand now. So whoever decides by it asks here, and is refused instead: an incomplete answer is a failed one. `read` is the shared scan
+ * (world.mjs § servedLedgerNow). The refusal is a door's own, since an act hands it on as it is.
+ *
+ * An office with no store (none is configured) has no newer passages to miss: the frozen era is all it has, and it answers with that, as before.
+ */
+export async function passagesToDecideBy(read) {
+  let served;
+  try { served = await read(); } catch (e) {
+    if (!world2Enabled()) return "";
+    throw passagesUnread(plainReason(e, "record", "the passage record"));
+  }
+  if (served?.derived?.incomplete && world2Enabled()) throw passagesUnread(served.derived.journal_unread);
+  return served.ledger;
+}
+const passagesUnread = (why) => {
+  const defect = "the record of who is inside which place could not be read just now";
+  return Object.assign(new Error(`${defect} (${why})`), { code: 503, defect, hint: "this passes in a moment: nothing was changed, so ask the same again" });
+};
 
 // ── DERIVED ONCE PER IDENTICAL INPUT, NOT ONCE PER CALL (POS-1224) ──────────
 //

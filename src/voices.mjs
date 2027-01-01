@@ -410,7 +410,7 @@ export function createVoices({
   // is heard only by an ear in the room it was spoken in (null is the open), and its record is shown only to readers in that room.
   roomOf = null,
   // `roomOfStrict(handle)` (POS-887): the same answer, but it REJECTS where it cannot tell (an unreadable world or enter ledger) instead of reading the failure as the open.
-  // Only the long listeners ask it, through `standing(handle, { strict: true })`; every other caller keeps `roomOf`, which must never stop a read.
+  // The long listeners and a say ask it, through `standing(handle, { strict: true })`; every other caller keeps `roomOf`, which must never stop a read.
   roomOfStrict = null,
   vesselAt = null,
   heardFrom = null,
@@ -899,8 +899,8 @@ export function createVoices({
   );
 
   // A room that cannot be told is a refusal in its own words, never a place and never the open. It names nothing about the room or why.
-  const roomUnavailable = () => ({ ...bounce("the room you stand in could not be read just now",
-    "listen again in a moment — nothing was served from a room this office could not confirm you are in"), code: 503 });
+  const roomUnavailable = (hint = "listen again in a moment — nothing was served from a room this office could not confirm you are in") => ({
+    ...bounce("the room you stand in could not be read just now", hint), code: 503 });
 
   async function standing(handle, { strict = false } = {}) {
     const here = await standpoint(handle);
@@ -1369,7 +1369,9 @@ export function createVoices({
       const wait = Math.ceil((speakEveryMs - (t - last.at)) / 1000);
       return refused("you just spoke", `a voice every ${Math.round(speakEveryMs / 1000)} seconds — try again in ${wait}s (listening is free: call with no arguments)`);
     }
-    const here = await standing(standAs);
+    // a voice is kept in the room it was spoken in, for good, so one whose room cannot be told waits: it is never spoken into the open (POS-2231)
+    const here = await standing(standAs, { strict: true });
+    if (here.unavailable) return roomUnavailable("this passes in a moment: nothing was said, so say the same again");
     if (here.bounce) return here.bounce;
     const voice = { handle, text: body, at: t, x: here.at.x, y: here.at.y, place: here.place, aboard: here.aboard, ...(here.room ? { room: here.room } : {}),
       ...(standAs && standAs !== handle ? { stood_with: standAs } : {}) }; // POS-1132: the same fact voiceEntry records as payload.stood_with

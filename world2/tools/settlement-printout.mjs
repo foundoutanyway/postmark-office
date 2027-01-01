@@ -428,15 +428,17 @@ export function framesBehind(rows, before, now, changes) {
   const framed = (id) => ({ id, frame_from: before.get(id)?.frame ?? null, frame_to: now.get(id)?.frame ?? null });
   const named = framesToLeaveOut(rows.map((r) => (r.frame_from || r.frame_to ? r : framed(r.id))), changes);
   if (named.length) return named;
-  const moved = [...before.values()].filter((w) => w.at && (now.get(w.id)?.at?.x !== w.at.x || now.get(w.id)?.at?.y !== w.at.y || JSON.stringify(now.get(w.id)?.points) !== JSON.stringify(w.points)));
+  const xy = (p) => (Array.isArray(p) ? p : [p?.x, p?.y]), close = (a, b) => Math.hypot(xy(a)[0] - xy(b)[0], xy(a)[1] - xy(b)[1]) < CLOSE;
+  const moved = [...before.values()].filter((w) => { const is = now.get(w.id); return w.at && !(close(is?.at, w.at) && (w.points ?? []).length === (is?.points ?? []).length && (w.points ?? []).every((p, i) => close(p, is.points[i]))); });
   return framesToLeaveOut(moved.map((w) => framed(w.id)), changes);
 }
 
 /**
  * THE KEPT MARKS THE WORLD'S VERB CANNOT WRITE IN THEIR NEW FRAME, asked one by one. The numbers are the verb's own (reparentKeepWorld, exact or
  * refused); what it may lack is a spelling: it writes no number as small as `1e-12`, and finds no `at:` line written by hand in another form. Such a
- * mark is written here with the same numbers in plain digits (mark-record.mjs § plain), and the verb's own proof reads it back. `stuck`: those with no
- * exact number in the new frame at all, whose frame then waits. → `{ fixed, stuck }`, each `[{ id, file, frame_from, frame_to }]`.
+ * mark is written here with the same numbers in plain digits (mark-record.mjs § plain), and the verb's own proof reads it back. `stuck`: those it
+ * can't write either, whose frame then waits. One with no exact number in the new frame is none of them: § keepPlacesAcrossFrames writes it as near
+ * as a number can. → `{ fixed, stuck }`, each `[{ id, file, frame_from, frame_to }]`.
  */
 export function respell(keep, marksDir, before, { skip = new Set() } = {}) {
   const norm = (p) => String(p).replace(/\\/g, "/"), skipped = new Set([...skip].map(norm));
@@ -447,8 +449,9 @@ export function respell(keep, marksDir, before, { skip = new Set() } = {}) {
     if (!was?.at || !is.fileAt || skipped.has(norm(is.file)) || (was.frame ?? null) === (is.frame ?? null)) continue;
     if (is.at?.x === was.at.x && is.at?.y === was.at.y && JSON.stringify(is.points) === JSON.stringify(was.points)) continue;
     const text = readFileSync(is.file, "utf8"), row = { id, file: is.file, frame_from: was.frame ?? null, frame_to: is.frame ?? null };
+    let numbers;
+    try { numbers = keep.reparentKeepWorld(was, now.get(is.frame)?.at ?? null); } catch (e) { if (!(e instanceof keep.ReframeRefusal)) throw e; continue; }
     try {
-      const numbers = keep.reparentKeepWorld(was, now.get(is.frame)?.at ?? null);
       try { keep.rewriteNumbers(text, numbers, id); continue; } catch (e) { if (!(e instanceof keep.ReframeRefusal)) throw e; /* the verb has no spelling for it */ }
       const [, open, head, rest] = /^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$)[\s\S]*)$/.exec(text) ?? [];
       if (head === undefined) throw new keep.ReframeRefusal("no frontmatter");
@@ -812,10 +815,13 @@ export async function worldVerbsForPrintout(world) {
  * A PLACE IS WRITTEN AS NEARLY AS A NUMBER CAN (POS-2212), one its maker just gave and one a neighbour's mark keeps. 12.3 measured from a mark at
  * -54 has no exact double, and a settlement is no place to refuse it: the nearest number is written, and the mark stands there. Across the whole
  * World that is off by less than a ten-billionth of a metre.
+ * `near` is given the files of the kept marks that stand so because no number is exact: the World's own pass, which comes after this
+ * and asks for the exact place wherever another mark frames a file now, has nothing to put right in them. So a mark that leaves, or comes back,
+ * never has to wait because a neighbour's place has no exact number.
  * → the files written, each `{ id, file, frame, at_from, at_to, ring }`.
  */
 const CLOSE = 1e-6;   // metres: nearer than this is a number's own roughness, farther is a fault
-export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNumbers, ReframeRefusal }, marksDir, before, { intended = new Map(), decided = new Set(), maxRounds = 16 } = {}) {
+export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNumbers, ReframeRefusal }, marksDir, before, { intended = new Map(), decided = new Set(), near = new Set(), maxRounds = 16 } = {}) {
   const fileOf = (rec) => join(rec._dir, "mark.md").replace(/\\/g, "/");
   const decidedFiles = new Set([...decided].map((p) => String(p).replace(/\\/g, "/")));
   const same = (a, b) => a?.x === b?.x && a?.y === b?.y;
@@ -862,7 +868,12 @@ export function keepPlacesAcrossFrames({ loadMarks, reparentKeepWorld, rewriteNu
     if (!plan.length && waiting.length)
       throw new ReframeRefusal(`${waiting.length} standing mark(s) are framed on a mark that never came to rest: ${waiting.map((w) => w.rec.id).join(", ")}`,
         waiting.map((w) => ({ id: w.rec.id, file: fileOf(w.rec), frame_from: w.rec._frameId ?? null, frame_to: w.rec._frameId ?? null, reason: "its frame never came to rest" })));
-    if (!plan.length) break;
+    if (!plan.length) {
+      const sayable = (rec, want) => { try { reparentKeepWorld({ id: rec.id, at: want.at, points: want.points ?? null }, rec._origin); return true; } catch (e) { if (!(e instanceof ReframeRefusal) && e?.name !== "ReframeRefusal") throw e; return false; } };
+      near.clear();
+      for (const rec of recs) { const want = rec._fileAt && rec.at ? meant(rec) : null; if (want?.at && isOff(rec, want) && !sayable(rec, want)) near.add(fileOf(rec)); }
+      break;
+    }
     if (round > maxRounds)
       throw new ReframeRefusal(`the places did not settle in ${maxRounds} rounds — ${plan.map((p) => p.rec.id).join(", ")} still move`, plan.map((p) => ({ id: p.rec.id, file: fileOf(p.rec) })));
     const refused = [], writes = [];
@@ -1215,16 +1226,16 @@ async function printOnce(q, { world, window, sinceWindow = null, dryRun = false,
     }
   }
   let reframed;
-  const decided = new Set([...upserts, ...plan.unchanged].map((u) => join(world, u.path))), respelled = [];
+  const decided = new Set([...upserts, ...plan.unchanged].map((u) => join(world, u.path))), near = new Set(), respelled = [];
   let rounds = 1;
   for (let round = 1; !reframed; round++) try {
     rounds = round;
     // POS-2044: what this printout decided stands where it was given, in the frame the World reads it in, and another household's mark
     // stands where it stood when the mark around it moves (§ keepPlacesAcrossFrames); then the frames that changed (§ keepWorldAcross)
-    const kept = keepPlacesAcrossFrames(keep, marksDir, worldBefore, { intended: new Map((plan.framed ?? []).map((f) => [f.id, f.from])), decided });
-    // and the World's own pass, as before (it skips what this printout decided): nothing is left for it to write, and its proof reads
+    const kept = keepPlacesAcrossFrames(keep, marksDir, worldBefore, { intended: new Map((plan.framed ?? []).map((f) => [f.id, f.from])), decided, near });
+    // and the World's own pass, as before (it skips what this printout decided, and what stands as near as a number can): nothing is left for it to write, and its proof reads
     // every other file back, the ones just put back among them
-    reframed = [...respelled, ...kept, ...keep.keepWorldAcross(marksDir, worldBefore, { skip: decided })];
+    reframed = [...respelled, ...kept, ...keep.keepWorldAcross(marksDir, worldBefore, { skip: new Set([...decided, ...near]) })];
   } catch (e) {
     if (!(e instanceof keep.ReframeRefusal || e?.name === "ReframeRefusal")) throw e;
     const { fixed, stuck } = respell(keep, marksDir, worldBefore, { skip: decided });

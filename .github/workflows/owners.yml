@@ -4,6 +4,10 @@
 # IT WATCHES. OWNERS_BLOCK is 0: the check is green whatever it finds, and its log says "would hold" where it would.
 # It is no required check. It starts to block only when it has judged our real merges rightly, and that is a change to
 # this file, reviewed like any other.
+# So that it is green whatever HAPPENS too, each step may fail or run out of time without failing the job. Both go when it blocks.
+#
+# PULL REQUESTS INTO main ONLY. This file is read from main, also for a train. A train that doesn't have it yet would have a check
+# whose file the merge tool can't find, and its pull requests would stop there. The trains are added once each has this file.
 #
 # `closed` runs it once more when a pull request has merged. A review doesn't start it, so that last run is the one that
 # saw every approval, and the one to compare with what really happened.
@@ -16,7 +20,7 @@ name: owners
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review, closed]
-    branches: [main, "train/**"]
+    branches: [main]
 
 permissions:
   contents: read
@@ -34,6 +38,8 @@ jobs:
     steps:
       - name: main's copy of the rule, and nothing else
         uses: actions/checkout@v4
+        continue-on-error: true
+        timeout-minutes: 1
         with:
           ref: main
           persist-credentials: false
@@ -42,9 +48,13 @@ jobs:
             tools/owners.txt
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
+        continue-on-error: true
+        timeout-minutes: 1
         with:
           node-version: 22
       - name: whose yes is still missing
+        continue-on-error: true
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

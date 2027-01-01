@@ -191,6 +191,12 @@ test("while it watches it is green whatever it finds, and says what it would do;
   assert.equal((await at(yes, undefined))[0], 0);
 });
 
+test("a file's name can't write a line of its own into the log", async () => {
+  const said = [], name = "a\n::error::made up\r";
+  await run({ REPO: "o/r", PR: "7", HEAD_SHA: HEAD, OWNERS_BLOCK: "0" }, { gh: fake({ "/files": [{ filename: name, status: "added", contents_url: `https://x/?ref=${HEAD}` }] }).gh, log: (s) => said.push(s), waitMs: 0 });
+  assert.ok(said.some((s) => s.includes("a\\u000a::error::made up\\u000d")), said.join("|")); assert.ok(!said.some((s) => /[\r\n]/.test(s)));
+});
+
 // ── this repository's own list and workflow ─────────────────────────────────
 
 const own = parseList(readFileSync(join(ROOT, "tools", "owners.txt"), "utf8"));
@@ -212,4 +218,9 @@ test("the workflow runs main's copy, checks out nothing of the pull request, rea
   assert.match(yml, /^ {10}ref: main$/m);
   assert.doesNotMatch(yml, /secrets\.|: write|ref: \$\{\{/);
   assert.match(yml, /OWNERS_BLOCK: "0"/);
+  // while it only watches it can't stop anybody: not a train that has no copy of this file, and not by a step that fails or hangs
+  assert.match(yml, /^ {4}branches: \[main\]$/m);
+  const steps = yml.slice(yml.indexOf("    steps:\n")).split(/^ {6}- /m).slice(1), limits = steps.map((s) => Number(/^ {8}timeout-minutes: (\d+)$/m.exec(s)?.[1]));
+  assert.equal(steps.length, 3); assert.ok(steps.every((s) => /^ {8}continue-on-error: true$/m.test(s)));
+  assert.ok(limits.reduce((a, b) => a + b) < Number(/^ {4}timeout-minutes: (\d+)$/m.exec(yml)[1]), `the steps' own limits (${limits}) end before the job's`);
 });

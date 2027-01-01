@@ -189,7 +189,9 @@ function ghRead(path, { pages = false, raw = false } = {}) {
   return raw ? out : pages ? JSON.parse(out).flat() : JSON.parse(out);
 }
 
-export async function run(env = process.env, { gh = ghRead, log = console.log, waitMs = 5000 } = {}) {
+export async function run(env = process.env, { gh = ghRead, log: say = console.log, waitMs = 5000 } = {}) {
+  // a file's name may hold a line end, and GitHub takes a log line that begins with "::" for a command
+  const log = (s) => say(s.replace(/[\x00-\x1f\x7f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
   const { REPO, PR, HEAD_SHA } = env, blocks = env.OWNERS_BLOCK === "1";
   const end = (code) => (blocks ? code : 0);
   if (!REPO || !/^\d+$/.test(PR ?? "") || !/^[0-9a-f]{40}$/.test(HEAD_SHA ?? "")) { console.error("owners: REPO, PR and HEAD_SHA are required"); return 2; }

@@ -260,9 +260,10 @@ export async function lawEngineAt(worldRepo, lawSha) {
  * opposition re-folds without re-reading the sources.
  */
 const ARGS = new Map();
-export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
-  const hit = ARGS.get(header.digest);
-  if (hit) return hit;
+export async function settlementFoldInputs(p, header, repos) {
+  return ARGS.get(header.digest) ?? makeOnce(`inputs|${header.digest}`, () => readFoldInputs(p, header, repos));
+}
+async function readFoldInputs(p, header, { worldRepo, townRepo }) {
   if (!header.law_sha) throw new Error(`snapshot ${header.id} names no law sha, so there is no engine to fold it with`);
   const { filingAt } = await import("./world-filing-order.mjs");
   const { engine, consent } = await lawEngineAt(worldRepo, header.law_sha);
@@ -303,6 +304,30 @@ export async function settlementFoldInputs(p, header, { worldRepo, townRepo }) {
 
 /** One fold over a fresh copy of the arguments: the engine stamps its working fields onto the records it is handed. */
 export const foldOver = (inputs, extra = {}) => inputs.fold({ ...structuredClone(inputs.args), ...extra });
+
+/**
+ * THE PLAIN WORLD, KEPT UNTIL THE NEXT SETTLEMENT (POS-2196): the newest settlement folded with nobody's words, which every view of it starts
+ * from (§ foldWithWords reads the limits, the parcels and the households off it). No stance moves it, and it was made anew for each one.
+ * It is kept under the inputs object it was folded from, never under a name: those inputs are one digest's (ARGS), and the digest covers the
+ * marks, the law, the town, the World and the register, so a new settlement or a new law brings other inputs and another plain World. Pins and
+ * releases change only with a new process, which starts with nothing. One is held, and it is read, never written.
+ */
+const PLAIN = { inputs: null, state: null };
+function plainWorldOf(inputs) {
+  if (PLAIN.inputs !== inputs) Object.assign(PLAIN, { state: foldOver(inputs), inputs });
+  return PLAIN.state;
+}
+
+/** One making per name at a time: whoever asks for it meanwhile waits for that one (POS-2196). Nothing is kept here, a failure neither. */
+const MAKING = new Map();
+function makeOnce(name, make) {
+  if (!MAKING.has(name)) MAKING.set(name, make().finally(() => MAKING.delete(name)));
+  return MAKING.get(name);
+}
+
+/** Lets what waits in this thread go on, between two folds that each hold it for seconds (POS-2196). A moment of the clock and not
+ *  setImmediate, which comes back before the store's answers that arrived meanwhile are read. */
+const breath = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 // ── the opposed, now ────────────────────────────────────────────────────────
 
@@ -934,7 +959,7 @@ const NOW = { at: 0, key: null, value: null };
 export const REFRESH_MS = 60_000;
 
 /** Test seam: forget every cached read. */
-export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); PRINTED.clear(); NOW.at = 0; NOW.key = null; NOW.value = null; }
+export function resetSettlementCaches() { SERVED.clear(); LABELLED.clear(); ARGS.clear(); SEALS.clear(); PRINTED.clear(); PLAIN.inputs = null; PLAIN.state = null; NOW.at = 0; NOW.key = null; NOW.value = null; }
 
 /** A seal's words, read once per digest: a sealed settlement's words never change. */
 async function sealWordsOf(p, header, { worldRepo }) {
@@ -1148,12 +1173,22 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
   // digest covers the recorded decision) and what --verify re-derives.
   const seal = gate.counts ? await sealWordsOf(p, header, { worldRepo }) : NO_WORDS;
   const applied = !gate.counts ? NO_WORDS : asked ? seal : words;
-  const sealKey = vetoKey(seal.townWords, seal.holderOpposed, welcomeKeyOf(seal, header));
-  const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed, welcomeKeyOf(applied, header));
-  const servedKey = `${header.digest}|${!gate.counts ? "uncounted" : asked ? "seal" : vk}`;
+  const keys = () => {
+    const sealKey = vetoKey(seal.townWords, seal.holderOpposed, welcomeKeyOf(seal, header));
+    const vk = applied.unread ? "unread" : vetoKey(applied.townWords, applied.holderOpposed, welcomeKeyOf(applied, header));
+    return { sealKey, vk, servedKey: `${header.digest}|${!gate.counts ? "uncounted" : asked ? "seal" : vk}` };
+  };
+  let { sealKey, vk, servedKey } = keys();
+  // Which spoken neutral moves this World only its inputs say (§ welcomeKeyOf). Named before they were read, the first look after a start kept
+  // the World under another name than the second asked for, and both made it (POS-2196). So they are read first, and then it is named.
+  // Unreadable, the name counts every neutral, as it did, and the fold below says why.
+  if (gate.counts && !asked && !SERVED.has(servedKey)) {
+    await settlementFoldInputs(p, header, { worldRepo, townRepo }).catch(() => null);
+    ({ sealKey, vk, servedKey } = keys());
+  }
   let state = SERVED.get(servedKey) ?? null;
   let built = false;
-  if (!state) {
+  if (!state) ({ state, built } = await makeOnce(`world|${servedKey}`, async () => {
     // A WORLD KEPT BY OLDER CODE IS NOT READ FOR A 069-ERA HEADER (review of
     // #451, F2). A snapshot sealed with stance_through set and no recorded
     // decision (stances NULL: before 072) may have had its World kept by #432's
@@ -1167,7 +1202,8 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
     if (text == null) {
       // The settlement's World: its sources and its seal's words, kept under its digest.
       inputs = await settlementFoldInputs(p, header, { worldRepo, townRepo });
-      cleared = foldOver(inputs);
+      cleared = asked ? foldOver(inputs) : plainWorldOf(inputs);
+      await breath();
       kept = foldWithWords(inputs, seal, cleared);
       text = foldText(kept.state);
       await keepFold(p, header.digest, text);
@@ -1188,8 +1224,10 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
       }
     } else {
       inputs ??= await settlementFoldInputs(p, header, { worldRepo, townRepo });
+      cleared ??= asked ? foldOver(inputs) : plainWorldOf(inputs);
+      await breath();
       const now = foldWithWords(inputs, applied, cleared);
-      state = now.state;
+      state = now.state === cleared ? { ...cleared } : now.state;   // the plain World itself is never written on
       vetoes = now.vetoes;
     }
     // The limits the settlement applied are read off the World itself (each return citing its law), so a
@@ -1202,7 +1240,8 @@ export async function servedSettlement(p, { settlement = null, worldRepo, townRe
     };
     SERVED.set(servedKey, state);
     if (SERVED.size > 6) SERVED.delete(SERVED.keys().next().value);
-  }
+    return { state, built };
+  }));
 
   const { __vetoes, ...world } = state;
   const labels = await labelsFor(p, header, world, applied, { worldRepo, servedKey, seal: asked ? seal : null });
@@ -1325,6 +1364,7 @@ async function labelsFor(p, header, world, words, { worldRepo, servedKey, seal =
     const key = `${servedKey}|${createHash("sha256").update(JSON.stringify([words.words, env[CUTOVER_KEY] ?? null])).digest("hex").slice(0, 16)}`;
     const hit = LABELLED.get(key);
     if (hit) return { marks: hit };
+    return await makeOnce(`labels|${key}`, async () => {
     const query = async (sql, args) => (await p.query(sql, args)).rows;
     const cutover = await readCutover({ query, env });
     const ids = (world.marks ?? []).filter((m) => m?.id && m.kind !== "class").map((m) => m.id);
@@ -1367,6 +1407,7 @@ async function labelsFor(p, header, world, words, { worldRepo, servedKey, seal =
     LABELLED.set(key, marks);
     if (LABELLED.size > 6) LABELLED.delete(LABELLED.keys().next().value);
     return { marks };
+    });
   } catch (e) {
     return { unread: `the labels could not be read: ${String(e?.defect ?? plainReason(e, "files", "the settlement's labels")).slice(0, 200)}` };
   }

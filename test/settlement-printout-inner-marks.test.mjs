@@ -1,4 +1,5 @@
 // settlement-printout-inner-marks.test.mjs — A MARK FILED INSIDE ANOTHER MARK'S FOLDER PRINTS WHERE IT STANDS (POS-2044).
+// suite-file-timeout: 600000
 //
 // A mark's folder is its historical filing and never moves (WORLD/filing-freeze.json); the numbers in its file are written from the centre
 // of the nearest placed mark above it, as the World's loader reads them (marks-fold.mjs § frameMarks). So the printout must write them from

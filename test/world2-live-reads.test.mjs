@@ -403,10 +403,49 @@ test("the live crossing pen's line parses under both era spellings — `at` and 
   // enter-exit.mjs: "BOTH ERAS PARSE. Rows written before 2026-08-26 say `at`
   // and are read exactly as they were written."
   const mk = (line) => ({ id: nextId(), at: new Date(), actor: "w", action: "enter", payload: { ledger: "w", lines: [line] } });
-  const a = live.passageOf(mk("- 2026-08-20T01:17:55.978Z · wright · enters the-town/x · at 138.1082 · word neutral"));
-  const b = live.passageOf(mk("- 2026-08-27T01:17:55.978Z · wright · enters the-town/x · ferry 150.1082 · word welcomed"));
-  assert.equal(a.passage.at, 138.1082);
-  assert.equal(b.passage.word, "welcomed");
+  const [a] = live.passagesOf(mk("- 2026-08-20T01:17:55.978Z · wright · enters the-town/x · at 138.1082 · word neutral")).passages;
+  const [b] = live.passagesOf(mk("- 2026-08-27T01:17:55.978Z · wright · enters the-town/x · ferry 150.1082 · word welcomed")).passages;
+  assert.equal(a.at, 138.1082);
+  assert.equal(b.word, "welcomed");
+});
+
+/** One live crossing act, with every line the pen wrote for it. */
+const crossingAct = (handle, action, lines) => ({ id: nextId(), at: new Date(), actor: handle, action, payload: { ledger: "WORLD/enter-exit-ledger.md", lines } });
+
+test("a chained enter is ONE act with a line per door, and the walker is inside every one of them", () => {
+  // crossing-exec.mjs: "It appends ONE OR MORE lines and commits: one per link of
+  // the chain, because deep entry is a chain of crossings".
+  const { passages } = live.passageRecords([crossingAct("w", "enter", [
+    "- 2026-12-31T03:45:27.631Z · w · enters the-town/house · ferry 404.3131 · word neutral",
+    "- 2026-12-31T03:45:27.631Z · w · enters the-town/room · ferry 404.3131 · word neutral",
+    "- 2026-12-31T03:45:27.631Z · w · enters the-town/cupboard · ferry 404.3131 · word opposed",
+  ])]);
+  assert.equal(passages.length, 3, "three doors, three passages, the refusal among them");
+  assert.equal(new Set(passages.map((p) => p.act_id)).size, 1, "all of them the one act's");
+  const occ = live.occupancyAt(passages, 405);
+  assert.deepEqual(occ.get("w"), ["the-town/house", "the-town/room"], "and the door that refused is not one they are inside");
+  assert.equal(live.withinOf(occ, "w"), "the-town/room");
+});
+
+test("a passage through a portal is ONE act that exits a room and enters the next, and the walker is in the next", () => {
+  // world-verbs.mjs § enterThroughPortal: "`exits` the rooms he is in that do not
+  // hold `into`, then `enters` down to it".
+  const { passages } = live.passageRecords([
+    crossingAct("w", "enter", ["- 2026-10-26T16:20:00.000Z · w · enters the-town/porch · ferry 273.1100 · word neutral"]),
+    crossingAct("w", "enter", [
+      "- 2026-10-26T16:30:00.000Z · w · exits the-town/porch · ferry 273.1250",
+      "- 2026-10-26T16:30:00.000Z · w · enters the-town/keep · ferry 273.1250 · word neutral",
+      "- 2026-10-26T16:30:00.000Z · w · enters the-town/hall · ferry 273.1250 · word neutral",
+    ]),
+  ]);
+  assert.deepEqual(live.occupancyAt(passages, 374).get("w"), ["the-town/keep", "the-town/hall"]);
+});
+
+test("a crossing act is read whole or refused whole: a line that does not parse is named wherever it sits", () => {
+  const good = "- 2026-12-31T03:45:27.631Z · w · enters the-town/house · ferry 404.3131 · word neutral";
+  assert.match(live.passagesOf(crossingAct("w", "enter", [good, "- not a passage"])).reason, /does not parse: "- not a passage"/);
+  assert.throws(() => live.passageRecords([crossingAct("w", "enter", [good, "- not a passage"])]), /match no known era/);
+  assert.equal(live.passagesOf(crossingAct("w", "enter", [])).refused, true, "an act that carries no line is refused, never read as nothing happened");
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -534,7 +573,7 @@ test("a crossing act carries its line bare or wrapped, and both parse", () => {
   const wrapped = { id: nextId(), at: new Date(), actor: "vermillion", action: "legacy:enter",
     payload: { at: "2026-08-27T10:54:07.669Z", seq: 51, type: "enter", actor: "vermillion",
       payload: { ledger: "WORLD/enter-exit-ledger.md", lines: [line], summary: "enters the-town/pando-peak" } } };
-  assert.equal(live.passageOf(bare).era, "live");
-  assert.equal(live.passageOf(wrapped).era, "journal-line");
-  assert.deepEqual(live.passageOf(bare).passage, { ...live.passageOf(wrapped).passage });
+  assert.equal(live.passagesOf(bare).era, "live");
+  assert.equal(live.passagesOf(wrapped).era, "journal-line");
+  assert.deepEqual(live.passagesOf(bare).passages, live.passagesOf(wrapped).passages);
 });

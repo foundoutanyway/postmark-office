@@ -344,16 +344,15 @@ async function passageMark(live, env) {
  * row SOURCE and nothing else: the text below this line is derived by the same
  * function, from the same field, as it was on the journal.
  *
- * ⚑ WHY NOT `passageRecords`, WHICH IS THE FOLD ITSELF — measured, and it is a
- * STOP rather than a preference. `passageOf` reads `lines[0]`, ONE line per
- * act; a chained enter writes one act carrying one line per mark crossed
- * (`world-verbs.mjs § enter` pushes a `formatEnterExit` per link) and this
- * suite pins that all of them reach the served record. The fold also REFUSES a
- * line that does not match its vendored grammar, where this record's law is the
- * opposite — "a line this does not understand must survive into the derived
- * file so that parser can say so out loud". The fold is right for occupancy and
- * wrong for the archive, and asking it for the archive would lose lines nobody
- * would ever look for.
+ * ⚑ WHY NOT `passageRecords`, WHICH IS THE FOLD ITSELF — a STOP rather than a
+ * preference. The fold REFUSES an act holding a line that does not match its
+ * vendored grammar, where this record's law is the opposite — "a line this does
+ * not understand must survive into the derived file so that parser can say so
+ * out loud". The fold is right for occupancy and wrong for the archive, and
+ * asking it for the archive would lose lines nobody would ever look for.
+ * (Both read EVERY line of an act: a chained enter carries one per mark crossed.
+ * The fold read only the first until 2026-12-31, and stood people in fewer rooms
+ * than this record does; the equality suite's E5 holds the two together now.)
  *
  * Feature-detected and fail-soft, both deliberately, and unchanged by the port.
  * An office pointed at no record must still serve the frozen era rather than

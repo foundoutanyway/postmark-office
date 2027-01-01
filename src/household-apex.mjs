@@ -1415,7 +1415,8 @@ async function householdApexOf(args = {}, key = null, ctx = {}) {
   // short transaction); a store that cannot be reached answers 503 from the
   // catch at this function's foot.
   const tis = await import("./town-index-store.mjs");
-  const ix = tis.storeIndexPooled(clone);
+  // A Hearth's own parts are handed the Hearth's index, which asks the same thing once (`ctx.once`, set by the `hearth` read below and nowhere else; POS-2168).
+  const ix = ctx.once?.ix ?? tis.storeIndexPooled(clone);
   // The one place a household answer leaves the apex, so the one place a
   // refusal is marked `refused: true` (POS-427, one-contract.mjs § withRefused).
   try { return withRefused(await householdApexRead(args, key, { ...ctx, ix }, { db, clone, odb, pen, schemas, schemaRequired, asOf, canWrite, channel, slim, ix })); }
@@ -1634,7 +1635,7 @@ export async function householdDeep(what, f, args, key, ctx) {
   const { clone } = ctx;
   const ix = ctx.ix ?? (await import("./town-index-store.mjs")).storeIndexPooled(clone);
   const hb = await import("./house-bundle.mjs");
-  const house = await hb.houseMembers(named ? { household: named, clone } : { key, clone });
+  const house = await hb.houseMembers(named ? { household: named, clone, readers: ctx.once?.readers } : { key, clone });
   if (house.refused) return bounce(...house.refused);
   const ashoreHere = await hb.ashoreVia(ix, house.members);
   const mine = new Set(named ? ashoreHere : ashoreHere.filter((h) => held.includes(h)));
@@ -1661,7 +1662,7 @@ export async function householdDeep(what, f, args, key, ctx) {
       try { boards.push([h, await ix.questBoard(h)]); } catch (e) { if (e?.name === "TownIndexUnreachable") throw e; }
     }
     const milestones = v2.milestonesBy(boards);
-    const reg = await hb.registryFor(clone);
+    const reg = await hb.registryFor(clone, ctx.once?.readers);
     const { resolveHouse } = await import("./household-deriver.mjs");
     const houseOf = (h) => { try { const { slug } = resolveHouse(h, reg?.registry, reg?.pins); return slug ? (reg.registry.households?.[slug]?.name ?? slug) : null; } catch { return null; } };
     const rows = v2.closerRows(letters, { mine, house: house.members, houseOf, mints: v2.mintsByLetter(lines.rows, mine), milestones });
@@ -1695,7 +1696,7 @@ export async function householdDeep(what, f, args, key, ctx) {
   // stamps, view "went"
   const lines = await ix.stampLinesSince(after, { beforeSeq: f.before ?? null });
   // each row's kind (POS-1027): a stake behind a mark is an idea's when the idea posts' ids say so; an idea list that cannot be read leaves them marks, said below
-  const { ids: ideaIds, note: ideaNote } = await ideaIdSet();
+  const { ids: ideaIds, note: ideaNote } = await (ctx.once?.ideaIdSet ?? ideaIdSet)();
   // POS-1659: a stake on a post is an idea's or an event's hosting stake, and the posts table says which (for the posts these rows staked on)
   const staked = v2.wentRows(lines.rows, mine, { house: house.members, ideaIds }).filter((r) => r.to.startsWith("stake:post/")).map((r) => r.to.slice("stake:post/".length));
   const { classes: postClasses, note: postNote } = await postClassesOf(staked);
@@ -2328,7 +2329,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
     // ── a resident's day, and a house's Hearth bundle (POS-1027): both public ──
     if (what === "day") {
       const { dayRead } = await import("./resident-day.mjs");
-      const { ids: ideaIds } = await ideaIdSet();
+      const { ids: ideaIds } = await (ctx.once?.ideaIdSet ?? ideaIdSet)();
       const r = await dayRead({ handle, date: f.date }, { ix, nowMs: ctx.nowMs ?? Date.now(), ideaIds });
       return r?.error ? bounce(r.code, r.defect, r.hint) : r;
     }
@@ -2336,15 +2337,22 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       const named = String(f.household ?? "").trim();
       if (!named) return bounce(422, "which house?", 'household { read: "hearth", args: { household: "<slug>" } } — the house\'s slug, as /households/<slug>/ spells it');
       const hb = await import("./house-bundle.mjs");
-      const house = await hb.houseMembers({ household: named, clone });
+      const registry = await hb.registryFor(clone);
+      const readers = registry ? { registry } : {};
+      const house = await hb.houseMembers({ household: named, clone, readers });
       if (house.refused) return bounce(...house.refused);
+      // THE SAME QUESTION ONCE (POS-2168): what this Hearth's parts have in common is asked once and dies with this answer (ask-once.mjs). Made here, for
+      // this call alone, and read with no key, as every part is. So the parts show one moment of the town where each used to show its own.
+      const { askOnce, indexAskedOnce } = await import("./ask-once.mjs");
+      const { storeIndexPooled } = await import("./town-index-store.mjs");
+      const once = { ix: indexAskedOnce(storeIndexPooled(clone)), ideaIdSet: askOnce(ideaIdSet, { answered: (r) => r.ids !== null }), readers };
       const { hearthBundle } = await import("./hearth-bundle.mjs");
       const { callTool } = await import("./mcp.mjs");
       const TOWN_TOOLS = { posts: "read_posts", feed: "read_feed", pair: "read_pair" };
       // every part is the standalone call it names, made with NO key: the owner's key never reaches a part, so no owner overlay can ride the bundle
       const call = async (via) => via.door === "household"
-        ? householdApex({ read: via.read, args: via.args }, null, ctx)
-        : callTool(TOWN_TOOLS[via.read], via.args, { db, key: null, asOf, canWrite: false, clone, pen, odb, rdb: ctx.rdb });
+        ? householdApex({ read: via.read, args: via.args }, null, { ...ctx, once })
+        : callTool(TOWN_TOOLS[via.read], via.args, { db, key: null, asOf, canWrite: false, clone, pen, odb, rdb: ctx.rdb, once });
       return hearthBundle({ slug: house.slug, nowMs: ctx.nowMs ?? Date.now() }, call);
     }
     // ── the house, and what waits on it (POS-276) · src/house-bundle.mjs ────
@@ -2360,7 +2368,7 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       const r = what === "needs-you"
         ? await needsYou({ household: f.household }, { key, clone, odb, asOf, ix, ...(ctx.readers ? { readers: ctx.readers } : {}) })
         : full
-          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix })
+          ? await houseBundle({ household: f.household }, { key, asOf, clone, odb, ix, readers: ctx.once?.readers })
           : await housePage({ household: f.household, limit: f.limit, offset: f.offset }, { key, asOf, clone, odb, ix });
       if (r?.refused) return bounce(...r.refused);
       if (what === "house" && (f.doorstep === true || f.doorstep === "true")) {

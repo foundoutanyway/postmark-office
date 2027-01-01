@@ -1032,12 +1032,12 @@ export async function callTool(name, args, ctx) {
     case "read_feed": {
       const { feedRead } = await import("./town-feed.mjs");
       const { realSources } = await import("./town-feed-sources.mjs");
-      try { return await feedRead(args ?? {}, { sources: realSources({ ix: townIndexStore.storeIndexPooled(clone), clone }) }); }
+      try { return await feedRead(args ?? {}, { sources: realSources({ ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone), clone, readers: ctx.once?.readers }) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_pair": {
       const { pairRead } = await import("./pair-read.mjs");
-      try { return await pairRead(args ?? {}, { ix: townIndexStore.storeIndexPooled(clone) }); }
+      try { return await pairRead(args ?? {}, { ix: ctx.once?.ix ?? townIndexStore.storeIndexPooled(clone) }); }
       catch (e) { if (e?.name === "TownIndexUnreachable") return e.refused; throw e; }
     }
     case "read_docs": {

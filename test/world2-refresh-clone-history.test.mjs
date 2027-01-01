@@ -49,7 +49,11 @@ function origin(t) {
   execFileSync("git", ["init", "-q", src]);
   const commit = (n) => { writeFileSync(join(src, "f"), n); g("add", "f"); g("commit", "-qm", n); return g("rev-parse", "HEAD"); };
   const tag = (n) => g("tag", `settlement/S${n}`);
-  return { dir, src, commit, tag, lab: join(dir, "lab") };
+  // the office's own World clone: it says which line the `world` checkout follows, `main` while it has no setting
+  const worldClone = join(dir, "office", "world-clone");
+  execFileSync("git", ["init", "-q", worldClone]);
+  execFileSync("git", ["-C", worldClone, "remote", "add", "origin", WORLD_URL]);
+  return { dir, src, commit, tag, lab: join(dir, "lab"), worldClone };
 }
 
 /** Run the shipped script as the law unit does, with github pointed at `o.src`. */
@@ -57,6 +61,7 @@ function refresh(o) {
   const env = {
     ...process.env,
     WORLD2_LAB: o.lab,
+    WORLD_CLONE: o.worldClone,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `url.${pathToFileURL(o.src).href}.insteadOf`,
     GIT_CONFIG_VALUE_0: WORLD_URL,
@@ -167,7 +172,10 @@ function lawOrigin() {
   execFileSync("git", ["init", "-q", "-b", "main", src]);
   mkdirSync(join(src, "tools"));
   const commit = (n) => { writeFileSync(join(src, "tools", "law.mjs"), `export const LAW = ${JSON.stringify(n)};\n`); g("add", "tools/law.mjs"); g("commit", "-qm", n); return g("rev-parse", "HEAD"); };
-  return { dir, src, commit, lab: join(dir, "lab"), cache: join(dir, "engine-cache") };
+  const worldClone = join(dir, "office", "world-clone"); // no setting, so the World's line is main
+  execFileSync("git", ["init", "-q", worldClone]);
+  execFileSync("git", ["-C", worldClone, "remote", "add", "origin", WORLD_URL]);
+  return { dir, src, commit, lab: join(dir, "lab"), cache: join(dir, "engine-cache"), worldClone };
 }
 
 /**
@@ -177,7 +185,7 @@ function lawOrigin() {
  */
 function refreshFrom(o, which) {
   const url = pathToFileURL(o.src).href;
-  const r = spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, W2_WORLD_URL: url, W2_TOWN_URL: url } });
+  const r = spawnSync("bash", [SCRIPT, which], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, WORLD_CLONE: o.worldClone, W2_WORLD_URL: url, W2_TOWN_URL: url } });
   assert.equal(r.status, 0, `the refresh script failed for ${which}: ${r.stderr}`);
   return r.stdout.trim().split("\n").pop();
 }
@@ -265,6 +273,22 @@ test("EXECUTED, the control: town stays --depth 1 across main advances", { skip 
   assert.notEqual(r.status, 0, "a commit no refresh landed on is not fetched into the town checkout");
 });
 
+// ── THE LINE THAT IS LIVE ───────────────────────────────────────────────────
+// The notary runs the World's fold out of this checkout every night, so it must hold what is live and never what is only merged.
+test("EXECUTED: the world checkout stands on the line the office's World clone follows, goes back with it, and stays where it was when that clone can't be read", { skip }, (t) => {
+  const o = origin(t), g = (...a) => execFileSync("git", ["-C", o.src, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  const live = o.commit("live"); g("branch", "-M", "main"); g("branch", "live"); const merged = o.commit("merged, and nobody shipped it");
+  const url = pathToFileURL(o.src).href, set = (v) => execFileSync("git", ["-C", o.worldClone, "config", "--replace-all", "remote.origin.push", v]);
+  const held = () => execFileSync("git", ["-C", join(o.lab, "ingest-clones", "world"), "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  assert.equal(refreshFrom(o, "world"), merged, "without a setting it is main, as it always was");
+  set("refs/heads/main:refs/heads/live"); assert.equal(refreshFrom(o, "world"), live, "a checkout that stood on main moves to the line");
+  const again = { ...o, lab: join(o.dir, "lab-2") }; assert.equal(refreshFrom(again, "world"), live, "and so does one made anew");
+  rmSync(join(o.worldClone, ".git"), { recursive: true, force: true });
+  const r = spawnSync("bash", [SCRIPT, "world"], { encoding: "utf8", env: { ...process.env, WORLD2_LAB: o.lab, WORLD_CLONE: o.worldClone, W2_WORLD_URL: url, W2_TOWN_URL: url } });
+  assert.equal(r.status, 2, r.stdout); assert.match(r.stderr, /can't be read, so nobody can say which line is live/); assert.equal(held(), live);
+  assert.equal(refreshFrom(o, "town"), merged, "the town has one line and asks nobody");
+});
+
 // ── W2_*_URL: A BOX THAT IS NOT PROD READS ITS OWN REPOS (CORE-165, 2026-11-28) ──
 // UAT's clearing ingested prod's live town, and its blessed checkout chose prod's
 // newest settlement tag, because the URL was GitHub's with no way to say
@@ -275,6 +299,7 @@ function refreshVia(o, which, envUrl) {
   const env = {
     ...process.env,
     WORLD2_LAB: o.lab,
+    WORLD_CLONE: o.worldClone,
     GIT_CONFIG_COUNT: "2",
     GIT_CONFIG_KEY_0: `url.${pathToFileURL(join(o.dir, "no-such-github")).href}.insteadOf`,
     GIT_CONFIG_VALUE_0: "https://github.com/",
@@ -330,6 +355,7 @@ function shaOnly(o, mode = "world-blessed") {
   const env = {
     ...process.env,
     WORLD2_LAB: o.lab,
+    WORLD_CLONE: o.worldClone,
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: `url.${pathToFileURL(o.src).href}.insteadOf`,
     GIT_CONFIG_VALUE_0: WORLD_URL,

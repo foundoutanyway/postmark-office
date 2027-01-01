@@ -60,6 +60,16 @@
 # The env var still wins, unchanged, and that is deliberate: reading an OLD
 # branch is a legitimate hand-run (a bisect, a comparison against the retired
 # tree), and this line is a default, not a lock.
+#
+# ── THE DEFAULT IS THE LINE THE OFFICE'S OWN WORLD CLONE FOLLOWS ────────────
+# The World may be live on a line of its own, apart from the `main` its work is
+# merged into. Which one is said in ONE place, the office's World clone
+# (deploy/world-line.sh sets it, src/clone-line.mjs reads it), and the `world`
+# checkout asks there: it is read by the clearing, and every night the notary
+# runs the World's own fold out of it, so it must never hold work that nobody
+# shipped. A clone without the setting follows `main`, as before. A clone that
+# can't be read, or says something this doesn't know, stops the refresh: a
+# guess would be `main`, and that is the one wrong answer.
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,8 +86,23 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOWN_URL="${W2_TOWN_URL:-https://github.com/postmark-town/postmark.git}"
 WORLD_URL="${W2_WORLD_URL:-https://github.com/postmark-town/postmark-world.git}"
 
+line_followed() {
+  local clone="${WORLD_CLONE:-$WORLD2_OFFICE/world-clone}" set rc
+  # its own .git, named: with a missing or damaged one `git -C` climbs up and answers from whatever repository the folder lies in.
+  # A real clone has an origin; an empty config is no answer
+  if ! git --git-dir="$clone/.git" config --get remote.origin.url >/dev/null; then
+    echo "world2-refresh-clone: the office's World clone at $clone can't be read, so nobody can say which line is live; nothing was refreshed" >&2; return 2
+  fi
+  set="$(git --git-dir="$clone/.git" config --get-all remote.origin.push)"; rc=$?
+  if [ "$rc" = 1 ]; then echo main; return 0; fi # 1: there is no such setting
+  if [ "$rc" != 0 ] || ! [[ "$set" =~ ^refs/heads/main:refs/heads/([a-z][a-z0-9-]*)$ ]]; then
+    echo "world2-refresh-clone: $clone follows something this doesn't know (${set:0:120}); nothing was refreshed" >&2; return 2
+  fi
+  echo "${BASH_REMATCH[1]}"
+}
+
 case "${1:-}" in
-  world) URL="$WORLD_URL"; BRANCH="${W2_WORLD_BRANCH:-main}" ;;
+  world) URL="$WORLD_URL"; BRANCH="${W2_WORLD_BRANCH:-$(line_followed)}" || exit 2 ;;
   town)  URL="$TOWN_URL";  BRANCH="${W2_TOWN_BRANCH:-main}" ;;
   world-blessed)
     URL="$WORLD_URL"

@@ -10,6 +10,7 @@
 
 import { freshenClone } from "./clone-fresh.mjs";
 import { gitNet } from "./git-net.mjs";
+import { fetchMainArgs } from "./clone-line.mjs"; // a World clone may call another branch of GitHub's `main`
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, rmdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, resolve } from "node:path";
@@ -405,7 +406,7 @@ function landCommit(clone, { rebase = true, push = ["push", "-q"], own = null } 
     for (let attempt = 1; ; attempt++) {
       try { gitRemote(clone, ...push); } catch (e) { if (!refusedByRemote(e)) unanswered = true; /* verified below, not here */ }
       let unread = null;
-      try { gitRemote(clone, "fetch", "-q", "origin", "main"); } catch (e) { unread = e; }
+      try { gitRemote(clone, ...fetchMainArgs(clone)); } catch (e) { unread = e; }
       // Landed is THIS commit on origin/main, whatever another writer put on
       // top of it (POS-922): its own sha is the answer.
       if (isAncestor(clone, commit, "origin/main")) break; // landed — the only exit that returns

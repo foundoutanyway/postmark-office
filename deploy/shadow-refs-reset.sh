@@ -55,7 +55,11 @@ set -eu
 CLONE="${1:?usage: shadow-refs-reset.sh <clone>}"
 TIPS="$(mktemp)"; trap 'rm -f "$TIPS" "$TIPS.local"' EXIT
 
+# a clone that follows a line of the World's own calls that line main. Asked first: a clone that can't be read stops here, before
+# anything below could reach the repository its folder lies in
+LINE="$(sh "$(dirname "$0")/world-line.sh" --say "$CLONE")"
 git -C "$CLONE" fetch -qp origin '+refs/heads/*:refs/remotes/origin/*'
+if [ "$LINE" != main ]; then git -C "$CLONE" fetch -q origin "+refs/heads/$LINE:refs/remotes/origin/main"; fi
 git -C "$CLONE" checkout -qf -B main origin/main
 git -C "$CLONE" clean -fdq
 

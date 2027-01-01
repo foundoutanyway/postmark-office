@@ -505,6 +505,23 @@ by `workflow_dispatch` with `target: prod` and that tag's name.
 sudo mkdir -p /srv/postmark-office && sudo chown $USER /srv/postmark-office
 git clone https://github.com/postmark-town/postmark-office.git /srv/postmark-office
 git clone https://github.com/postmark-town/postmark.git /srv/postmark-office/town-clone
+git clone https://github.com/postmark-town/postmark-world.git /srv/postmark-office/world-clone
+
+# 1b. WHICH LINE OF THE WORLD IS LIVE, on every World clone, before the first
+#     settlement here. GitHub says it: if the World has a branch `live`, that is
+#     the one. (Without that branch there is nothing to do.) On a new server
+#     every clone follows main, so they all agree, nothing rings, and what is
+#     only merged would go live.
+git ls-remote --heads https://github.com/postmark-town/postmark-world.git live
+sudo -u meepo sh /srv/postmark-office/deploy/world-line.sh /srv/postmark-office/world-clone live
+#     As the account the clone belongs to, meepo on ours: anybody else is
+#     refused ("dubious ownership"), and nothing is changed.
+#     The settlement and its shadow make a clone of their own at their first
+#     run, settlement-clone and shadow-clone, and a new clone follows main. The
+#     settlement then stops and rings ("the settlement's clone follows main"):
+#     set the line there the same way, and start it again by hand. The shadow
+#     doesn't ring, so set it too.
+#     /srv/world2-lab/ingest-clones/world needs nothing: it asks world-clone.
 
 # 2. secrets — NEVER in either repo
 #    QUOTE ANY VALUE THAT HOLDS A SPACE OR A SHELL CHARACTER (; & | # $ ` ( ) < >),
@@ -3330,9 +3347,14 @@ established shape for a fact that changed while a claim was held.
 
 ### Which branch the ingest lane reads (2026-09-05)
 
-`world2-refresh-clone.sh world` defaults to **`main`**. That default is the whole
-of the lane's branch policy — measured on the box on 2026-09-05, nothing else
-sets it:
+`world2-refresh-clone.sh world` defaults to **the line that the office's own World
+clone follows** (`/srv/postmark-office/world-clone`; `sh deploy/world-line.sh
+<clone>` says it). Without a setting there that is `main`. If that clone can't be
+read, the refresh stops and says so; it never falls back to `main`. `WORLD_CLONE`
+names another clone to ask; the World's units don't set it, and the office's own
+environment file names that same path. That default
+is the whole of the lane's branch policy — measured on the box on 2026-09-05,
+nothing else sets it:
 
     /etc/postmark-world2-dev.env   carries no W2_WORLD_BRANCH
     the ingest unit                carries no inline Environment=
@@ -3376,6 +3398,12 @@ and, if a copy is not wanted yet, the in-place edit that makes the same change:
 Neither is run by this change. Verify either with:
 
     ssh meepo-ec2 'grep -n W2_WORLD_BRANCH /srv/world2-lab/ops/world2-refresh-clone.sh'
+
+**The copy has to be carried before the World goes live on a line of its own.** An
+older copy doesn't ask the office's clone and goes on reading `main`, and nothing
+rings. This must print 2 or more:
+
+    ssh meepo-ec2 'grep -c line_followed /srv/world2-lab/ops/world2-refresh-clone.sh'
 
 **The branch fix has since been carried.** Verified read-only on the box
 2026-09-19: `/srv/world2-lab/ops/world2-refresh-clone.sh:58` reads
@@ -4142,7 +4170,7 @@ Darko, 2026-11-13: "Printout only", and three answers the same evening: **/a "Ev
    `SELECT max(number) FROM settlements` equals the newest `settlement/S<n>` on the world's origin. If the keeper blesses between this step and step 5, run it again.
 3. **Seed the registry once,** from world main as it stands at the cutover (dry first; a re-run with the same rows is `already-seeded`, a different registry in the store is refused):
    ```sh
-   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse origin/main)
+   SHA=$(git -C /srv/world2-lab/ingest-clones/world rev-parse HEAD)
    . /srv/world2-lab/ops/world2-lib.sh && w2_pgenv world2_owner PG_WORLD2_OWNER_PASSWORD
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA" --dry-run
    node /srv/postmark-office/world2/tools/publications-seed.mjs --world-repo /srv/world2-lab/ingest-clones/world --sha "$SHA"

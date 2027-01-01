@@ -81,9 +81,10 @@
 //
 // Env: WORLD_CLONE, TOWN_PUSH=1 to push, BOT_NAME/BOT_EMAIL (penCommit's).
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { penCommit } from "../src/write.mjs";
 import { WORLD_CLONE } from "../src/world-store.mjs";
@@ -862,6 +863,8 @@ async function main() {
     if (process.env.TOWN_PUSH === "1" && commit) {
       try { execFileSync("git", ["-C", CLONE, "push", "-q", "origin", "main"], { encoding: "utf8" }); pushed = true; }
       catch (e) { push_error = String(e?.message ?? e).slice(0, 200); }
+      // on a line of the World's own, what was just saved comes back into main; it says nothing for a clone that follows main
+      if (pushed) spawnSync(process.execPath, [fileURLToPath(new URL("../deploy/world-bring-back.mjs", import.meta.url)), "--world", CLONE], { stdio: ["ignore", 2, 2] });
     }
   }
 

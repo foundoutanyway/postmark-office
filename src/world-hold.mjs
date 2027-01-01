@@ -99,10 +99,26 @@ export function liveHolder(rows, thingId) {
   return last.policy === "cascade" ? last.entity : null;
 }
 
-/** Everything this resident is holding, in the order they took it. */
+/** Who holds each thing, by `liveHolder`'s own rule (the last row decides), in the order the things first appear. One pass over the rows (POS-1945). */
+function holderOfEach(rows) {
+  const holders = new Map();
+  for (const r of rows) holders.set(r.target, r.policy === "cascade" ? r.entity : null); // a thing seen before keeps its place
+  return holders;
+}
+const heldIn = (holders, handle) => [...holders].filter(([, holder]) => holder === handle).map(([thing]) => thing);
+
+/**
+ * Everything this resident is holding, in the order the things first appear in the rows. The rows are the whole town's holding history, and every act and look asks
+ * this: never a pass over them for each thing (POS-1945: some 0.4 s of the office's one thread for each act, at the live town's size).
+ */
 export function holdingsOf(rows, handle) {
-  const targets = [...new Set(rows.map((r) => r.target))];
-  return targets.filter((t) => liveHolder(rows, t) === handle);
+  return heldIn(holderOfEach(rows), handle);
+}
+
+/** `holdingsOf` for several holders at once, from the same one pass: `{ <handle>: [the things it holds] }`. */
+export function holdingsOfEach(rows, handles) {
+  const holders = holderOfEach(rows);
+  return Object.fromEntries(handles.map((h) => [h, heldIn(holders, h)]));
 }
 
 /**

@@ -42,7 +42,7 @@ function onlyTheList(body) {
   }
 }
 
-test("the route answers the list and no more; the file holds the whole record and the sentinel still reads it", async () => {
+test("the route answers the list and no more; the file holds the whole record, and the sentinel reads it and says how long", async () => {
   const ix = await indexStore(fixtureTown(), { db: "ops_read_answers_less", own: true });
   CLEANUP.push(() => ix.stop());
   const helper = join(TMP, "look-now.mjs");
@@ -85,7 +85,7 @@ process.on("message", async () => { await storeTxnWatch.tick(); process.send("lo
     }
     // the box's own reader, on the file this office wrote
     const says = classifyStoreHealth({ txnRaw: readFileSync(file, "utf8"), kills: [], answered500: [], nowMs: Date.now(), sinceMs: Date.now() - 25 * 60_000, path: file });
-    assert.equal(says.verdict, "WARN"); assert.ok(JSON.stringify(says).includes(MARKS[0]), "the sentinel names what it named before");
+    assert.equal(says.verdict, "WARN"); assert.match(says.reason, /idle \d+ s/, "the sentinel says how long"); for (const m of MARKS) assert.ok(!JSON.stringify(says).includes(m), "and no longer which (POS-429)");
   } finally { await waiting.end().catch(() => {}); }
 
   // a minute the store could not be asked: said, and no more than that

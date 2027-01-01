@@ -931,7 +931,7 @@ idle_in_transaction_session_timeout;`.
 (src/store-txn-watch.mjs): `calm_at` is the last minute no `office_api` session
 had been idle inside a transaction for 5 s or more. The roll-call's
 "the office's store transactions" row alarms at 5 minutes. Live:
-`curl -s https://postmark.town/api/ops/store-txn | jq '{calm_at, last_minute}'`.
+`curl -s http://127.0.0.1:4380/ops/store-txn | jq '{calm_at, last_minute}'`, on the box.
 By hand, as any role that may read pg_stat_activity in full:
 
     sudo -u postgres psql -c "SELECT pid, application_name, state, now() - state_change AS idle, now() - xact_start AS in_txn, left(query, 120) AS query FROM pg_stat_activity WHERE usename = 'office_api' AND state LIKE 'idle in transaction%' ORDER BY state_change;"
@@ -1752,6 +1752,25 @@ name:
      curl -s -o /dev/null -w "%{http_code} /ops/$p\n" "https://postmark.town/ops/$p"; done
    curl -s -o /dev/null -w "%{http_code}\n" -u darko https://postmark.town/ops/traffic/   # B: 200
    ```
+
+**The three operations reads (POS-429)** stand behind the same gate, in `nginx-api.conf`, for every address that includes that file.
+Installing: keep the old file (`sudo cp -p /etc/nginx/snippets/postmark-api.conf /root/postmark-api.conf.before-pos-429`), then
+`sudo install -m 644 deploy/nginx-api.conf /etc/nginx/snippets/postmark-api.conf`, `sudo nginx -t && sudo systemctl reload nginx`. From off the
+box each of the three must answer 401, with a slash at the end too, and `/api/release` 200:
+
+```
+for h in postmark.town starforge-atelier.online; do for p in ops/loop-lag ops/store-txn ops/heard ops/heard/ release; do
+  curl -s -o /dev/null -w "%{http_code} $h/api/$p\n" "https://$h/api/$p"; done; done
+```
+
+And on the box, exactly one server answers for the town on port 443 (two mean that a copy of its file lies in `sites-enabled`, where nginx
+reads every file):
+
+```
+sudo nginx -T 2>/dev/null | grep -cE '^\s*server_name postmark\.town;'   # 1
+```
+
+The way back: put the old file back, `sudo nginx -t`, reload.
 
 **Undoing it:** empty the snippet (`sudo truncate -s 0
 /etc/nginx/snippets/postmark-ops-gate.conf`), then `nginx -t` and reload. Do not
@@ -3851,7 +3870,7 @@ Office #499 built chests and candy on candy LABELS, and it is merged into train/
    sudo -n -u postgres psql -d "$DB" -tAc "SELECT proname, proconfig FROM pg_proc WHERE proname LIKE 'berth_heard%' ORDER BY 1"   # both: {"search_path=public, pg_temp"}
    ```
 2. **An office on the new code before 073** still parks every declaration and admits every co-sign: the park and the landing are best-effort, and each miss logs one `[arrival-heard] … not parked` or `… not kept` line. Answers given in that window are not kept.
-3. **To read it later:** the counts arrive through `GET /api/ops/heard` as before, now including berth arrivals. An operator reads a parked answer, or a kept note, at psql as the owner, and nowhere else.
+3. **To read it later:** the counts arrive through `GET /ops/heard` on the office's own port, on the box, as before, now including berth arrivals (from outside it asks for the operators' password since POS-429). An operator reads a parked answer, or a kept note, at psql as the owner, and nowhere else.
 
 ## 074: a walk's "enter on arrival" waits in a queue until the walker arrives (WLD-5, POS-618, the w43 ship)
 

@@ -3116,14 +3116,15 @@ test("§14 POS-963: the kill at 18:09:50Z beside the resident's 500 is DOWN; the
   assert.match(blind.reason, /the access log could not be read to say whether a 500 came of it \(EACCES\)/);
 });
 
-test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool, never the query; an unasked minute too", () => {
+test("§14 the store watch: a stuck minute is a WARN saying how long, never which session or its query; an unasked minute too", () => {
   const nowMs = at11("18:12:00");
   const minutes = Array.from({ length: 30 }, (_, i) => TXN_MINUTE(nowMs - 29 * MINUTE + i * MINUTE + 10_605));
   // the store watch's worst_24h of 11-08, in its own words
   minutes[26] = TXN_MINUTE(at11("18:09:10.605"), { stuck: 1, stuck_sessions: [{ pid: 1730459, application_name: "postmark-office:pen:t2", state: "idle in transaction", idle_s: 6, xact_s: 6, query: "SELECT json FROM town_residents WHERE handle = $1" }] });
   const r = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
   assert.equal(r.verdict, "WARN");
-  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, pid 1730459 (postmark-office:pen:t2) idle 6 s");
+  assert.equal(r.reason, "1 minute in the last 25m found a session idle inside a transaction for 5 s or more, the most at 18:09:10Z: 1 session, idle 6 s (its name is in the file on the server)");
+  assert.doesNotMatch(JSON.stringify(r), /1730459|postmark-office:pen/, "which session it was stays out of the answer (POS-429)");
   assert.doesNotMatch(r.reason, /SELECT|town_residents/, "the board is public: no query");
   minutes[27] = TXN_MINUTE(at11("18:10:10.605"), { looked: false, error: "timeout expired" });
   const both = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes) });
@@ -3132,7 +3133,7 @@ test("§14 the store watch: a stuck minute is a WARN naming the pid and the pool
   // a stuck minute beside a kill and a 500: DOWN leads, and the stuck minute is still said
   const down = STORE_AT(nowMs, { txnRaw: TXN_RECORD(minutes), kills: [at11("18:09:50.275")], answered500: [answeredAt(POS963_500)] });
   assert.equal(down.verdict, "DOWN");
-  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s; 1 minute .*could not ask the store/);
+  assert.match(down.reason, /^Postgres killed .*POS-963's shape; 1 minute .*idle 6 s \(its name is in the file on the server\); 1 minute .*could not ask the store/);
 });
 
 test("§14 a missing, torn or stale store watch, and an unread journal, are STALE: unread is never calm", () => {

@@ -1743,7 +1743,7 @@ export function judgeQuietRange(cmp) {
 // Each reads something the box already writes; nothing new runs. THE BOARD IS
 // PUBLIC (/ops/sentinel.json), so no reason below carries a handle, a query,
 // an error's text or a unit's name: a route is masked, a trip is named by its
-// door, a stuck session by its pid and pool, and the failed units by count (their
+// door, a stuck session by how long it stood, and the failed units by count (their
 // names ride `said`, which only the post, the change log and state.json carry) (POS-568 keeps the raw error out of what a
 // resident reads, and the board is read by anyone).
 
@@ -1942,7 +1942,8 @@ export function classifyStoreHealth({
     if (stuck.length) {
       const worst = stuck.reduce((w, m) => (Number(m.stuck) > Number(w.stuck) ? m : w));
       const s = Array.isArray(worst.stuck_sessions) ? worst.stuck_sessions[0] : null;
-      const who = s ? `, pid ${s.pid} (${String(s.application_name ?? "no pool named").slice(0, 60)}) idle ${s.idle_s} s` : "";
+      // how long, and no more: this line goes onto the public board (POS-429). Which session it was stands in the watch's own record
+      const who = s ? `, idle ${s.idle_s} s (its name is in the file on the server)` : "";
       parts.push({ verdict: "WARN", tag: "stuck", text: `${plural(stuck.length, "minute")} in the last ${lookback} found a session idle inside a transaction for ${txn.stuck_after_s ?? 5} s or more, the most at ${hhmmssZ(Date.parse(worst.at))}: ${plural(Number(worst.stuck), "session")}${who}` });
     }
     if (blind.length) {

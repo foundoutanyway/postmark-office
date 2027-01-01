@@ -318,9 +318,9 @@ async function dungeonLocksOf(who) {
  * rather than guess: a door is never opened on a record it could not read.
  */
 async function doorHoldingsOf(holders) {
-  const [{ guardedAttachments }, { holdingsOf }] = await Promise.all([import("./world2-guards.mjs"), import("./world-hold.mjs")]);
+  const [{ guardedAttachments }, { holdingsOfEach }] = await Promise.all([import("./world2-guards.mjs"), import("./world-hold.mjs")]);
   const rows = await guardedAttachments();
-  return Object.fromEntries([...new Set((holders ?? []).map(String))].map((h) => [h, holdingsOf(rows ?? [], h)]));
+  return holdingsOfEach(rows ?? [], [...new Set((holders ?? []).map(String))]);
 }
 
 /** A `jsonb` payload as the fold wants it — an object, whichever way the driver hands it over. */

@@ -134,6 +134,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { materializeClaims, recomputeStanding, slugOf, ownerHouseholdFor, liveHouseOfVia, ownerKeysVia } from "./materialize.mjs";
 import { withRecordedOwner } from "./prospective-standing.mjs";
 import { fractionalCrossing } from "./live-reads.mjs";
+import { CLEARING_TAKES_THE_CANDLE } from "./candle-lock.mjs";
 // The #2594 predicate, for NAMING only — this door is deliberately not gated by
 // it. See § THE SECOND DOOR below.
 import { canonRegisterAt } from "./canon-register.mjs";
@@ -145,6 +146,11 @@ import { computeStanding, classLayerVia } from "./standing.mjs";
 // use, so the ruling, the candle and the constraint can never disagree about
 // what "overlaps" means: one owner, imported, never a second copy (POS-599).
 import { OVERLAP } from "./overlap.mjs";
+// THE CARRY (POS-441), for a ruling that grants a move: the candle's own plan, and its own rider filing.
+import { carryPlan, carrySentence } from "./carry.mjs";
+import { carryWaiting, riderStuck, fileRiders } from "./carry-file.mjs";
+import { isGround } from "./standing.mjs";
+import { setDownsWaiting } from "./hold-through.mjs";
 
 const arg = (n) => { const i = process.argv.indexOf(n); return i === -1 ? null : process.argv[i + 1]; };
 const has = (n) => process.argv.includes(n);
@@ -178,6 +184,30 @@ export async function contestOf(q, claim) {
                           WHERE ${OVERLAP}) )
       ORDER BY submitted_at, id`, [claim.window_id, claim.id]);
   return [claim, ...rows];
+}
+
+/**
+ * THE CARRY A GRANTED MOVE OWES (POS-441, Darko 2026-10-07: "That should just always be the default rule"). A ruling that grants
+ * an amend moving positioned ground carries the same household's marks inside it, exactly as the candle's steps 5.7 and 6.1 do,
+ * with the candle's own plan (carry.mjs § carryPlan) and the same three reasons a rider cannot move: its own claim waiting in the
+ * open window, an owner the roll does not name, and a carried parcel landing on another parcel. The candle refuses such a move; a
+ * ruling has no refusal of its own to fall back on, so this file's shape holds: the RUN is refused, nothing is written, and the
+ * mind rules again on the world as it stands. Null when the grant moves nothing.
+ */
+export async function planRulingCarry(q, winner, { amended, windowId }) {
+  if (!amended) return null;
+  const classes = await classLayerVia(q);
+  if (!isGround({ kind: winner.class, at: winner.geometry?.at }, classes)) return null;
+  const slug = slugOf(winner);
+  const { rows: standingRows } = await q(
+    `SELECT id::text, slug, kind, owner, household, geometry, parent::text, data, body FROM marks WHERE status = 'standing'`);
+  const { rows: open } = await q("SELECT slug, geometry, data FROM claims WHERE window_id = $1 AND status = 'pending'", [windowId]);
+  const plans = carryPlan({ rows: standingRows, movers: [{ claimId: String(winner.id), slug, next: winner.geometry }], waiting: carryWaiting(open, { adoptionsPin: true }),
+    houseOf: await liveHouseOfVia(q), classes });
+  const plan = plans.get(String(winner.id));
+  if (!plan) return null;
+  const stuck = [...plan.stuck, ...await riderStuck(q, plan, { windowId })];
+  return { ...plan, stuck };
 }
 
 /**
@@ -284,6 +314,14 @@ async function main() {
   try {
     await q("BEGIN");
 
+    // THE CANDLE'S LOCK, EXCLUSIVE, BEFORE ANY ROW LOCK (candle-lock.mjs, POS-404; Rivet's FIX on office#1840). A ruling locks and
+    // files as the clearing does, so it takes its turn the same way. Without it, a door already filing (an adoption at a joining
+    // holds the lock SHARED, then its marks' locks) could read the bench before this ruling carries it, wait on the window row, and
+    // file its copy of the old place after this commits; the next settlement would then put the bench back. Taken first, the door
+    // finishes before this reads anything, so the re-check below sees its copy and the carry's pin refuses the run; and a door that
+    // arrives later waits for this COMMIT and reads the bench where the ruling put it.
+    await q(CLEARING_TAKES_THE_CANDLE);
+
     const { rows: [claim] } = await q("SELECT * FROM claims WHERE id = $1 FOR UPDATE", [claimId]);
     if (!claim) throw new Error(`no claim ${claimId}`);
     if (claim.status !== "held_review") {
@@ -306,6 +344,7 @@ async function main() {
     const ruling = { by, kind, because, at, contest: contest.map((c) => String(c.id)) };
 
     let amended = null;
+    let carry = null, carried = null;
     if (kind === "grant") {
       // THE TOWN SHA IS THE LATEST PINNED ONE, NOT THE OPEN WINDOW'S.
       // `windows.town_sha` is written by the clearing AT CLOSE, so the open
@@ -323,6 +362,12 @@ async function main() {
           re.blockers.join("\n  - ") + `\nNothing was written. Re-decide the contest against the world as it now stands.`);
       }
       amended = re.amended;
+      carry = await planRulingCarry(q, claim, { amended, windowId: open.id });
+      if (carry?.stuck.length) {
+        throw new Error(`the move this ruling grants carries all of its household's marks inside it or none (POS-441), and ` +
+          carry.stuck.map((s) => `${s.slug} cannot move (${s.why})`).join("; ") +
+          `\nNothing was written. Re-decide the contest once the world allows the whole move.`);
+      }
     }
 
     // The transitions. `hold` writes the receipt and moves nothing — a held claim
@@ -369,6 +414,16 @@ async function main() {
         amends: amended ? new Map([[String(claim.id), amended]]) : new Map(),
         windowId: open.id, label: `the review ruling on ${String(claim.id).slice(0, 8)}`,
       });
+      // THE RIDERS, as the candle's step 6.1 files them: each its own locked claim superseding its standing mark, its owner's
+      // house, `_carried_by` the granted claim, and `_place_from` the granted claim's act unless a set-down is waiting for it. In this
+      // transaction, so a rider that cannot be filed refuses the whole ruling.
+      if (carry?.riders.length) {
+        const leftBefore = await setDownsWaiting(q, { windowId: open.id });
+        const filed = await fileRiders(q, { mover: claim, plan: carry, windowId: open.id, leftBefore, label: `the review ruling's carry of ${carry.slug}` });
+        materialized += filed.count;
+        carried = { slug: carry.slug, dx: carry.dx, dy: carry.dy, carried: carry.riders.map((r) => ({ slug: r.slug, from: r.from, to: r.to })), stayed: carry.stayed, sentence: carrySentence(carry) };
+        console.log(`  ⚑ carry: ${carried.sentence}`);
+      }
       standingMoved = await recomputeStanding(q);
     }
 
@@ -386,12 +441,13 @@ async function main() {
         // what a mind ruled and what it knew when it ruled. Same key on both.
         ...(canonNote ? { canon_note: canonNote } : {}),
         ...(kind === "grant" ? { materialized, standing_moved: standingMoved.moved.length } : {}),
+        ...(carried ? { carried } : {}),
       }])]);
 
     out = {
       claim: String(claim.id), slug: slugOf(claim), rule: kind, by, because, at,
       held_window: claim.window_id, ruled_in_window: open.id,
-      contest: contest.length, outcomes, materialized, canon_note: canonNote,
+      contest: contest.length, outcomes, materialized, canon_note: canonNote, ...(carried ? { carried } : {}),
       standing: { recomputed: standingMoved.standing.length, moved: standingMoved.moved.length, moves: standingMoved.moved.slice(0, 10) },
       notes: standingMoved.notes,
       act: null,

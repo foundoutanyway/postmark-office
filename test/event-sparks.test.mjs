@@ -799,6 +799,7 @@ test("POS-1656 · a cancellation whose transaction fails at COMMIT records NO no
 // spark's act and claim on the candle, its mark lock, the event's receipt FOR UPDATE, and the ledger's landing in the bottle.
 
 const { completeEvent, landedCompletionOf } = await import("../src/event-sparks.mjs");
+const { putForwardVerdict } = await import("../src/world.mjs");
 const { eventRowAtOffice } = await import("../src/events-store.mjs");
 const { penTransaction } = await import("../src/write.mjs");
 const { townDay } = await import("../src/votes.mjs");
@@ -808,8 +809,11 @@ const plannerCalls = [];
 const planLeave = async ({ by, household, slug, body, at, extent, properties, stamps }) => {
   plannerCalls.push({ by, slug, body, at, extent, properties, stamps });
   const id = `${by}/${slug}`;
-  // as the mark road answers: staked goes forward, unstaked stays the household's private draft
-  const forward = stamps > 0;
+  // as the mark road answers, by its own verdict (world.mjs § putForwardVerdict) and its own `staking` (an explicit number, 0
+  // included, is a stake; omitted is the new-draft contract), on ground whose minimum is 0 — the host's own parcel, where an
+  // explicit 0 goes forward (POS-1808 FIX 1: a planner that answered `stamps > 0` here hid exactly that)
+  const staking = stamps !== undefined && stamps !== null;
+  const forward = putForwardVerdict({ staking, stamps: staking ? Number(stamps) : 0, groundMin: 0 }).put_forward;
   return { planned: true, id, put_forward: forward, ground_min: 0, entry: {
     actor: by, household, action: "leave-mark", object: id, cls: "mark",
     payload: { slug, kind: "spark", by, household, body, at, extent, ...properties, stamps, put_forward: forward } } };
@@ -1028,7 +1032,7 @@ test("A FREE EVENT (Darko 23:15/23:17 EST): each room's spark is made as its hos
   assert.equal(out.completed, true, JSON.stringify(out));
   assert.equal(out.free, true);
   assert.deepEqual(out.drafts, ["wright/free-supper", "wright/free-supper-2"], "one per room");
-  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [0, 0], "unstaked: the mark road keeps them drafts");
+  assert.deepEqual(plannerCalls.slice(-2).map((c) => c.stamps), [undefined, undefined], "stamps omitted, never 0 (the new-draft contract): the mark road keeps them drafts on any ground");
   assert.equal(ledgerText(dir), lines, "no line: nothing charged, nothing backs them");
   assert.equal(git(dir, "rev-parse", "HEAD").trim(), head, "nothing committed");
   // the drafts are the household's own: invisible to a public read of the claims (007's row policy), visible under its keys

@@ -106,6 +106,25 @@ export function stateFileFor(port) {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "telemetry", `store-txn-${port}.json`);
 }
 
+// ── WHAT THE WEB IS ANSWERED (POS-429) ──────────────────────────────────────
+// `GET /ops/store-txn` takes no key, so it answers less than the file holds: the fields named here, built one by one, and no others. A
+// field added to a minute later stays in the file until it is added here too.
+const WEB_MINUTE = ["at", "looked", "stuck"];
+const WEB_SESSION = ["state", "idle_s", "xact_s"];
+const only = (row, fields) => Object.fromEntries(fields.filter((f) => row[f] !== undefined).map((f) => [f, row[f]]));
+const webMinute = (m) => (m == null ? null : {
+  ...only(m, WEB_MINUTE),
+  ...(Array.isArray(m.stuck_sessions) ? { stuck_sessions: m.stuck_sessions.map((s) => only(s, WEB_SESSION)) } : {}),
+  ...(m.sessions ? { sessions: m.sessions } : {}),   // counts by state
+});
+/** The web's answer, from the whole record (`read()`, which is what the file holds). PURE. */
+export const webAnswer = (whole) => ({
+  ...only(whole, ["stuck_after_s", "judged_on", "started_at", "calm_at"]),
+  last_minute: webMinute(whole.last_minute),
+  worst_24h: webMinute(whole.worst_24h),
+  minutes: whole.minutes.map(webMinute),
+});
+
 /**
  * The instrument. `look` answers `{ stuck, sessions }` or throws; `now` and
  * `look` are injectable so a test can drive minutes without waiting them.

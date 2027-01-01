@@ -205,7 +205,7 @@ test("a settlement whose own clone or the office's can't be read stops, with a r
     const bad = d.all.find(([name]) => name === "HEAD gone")[1], run = b.cross({ ...(which !== "settlement" ? { WORLD_CLONE: bad } : {}), ...(which !== "office" ? { SETTLEMENT_CLONE: bad } : {}) });
     assert.equal(run.res.status, 1, which); assert.equal(run.after, run.before); assert.equal(run.receipt?.status, "refused"); assert.match(run.receipt.detail, /can't be read/); assert.match(run.escalations ?? "", /^FILED lines$/m);
   }
-  assert.match(bodyFor("lines", { status: "refused", detail: "x" }), /Can't be read:\*\* that clone's own `\.git` is damaged[^]*isn't cloned by hand[^]*name and credential settings/, "whoever is rung is told what to do about this one too");
+  assert.match(bodyFor("lines", { status: "refused", detail: "x" }), /Can't be read:\*\* that clone's own `\.git` is damaged[^]*isn't cloned by hand[^]*`deploy\/DEPLOY\.md` step 2c/, "whoever is rung is told what to do about this one too");
   // no clone of its own yet, and the office's can't be read: none is made from the repository around it
   const c = lined(), around = damagedClones(join(root, `d${++n}`), (at) => execFileSync("git", ["clone", "-q", c.origin, at], { stdio: "ignore" })), none = join(root, `none-${n}`); t.after(around.heal);
   g(around.inside, "remote", "set-url", "origin", around.inside); // one that would answer
@@ -260,7 +260,10 @@ test("after every bring-back it looks where origin/main stands: off the live lin
   // moved by hand just before the push, as a git with new habits would
   let r = bringBack(clone, { between: astray });
   assert.equal(r.status, "failed"); assert.match(r.detail, /origin\/main stood on [0-9a-f]{12}, which isn't live; it is back on/); assert.ok(isBringBackWarning(r)); assert.match(bodyFor("bring-back", r), /that nobody shipped for live/);
-  assert.equal(stands(), live()); assert.equal(show(origin, "main", "s.txt"), "settled", "and what is live did come back");
+  assert.equal(stands(), live()); assert.equal(show(origin, "main", "s.txt"), "settled", "and what is live did come back"); assert.doesNotMatch(bodyFor("bring-back", r), /marks did come back/, "which the alarm can't know: a conflict rings with it too");
+  // a git whose own default is another kind of commit id: the repository that pushes is made like the clone
+  lands(origin, "live", { "h.txt": "x\n" }); const hash = process.env.GIT_DEFAULT_HASH; process.env.GIT_DEFAULT_HASH = "sha256";
+  try { assert.equal(bringBack(clone).status, "brought"); } finally { if (hash === undefined) delete process.env.GIT_DEFAULT_HASH; else process.env.GIT_DEFAULT_HASH = hash; }
   assert.equal(bringBack(clone).status, "held", "the next one is quiet");
   astray(); r = bringBack(clone); assert.equal(r.status, "failed", "also when there was nothing to bring"); assert.equal(stands(), live());
   // a dry run changes nothing, this neither

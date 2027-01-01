@@ -310,10 +310,10 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
     lines:
       "THE SETTLEMENT DID NOT RUN, AND NOTHING IS LOST. The settlement's clone of the World and the office's don't follow the same line, "
       + "or one of them can't be read: the receipt's own words say which. **Different lines:** one was made anew, or `deploy/world-line.sh` wasn't "
-      + "run on both. `sh deploy/world-line.sh <clone>` says which line a clone follows, and with the line's name behind it sets it. "
+      + "run on both. `sudo -u meepo sh deploy/world-line.sh <clone>` says which line a clone follows, and with the line's name behind it sets it. "
       + "**Can't be read:** that clone's own `.git` is damaged. As meepo, move the clone aside. The settlement's own isn't cloned by hand: the next "
-      + "start makes it, and that one follows `main` until its line is set. The office's is cloned again and gets the old one's name and credential "
-      + "settings (`.git/config`), then its line if it followed one. Then `sudo systemctl start postmark-settlement-by-hand.service` prints what waits.",
+      + "start makes it, and that one follows `main` until its line is set. The office's is made again as `deploy/DEPLOY.md` step 2c "
+      + "says, then its line if it followed one. Then `sudo systemctl start postmark-settlement-by-hand.service` prints what waits.",
     "bring-back":
       "THE LIVE TOWN GOES ON, AND NOTHING IS LOST. The World's live line has marks that its `main` hasn't, and they "
       + "couldn't be brought back. With `conflict`, the files below don't go together: the line keeps what was settled, `main` keeps "
@@ -322,7 +322,7 @@ export function bodyFor(klass, receipt, { at = new Date().toISOString(), suiteLo
       + "merged into it with `git merge -s resolve` (plain `git merge` takes a removed mark and a similar new one for a rename, and puts "
       + "words for the first into the second), each file settled by reading both, and a pull request into `main`, merged and not "
       + "squashed. `WORLD/containment.json` is never settled by hand: the World's fold makes it again over the joined marks. With `failed`, read the receipt's own "
-      + "words; the next settlement or crossing save tries again. If they speak of origin/main, the marks did come back, but the server's clone had taken work "
+      + "words; the next settlement or crossing save tries again. If the receipt speaks of origin/main, with either word, the server's clone had taken work "
       + "that nobody shipped for live: it was put right, and a person looks whether the line `live` holds anything that wasn't shipped. Until `main` holds it all, nothing new of the World's can ship, "
       + "and work on `main` starts from marks that are behind.",
     "preflight-warning":

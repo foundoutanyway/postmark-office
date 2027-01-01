@@ -133,7 +133,7 @@ function pushToMain(world, git, to) {
   const helpers = spawnSync("git", ["-C", world, "config", "--local", "--get-all", "credential.helper"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
   const dir = mkdtempSync(join(tmpdir(), "world-bring-back-"));
   try {
-    execFileSync("git", ["init", "-q", "--bare", dir], { stdio: ["ignore", "ignore", "pipe"] });
+    execFileSync("git", ["init", "-q", "--bare", `--object-format=${git(["rev-parse", "--show-object-format"])}`, dir], { stdio: ["ignore", "ignore", "pipe"] });
     execFileSync("git", ["--git-dir", dir, ...helpers.flatMap((h) => ["-c", `credential.helper=${h}`]), "push", "-q", url, `${to}:refs/heads/main`],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 300_000, env: { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects } });
   } finally { rmSync(dir, { recursive: true, force: true }); }

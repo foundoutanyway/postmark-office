@@ -553,7 +553,8 @@ sudo chmod 600 /etc/postmark-office.env
 
 # 2b. pen credentials + identity on the town clone (the pen = the machine
 #     GitHub account, e.g. postmark-pen: classic PAT, public_repo scope only,
-#     write access to postmark-town/postmark and NOTHING else; token custody =
+#     write access to postmark-town/postmark and postmark-town/postmark-world,
+#     because this server pushes both with it; token custody =
 #     this box + the principal's password manager, never either repo)
 git -C /srv/postmark-office/town-clone config credential.helper \
   "store --file /srv/postmark-office/.git-credentials"
@@ -561,6 +562,18 @@ printf 'https://postmark-pen:<TOKEN>@github.com\n' > /srv/postmark-office/.git-c
 chmod 600 /srv/postmark-office/.git-credentials
 git -C /srv/postmark-office/town-clone config user.name  "Postmark Pen"
 git -C /srv/postmark-office/town-clone config user.email "<pen-noreply-email>"
+
+# 2c. the same store for the World's clone, as the account it belongs to. The
+#     crossing save, a withdrawal and a boarding commit there and push.
+sudo -u meepo git -C /srv/postmark-office/world-clone config credential.helper \
+  "store --file /srv/postmark-office/.git-credentials"
+#     It needs no name of its own: each commit brings one (BOT_NAME, BOT_EMAIL).
+#     Only when somebody else pushed first, and the pen rebases, git takes the
+#     account's, from meepo's ~/.gitconfig. That one has to be there.
+#     TO MAKE THIS CLONE AGAIN, when its .git is damaged: as meepo, move it
+#     aside, clone it from the address in step 1, run this, and set its
+#     line (1b) if the old one followed one. The settlement's own clone is only
+#     moved aside: its next start makes it, name and credentials with it.
 
 # 3. units (office + the keeping tick + the ferry at the published crossings).
 #    No rehydrate: office.db is retired (POS-268 part 5b) and the office reads

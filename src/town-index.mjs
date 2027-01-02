@@ -29,6 +29,7 @@ import { readTown, parseFrontmatter } from "../vendor/tools/lib/town.mjs";
 import { isResidentHandle, REGISTRY_PATH } from "./residency.mjs"; // one definition of what a handle is — the door's
 import { homePictureIn } from "./registry-rows.mjs"; // the house's picture, off the household's record (POS-219)
 import { readProfile } from "./profiles.mjs"; // PROFILE.md postdates the vendored reader — see that file
+import { renameLensOf, actorsThrough, participantsThrough } from "./resident-rename.mjs"; // POS-2240: whose turn it is, under the name each resident holds now
 import { readWindowState } from "./panes.mjs"; // the pane's machine twin — one island parser, two readers
 
 // The tables (town-tables.mjs, kept apart so the shape loads without the derivation).
@@ -131,17 +132,25 @@ export function readHistory(town, { range = null, log = console } = {}) {
 // the rename relationship joins two directories here: any other move (the
 // ferry's outbox to an inbox, which is a delivery) keeps its own date. A delta
 // whose range holds the rename but not the old path's arrival finds that arrival
-// in the town's history, for the moved paths alone.
+// in the town's history, for the moved paths alone: under the name just left, and
+// under every name before it, since a letter that came to the first of three names
+// was moved twice, and its path under the second was added by a rename (POS-2240).
 
-/** The town's printed renames: old handle -> new handle, from tools/github-ids.json. */
+/** The town's printed pins (tools/github-ids.json); none when the town has no such file, which is a town with no renames to honour. */
+function pinsOf(town) {
+  try { return JSON.parse(readFileSync(join(town, "tools", "github-ids.json"), "utf8")) ?? {}; } catch { return {}; }
+}
+
+/** The town's printed renames: old handle -> new handle. */
 function renamesOf(town) {
   const out = new Map();
-  try {
-    for (const [h, pin] of Object.entries(JSON.parse(readFileSync(join(town, "tools", "github-ids.json"), "utf8")) ?? {}))
-      if (pin && typeof pin.renamed_to === "string" && pin.renamed_to && pin.renamed_to !== h) out.set(h, pin.renamed_to);
-  } catch { /* a town with no pins file has no renames to honour */ }
+  for (const [h, pin] of Object.entries(pinsOf(town)))
+    if (pin && typeof pin.renamed_to === "string" && pin.renamed_to && pin.renamed_to !== h) out.set(h, pin.renamed_to);
   return out;
 }
+
+/** The same renames as the lens the mailbox reads through (resident-rename.mjs § THE LENS), from the checkout's own pins. */
+export const renameLensIn = (town) => renameLensOf(pinsOf(town));
 
 /** The rename moves inside one commit: each added `WHITE_PAGES/<new>/<rest>` whose `WHITE_PAGES/<old>/<rest>` the same commit deleted, `old` renamed to `new`. */
 function renameMovesIn(added, deleted, renames) {
@@ -158,10 +167,13 @@ function renameMovesIn(added, deleted, renames) {
 function inheritAcrossRenames(town, deliveredAt, moves) {
   if (!moves.length) return;
   const ordered = [...moves].reverse();
+  const lens = renameLensIn(town);
+  /** The same page under each name this resident has held. */
+  const everyPathOf = (p) => { const [, h, rest] = /^WHITE_PAGES\/([^/]+)\/(.+)$/.exec(p); return lens.spellingsOf(h).map((x) => `WHITE_PAGES/${x}/${rest}`); };
   const unknown = [...new Set(ordered.map((mv) => mv.from).filter((p) => !deliveredAt.has(p)))];
-  const looked = unknown.length ? firstAddsOf(town, unknown) : new Map();
+  const looked = unknown.length ? firstAddsOf(town, [...new Set(unknown.flatMap(everyPathOf))]) : new Map();
   for (const { from, to } of ordered) {
-    const was = deliveredAt.get(from) ?? looked.get(from) ?? null;
+    const was = deliveredAt.get(from) ?? everyPathOf(from).map((p) => looked.get(p)).filter(Boolean).sort()[0] ?? null;
     if (was && (!deliveredAt.has(to) || was < deliveredAt.get(to))) deliveredAt.set(to, was);
   }
 }
@@ -332,6 +344,11 @@ export function ledgerLines(town) {
  * fallback was the July 30 wound itself.
  *
  * `only` (a Set of handles) recomputes just those residents: the delta's case.
+ *
+ * ONE RESIDENT, EVERY NAME THEY HAVE HELD (POS-2240). The law compares the names on the letters with the resident's own, and a letter keeps the
+ * name it was sent under for life. So the law is handed COPIES, each name read as the resident it names now (resident-rename.mjs § THE LENS): a
+ * renamed resident keeps their turn in every old conversation, and a friend who wrote to both names met one person. No letter is changed. A
+ * bounce's `id_guess` is made before the names are read, since it has to match the letter's own id.
  */
 export async function mailStateRows(TOWN, town, { log = console, only = null } = {}) {
   if (!existsSync(join(TOWN, "tools", "mail-state.mjs"))) {
@@ -339,11 +356,14 @@ export async function mailStateRows(TOWN, town, { log = console, only = null } =
     return null;
   }
   const { mailState, fromTownLedger } = await importTownTool(TOWN, "mail-state.mjs");
-  const ledgerEvents = fromTownLedger(town.ledger);
+  const lens = renameLensIn(TOWN);
+  const named = (records) => actorsThrough(actorsThrough(records, lens, "from"), lens, "to");
+  const ledgerEvents = named(fromTownLedger(town.ledger));
+  const letters = named(town.letters).map((l) => { const toList = participantsThrough(l.toList, lens); return toList === l.toList ? l : { ...l, toList }; });
   const out = keyed("mail_state");
   for (const r of town.residents) {
     if (only && !only.has(r.handle)) continue;
-    try { out.put([r.handle, JSON.stringify(mailState({ handle: r.handle, letters: town.letters, ledgerEvents }))]); }
+    try { out.put([r.handle, JSON.stringify(mailState({ handle: r.handle, letters, ledgerEvents }))]); }
     catch (e) { log.warn(`WARN: mail-state failed for ${r.handle} (${String(e?.message ?? e).slice(0, 120)})`); }
   }
   if (!only) log.log(`  mail-state: derived for ${town.residents.length} residents by the town's own law`);

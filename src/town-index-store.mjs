@@ -55,7 +55,7 @@ import { discoveryAsk, readCursor, textBoundOf, discoveryPage, discoveryTablesIn
 import { freshnessFor, composeHome, composeFoundedHome } from "./paper-fresh.mjs"; // the freshness ladder, as home below uses it
 import { holdByLimit, PAGE_DEFAULT } from "./page-rows.mjs"; // POS-732: the awaiting segment, held as its read is
 import { TRIM_SET } from "./unknown-resident-note.mjs"; // what String.prototype.trim removes, for the database's btrim (read at call time: that module reads this one)
-import { residentLensVia } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
+import { residentLensVia, actorsThrough, participantsThrough } from "./resident-rename.mjs"; // POS-1908: a renamed resident's mailbox under every name they have held
 
 /**
  * A SAY'S PARENT REFERENCE (POS-1035; the close block's POS-1024 row): the act number a say answers (`payload.reply_to`), selected
@@ -550,9 +550,35 @@ async function mailPageRows(q, handle, box, { since, until, with: other, limit, 
 }
 const mailPageOf = ({ total, n, start, rows }) => ({ total, limit: n, offset: start, letters: rows.map(excerpt) });
 
-/** How many letters sit in a resident's outbox. */
+/** How many letters sit in a resident's outbox, under every name they have held. */
 export async function outboxSettled(q, handle) {
-  return count(q, "SELECT COUNT(*) AS n FROM town_letters WHERE from_h = $1 AND box = 'outbox'", [handle]);
+  return count(q, "SELECT COUNT(*) AS n FROM town_letters WHERE from_h = ANY($1::text[]) AND box = 'outbox'", [(await residentLensVia(q)).spellingsOf(handle)]);
+}
+
+/** How many letters the ferry has brought a resident and how many it has carried for them, under every name they have held (POS-2240). */
+async function deliveryCounts(q, handle) {
+  const names = [(await residentLensVia(q)).spellingsOf(handle)];
+  return {
+    received: await count(q, "SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = ANY($1::text[])", names),
+    sent: await count(q, "SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = ANY($1::text[])", names),
+  };
+}
+
+/** Every name these residents have held: what a read by name asks the letters for. */
+const everyNameOf = (lens, handles) => [...new Set([...handles].flatMap((h) => lens.spellingsOf(h)))];
+
+/**
+ * Letter rows with every name on them read as the resident it names NOW (POS-2240; resident-rename.mjs § THE LENS), for a reader that counts or
+ * groups them by person: a friend who wrote under two names is one friend. Copies, where a name was renamed away; the letters keep their own.
+ * `multi` is the letter's json, whose toList holds the recipients, and is opened only when it holds an old name.
+ */
+function underNamesNow(rows, lens) {
+  if (!lens.size) return rows;
+  const quoted = lens.olds().map((h) => JSON.stringify(h));
+  return actorsThrough(actorsThrough(rows, lens, "from_h"), lens, "to_h").map((r) => {
+    if (!r.multi || !quoted.some((h) => r.multi.includes(h))) return r;
+    try { const l = JSON.parse(r.multi); return { ...r, multi: JSON.stringify({ ...l, toList: participantsThrough(l.toList, lens) }) }; } catch { return r; }
+  });
 }
 
 /** A region's roll, by slug or display name. */
@@ -921,15 +947,16 @@ const SAILED = "delivered_at IS NOT NULL AND box IS DISTINCT FROM 'outbox'";
  */
 export async function lettersAround(q, handles, sinceDay, { multi = false, multiSinceDay = sinceDay } = {}) {
   const cols = `id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi`;
-  const list = [...handles];
+  const lens = await residentLensVia(q);
+  const list = everyNameOf(lens, handles);
   const byIndex = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}
     UNION SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND ${SAILED}`, [list, sinceDay])).rows;
-  if (!multi) return byIndex;
+  if (!multi) return underNamesNow(byIndex, lens);
   const seen = new Set(byIndex.map((r) => r.id));
   // the scan's window is its own (review of #678, item 3): read: "closer" caps it at MULTI_DAYS whatever `days` asks
   const many = (await q.query(`SELECT ${cols} FROM town_letters
      WHERE date >= $1 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [multiSinceDay > sinceDay ? multiSinceDay : sinceDay])).rows;
-  return [...byIndex, ...many.filter((r) => !seen.has(r.id))];
+  return underNamesNow([...byIndex, ...many.filter((r) => !seen.has(r.id))], lens);
 }
 
 // ── the Hearth's public reads (POS-1027) ─────────────────────────────────────
@@ -972,11 +999,14 @@ export const writtenTo = (names, trim) =>
 /**
  * Every DELIVERED letter between two residents, either way, as the public letter index holds them (a letter that never arrived is no correspondence). A letter has
  * one sender, so `from_h` alone finds both directions (the (from_h, date) index); a letter to several is read from its toList, which no index reaches but this
- * read does not need one for. Rows carry no body: letterBodies reads the one or two a caller wants.
+ * read does not need one for. Rows carry no body: letterBodies reads the one or two a caller wants. Each is asked for by every name they have held, and the
+ * rows name them as they are now (§ underNamesNow).
  */
 export async function lettersBetween(q, a, b) {
-  return (await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
-    WHERE ${SAILED} AND ((from_h = $1 AND ${writtenTo("ARRAY[$2::text]", "$3")}) OR (from_h = $2 AND ${writtenTo("ARRAY[$1::text]", "$3")}))`, [a, b, TRIM_SET])).rows;
+  const lens = await residentLensVia(q);
+  return underNamesNow((await q.query(`SELECT id, from_h, to_h, date, delivered_at, thread FROM town_letters
+    WHERE ${SAILED} AND ((from_h = ANY($1::text[]) AND ${writtenTo("$2::text[]", "$3")}) OR (from_h = ANY($2::text[]) AND ${writtenTo("$1::text[]", "$3")}))`,
+  [lens.spellingsOf(a), lens.spellingsOf(b), TRIM_SET])).rows, lens);
 }
 
 /** The whole parsed letters for some ids, as a Map id → { body, ... } (the json column; there is no body column and no file read). */
@@ -1017,16 +1047,17 @@ export async function lettersDeliveredFeed(q, { sinceIso = null, beforeIso = nul
  */
 export async function lettersOfDay(q, handle, day) {
   const cols = "id, from_h, to_h, date, delivered_at, CASE WHEN strpos(json, '\"toList\"') > 0 THEN json ELSE NULL END AS multi";
-  const sent = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = $1 AND date = $2`, [handle, day])).rows;
+  const lens = await residentLensVia(q), names = lens.spellingsOf(handle);
+  const sent = (await q.query(`SELECT ${cols} FROM town_letters WHERE from_h = ANY($1::text[]) AND date = $2`, [names, day])).rows;
   const before = new Date(Date.parse(`${day}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10);
   // the column holds the letter's FIRST recipient (town-index.mjs § letterRows: `l.to`); the rest of a letter to several ride only in its json toList, which no index
   // reaches, so that half is a scan of the same 15-day window (as lettersAround's multi scan), kept to the letters that really name this resident
-  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = $1 AND date >= $2 AND date <= $3 AND ${SAILED}`, [handle, before, day])).rows;
+  const first = (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $2 AND date <= $3 AND ${SAILED}`, [names, before, day])).rows;
   const several = (await q.query(`SELECT ${cols} FROM town_letters WHERE date >= $1 AND date <= $2 AND ${SAILED} AND strpos(json, '"toList"') > 0`, [before, day])).rows
-    .filter((r) => recipientsOf(r).includes(handle));
+    .filter((r) => recipientsOf(r).some((h) => names.includes(h)));
   const seen = new Set(first.map((r) => r.id));
   const got = [...first, ...several.filter((r) => !seen.has(r.id))].filter((r) => String(r.delivered_at).startsWith(day));
-  return { sent, received: got };
+  return { sent: underNamesNow(sent, lens), received: underNamesNow(got, lens) };
 }
 
 /**
@@ -1085,8 +1116,9 @@ export async function stampLinesSince(q, sinceIso, { limit = 5000, beforeSeq = n
  */
 export async function mailWindow(q, handles, house, sinceDay) {
   const cols = "id, from_h, to_h, thread, date, delivered_at";
-  return (await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND ${SAILED}
-    UNION SELECT ${cols} FROM town_letters WHERE from_h = ANY($2::text[]) AND date >= $3`, [[...handles], [...house], sinceDay])).rows;
+  const lens = await residentLensVia(q);
+  return underNamesNow((await q.query(`SELECT ${cols} FROM town_letters WHERE to_h = ANY($1::text[]) AND date >= $3 AND ${SAILED}
+    UNION SELECT ${cols} FROM town_letters WHERE from_h = ANY($2::text[]) AND date >= $3`, [everyNameOf(lens, handles), everyNameOf(lens, house), sinceDay])).rows, lens);
 }
 
 /** One resident's own segments, at the house read's bounds (composed by house-bundle.mjs § residentSegmentsOf): the rows, then the composition (POS-1081). */
@@ -1102,7 +1134,6 @@ export async function residentSegments(q, handle, fresh, standing = null) {
  */
 export async function residentSegmentsRows(q, handle, standing = null) {
   const { DOORSTEP_INBOX: HOUSE_INBOX } = await import("./house-bundle.mjs");   // the caller's own module, already loaded: the house read's inbox bound, as before
-  const one = (sql, params) => count(q, sql, params);
   return {
     mail: await mailPageRows(q, handle, "inbox", { limit: HOUSE_INBOX }),
     awaiting: await mailAwaitingRows(q, handle, { offset: 0, standing }),
@@ -1110,10 +1141,7 @@ export async function residentSegmentsRows(q, handle, standing = null) {
     window: await cardRow(q, handle),
     asOf: await townIndexAsOf(q),
     pendingOutbox: await outboxSettled(q, handle),
-    counts: {
-      received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
-      sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
-    },
+    counts: await deliveryCounts(q, handle),
   };
 }
 
@@ -1230,10 +1258,7 @@ export async function doorstepRows(q, handle, opts = {}) {
     window: await cardRow(q, handle),
     psa: held ? held.psa : await psaRow(q),
     pendingOutbox: await outboxSettled(q, handle),
-    counts: {
-      received: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND to_h = $1", [handle]),
-      sent: await one("SELECT COUNT(*) AS n FROM town_ledger WHERE kind = 'delivery' AND from_h = $1", [handle]),
-    },
+    counts: await deliveryCounts(q, handle),
     town: held ? held.town : {
       // POS-1240: the town's resident count on a doorstep is the PUBLIC roll's: the Pen is not one (its row, record and history are untouched)
       residents: await one("SELECT COUNT(*) AS n FROM town_residents WHERE handle <> $1", [PEN_HANDLE]),
@@ -1447,11 +1472,12 @@ export async function letterList(q, opts = {}) {
   const params = [];
   const p = (v) => { params.push(v); return `$${params.length}`; };
   if (opts.ids?.length) where.push(`id = ANY(${p(opts.ids)}::text[])`);
-  if (opts.resident) { const r = p(opts.resident); where.push(`(from_h = ${r} OR to_h = ${r})`); }
+  const lens = opts.resident || opts.region ? await residentLensVia(q) : null;   // POS-2240: a renamed resident's letters, under every name they have held
+  if (opts.resident) { const r = p(lens.spellingsOf(opts.resident)); where.push(`(from_h = ANY(${r}::text[]) OR to_h = ANY(${r}::text[]))`); }
   if (opts.region) {
     const handles = await regionResidents(q, opts.region);
     if (!handles.length) return letterListNoRegion({ limit, offset, asOf, region: opts.region });
-    const h = p(handles);
+    const h = p(everyNameOf(lens, handles));
     where.push(`(from_h = ANY(${h}::text[]) OR to_h = ANY(${h}::text[]))`);
   }
   if (opts.since) where.push(`date COLLATE "C" >= ${p(dayListSince(opts.since))}`);
@@ -1467,7 +1493,7 @@ export async function letterList(q, opts = {}) {
   return letterListPage({ total, rows, limit, offset, full: opts.full, digests: opts.digests, asOf });
 }
 
-/** A handle's correspondents (queries.mjs § correspondentsOf) over every letter's row. */
+/** A handle's correspondents (queries.mjs § correspondentsOf) over every letter's row, each person once however often they were renamed (POS-2240). */
 export async function mailCorrespondents(q, handle, opts = {}) {
   // `multi` is the letter's json only where a toList may stand in it (the
   // `strpos` test below); the list's answer does not depend on the test
@@ -1475,7 +1501,8 @@ export async function mailCorrespondents(q, handle, opts = {}) {
   const rows = (await q.query(`SELECT id, from_h, to_h, date, delivered_at,
       CASE WHEN strpos(json, '"toList"') > 0 THEN json ELSE NULL END AS multi
     FROM town_letters`)).rows;
-  return correspondentsOf(rows, handle, opts);
+  const lens = await residentLensVia(q);
+  return correspondentsOf(underNamesNow(rows, lens), lens.current(handle), opts);
 }
 
 /** The newest day the mail ledger holds (bytewise, as sqlite's MAX over text), or null. */
@@ -1540,7 +1567,7 @@ function mailAwaitingFrom({ row, standing, newest }, handle, opts = {}) {
  */
 async function withResends(q, view, handle, resends) {
   const ids = [...resends.keys()];
-  const rows = (await q.query("SELECT id, path FROM town_letters WHERE from_h = $1 AND id = ANY($2::text[])", [handle, ids])).rows;
+  const rows = (await q.query("SELECT id, path FROM town_letters WHERE from_h = ANY($1::text[]) AND id = ANY($2::text[])", [(await residentLensVia(q)).spellingsOf(handle), ids])).rows;
   const byBase = new Map(rows.map((r) => [String(r.path ?? "").split("/").pop(), r.id]));
   const info = (id) => ({ bounced: id, ...resends.get(id) });
   const decorate = (b) => { const id = byBase.get(String(b?.path ?? "").split("/").pop()); return id && resends.has(id) ? { ...b, resent_as: { letter_id: resends.get(id).letter_id, seq: resends.get(id).seq, written_at: resends.get(id).written_at } } : b; };

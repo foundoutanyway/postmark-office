@@ -32,6 +32,8 @@ import { startStore } from "./helpers/embedded-store.mjs";
 import { ingest, readHead, letterPathOf, SEAL_SUBJECT } from "../world2/tools/town-index-ingest.mjs";
 import { TOWN_TABLES } from "../src/town-index.mjs";
 import { mailLineRows } from "../src/mint-inputs.mjs";
+import * as tis from "../src/town-index-store.mjs";
+import { __clearHouseCache } from "../src/household-deriver.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CLONE = join(ROOT, "town-clone");
@@ -307,4 +309,94 @@ test("only the delta: the same reply on a town ten times larger derives the same
   assert.deepEqual(workOf(large), workOf(small), "the work is the change's, not the record's");
   assert.equal(large.tally.ledger.inserted, 1);
   assert.equal(large.tally.mail_lines.inserted, 1);
+});
+
+// A RENAMED RESIDENT KEEPS THEIR TURN (POS-2240). A letter keeps the name it was sent under for life, and whose turn it is was worked out by the
+// name on the letter: after a rename every older conversation fell out of the list, an old friend's answer read "a letter with no word of yours in
+// the conversation yet", and a friend who had written to both names counted as two people. Here one resident is renamed twice (quill, wander,
+// wanderer), in the town's own files and in the store's registry, and sid, bo and cy have written with them under all three names or only the first.
+test("a resident renamed twice keeps their turn in every old conversation, and everyone counts them once", async (tt) => {
+  if (skip) return tt.skip(skip);
+  const t = makeTown("renamed", ["quill", "sid", "bo", "cy"]);
+  const day = (n) => `2026-09-0${n}`;
+  const send = (id, from, to, n, thread = null) => {
+    const [first] = to.split(", ");   // the ferry's line names one recipient; the letter itself names them all
+    t.put(`WHITE_PAGES/${first}/inbox/${id}.md`, letter(id, from, to, day(n), thread)); t.deliver(day(n), id, from, first, thread);
+  };
+  const pins = {};
+  const rename = async (from, to) => {
+    t.mv(`WHITE_PAGES/${from}`, `WHITE_PAGES/${to}`); t.put(`WHITE_PAGES/${to}/ADDRESS.md`, address(to));
+    pins[from] = { login: "q-gh", id: 7, retired: day(4), renamed_to: to }; pins[to] = { login: "q-gh", id: 7 };
+    t.put("tools/github-ids.json", JSON.stringify(pins));
+    await owner.query("INSERT INTO household_pins (handle, login, gh_id, pinned) VALUES ($1, 'q-gh', 7, '2026-09-01') ON CONFLICT (handle) DO NOTHING", [to]);
+    await owner.query("INSERT INTO household_pins (handle, login, gh_id, pinned, retired, renamed_to) VALUES ($1, 'q-gh', 7, '2026-09-01', '2026-09-04', $2) ON CONFLICT (handle) DO UPDATE SET retired = EXCLUDED.retired, renamed_to = EXCLUDED.renamed_to", [from, to]);
+    __clearHouseCache();
+  };
+  const law = async (h) => JSON.parse((await c.query("SELECT json FROM town_mail_state WHERE handle = $1", [h])).rows[0].json);
+  const turns = async (h) => Object.fromEntries((await law(h)).conversations.map((x) => [x.conversation, `${x.attention_state} with ${[...x.others].sort().join(", ")}`]));
+  const names = async () => (await c.query("SELECT id, from_h, to_h, json::jsonb ->> 'from' AS f, json::jsonb -> 'toList' AS l FROM town_letters ORDER BY id")).rows;
+
+  send("q1", "quill", "sid", 1); send("s1", "sid", "quill", 2, "q1");     // sid answered: quill's turn
+  send("q2", "quill", "bo", 1);                                           // quill wrote last
+  send("q3", "quill", "cy", 1);                                           // and to cy, who never writes to any of the names
+  send("s2", "sid", "bo, quill", 2);                                      // to two at once: quill stands second, on the letter's list alone
+  t.put("WHITE_PAGES/quill/outbox/q4.md", letter("q4", "quill", "sid", day(3), "s1"));   // an answer waiting for the boat
+  await ingest(c, { townRepo: t.dir, sha: t.commit("seed"), seed: true, reseed: true });
+  const sent = await names();
+
+  await rename("quill", "wander");
+  await step(t, "the first rename", t.commit("quill is wander now"));
+  assert.deepEqual(await turns("wander"), { q1: "reply_queued with sid", q2: "last_word_yours with bo", q3: "last_word_yours with cy", s2: "new_inbound with bo, sid" }, "every conversation is still theirs");
+  assert.deepEqual(await turns("cy"), { q3: "new_inbound with wander" }, "a friend none of whose letters moved sees the name they hold now");
+
+  send("b1", "bo", "wander", 5, "q2"); send("s3", "sid", "wander", 5); send("w1", "wander", "sid", 6, "s3");
+  await step(t, "an old friend answers", t.commit("ferry: three"));
+  assert.equal((await turns("wander")).q2, "they_spoke_again with bo", "an old friend's answer is an answer, not a stranger's first letter");
+  assert.equal((await turns("bo")).q2, "last_word_yours with wander");
+
+  await rename("wander", "wanderer");
+  t.mv("WHITE_PAGES/wanderer/outbox/q4.md", "WHITE_PAGES/sid/inbox/q4.md"); t.deliver(day(7), "q4", "quill", "sid", "s1");
+  send("s4", "sid", "wanderer", 8);
+  await step(t, "the second rename", t.commit("wander is wanderer now"));
+  const NOW = { q1: "last_word_yours with sid", q2: "they_spoke_again with bo", q3: "last_word_yours with cy", s2: "new_inbound with bo, sid", s3: "last_word_yours with sid", s4: "new_inbound with sid" };
+  assert.deepEqual(await turns("wanderer"), NOW);
+  assert.deepEqual(await turns("cy"), { q3: "new_inbound with wanderer" });
+
+  // the counts and the lists, as the doors ask the store for them
+  const o = owner;
+  const friends = async (h) => Object.fromEntries((await tis.mailCorrespondents(o, h)).correspondents.map((x) => [x.handle, x.count]));   // the last word is read by arrival, and these arrived within one second
+  assert.deepEqual(await friends("wanderer"), { sid: 7, bo: 3, cy: 1 });
+  assert.equal((await tis.mailCorrespondents(o, "wanderer")).correspondents.find((x) => x.handle === "cy").last_word, "yours", "written under the first name");
+  assert.deepEqual(await friends("sid"), { wanderer: 7, bo: 1 }, "written to under three names: one person");
+  const ids = (rows) => rows.map((r) => r.id).sort();
+  const between = await tis.lettersBetween(o, "sid", "wanderer");
+  assert.deepEqual(ids(between), ["q1", "q4", "s1", "s2", "s3", "s4", "w1"]);
+  assert.deepEqual([...new Set(between.map((r) => r.from_h))].sort(), ["sid", "wanderer"]);
+  const { counts } = await tis.residentSegmentsRows(o, "wanderer");
+  assert.deepEqual(counts, { received: 4, sent: 5 });
+  assert.deepEqual((await tis.doorstepRows(o, "wanderer")).counts, counts, "the doorstep counts the same");
+  assert.equal((await tis.letterList(o, { resident: "wanderer" })).total, 10 - 1, "the letter list finds a resident by the names on the letter's own lines, as it did: s2 names bo first");
+  const inWindow = await tis.mailWindow(o, ["wanderer"], ["wanderer"], day(1));
+  assert.deepEqual(ids(inWindow), ["b1", "q1", "q2", "q3", "q4", "s1", "s3", "s4", "w1"]);
+  assert.equal(inWindow.some((r) => ["quill", "wander"].some((h) => h === r.from_h || h === r.to_h)), false);
+  const around = await tis.lettersAround(o, ["wanderer"], day(1), { multi: true });
+  assert.deepEqual(ids(around), ["b1", "q1", "q2", "q3", "q4", "s1", "s2", "s3", "s4", "w1"]);
+  assert.deepEqual(tis.recipientsOf(around.find((r) => r.id === "s2")), ["bo", "wanderer"]);
+  const second = await tis.lettersOfDay(o, "wanderer", day(1));
+  assert.deepEqual([ids(second.sent), second.sent.every((r) => r.from_h === "wanderer")], [["q1", "q2", "q3"], true]);
+
+  // rows worked out before this rule, as a store that took a rename earlier holds them: the next commit mends each of them, and only them
+  const mail = await import(pathToFileURL(join(t.dir, "tools", "mail-state.mjs")).href);
+  const { readTown } = await import("../vendor/tools/lib/town.mjs");
+  const town = readTown(t.dir), ledgerEvents = mail.fromTownLedger(town.ledger);
+  for (const h of ["wanderer", "sid", "bo", "cy"]) {
+    await owner.query("UPDATE town_mail_state SET json = $2, digest = 'before' WHERE handle = $1", [h, JSON.stringify(mail.mailState({ handle: h, letters: town.letters, ledgerEvents }))]);
+  }
+  assert.deepEqual(await turns("wanderer"), { s4: "new_inbound with sid" }, "what a resident saw before: the old conversations are gone");
+  const mended = await step(t, "the next commit", t.commit("nothing in it"));
+  assert.deepEqual([mended.tally.mail_state.inserted, await turns("wanderer")], [4, NOW]);
+  assert.equal((await step(t, "and the one after", t.commit("nothing again"))).tally.mail_state.inserted, 0, "once");
+
+  const after_ = new Map((await names()).map((r) => [r.id, r]));
+  for (const r of sent) assert.deepEqual(after_.get(r.id), r, `${r.id}: every letter keeps the names it was sent under`);
 });

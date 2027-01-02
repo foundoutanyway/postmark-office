@@ -58,6 +58,7 @@ import { createHash } from "node:crypto";
  *                  one first, then the old ones in sorted order
  *   same(a, b)     do `a` and `b` name one resident?
  *   renamed(h)     was `h` renamed away?
+ *   olds()         every handle that was renamed away
  *   size           how many renames the lens knows (0: it changes nothing)
  */
 export function renameLensOf(pins) {
@@ -89,6 +90,7 @@ export function renameLensOf(pins) {
     spellingsOf: (h) => { const c = current(h); return [c, ...(olds.get(c) ?? [])]; },
     same: (a, b) => a === b || (typeof a === "string" && typeof b === "string" && current(a) === current(b)),
     renamed: (h) => next.has(h),
+    olds: () => [...next.keys()],
   });
 }
 

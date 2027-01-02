@@ -23,6 +23,8 @@ import { townLogEnabled } from "./town-journal.mjs";
 import { withThreadlessHint } from "./mail-thread.mjs";
 import { inferSender } from "./one-contract.mjs";
 import { recipientsProbe } from "./ashore.mjs";
+import { probeOf } from "./index-probe.mjs";
+import { residentLens } from "./resident-rename.mjs"; // POS-2242: a letter to a name its resident no longer holds
 
 // ── A RECIPIENT THE COPY HAS NOT CAUGHT UP TO (POS-332) ──────────────────────
 //
@@ -41,8 +43,24 @@ import { recipientsProbe } from "./ashore.mjs";
 // THE DRAIN TAKES THE SAME WRAP (src/ashore.mjs § recipientsProbe): it replays
 // this letter through validateLetter at the crossing, and a door that accepted
 // a letter the crossing then bounces has lost it (town-bridge.mjs § the letters).
+//
+// A NAME A RESIDENT USED TO HOLD (POS-2242). The letter is refused, and the
+// refusal says what the resident is called now (`calledNow`, read by write.mjs §
+// validateLetter); nothing is passed on. Which name that is, is the rename
+// lens's answer, as for every other read (resident-rename.mjs § THE LENS). The
+// copy may still hold the old name for a while after a rename, so the lens
+// decides, not the copy: a letter taken then would come back at the crossing.
+// The new name is given only if a letter to it would be taken. This is the
+// door's alone: the drain asks recipientsProbe itself, unchanged.
 export async function recipientProbe(db, to, { env = process.env } = {}) {
-  return recipientsProbe(db, [to], { env });
+  const ix = await recipientsProbe(db, [to], { env });
+  const lens = await residentLens(env);
+  if (!lens.renamed(to)) return ix;
+  const now = lens.current(to);
+  try { if (!probeOf(await recipientsProbe(db, [now], { env })).hasResident(now)) return ix; }
+  catch { return ix; } // a copy that cannot be asked throws in the check's own order
+  const held = probeOf(ix);
+  return Object.freeze({ ...held, hasResident: (h) => h !== to && held.hasResident(h), calledNow: (h) => (h === to ? now : null) });
 }
 
 export const NONCE_NOT_HONOURED = "this office keeps no town log, so a nonce cannot be remembered and this receipt is NOT idempotent by it. The guard that is holding is the letter's id: your letter became a file the moment it conformed, and the same call again bounces 409 (\"a letter with this id already exists today\").";

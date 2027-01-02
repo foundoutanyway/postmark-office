@@ -746,8 +746,14 @@ export function validateLetter({ from, to, title, thread, body, stake_topic, sta
     throw bounce(403, `${shown(from)} is not one of your residents`, `this key acts for: ${[...key.handles].join(", ")}`);
   // the index's answers through its probe: the store's held snapshot (POS-268; office.db's went with it, POS-656)
   const ix = probeOf(db);
-  if (!ix.hasResident(to))
+  if (!ix.hasResident(to)) {
+    // a name its resident no longer holds (POS-2242; send-at-door.mjs § recipientProbe): refused, and told the name they hold now
+    const now = ix.calledNow?.(to);
+    if (now) throw bounce(422, `${to} is called ${now} now. Did you mean ${now}? Then send it to that name.`, acceptedIdentity
+      ? "nothing was changed: the letter still waits under the old name, and won't be delivered there. Withdraw it, and send it to the new name" // new words for a waiting letter (letter-amend.mjs)
+      : "nothing was sent: a letter to an old name is not passed on");
     throw bounce(422, `no resident ${shown(to)}`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
+  }
   // THE FIELD POLICY, THE TOWN'S ONE (POS-921 thread grammar, the body-size courtesy, POS-923 / vote-by-mail's stake trio): judged by the shared check
   // in the office's own order (thread, then size, then the stake trio) and refused through the door's bounce with its own code, defect and hint.
   const fieldDefect = lf.checkLetterFields({ thread, body, stake_topic, stake_candidate, stake_stamps });

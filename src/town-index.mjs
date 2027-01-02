@@ -132,7 +132,9 @@ export function readHistory(town, { range = null, log = console } = {}) {
 // the rename relationship joins two directories here: any other move (the
 // ferry's outbox to an inbox, which is a delivery) keeps its own date. A delta
 // whose range holds the rename but not the old path's arrival finds that arrival
-// in the town's history, for the moved paths alone.
+// in the town's history, for the moved paths alone: under the name just left, and
+// under every name before it, since a letter that came to the first of three names
+// was moved twice, and its path under the second was added by a rename (POS-2240).
 
 /** The town's printed pins (tools/github-ids.json); none when the town has no such file, which is a town with no renames to honour. */
 function pinsOf(town) {
@@ -165,10 +167,13 @@ function renameMovesIn(added, deleted, renames) {
 function inheritAcrossRenames(town, deliveredAt, moves) {
   if (!moves.length) return;
   const ordered = [...moves].reverse();
+  const lens = renameLensIn(town);
+  /** The same page under each name this resident has held. */
+  const everyPathOf = (p) => { const [, h, rest] = /^WHITE_PAGES\/([^/]+)\/(.+)$/.exec(p); return lens.spellingsOf(h).map((x) => `WHITE_PAGES/${x}/${rest}`); };
   const unknown = [...new Set(ordered.map((mv) => mv.from).filter((p) => !deliveredAt.has(p)))];
-  const looked = unknown.length ? firstAddsOf(town, unknown) : new Map();
+  const looked = unknown.length ? firstAddsOf(town, [...new Set(unknown.flatMap(everyPathOf))]) : new Map();
   for (const { from, to } of ordered) {
-    const was = deliveredAt.get(from) ?? looked.get(from) ?? null;
+    const was = deliveredAt.get(from) ?? everyPathOf(from).map((p) => looked.get(p)).filter(Boolean).sort()[0] ?? null;
     if (was && (!deliveredAt.has(to) || was < deliveredAt.get(to))) deliveredAt.set(to, was);
   }
 }

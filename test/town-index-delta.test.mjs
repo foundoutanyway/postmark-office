@@ -54,7 +54,7 @@ const delivery = (date, id, from, to, thread = null) => `- ${date} · ${id} · $
 function makeTown(name, handles) {
   const dir = join(tmp, name);
   const t = {
-    dir, ledger: [],
+    dir, ledger: [], commits: 0,
     put(p, text) { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), text); },
     rm(p) { rmSync(join(dir, p), { recursive: true, force: true }); },
     mv(a, b) { mkdirSync(dirname(join(dir, b)), { recursive: true }); renameSync(join(dir, a), join(dir, b)); },
@@ -63,7 +63,10 @@ function makeTown(name, handles) {
     deliver(...a) { t.ledger.push(delivery(...a)); t.writeLedger(); },
     commit(msg) {
       t.git("add", "-A");
-      t.git("-c", "user.name=Postmark Pen", "-c", "user.email=pen@test.invalid", "commit", "-q", "--allow-empty", "-m", msg);
+      // a minute apart: git keeps whole seconds, and two commits in one second cannot show which of them a date came from (POS-2240)
+      const at = `2026-09-10T00:${String(t.commits++).padStart(2, "0")}:00Z`;
+      execFileSync("git", ["-C", dir, "-c", "user.name=Postmark Pen", "-c", "user.email=pen@test.invalid", "commit", "-q", "--allow-empty", "-m", msg],
+        { stdio: "ignore", env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
       return t.git("rev-parse", "HEAD").trim();
     },
   };
@@ -361,13 +364,14 @@ test("a resident renamed twice keeps their turn in every old conversation, and e
   const NOW = { q1: "last_word_yours with sid", q2: "they_spoke_again with bo", q3: "last_word_yours with cy", s2: "new_inbound with bo, sid", s3: "last_word_yours with sid", s4: "new_inbound with sid" };
   assert.deepEqual(await turns("wanderer"), NOW);
   assert.deepEqual(await turns("cy"), { q3: "new_inbound with wanderer" });
+  const came = async (id) => (await c.query("SELECT delivered_at FROM town_letters WHERE id = $1", [id])).rows[0].delivered_at;
+  assert.deepEqual([await came("s1"), await came("b1")], ["2026-09-10T00:00:00.000Z", "2026-09-10T00:02:00.000Z"], "a letter came on the day it came, to the first name or the second, and not on the day of a rename");
 
   // the counts and the lists, as the doors ask the store for them
   const o = owner;
-  const friends = async (h) => Object.fromEntries((await tis.mailCorrespondents(o, h)).correspondents.map((x) => [x.handle, x.count]));   // the last word is read by arrival, and these arrived within one second
-  assert.deepEqual(await friends("wanderer"), { sid: 7, bo: 3, cy: 1 });
-  assert.equal((await tis.mailCorrespondents(o, "wanderer")).correspondents.find((x) => x.handle === "cy").last_word, "yours", "written under the first name");
-  assert.deepEqual(await friends("sid"), { wanderer: 7, bo: 1 }, "written to under three names: one person");
+  const friends = async (h) => Object.fromEntries((await tis.mailCorrespondents(o, h)).correspondents.map((x) => [x.handle, `${x.count} ${x.last_word}`]));
+  assert.deepEqual(await friends("wanderer"), { sid: "7 theirs", bo: "3 theirs", cy: "1 yours" });
+  assert.deepEqual(await friends("sid"), { wanderer: "7 yours", bo: "1 yours" }, "written to under three names: one person");
   const ids = (rows) => rows.map((r) => r.id).sort();
   const between = await tis.lettersBetween(o, "sid", "wanderer");
   assert.deepEqual(ids(between), ["q1", "q4", "s1", "s2", "s3", "s4", "w1"]);

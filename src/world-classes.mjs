@@ -38,7 +38,7 @@ import { lawSnapshot } from "./law-snapshot.mjs";
 // one has loaded there is nothing to open: world.db is retired (3b), and each
 // reader stands on its floor and says so.
 import { byId, classRosterGate, classRosterGateValue, jx, openWorldStore, registerTwin, sqlCompare, HYDRATION_STATUS, NO_WORLD } from "./world-graph-db.mjs";
-import { rosterOf, dialsOf, predicatesOf, predicateNodeOf, propertiesOf, snapProperty } from "./law-classes.mjs";
+import { rosterOf, dialsOf, ownValue, predicatesOf, predicateNodeOf, propertiesOf, snapProperty } from "./law-classes.mjs";
 import { lineageOf, propertyValue } from "./world-grants.mjs"; // the kind rung's lineage walk (LOGOS v2, O1)
 import { deepFreeze } from "./hoist.mjs"; // POS-1086: the kept tank is handed out frozen
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
@@ -221,16 +221,16 @@ export function classProperty(className, prop, { extendsOf = null } = {}) {
   const line = lineageOf(className, extendsOf ?? classExtendsOf());
   let found = null;
   for (const c of line) {
-    const own = classOwnProperties(c)[prop];
+    const own = ownValue(classOwnProperties(c), prop);
     if (own) { found = { value: own.default, tier: own.tier, from: c, source: "property", id: own.id, children: {} }; break; }
-    const pred = classPredicates(c)?.[prop];
+    const pred = ownValue(classPredicates(c), prop);
     if (pred !== undefined) { found = { value: pred, tier: null, from: c, source: "predicate", id: dialNode(c, prop), children: {} }; break; }
-    const dial = classDials(c)?.[prop];
+    const dial = ownValue(classDials(c), prop);
     if (dial !== undefined) { found = { value: dial, tier: null, from: c, source: "dial", id: null, children: {} }; break; }
   }
   if (!found) return null;
   for (const c of line) {
-    for (const [k, v] of Object.entries(classOwnProperties(c)[prop]?.children ?? {})) if (!(k in found.children)) found.children[k] = { value: v.default, tier: v.tier, from: c, id: v.id };
+    for (const [k, v] of Object.entries(ownValue(classOwnProperties(c), prop)?.children ?? {})) if (!(k in found.children)) found.children[k] = { value: v.default, tier: v.tier, from: c, id: v.id };
   }
   return found;
 }

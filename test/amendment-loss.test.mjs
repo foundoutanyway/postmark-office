@@ -480,9 +480,22 @@ test("CLEAR takes only a field's name: a slip is refused and nothing is written,
     const store = withStanding(guardStore({}), [LANTERN_ROW], {});
     const e = await refusedBy(amend({ ...LANTERN, clear }, [LANTERN_ROW], {}, store));
     assert.equal(e.code, 422); assert.match(e.message, /"imagee" is not a field of this mark/);
-    assert.match(e.hint, /nothing was written\. What clear can take off this mark: .*\bimage\b/, "the right name is in the answer");
+    assert.match(e.hint, /nothing was written\. What clear can name on this mark: .*\bimage\b/, "the right name is in the answer");
     assert.doesNotMatch(e.hint, /\b(entry|into|body)\b/, "and no name clear would refuse");
     assert.equal(store.acts.length, 0);
+  }
+  // What every JavaScript object carries by itself is no field either (Rivet, office#1917), and the answer says so: not that it was sent.
+  for (const [k, clear] of [["constructor", ["constructor"]], ["toString", ["toString"]], ["constructor", ["image", "properties.constructor"]]]) {
+    const store = withStanding(guardStore({}), [LANTERN_ROW], {});
+    const e = await refusedBy(amend({ ...LANTERN, clear }, [LANTERN_ROW], {}, store));
+    assert.equal(e.code, 422); assert.equal(e.message, `"${k}" is not a field of this mark`);
+    assert.equal(store.acts.length, 0);
+  }
+  for (const k of ["constructor", "toString"]) { // a field its maker wrote is theirs, whatever it's called
+    const own = [row({}, { [k]: "oak" })];
+    const kept = (await amend({ ...LANTERN }, own)).out;
+    assert.deepEqual([kept.fields_dropped, kept.fields_kept.includes(k)], [[], true], `${k} stays on a change that doesn't name it`);
+    assert.deepEqual((await amend({ ...LANTERN, clear: [k] }, own)).out.fields_dropped, [k], `${k} comes off when its maker asks`);
   }
   const { out } = await amend({ ...LANTERN, clear: ["capacity"] });
   assert.deepEqual([out.amended, out.fields_dropped], [true, []], "a thing's own field, not on this mark");

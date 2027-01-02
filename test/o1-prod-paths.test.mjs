@@ -123,6 +123,7 @@ test("LAW-INGEST (prod's class layer): the property tree projects nested, and ma
     assert.equal(m.from, from, `makers of ${c} is set on ${from}`);
   }
   assert.deepEqual(((h) => [h.holder, h.capacity, h.min, h.max, h.open])(holdingOf({ className: "thing", mark: { holder: true }, classProperty: cp })), [true, 30, 1, 120, true]);
+  for (const k of ["constructor", "toString"]) assert.equal(cp("thing", k), null, `${k} is every object's own, and no class declares it`);
   assert.deepEqual(((h) => [h.holder, h.capacity, h.min, h.max])(holdingOf({ className: "halloween-candy-bag", classProperty: cp })), [true, 200, 1, 200]);
   assert.equal(holdingOf({ className: "resident", mark: { capacity: 99 }, classProperty: cp }).capacity, 24, "constitution: the resident's own field never moves it");
   assert.deepEqual(dialsOf(snap, "say"), { presence_min: 15 }, "an old dial projects as it did");
@@ -177,6 +178,7 @@ test("THE STORE PATH (no law snapshot): classProperty, makers, holding and dials
   assert.equal(classProperty("candy", "makers")?.from, "sited");
   assert.equal(makersOf("candy", classProperty).may, true);
   assert.equal(makersOf("parcel", classProperty).may, false);
+  for (const k of ["constructor", "toString"]) assert.equal(classProperty("thing", k), null, `${k} is every object's own, and no class declares it`);
   assert.equal(makersOf("resident", classProperty).may, false);
   assert.deepEqual(((h) => [h.holder, h.capacity, h.min, h.max, h.open])(holdingOf({ className: "thing", mark: { holder: true, capacity: 50 }, classProperty })), [true, 50, 1, 120, true]);
   assert.equal(holdingOf({ className: "halloween-candy-bag", classProperty }).max, 200);

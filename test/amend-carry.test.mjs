@@ -345,4 +345,5 @@ test("CLEAR knows a field by the law and by the record: a class's own, one only 
   assert.deepEqual(carryAmendment({ sent, earlier: spark, clear: ["glow"], declaredBy }).cleared, ["glow"], "its maker's own extra");
   assert.match(carryAmendment({ sent, earlier: { ...spark, glow: undefined }, clear: ["glow"], declaredBy }).refusal.hint, /nothing clear can take off/);
   assert.deepEqual(carryAmendment({ sent, earlier: spark, clear: ["recounting"] }).cleared, [], "with no law to ask, no name is called unknown");
+  assert.match(carryAmendment({ sent: { ...sent, constructor: "ash" }, earlier: spark, clear: ["constructor"], declaredBy }).refusal.defect, /^constructor is both sent and cleared$/, "sent is what its maker sent, and never what every object inherits");
 });

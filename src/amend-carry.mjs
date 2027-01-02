@@ -31,6 +31,7 @@
 
 import { createHash } from "node:crypto";
 import { actIdOf, HELD_BY, heldBy, PLACE_FROM, PLACED, placeActOf, placeOf } from "./held.mjs";
+import { ownValue } from "./law-classes.mjs";
 import { RECORD_FIELDS, authoredFields } from "./mark-record.mjs";
 import { OWNED_BY } from "./ownership.mjs";
 import { ringBox, ringMovedTo } from "./ring-box.mjs";
@@ -290,7 +291,7 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
     return { refusal: { code: 422, defect: "if_version is the version you read, as a string", hint: "send the declaration_version an earlier answer gave you, or leave if_version off to apply your change to the mark as it stands" } };
 
   // Setting and clearing the same field in one change (POS-1322): refused with a reason, never one silently winning.
-  const both = asked.names.filter((k) => !blank(declaration[k]));
+  const both = asked.names.filter((k) => !blank(ownValue(declaration, k)));
   if (both.length)
     return { refusal: { code: 422, defect: `${both.join(", ")} ${both.length === 1 ? "is" : "are"} both sent and cleared`, hint: "a change either sets a field or clears it: send the new value, or name it in clear, not both" } };
 
@@ -316,7 +317,7 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
   if (unknown.length) {
     const can = has.filter((k) => !k.startsWith("_") && !clearNames([k], { protectedKeys }).refusal).sort();
     return { refusal: { code: 422, defect: `${unknown.map((k) => `"${k}"`).join(", ")} ${unknown.length === 1 ? "is not a field" : "are not fields"} of this mark`,
-      hint: `nothing was written. ${can.length ? `What clear can take off this mark: ${can.join(", ")}` : "This mark has nothing clear can take off"}` } };
+      hint: `nothing was written. ${can.length ? `What clear can name on this mark: ${can.join(", ")}` : "This mark has nothing clear can take off"}` } };
   }
 
   // A blank sent value is not a deletion (POS-1322): it is dropped here, and the field is kept below like any unsent one.
@@ -334,7 +335,7 @@ export function carryAmendment({ sent, earlier, clear = undefined, protectedKeys
   for (const k of has) {
     if (asked.names.includes(k)) { cleared.push(k); continue; } // an outline too, which is never carried here (POS-1798)
     if (NEVER_CARRIED_SET.has(k) || k.startsWith("_")) continue;
-    if (declaration[k] !== undefined) continue;
+    if (ownValue(declaration, k) !== undefined) continue;
     if (!sameClass && k !== "entry" && oldClassOnly(k)) continue;
     declaration[k] = earlier[k];
     kept.push(k);

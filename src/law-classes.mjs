@@ -99,6 +99,9 @@ export function lawSnapshotFromRows(rows) {
 /** The class names law knows — world-classes § classRoster's ROSTER_SQL. */
 export const rosterOf = (snap) => new Set(snap.classes.keys());
 
+/** What a plain object itself holds under a name. Never what every object inherits: `constructor` and `toString` are no class's property, and no mark's field. */
+export const ownValue = (o, name) => (o != null && Object.hasOwn(o, name) ? o[name] : undefined);
+
 /** A class's frontmatter `dials` object — world-classes § classDials. */
 export function dialsOf(snap, name) {
   const d = snap.classes.get(String(name))?.dials;
@@ -156,7 +159,7 @@ export function snapProperty(snap, className, prop) {
     if (own) { found = { value: own.default, tier: own.tier, from: c, source: "property", id: own.id, children: {} }; break; }
     const pred = snap?.predicates?.get(c)?.get(String(prop));
     if (pred) { found = { value: pred.value, tier: null, from: c, source: "predicate", id: pred.id, children: {} }; break; }
-    const dial = dialsOf(snap, c)[prop];
+    const dial = ownValue(dialsOf(snap, c), prop);
     if (dial !== undefined) { found = { value: dial, tier: null, from: c, source: "dial", id: null, children: {} }; break; }
   }
   if (!found) return null;

@@ -55,7 +55,7 @@ import { assertSha } from "./law-ingest.mjs";
 import { readTown, parseLedger } from "../../vendor/tools/lib/town.mjs";
 import {
   TOWN_TABLES, deriveTownIndex, readHistory, residentRows, letterRows, threadRows, bulletinRows, townDocsValue,
-  ledgerLines, mailStateRows, stampFold, stampTipOf, fundingRows, questRows, atlasRows,
+  ledgerLines, mailStateRows, renameLensIn, stampFold, stampTipOf, fundingRows, questRows, atlasRows,
   rowDigest, discoveryRevisionOf, discoverySourcesOf,
 } from "../../src/town-index.mjs";
 import { DISCOVERY_TABLES, POT_LOT_TABLES } from "../../src/town-tables.mjs";
@@ -801,9 +801,17 @@ export async function applyDelta(client, { townRepo, head, sha, log = quiet, aud
   // only the rows whose bytes actually moved. No law change keeps the sparse parties above.
   const lawMoved = changed.includes(MAIL_LAW_PATH);
   if (lawMoved) for (const h of townHandles) parties.add(h);
-  const scopeMail = new Set([...parties].map((h) => JSON.stringify([h])));
+  // POS-2240: a renamed resident's row, and every row that still names one by an old name, is re-derived: the rename itself changes no letter
+  // in a friend's box, so nothing above finds the friend. A row derived since names nobody by an old name, so this finds each of them once.
+  const lens = renameLensIn(townRepo), olds = lens.olds();
+  if (olds.length) {
+    for (const old of olds) parties.add(old);
+    for (const r of (await client.query("SELECT handle FROM town_mail_state WHERE EXISTS (SELECT 1 FROM unnest($1::text[]) AS o WHERE strpos(json, '\"' || o || '\"') > 0)", [olds])).rows) parties.add(r.handle);
+  }
+  const partiesNow = new Set([...parties].flatMap((h) => [h, lens.current(h)]));
+  const scopeMail = new Set([...partiesNow].map((h) => JSON.stringify([h])));
   for (const k of storedMail.keys()) if (!townHandles.has(JSON.parse(k)[0])) scopeMail.add(k);
-  const mailOnly = new Set([...parties].filter((h) => townHandles.has(h)));
+  const mailOnly = new Set([...partiesNow].filter((h) => townHandles.has(h)));
   const mailCands = await mailStateRows(townRepo, town, { log, only: mailOnly });
   // POS-376: on the law-changed full recompute, a resident whose derivation FAILED is omitted by
   // mailStateRows (it logs and moves on), and diffTable reads an in-scope missing candidate as a

@@ -1511,7 +1511,10 @@ async function ownLiveClaim(thing, key, actor) {
   try {
     const { guardedLiveMarks } = await import("./world2-guards.mjs");
     const live = await guardedLiveMarks(null, { household: key?.household, actor });
-    return (live ?? []).find((m) => m?.id === String(thing)) ?? null;
+    const own = (live ?? []).filter((m) => m?.id === String(thing));
+    // A posted claim can have a private change beside it. The draft is taken first: re-filing the posted one would write its
+    // record over the draft, and the author's private words would be gone.
+    return own.find((m) => m.claim_status === "draft") ?? own[0] ?? null;
   } catch { return null; }
 }
 

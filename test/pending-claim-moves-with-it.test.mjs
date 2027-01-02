@@ -732,3 +732,30 @@ test("E11 · A DRAFT AND A PENDING CLAIM OF ONE AUTHOR ON ONE THING: the draft i
     `told it is her draft, not the published thing's words: ${terms.terms}`);
   assert.deepEqual(loaded.filter((r) => r?.slug === KITE).map((r) => r.status), ["draft", "pending"], "the read puts the draft first, by its own rule");
 });
+
+test("E12 · A PRIVATE CHANGE BESIDE A POSTED CLAIM keeps its words when the thing is set down", { skip }, async () => {
+  await seed();
+  const { leaveMarkViaOffice } = await import("../src/world.mjs");
+  const KITE = "sbx-cy/a-kite", PUT_AT = { x: 2600, y: 10 }, DRAFT_AT = { x: 2610, y: 10 };
+  const key = { household: "sbx-cy", handles: new Set(["sbx-cy"]) };
+  // her posted claim first, written as seed() writes the others, so a read that leaves the tie to the scan meets it first
+  await owner(async (c) => {
+    const { rows: [act] } = await c.query(
+      `INSERT INTO acts (at, crossing, actor, action, object, class, payload) VALUES (now(), $1, 'sbx-cy', 'leave', $2, 'mark', $3) RETURNING id`,
+      [WIN, KITE, JSON.stringify({ slug: "a-kite", by: "sbx-cy", kind: "sited", at: PUT_AT, extent: T, body: "A kite.", stamps: 1, put_forward: true })]);
+    await c.query(
+      `INSERT INTO claims (id, window_id, class, claimant, household, status, body, geometry, bbox, stake, data, slug)
+       VALUES ($1, $2, 'sited', 'sbx-cy', 'hh:sbx-cy', 'pending', 'A kite.', $3, $4::box, 1, $5, $6)`,
+      ["c0000000-0000-4000-8000-0000000001b0", WIN, JSON.stringify({ slug: KITE, at: PUT_AT, extent: T }), box(PUT_AT, T),
+        JSON.stringify({ by: "sbx-cy", kind: "sited", _act_id: String(act.id) }), KITE]);
+  });
+  // then her private change, through the real door: new words, a new place, no stamp
+  const made = await leaveMarkViaOffice(repo, { kind: "sited", by: "sbx-cy", slug: "a-kite", at: DRAFT_AT, extent: T, body: "A kite, again.", amend: true }, key);
+  assert.equal(made.error, undefined, JSON.stringify(made));
+  const words = async () => (await read("SELECT status, body FROM claims WHERE slug = $1 ORDER BY status", [KITE])).map((r) => [r.status, r.body]);
+  assert.deepEqual(await words(), [["draft", "A kite, again."], ["pending", "A kite."]], "both stand before the set-down");
+  await carry(KITE, "sbx-cy");
+  const out = await callHoldTool("world_hold", { thing: KITE }, key, { verb: "drop" });
+  assert.equal(out.did, "drop", JSON.stringify(out));
+  assert.deepEqual(await words(), [["draft", "A kite, again."], ["pending", "A kite."]], "her private words are still hers, and the posted claim still stands");
+});

@@ -209,7 +209,8 @@ run("B4 held, then it left by another door than her withdrawal: refused, and no 
 });
 run("C1 held, then a newer change stands: refused", async () => {
   await asksAndIsHeld(); await ask("ASKED SECOND.", SOUTH); settle();
-  await refused(rule((await held())[0]), /a version its maker asked for after this one/, { status: "standing", body: "ASKED SECOND.", at: SOUTH });
+  const r = rule((await held())[0]); await refused(r, /a version its maker asked for after this one/, { status: "standing", body: "ASKED SECOND.", at: SOUTH });
+  assert.match(r.out, /refuse` to close it, and then if \S+ still wants what this claim asked for, they can leave it again with amend: true/, "and it says how to ask again, after a refuse");
 });
 run("C2 two held in turn: the newer can follow the older, and the older can't follow the newer", async () => {
   const both = async () => { await asksAndIsHeld(); await ask("ASKED SECOND.", FAR); await rivalFor(FAR, RIVAL_TWO); settle(); const two = await held(); assert.equal(two.length, 2, "the rig: both held"); return two; };
@@ -229,7 +230,8 @@ run("D2 the newer change then falls through: the older one can be granted", asyn
 });
 for (const onRecord of [true, false]) run(`E${onRecord ? 1 : 2} held, then her land is carried by the ground it stands on (${onRecord ? "its move on record" : "a move with no act"}): refused`, async () => {
   await field(); await asksAndIsHeld(); await moveField(onRecord); settle();
-  await refused(rule((await held())[0]), /was carried to a new place in window 301/, { body: M.home.body, at: { x: 1010, y: 410 } });
+  const r = rule((await held())[0]); await refused(r, /was carried to a new place in window 301/, { body: M.home.body, at: { x: 1010, y: 410 } });
+  assert.match(r.out, /refuse` to close it, and then if \S+ still wants what this claim asked for, they can leave it again with amend: true/, "and it says how to ask again, after a refuse");
 });
 run("E3 carried first, then asked for and held: granted", async () => {
   await field(); await moveField(true); settle(); await asksAndIsHeld("ASKED AFTER."); assert.equal(rule((await held())[0]).code, 0); assert.equal((await homeRow()).body, "ASKED AFTER.");

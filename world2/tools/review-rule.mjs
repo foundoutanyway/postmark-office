@@ -282,7 +282,7 @@ export async function reCheckGrant(q, winner, { townSha = null } = {}) {
   if (newer) blockers.push((newer.how === "carried"
     ? `"${slug}" was carried to a new place in window ${newer.locked_window}, when the ground it stands on moved, after this claim was held — granting this would take it from there to where it was asked for before — `
     : `"${slug}" already stands in a version its maker asked for after this one (locked in window ${newer.locked_window}), so granting this would put older words and an older place over it — `) +
-    `grant another claim in this contest, or rule \`refuse\` to close it`);
+    `grant another claim in this contest, or rule \`refuse\` to close it, and then if ${winner.claimant} still wants what this claim asked for, they can leave it again with amend: true`);
 
   const waits = letGo || newer ? null : await newerChangeWaits(q, winner);
   if (waits) blockers.push(`${winner.claimant} has asked for a newer change to "${slug}", and it settles in window ${waits.window_id} — ` +

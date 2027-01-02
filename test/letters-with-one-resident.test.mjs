@@ -230,7 +230,7 @@ test("9 · household { read: \"mail\", with } and the flat door answer one frien
 test("10 · the pair is found by the database: every shape of recipient, and no letter's words cross to the office", async (t) => {
   if (skip) return t.skip(skip);
   const crossed = [];
-  const spy = { query: async (...a) => { const r = await api.query(...a); crossed.push(...r.rows); return r; } };
+  const spy = { query: async (...a) => { const r = await api.query(...a); if (/FROM town_letters/.test(a[0])) crossed.push(...r.rows); return r; } };   // the letters alone: who was renamed is asked of the register first (POS-2240)
   const rows = await store.lettersBetween(spy, "wright", "old-friend");
   assert.deepEqual(new Set(rows.map((r) => r.id)), new Set([...OUT, ...Array.from({ length: 12 }, (_, i) => `friend-in-${String(i).padStart(2, "0")}`)]));
   assert.equal(crossed.length, rows.length, "only this pair's letters cross");

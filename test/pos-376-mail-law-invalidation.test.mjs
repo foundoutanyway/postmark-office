@@ -24,6 +24,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { TOWN_TABLES } from "../src/town-tables.mjs";
+import { IDENTITY_LENS } from "../src/resident-rename.mjs";
 
 const SRC = readFileSync(new URL("../world2/tools/town-index-ingest.mjs", import.meta.url), "utf8");
 const between = (text, from, to) => {
@@ -38,7 +39,7 @@ const LAW_DEF = between(SRC, "const MAIL_LAW_PATH", ";");
 const KEY_OF = between(SRC, "function keyOf(name) {", "\n}\n");
 const NAMES = [
   "TOWN_TABLES", "letterSets", "threadSets", "newLines", "town", "client", "changed", "storedDigests", "partiesOfLetter", "participantsOf",
-  "mailStateRows", "diffTable", "townRepo", "log", "tally", "lap",
+  "mailStateRows", "diffTable", "townRepo", "log", "tally", "lap", "renameLensIn",
 ];
 
 const key = (h) => JSON.stringify([h]);
@@ -67,6 +68,7 @@ async function select({ town = ["a", "b", "c"], stored = ["a", "b", "c"], change
     mailStateRows: async (_repo, _town, { only }) => { seen.only = sorted(only); return cands(sorted(only)); },
     diffTable: async (_c, name, _cands, _tally, { scope }) => { seen.diffs++; seen.table = name; seen.scope = sorted(scope); seen.cands = _cands.map((r) => r[0]).sort(); },
     townRepo: "invented", log: {}, tally: {}, lap: () => {},
+    renameLensIn: () => IDENTITY_LENS,   // nobody was renamed here; a rename is town-index-delta.test.mjs's (POS-2240)
   };
   const run = new AsyncFunction(...NAMES, `${KEY_OF}\n${LAW_DEF}\n${BLOCK}`);
   try { await run(...NAMES.map((n) => stubs[n])); } catch (e) { seen.error = e; }

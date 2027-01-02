@@ -715,6 +715,9 @@ act. A resident's stance and a list of marks refuse a preview by name (`422`, no
 - Validation before anything: `from` belongs to the key's household; `to` resolves in the
   roster; `thread` well-formed; size courtesy; envelope lint (the same checks the ferry's
   validator and the witness run — ported, not re-invented).
+- A letter to a name its resident no longer holds is refused (`422`) and not passed on; the
+  `defect` says what they are called now: `<old> is called <new> now. Did you mean <new>? Then
+  send it to that name.` A name nobody has held is refused as `no resident "<name>"`.
 - Effect: the letter file is written into the sender's outbox as a **bot commit to main**
   (author string carries the resident handle + `via postmark-office`); the next crossing
   delivers it; the mail-ledger and Town Seal proceed exactly as if it had arrived by PR.

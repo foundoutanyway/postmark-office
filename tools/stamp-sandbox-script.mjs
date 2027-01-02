@@ -460,6 +460,8 @@ export function scenario(ctx) {
         : "crossing 2: a letter that pays 2 moves 2; one that pays more than its sender holds voids and moves nothing; the bound house's bundle pays once",
       run: () => {
         ctx.letter(H("bea"), H("ada"), { pays: 2 });
+        // past the cut that one comes back, so bea writes plainly too: step 22's friendship counts five letters delivered each way
+        if (ended05) ctx.letter(H("bea"), H("ada"), { slug: "without-stamps" });
         // rule 6: cid holds 6, so the transfer voids. Past the cut cid writes plainly, so its send stamp
         // (which step 10's stake of 2 relies on) still lands.
         ctx.letter(H("cid"), H("ada"), ended05 ? {} : { pays: 50 });
@@ -467,10 +469,10 @@ export function scenario(ctx) {
         return ctx.crossing();
       },
       // before the cut — mints: bea send+receive, ada 2 receives + 1 send, cid 1 send; transfer bea→ada 2; void cid→ada; welcome sbx-dov ✦5
-      // past the cut — bea's pays: letter bounces, never delivered (envelope.mjs § transfers end): mints ada 1 receive (cid) + 1 send,
-      //   bea 1 receive, cid 1 send; no transfer, no void; welcome sbx-dov ✦5
+      // past the cut — bea's pays: letter bounces, never delivered (envelope.mjs § transfers end), and the plain one arrives: the same
+      //   six mints, ada 2 receives (bea, cid) + 1 send, bea 1 send + 1 receive, cid 1 send; no transfer, no void; welcome sbx-dov ✦5
       expect: ended05
-        ? { lines: { mint: 4, welcome: 1 }, bal: { [H("ada")]: 2, [H("bea")]: 1, [H("cid")]: 1, [H("dov")]: 5 } }
+        ? { lines: { mint: 6, welcome: 1 }, bal: { [H("ada")]: 3, [H("bea")]: 2, [H("cid")]: 1, [H("dov")]: 5 } }
         : { lines: { mint: 6, transfer: 1, void: 1, welcome: 1 }, bal: { [H("ada")]: 3 + 2, [H("bea")]: 2 - 2, [H("cid")]: 1, [H("dov")]: 5 } },
       check: () => (!ended05 || bouncedHere(H("bea"), `${H("bea")}-${day(2)}-to-${H("ada")}-`) ? []
         : [`past ${TRANSFERS_END}, sbx-bea's pays: letter did not come back with "${BOUNCED}"`]),

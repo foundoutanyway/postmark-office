@@ -1136,12 +1136,15 @@ export async function hasResident(q, handle) {
   return (await q.query("SELECT 1 FROM town_residents WHERE handle = $1", [handle])).rows.length > 0;
 }
 
-/** The ferry's delivery rows to `handle`, newest first (the ledger's own order), each with the letter's `delivered_at` where the index has it. */
+/**
+ * The ferry's delivery rows to `handle`, newest first (the ledger's own order), each with the letter's `delivered_at` where the index has it. A renamed
+ * resident is asked for by every name they have held, as a list (POS-2024; resident-rename.mjs § THE LENS); `to` is the name on the letter.
+ */
 export async function deliveredTo(q, handle) {
-  return (await q.query(`SELECT d.id, d.from_h AS "from", d.date, l.delivered_at
+  return (await q.query(`SELECT d.id, d.from_h AS "from", d.to_h AS "to", d.date, l.delivered_at
        FROM town_ledger d LEFT JOIN town_letters l ON l.id = d.id
-      WHERE d.kind = 'delivery' AND d.to_h = $1
-      ORDER BY d.seq DESC`, [handle])).rows;
+      WHERE d.kind = 'delivery' AND d.to_h = ANY($1::text[])
+      ORDER BY d.seq DESC`, [[].concat(handle)])).rows;
 }
 
 /**

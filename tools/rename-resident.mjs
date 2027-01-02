@@ -61,10 +61,9 @@
 // old name's public resident read stays the 404 CONTRACT.md promises a
 // renamed-away pin; no redirect is added.
 //
-// OPENED LETTERS STAY, AND NOTHING READS THEM THROUGH THE RENAME YET (POS-1991): the rows that say which letters the resident
-// opened keep the old name and the household they were written for, unchanged. So a renamed resident's opened letters can read
-// as unread, and the household's door can refuse an old letter under the new name. That repair is separate, and comes before
-// the first real rename.
+// OPENED LETTERS STAY, AND ARE READ THROUGH THE RENAME (POS-1991, POS-2024): the rows that say which letters the resident
+// opened keep the old name and the household they were written for, unchanged. The unread count, opening a letter and the
+// household's own letter door ask under every name the resident has held (src/unread-store.mjs § A RENAME MOVES NO OPENING).
 //
 // WHAT IT REFUSES, writing nothing: a handle holding any record kind the act does
 // not move (marks, unfinished drafts and claims waiting for the settlement, things

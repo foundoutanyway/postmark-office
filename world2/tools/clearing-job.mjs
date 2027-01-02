@@ -53,7 +53,7 @@ import { dirname, join } from "node:path";
 // Steps 6 and 7's law, extracted the day the REVIEW lane became a second tool
 // holding the same `clearing_job` pen (`review-rule.mjs`). One definition, two
 // callers — see materialize.mjs's header for why it is not a copy.
-import { materializeClaims, restoreLateBacked, recomputeStanding, slugOf, liveHouseOfVia, houseOrRefusal } from "./materialize.mjs";
+import { retiredRowOf, revivedReceipt, materializeClaims, restoreLateBacked, recomputeStanding, slugOf, liveHouseOfVia, houseOrRefusal } from "./materialize.mjs";
 // The escrow PRESENCE gate — the sweep's own rule, ported to the candle before
 // G1 deletes the path it lives on. See step 5.5. Step 3's sufficiency rule
 // lives there too (POS-411), reading the same escrow.
@@ -232,12 +232,10 @@ try {
       "SELECT id::text, locked_window FROM marks WHERE slug = $1 AND status = 'standing' AND id <> $2",
       [slug, c.id]);
     if (!rows.length) {
-      const { rows: [gone] } = await q(
-        "SELECT id::text, owner, locked_window, retired_window FROM marks WHERE slug = $1 AND status = 'retired'",
-        [slug]);
+      const gone = await retiredRowOf(q, c);
       if (!gone) continue;
-      if (gone.owner === c.claimant) revives.set(String(c.id), gone);
-      else decide(c.id, "refused", `duplicate: a retired mark of ${gone.owner} carries this slug — only its author may leave it again`);
+      if (gone.refusal) decide(c.id, "refused", `duplicate: ${gone.refusal}`);
+      else revives.set(String(c.id), gone.row);
       continue;
     }
     if (c.supersedes && String(c.supersedes) === rows[0].id) { amends.set(String(c.id), rows[0]); continue; }
@@ -752,10 +750,7 @@ try {
 
   // What each revive overwrote, on the window's own record: the row now says what
   // is true today, and this is where its retirement stays readable.
-  const revived = materialize.filter((c) => revives.has(String(c.id)) && outcomes.get(c.id)?.status !== "refused").map((c) => {
-    const was = revives.get(String(c.id));
-    return { slug: slugOf(c), id: was.id, retired_window: was.retired_window, locked_window_before: was.locked_window };
-  });
+  const revived = materialize.filter((c) => revives.has(String(c.id)) && outcomes.get(c.id)?.status !== "refused").map((c) => revivedReceipt(slugOf(c), revives.get(String(c.id))));
 
   const { rows: [{ count: retracted }] } = await q(
     "SELECT COUNT(*)::int AS count FROM claims WHERE window_id = $1 AND status = 'retracted'", [windowId]);

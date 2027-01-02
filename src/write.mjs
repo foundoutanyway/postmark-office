@@ -749,7 +749,9 @@ export function validateLetter({ from, to, title, thread, body, stake_topic, sta
   if (!ix.hasResident(to)) {
     // a name its resident no longer holds (POS-2242; send-at-door.mjs § recipientProbe): refused, and told the name they hold now
     const now = ix.calledNow?.(to);
-    if (now) throw bounce(422, `${to} is called ${now} now. Did you mean ${now}? Then send it to that name.`, "nothing was sent: a letter to an old name is not passed on");
+    if (now) throw bounce(422, `${to} is called ${now} now. Did you mean ${now}? Then send it to that name.`, acceptedIdentity
+      ? "nothing was changed: the letter still waits under the old name, and won't be delivered there. Withdraw it, and send it to the new name" // new words for a waiting letter (letter-amend.mjs)
+      : "nothing was sent: a letter to an old name is not passed on");
     throw bounce(422, `no resident ${shown(to)}`, "handles are lowercase-hyphenated, as in WHITE_PAGES/");
   }
   // THE FIELD POLICY, THE TOWN'S ONE (POS-921 thread grammar, the body-size courtesy, POS-923 / vote-by-mail's stake trio): judged by the shared check

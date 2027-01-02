@@ -125,9 +125,9 @@ test("the letters already sent, and the copy that still holds the old name: the 
     await rename(QUILL, WANDER, "qq-house");
     const was = [rows(), ...townOf(clone)];
     // the copy has not caught up: it holds the old name and not the new one
-    await assert.rejects(send(letter(QUILL, "after the rename")), { code: 422, defect: said(QUILL, WANDER) });
-    await assert.rejects(amendLetterAtOffice({ id: first.letter_id, body: "Other words." }, SID, { db, clone, odb, lock: (fn) => fn({}) }), { code: 422, defect: said(QUILL, WANDER) },
-      "new words for the one still waiting: its writer is told the same");
+    await assert.rejects(send(letter(QUILL, "after the rename")), { code: 422, defect: said(QUILL, WANDER), hint: /^nothing was sent: / });
+    await assert.rejects(amendLetterAtOffice({ id: first.letter_id, body: "Other words." }, SID, { db, clone, odb, lock: (fn) => fn({}) }),
+      { code: 422, defect: said(QUILL, WANDER), hint: /^nothing was changed: .*Withdraw it, and send it to the new name$/ }, "new words for the one still waiting: its writer is told the same, and what to do with it");
     const again = await send(letter(QUILL, "before the rename", { nonce: "n-1" }));
     assert.deepEqual([again.letter_id, again.duplicate], [first.letter_id, true]);
     assert.deepEqual([rows(), ...townOf(clone)], was, "no row, no file, no commit");

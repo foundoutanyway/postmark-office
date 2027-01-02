@@ -39,6 +39,9 @@
 //   R9  the command: --json's contract and the exit codes, the operator interface POS-1909 delegates to
 //   R10 THE STOPPED-OFFICE RUN: the real command's dry run and --apply of that plan, each in its own process, given only
 //       the store and the town copy — no office server
+//   R11 LETTERS ON THEIR WAY (POS-2243): an outbox's placeholder is no letter, and the rename goes; a letter accepted at the
+//       door and not sailed, from the resident or to them, refuses the dry run, the real run and the store transaction with
+//       nothing written; so does a town log that cannot be read; after the boat the same rename goes through
 //
 //   node --import ./test/helpers/sparse-guard.mjs --import ./test/helpers/town-pins-env.mjs --test test/rename-resident.test.mjs
 
@@ -143,7 +146,7 @@ async function seedHistory() {
   const c = await IX.store.connect("world2_owner");
   try {
     await c.query(`TRUNCATE acts, durable_room_says, durable_rooms, ashore, arrival_entries, position_snapshot_rows, position_snapshots, windows,
-      office_town_journal, refused_acts, marks, letter_opens, oauth_tokens RESTART IDENTITY CASCADE`);
+      office_town_journal, office_meta, refused_acts, marks, letter_opens, oauth_tokens RESTART IDENTITY CASCADE`);
     const act = async (actor, action, i, payload) => (await c.query(
       "INSERT INTO acts (at, crossing, actor, action, class, payload, household) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
       [iso(T0 + i * 60_000), 1000 + i / 100, actor, action, action === "say" ? "voice" : "movement", JSON.stringify(payload), "hh:inkwell"])).rows[0].id;
@@ -952,4 +955,111 @@ test("R9b · the footprint reads counts only, and a store without a table reads 
   assert.deepEqual(fp.unread, ["marks.owner"]);
   assert.ok(seen.every(([sql, params]) => /count\(\*\)/i.test(sql) && params[0] === OLD), "every read is a count over the one handle");
   void storeQueryable;
+});
+
+// ── R11 letters on their way (POS-2243) ─────────────────────────────────────
+
+test("R11 · an outbox's placeholder and what else the ferry does not sweep are no letters: the rename goes, and they move with the folder", { skip: SKIP }, async () => {
+  const box = `WHITE_PAGES/${OLD}/outbox`;
+  const t = await town({ extraFiles: { [`${box}/.gitkeep`]: "", [`${box}/enclosures/a-drawing.svg`]: "<svg/>", "WHITE_PAGES/zed/outbox/.gitkeep": "" } });
+  await applied(t);
+  for (const f of [".gitkeep", "enclosures/a-drawing.svg"]) assert.ok(existsSync(join(t.dir, "WHITE_PAGES", NEW, "outbox", f)), f);
+  // CONTROL: beside the placeholder, each of the two forms the ferry does sweep still refuses, in their box and in a neighbour's
+  for (const p of [`${box}/a-letter.md`, `${box}/letter-2026-12-27-a-folder/letter.md`, "WHITE_PAGES/zed/outbox/letter-2026-12-27-a-folder/letter.md"]) {
+    const mine = p.startsWith(box);
+    const u = await town({ extraFiles: { [`${box}/.gitkeep`]: "", [p]: letterText(mine ? OLD : "zed", mine ? "zed" : OLD, "pending") } });
+    await assert.rejects(() => dryRun(u), (e) => refusedBy(RENAME_REFUSALS.PENDING_MAIL)(e) && e.detail === p.replace(/\/letter\.md$/, ""));
+  }
+});
+
+/** The town's letter-field rules, which the door and the crossing both read: in the clone, as the live town has them. */
+const FIELDS = { "tools/letter-fields.mjs": readFileSync(new URL("../src/town-pins/tools/letter-fields.mjs", import.meta.url), "utf8") };
+
+/** The office's own door and crossing over the store's town log: `send(from, to, title)`, `withdraw(id)`, and `boat()`. */
+async function withMail(t, fn) {
+  const { default: pg } = await import("pg");
+  const { paperOnPool, paperworkPoolTypes } = await import("../src/paperwork.mjs");
+  const { sendAtDoor } = await import("../src/send-at-door.mjs");
+  const { withdrawLetterAtOffice } = await import("../src/letter-amend.mjs");
+  const { runTownDrain } = await import("../src/town-bridge.mjs");
+  const { emptyTown, put, probeOfTown } = await import("./fixture.mjs");
+  const copy = emptyTown();
+  for (const h of [OLD, "zed", "ink-a"]) put(copy, "residents", { handle: h, json: JSON.stringify({ handle: h, address: { data: {}, body: `# ${h}` } }) });
+  const db = await probeOfTown(copy), clone = t.dir;
+  const pool = new pg.Pool({ connectionString: IX.store.url("office_api"), max: 2, types: paperworkPoolTypes(pg) });
+  pool.on("error", () => {});
+  const odb = paperOnPool(pool);
+  const KEYS = { [OLD]: { household: "inkwell", handles: new Set([OLD, "ink-a"]), ghId: 7101, ghLogin: "ink-gh" }, zed: { household: "zeds", handles: new Set(["zed"]), ghId: 999, ghLogin: "zed-gh" } };
+  process.env.TOWN_SINGLE_LOG = "1";
+  try {
+    return await withPins(t, () => fn({
+      send: async (from, to, title) => (await sendAtDoor({ from, to, title, body: "Invented, for POS-2243." }, KEYS[from], { db, clone, odb })).result,
+      withdraw: (from, id) => withdrawLetterAtOffice({ id }, KEYS[from], { clone, odb, lock: (run) => run({}) }),
+      // the crossing's own drain; then the ferry's part by hand: each letter it wrote moves to its inbox
+      boat: async () => {
+        const r = await runTownDrain(odb, { db, clone, requireLock: false, log: null });
+        for (const l of r.letters.filter((x) => x.commit)) {
+          const to = /^to: (.*)$/m.exec(readFileSync(join(clone, l.file), "utf8"))[1].trim();
+          git(clone, "mv", l.file, `WHITE_PAGES/${to}/inbox/${l.id}.md`);
+        }
+        git(clone, "commit", "-qm", "ferry: delivered");
+        return r;
+      },
+    }));
+  } finally { delete process.env.TOWN_SINGLE_LOG; await pool.end(); }
+}
+const WAITS = (from, to) => new RegExp(`^for you alone, not for a letter: ${from + to} letters? waits? \\(from ${OLD}: ${from}, to ${OLD}: ${to}\\)\\. The next boat goes at \\d{4}-\\d\\d-\\d\\dT(00|12):00:00\\.000Z, in \\d+ minutes?$`);
+const waiting = (from, to) => (e) => { refusedBy(RENAME_REFUSALS.WAITING_LETTERS)(e); assert.match(e.detail, WAITS(from, to)); return true; };
+
+for (const [what, from, to, n] of [["from them", OLD, "zed", [1, 0]], ["to them", "zed", OLD, [0, 1]]])
+  test(`R11 · a letter ${what} waits in the town log: the dry run and the real run refuse, nothing is written, and after the boat the same rename goes through`, { skip: SKIP }, async () => {
+    const t = await town({ extraFiles: { ...FIELDS, [`WHITE_PAGES/${OLD}/outbox/.gitkeep`]: "", "WHITE_PAGES/zed/outbox/.gitkeep": "" } });
+    await withMail(t, async ({ send, boat }) => {
+      const { plan } = await dryRun(t);
+      await send("zed", "ink-a", "nobody's business here");   // CONTROL: others' mail is in nobody's way
+      assert.equal((await dryRun(t)).plan.id, plan.id);
+      const sent = await send(from, to, "on its way");
+      const before = [await snapshotOf(), head(t.dir)];
+      await assert.rejects(() => dryRun(t), waiting(...n));
+      await assert.rejects(() => realRun(t, plan.id), waiting(...n));
+      assert.deepEqual([await snapshotOf(), head(t.dir)], before);
+      assert.ok(clean(t.dir));
+      const crossing = await boat();
+      assert.ok(crossing.letters.some((l) => l.id === sent.letter_id && l.commit), JSON.stringify(crossing.letters));
+      const { out } = await applied(t);
+      assert.equal(head(t.dir), out.commit);
+      const where = to === OLD ? NEW : to;
+      assert.match(readFileSync(join(t.dir, "WHITE_PAGES", where, "inbox", `${sent.letter_id}.md`), "utf8"), new RegExp(`^from: ${from}\nto: ${to}$`, "m"), "the letter is where its reader is, under the names it was sent with");
+      assert.ok(!existsSync(join(t.dir, "WHITE_PAGES", OLD)), "and the old folder is gone");
+    });
+  });
+
+test("R11 · a letter accepted after the plan was read again refuses inside the store transaction; one taken back is in nobody's way", { skip: SKIP }, async () => {
+  const t = await town({ extraFiles: FIELDS });
+  await withMail(t, async ({ send, withdraw }) => {
+    const { plan } = await dryRun(t);
+    let sent, before;
+    const write = async (client, args) => { sent = await send("zed", OLD, "just now"); before = await snapshotOf(); return renameResidentInStore(client, args); };
+    await assert.rejects(() => realRun(t, plan.id, { owner: ownerFor(), write }), waiting(0, 1));
+    assert.ok(sent.letter_id);
+    assert.deepEqual(await snapshotOf(), before, "rolled back whole");
+    assert.ok(clean(t.dir));
+    assert.ok(FOOTPRINT_RELATIONS.includes("office_town_journal"), "and the log is among the tables the transaction holds");
+    await withdraw("zed", sent.letter_id);
+    await applied(t);
+  });
+});
+
+test("R11 · a town log that cannot be read refuses, the dry run and the real run, with nothing written", { skip: SKIP }, async () => {
+  const t = await town();
+  const { plan } = await dryRun(t);
+  const before = await snapshotOf();
+  for (const table of ["office_meta", "office_town_journal"]) {
+    await owned(`ALTER TABLE ${table} RENAME TO put_away`);
+    try {
+      for (const run of [() => dryRun(t), () => realRun(t, plan.id)]) await assert.rejects(run, refusedBy(RENAME_REFUSALS.LOG_UNREAD), table);
+    } finally { await owned(`ALTER TABLE put_away RENAME TO ${table}`); }
+  }
+  assert.deepEqual(await snapshotOf(), before);
+  assert.ok(clean(t.dir));
 });

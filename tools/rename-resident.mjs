@@ -75,6 +75,11 @@
 // would turn unlawful (the dated-pay check, the Quay greeting among them); and a
 // town printout that is behind the store anywhere else.
 //
+// A LETTER ON ITS WAY REFUSES TOO (POS-2243), from the resident or to them, wherever it waits: as a file in an outbox, or
+// accepted at the door and still in the town log. The crossing judges a letter by the names that stand then, so one to the old
+// name would be dropped and one from it written into a folder that has moved. Rename after the boat has gone; the refusal says
+// how many wait and when it goes. A town log that cannot be read refuses: nobody can say then that none waits.
+//
 // RESUMABLE. The store renames before the commit, so a push that cannot land
 // leaves the store renamed and the town as it was. The next dry run sees it (the
 // old pin already `renamed_to` the new handle, the town not yet printed) and
@@ -98,6 +103,10 @@ import { reservedHandleRefusal } from "../vendor/tools/reserved-handles.mjs";
 import { importTownTool, isPinStop } from "../src/town-tool.mjs";
 import { LEDGER_REL } from "../src/house-key.mjs";
 import { datedPayLines, DATED_PAY_KINDS, planIdOf, canonicalJson } from "../src/resident-rename.mjs";
+import { paperOnPool, paperworkPoolTypes } from "../src/paperwork.mjs";
+import { pendingRows } from "../src/town-journal.mjs";
+import { standingLetters } from "../src/letter-fold.mjs";
+import { nextCrossingBlock } from "../src/crossings.mjs";
 import { easternDate } from "./rekey-household.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -114,6 +123,8 @@ export const RENAME_REFUSALS = Object.freeze({
   NOT_HOUSED: { code: 409, defect: "--from is listed in no household, or in more than one" },
   UNSUPPORTED: { code: 409, defect: "--from holds something this act does not move — nothing was written" },
   PENDING_MAIL: { code: 409, defect: "mail from or to --from is still waiting in an outbox: the ferry would carry it to a name that has moved — nothing was written" },
+  WAITING_LETTERS: { code: 409, defect: "letters from or to --from are accepted and have not sailed: the crossing would lose them under a name that has moved — nothing was written; rename after the boat" },
+  LOG_UNREAD: { code: 503, defect: "the town log could not be read, so nobody can say whether a letter from or to --from is waiting — nothing was written" },
   DATED_PAY: { code: 409, defect: "a sealed line paid to --from would turn unlawful if the name retired today — nothing was written" },
   TOWN_SHAPE: { code: 409, defect: "the town's pages for --from are not the shape this act moves — a person reads them; nothing was written" },
   COLLATERAL: { code: 409, defect: "printing the registry would change more than this resident — the town's files are behind the store elsewhere; run the registry drain first" },
@@ -271,7 +282,11 @@ function filesUnder(clone, rel) {
   return out;
 }
 
-/** The letters waiting in any outbox that name `handle` as sender or recipient, as clone paths. */
+/**
+ * The letters waiting in any outbox that name `handle` as sender or recipient, as clone paths. A letter is what the ferry sweeps
+ * (the town's tools/ferry.mjs § listOutboxItems): a `.md` file, or a folder named `letter-…`. Nothing else in an outbox is mail:
+ * every outbox holds a `.gitkeep`, and it moves with its folder (POS-2243).
+ */
 export function pendingMail(clone, handle) {
   const out = [];
   const wp = join(clone, "WHITE_PAGES");
@@ -290,11 +305,38 @@ export function pendingMail(clone, handle) {
     for (const n of letters.sort()) {
       const p = `${box}/${n}`;
       const st = statSync(join(clone, p));
+      if (!(st.isDirectory() ? n.startsWith("letter-") : n.endsWith(".md"))) continue;
       const text = st.isDirectory() ? read(clone, `${p}/letter.md`) : read(clone, p);
       if (d === handle || names(text)) out.push(p);
     }
   }
   return out;
+}
+
+/**
+ * The letters accepted at the door that have not sailed, from `handle` and to them: `{ from: n, to: n }`. Read from the store's
+ * town log as the crossing reads it: its pending rows (town-journal.mjs § pendingRows) through the one fold of what will sail
+ * (letter-fold.mjs § standingLetters), so a withdrawn letter does not count. `client` is the owner's, inside a transaction.
+ * (The log is the store's: an office that still keeps it in a file is a suite's or a dev's, and this act needs the store.)
+ */
+export async function waitingLetters(client, handle) {
+  const { default: pg } = await import("pg");
+  const types = paperworkPoolTypes(pg); // a row's seq as a number, as the office's own paper reads it: the fold matches on it
+  const log = paperOnPool({ query: (text, values) => client.query({ text, values, types }) }, { readOnly: true });
+  let letters;
+  try { letters = standingLetters(await pendingRows(log)); }
+  catch (e) { throw refuse(RENAME_REFUSALS.LOG_UNREAD, String(e?.message ?? e).split("\n")[0]); }
+  const sent = letters.filter((l) => l.handle === handle).length;
+  return { from: sent, to: letters.filter((l) => l.handle !== handle && l.payload?.args?.to === handle).length };
+}
+
+/** Refuse while any letter waits: how many, and when the next boat goes. */
+function refuseWaiting(waiting, handle, now = Date.now()) {
+  const n = waiting.from + waiting.to;
+  if (!n) return;
+  const boat = nextCrossingBlock(now);
+  throw refuse(RENAME_REFUSALS.WAITING_LETTERS,
+    forYou(`${n} letter${n === 1 ? " waits" : "s wait"} (from ${handle}: ${waiting.from}, to ${handle}: ${waiting.to}). The next boat goes at ${boat.at}, in ${boat.minutes_away} minute${boat.minutes_away === 1 ? "" : "s"}`));
 }
 
 /** The pinned town classifier (census-fold.mjs § classifyEntry), checked against the clone; a pin stop refuses. */
@@ -338,11 +380,12 @@ export function inTheWay(refused) {
 const draftsAlone = (refused) => "claims.draft" in refused && Object.keys(refused).length === 1;
 
 /**
- * The plan, decided from the store's rows, the two footprints and the clone as
- * they stand. Reads only; throws a named refusal. `classify` is the pinned town
- * classifier for the ledger's dated-pay lines.
+ * The plan, decided from the store's rows, the two footprints, the letters that
+ * wait in the town log and the clone as they stand. Reads only; throws a named
+ * refusal. `classify` is the pinned town classifier for the ledger's dated-pay
+ * lines.
  */
-export function planRename({ from, to, rows, footprint, footprintTo, clone, date, classify }) {
+export function planRename({ from, to, rows, footprint, footprintTo, waiting, clone, date, classify }) {
   if (!isResidentHandle(from) || !isResidentHandle(to)) throw refuse(RENAME_REFUSALS.BAD_HANDLE, `${from} → ${to}`);
   if (from === to) throw refuse(RENAME_REFUSALS.SAME_HANDLE, from);
   const prefix = reservedHandleRefusal(to);
@@ -376,6 +419,7 @@ export function planRename({ from, to, rows, footprint, footprintTo, clone, date
   if (Object.keys(footprint.refused).length && !draftsAlone(footprint.refused)) throw refuse(RENAME_REFUSALS.UNSUPPORTED, inTheWay(footprint.refused));
   const pending = pendingMail(clone, from);
   if (pending.length) throw refuse(RENAME_REFUSALS.PENDING_MAIL, pending.slice(0, 5).join(", ") + (pending.length > 5 ? `, +${pending.length - 5} more` : ""));
+  refuseWaiting(waiting, from);
 
   // THE DATED-PAY CHECK (the Quay case among it): the old pin retires on `date`, and no sealed line paid to it on or after that day may exist.
   const retireOn = storeDone ? src.retired : date;
@@ -468,9 +512,9 @@ export async function renameResident({ from, to, clone, env = process.env, date 
   owner = ownerClient, reader = ownerClient, write = renameResidentInStore, drainWith = collectingDrain, commit = penCommit } = {}) {
   const rows = await loadRegistryRows(env);
   if (rows === null) throw refuse(RENAME_REFUSALS.NO_RECORD);
-  const [footprint, footprintTo] = await readAsOwner(env, async (c) => [await readFootprint(c, from), await readFootprint(c, to)], { connect: reader });
+  const [waiting, footprint, footprintTo] = await readAsOwner(env, async (c) => [await waitingLetters(c, from), await readFootprint(c, from), await readFootprint(c, to)], { connect: reader });
   const classify = await pinnedClassifier(clone);
-  const plan = planRename({ from, to, rows, footprint, footprintTo, clone, date, classify });
+  const plan = planRename({ from, to, rows, footprint, footprintTo, waiting, clone, date, classify });
   if (dryRun) return { dryRun: true, plan };
   if (!planId) throw refuse(RENAME_REFUSALS.PLAN_REQUIRED);
   if (planId !== plan.id) throw refuse(RENAME_REFUSALS.PLAN_CHANGED, `given ${planId}, read now ${plan.id}`);
@@ -482,7 +526,9 @@ export async function renameResident({ from, to, clone, env = process.env, date 
         from, to, date: plan.date, pin: plan.store.pins[from].before, household: { slug: plan.store.household.slug, residents: plan.store.household.residents.before },
         lock: FOOTPRINT_RELATIONS,
         // THE RECOUNT, in the same transaction and under that lock: the footprint exactly as planned, and --to still holding nothing.
+        // And no letter accepted since the plan: the log is one of the tables held, so none can come in before this commits.
         recheck: async (c) => {
+          refuseWaiting(await waitingLetters(c, from), from);
           const now = await readFootprint(c, from);
           if (Object.keys(now.refused).length) return forYou(`${from} now holds ${listed(now.refused)}`);
           if (canonicalJson(now.kept) !== canonicalJson(plan.holds.kept)) return forYou(`${from} held ${listed(plan.holds.kept)} at the plan and holds ${listed(now.kept)} now`);

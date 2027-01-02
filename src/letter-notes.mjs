@@ -44,6 +44,7 @@ import { PEN_CALLERS } from "./pen-caller-labels.mjs";
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.letterNotes); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { refuse } from "./events.mjs";
+import { residentLens } from "./resident-rename.mjs";
 
 export const NOTE_STATES = Object.freeze(["no-reply", "waiting"]);
 export const NOTE_ACTS = Object.freeze([...NOTE_STATES, "clear"]);
@@ -106,13 +107,14 @@ async function byHousehold(handles, env) {
  * `actor` is the held resident of that household who is acting.
  */
 async function receivedBy(letter, held, env) {
+  const lens = await residentLens(env);
   return officeRead(async (c) => {
     const { rows } = await c.query("SELECT DISTINCT to_h FROM town_ledger WHERE kind = 'delivery' AND id = $1", [letter]);
     if (!rows.length) return null;
     const mine = new Map();                                  // household key → the key's residents in it
     for (const h of held) { const hh = await householdKeyFor(c, h); mine.set(hh, [...(mine.get(hh) ?? []), h]); }
     for (const r of rows) {
-      const hh = await householdKeyFor(c, r.to_h);
+      const hh = await householdKeyFor(c, lens.current(r.to_h));
       const group = mine.get(hh);
       if (group) return { household: hh, actor: group[0] };
     }
@@ -221,8 +223,9 @@ export async function notesFor(handles, { env = process.env } = {}) {
 export async function inScope(got, held, { env = process.env } = {}) {
   if (!got?.notes?.size || !held?.length) return { ...got, notes: new Map() };
   try {
+    const lens = await residentLens(env); // POS-2024: a letter to a name one of them no longer holds is theirs still
     const ids = await officeRead(async (c) => (await c.query(
-      "SELECT DISTINCT id FROM town_ledger WHERE kind = 'delivery' AND id = ANY($1) AND to_h = ANY($2)", [[...got.notes.keys()], held])).rows.map((r) => r.id), { env });
+      "SELECT DISTINCT id FROM town_ledger WHERE kind = 'delivery' AND id = ANY($1) AND to_h = ANY($2)", [[...got.notes.keys()], held.flatMap((h) => lens.spellingsOf(h))])).rows.map((r) => r.id), { env });
     const keep = new Set(ids);
     return { ...got, notes: new Map([...got.notes].filter(([k]) => keep.has(k))) };
   } catch {

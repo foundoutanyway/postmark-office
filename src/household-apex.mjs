@@ -2070,8 +2070,9 @@ async function householdApexRead(args, key, ctx, { db, clone, odb, pen, schemas,
       }
       // The 404 names the copy it read and the crossing that copy holds (POS-332).
       if (!l) return bounce(404, await letterNotInCopy(), 'ids come from household { read: "mail" } and your doorstep — a letter still standing ahead of the crossing is not in the record yet (read: "mail", view: "pending")');
-      const mine = new Set(held);
-      if (!letterParties(l).some((h) => mine.has(h)))
+      // a letter to or from a name one of them no longer holds is theirs still (POS-2024; resident-rename.mjs § THE LENS)
+      const mine = new Set(held), lens = await (await import("./resident-rename.mjs")).residentLens();
+      if (!letterParties(l).some((h) => mine.has(lens.current(h))))
         return bounce(403, "not a letter your household sent or received",
           `this read is your own correspondence — the town's public record reads any letter by id: town { read: "letter", args: { id: "${id}" } }`);
       // OPENING CLEARS IT (POS-286), at this door as at the town's: one

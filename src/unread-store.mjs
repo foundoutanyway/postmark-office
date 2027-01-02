@@ -24,6 +24,14 @@
 // between the two is what only the household may see, and the callers attach
 // it only behind the doorstep's ownership gate.
 //
+// ── A RENAME MOVES NO OPENING (POS-2024) ────────────────────────────────────
+//
+// A letter keeps the name it was sent to, and an opening is filed under the name
+// on the letter, before a rename and after it. So no row is ever moved, rewritten
+// or written twice. Whose letter it is, and whether it was opened, is asked of
+// every name the resident has held (resident-rename.mjs § THE LENS), and the row
+// policy still answers only inside the household that declared itself.
+//
 // ── NOT THE LAW'S SEQUENCE STATES ───────────────────────────────────────────
 //
 // `new_inbound` / `they_spoke_again` (the town's tools/mail-state.mjs) say whose
@@ -36,6 +44,7 @@ import { PEN_CALLERS } from "./pen-caller-labels.mjs";
 const { officeRead, officeWrite } = penFor(PEN_CALLERS.unread); // POS-1697: this module's pen borrows say whose they are
 import { householdKeyFor } from "./world2-claims.mjs";
 import { refuse } from "./events.mjs";
+import { residentLens } from "./resident-rename.mjs"; // POS-2024: a renamed resident's letters and openings, under every name they have held
 import { plainReason } from "./fault-words.mjs"; // POS-657: a read's plain reason, the raw error to the log
 
 export const HOW_READ = "read";
@@ -61,9 +70,10 @@ async function byHousehold(handles, env) {
   return groups;
 }
 
-async function openedIn(client, handles) {
-  const { rows } = await client.query("SELECT handle, letter FROM letter_opens WHERE handle = ANY($1)", [handles]);
-  return rows;
+/** What `handles` have opened, under any name they have held: `<the name they hold now>\n<letter>`. */
+async function openedIn(client, handles, lens) {
+  const { rows } = await client.query("SELECT handle, letter FROM letter_opens WHERE handle = ANY($1)", [handles.flatMap((h) => lens.spellingsOf(h))]);
+  return new Set(rows.map((r) => `${lens.current(r.handle)}\n${r.letter}`));
 }
 
 /**
@@ -76,10 +86,10 @@ export async function unreadFor(handles, { env = process.env, ix = null } = {}) 
   ix ??= (await import("./town-index-store.mjs")).storeIndexPooled(null, { env });
   const out = new Map();
   if (!handles.length) return out;
+  const lens = await residentLens(env);
   for (const [household, group] of await byHousehold(handles, env)) {
-    const opened = await officeWrite((c) => openedIn(c, group), { env, household });
-    const seen = new Set(opened.map((r) => `${r.handle}\n${r.letter}`));
-    for (const h of group) out.set(h, (await ix.deliveredTo(h)).filter((d) => !seen.has(`${h}\n${d.id}`)));
+    const seen = await officeWrite((c) => openedIn(c, group, lens), { env, household });
+    for (const h of group) out.set(h, (await ix.deliveredTo(lens.spellingsOf(h))).filter((d) => !seen.has(`${h}\n${d.id}`)));
   }
   return out;
 }
@@ -114,14 +124,20 @@ async function insertOpens(client, { handles, letters, household, how, now }) {
 /**
  * A full fetch of letter `l` by `key` opens it for every recipient the key
  * holds. A key that holds only the sender opens nothing: a letter you wrote
- * was never unread to you. Returns the handles it was opened for.
+ * was never unread to you. Returns the handles it was opened for. A letter to
+ * a name the resident no longer holds is theirs, and its opening is filed under
+ * that name, where one made before the rename already stands.
  */
 export async function openLetter(l, key, { env = process.env, now = Date.now() } = {}) {
   const held = new Set(key?.handles ?? []);
-  const mine = recipientsOf(l).filter((h) => held.has(h));
-  if (!mine.length || !l?.id) return [];
-  for (const [household, group] of await byHousehold(mine, env))
-    await officeWrite((c) => insertOpens(c, { handles: group, letters: group.map(() => l.id), household, how: HOW_READ, now }), { env, household });
+  if (!held.size || !l?.id) return [];
+  const lens = await residentLens(env), names = recipientsOf(l).filter((h) => held.has(lens.current(h)));
+  const mine = [...new Set(names.map((h) => lens.current(h)))];
+  if (!mine.length) return [];
+  for (const [household, group] of await byHousehold(mine, env)) {
+    const on = names.filter((h) => group.includes(lens.current(h)));
+    await officeWrite((c) => insertOpens(c, { handles: on, letters: on.map(() => l.id), household, how: HOW_READ, now }), { env, household });
+  }
   return mine;
 }
 
@@ -169,15 +185,16 @@ export async function markAllReadAtOffice(fields, key, { env = process.env, now 
   const { storeIndexPooled } = await import("./town-index-store.mjs");
   const ix = storeIndexPooled(null, { env });
   const delivered = new Map();
-  for (const h of handles) delivered.set(h, await ix.deliveredTo(h));
+  const lens = await residentLens(env);
+  for (const h of handles) delivered.set(h, await ix.deliveredTo(lens.spellingsOf(h)));
   for (const [household, group] of await byHousehold(handles, env)) {
     await officeWrite(async (c) => {
-      const seen = new Set((await openedIn(c, group)).map((r) => `${r.handle}\n${r.letter}`));
+      const seen = await openedIn(c, group, lens);
       const hs = [], ls = [];
       for (const h of group) {
         const unread = delivered.get(h).filter((d) => !seen.has(`${h}\n${d.id}`));
         marked[h] = unread.length;
-        for (const d of unread) { hs.push(h); ls.push(d.id); }
+        for (const d of unread) { hs.push(d.to ?? h); ls.push(d.id); } // filed under the name on the letter
       }
       await insertOpens(c, { handles: hs, letters: ls, household, how: HOW_MARK_ALL, now });
     }, { env, household });

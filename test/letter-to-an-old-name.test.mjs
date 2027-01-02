@@ -1,8 +1,9 @@
 // letter-to-an-old-name.test.mjs — A NEW LETTER TO A NAME ITS RESIDENT NO LONGER HOLDS (POS-2242).
 //   node --import ./test/helpers/sparse-guard.mjs --test test/letter-to-an-old-name.test.mjs
 //
-// Wright's words: "the-flyleaf is called sojourner now. Did you mean sojourner? Then send it to that name." The letter is not passed on: nothing is
-// written and nothing is delivered. A name nobody ever held is refused exactly as before.
+// The writer is told the name the resident has now (`said` below), and sends it again if that is whom they meant. The letter is not passed on: nothing is
+// written and nothing is delivered. A name nobody ever held is refused exactly as before. That letters from before a rename stay with the resident is
+// resident-rename.test.mjs § A1 + M1.
 //
 // A real store, the rename's own store transaction (registry-store.mjs § renameResidentInStore), and the real doors: POST /letters, and the connector's
 // `household { do: "send" }` and `send_letter`, with the town log on and off. Every household, resident and letter is invented.

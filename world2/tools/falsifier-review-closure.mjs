@@ -109,6 +109,11 @@ export function reviewClosure({ claims = [], marks = [], acts = [], windows = []
   const ruledInWindows = new Set(
     windows.flatMap((w) => (w.receipts?.review_rulings ?? []).flatMap((r) => (r.contest ?? []).map(String))));
 
+  // A grant that brought a retired mark back stands under that mark's own id, which the claim can't supersede: nothing stood when it was
+  // filed (POS-2026). The ruling's receipt names the row, by the ruling's instant and its slug.
+  const broughtBack = new Set(
+    windows.flatMap((w) => (w.receipts?.review_rulings ?? []).flatMap((r) => (r.revived ?? []).map((v) => `${r.at} ${v.slug} ${v.id}`))));
+
   // The contests, rebuilt from the rulings themselves — a ruling carries the
   // whole contest it settled, so the check does not have to re-derive geometry.
   const byId = new Map(claims.map((c) => [String(c.id), c]));
@@ -149,7 +154,7 @@ export function reviewClosure({ claims = [], marks = [], acts = [], windows = []
       if (slug) {
         const m = bySlug.get(slug);
         if (!m) findings.push(`R3 claim ${id} was GRANTED and named "${slug}", and no standing mark carries that slug — a grant that locked and materialized nothing`);
-        else if (String(m.id) !== id && String(m.id) !== String(c.supersedes ?? "")) {
+        else if (String(m.id) !== id && String(m.id) !== String(c.supersedes ?? "") && !broughtBack.has(`${r.at} ${slug} ${m.id}`)) {
           findings.push(`R3 the standing mark "${slug}" is ${m.id} and the granted claim is ${id}, which does not supersede it`);
         }
       }
@@ -222,6 +227,11 @@ export function selfTest() {
 
   const bend = (fault, expect, f) => { const s = base(); f(s); results.push({ fault, expect, ...reviewClosure(s) }); };
 
+  // A mark a ruling brought back (POS-2026) stands under its old id: green on that ruling's own receipt, and on nothing less.
+  const back = (id, when = at) => (s) => { s.marks[0].id = "OLD"; s.windows[0].receipts.review_rulings[0] = { at: when, contest: ["A", "B"], revived: [{ slug: "x/one", id }] }; };
+  { const s = base(); back("OLD")(s); results.push({ fault: "none (a mark this ruling brought back, under its old id)", expect: null, ...reviewClosure(s) }); }
+  bend("the receipt brought back another row than the one standing", "R3", back("ELSE"));
+  bend("another ruling's receipt brought it back, not this one's", "R3", back("OLD", earlier));
   bend("a granted winner left 'held_review'", "R1", (s) => { s.claims[0].status = "held_review"; });
   bend("the ruling's outcome disagrees with the row", "R1", (s) => { s.claims[0].ruling.outcome = "refused"; });
   bend("a ruling with no `by`", "R2", (s) => { s.claims[0].ruling.by = ""; });
